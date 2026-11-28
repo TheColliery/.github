@@ -162,6 +162,9 @@ export function apiRouteOf(url) {
   try { u = new URL(url); } catch { return null; }
   if (u.hostname.toLowerCase() !== 'github.com') return null;
   // T-29sw-1 (28l): an explicit non-default port has no REST twin and its page can never be fetched; the URL parser drops a default port, so port is '' for it
+  // (:443 on https, :80 on http; :80 on https and any port on http but 80 are not). A link with userinfo (https://user@github.com/...) is NOT refused here, and need not
+  // be: the real fetch refuses it before any connection, so with a token the API clears it, which is right for a reader (a browser opens that page); without a token
+  // the same link stays a finding. An inconsistency named, not a dead page hidden.
   if (u.port !== '') return null;
   const segs = u.pathname.split('/').filter(Boolean);
   if (segs.length && RESERVED_ROUTES.has(segs[0].toLowerCase())) return null;

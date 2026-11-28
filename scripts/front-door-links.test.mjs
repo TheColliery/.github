@@ -718,7 +718,8 @@ test('CLI run through a folder link WITH --preserve-symlinks-main still runs: bo
 // explicit non-default port has no REST twin: the page's own answer stands. WHATWG URL drops a default port (:443 on https), so port is empty for it.
 test('apiRouteOf: a github.com URL with an explicit non-default port has no REST route; the default port, written out, still has one -- RED before 28l', async () => {
   const { apiRouteOf } = await import('./lib/front-door-links.mjs');
-  for (const u of ['https://github.com:1/TheColliery/CoalMine', 'https://github.com:8080/TheColliery', 'https://github.com:1/a/b/blob/main/x.md', 'https://github.com:65535/TheColliery/CoalMine/']) {
+  for (const u of ['https://github.com:1/TheColliery/CoalMine', 'https://github.com:8080/TheColliery', 'https://github.com:1/a/b/blob/main/x.md', 'https://github.com:65535/TheColliery/CoalMine/',
+    'http://github.com:8080/TheColliery/CoalMine', 'https://github.com:80/TheColliery/CoalMine']) { // 28o (the auditor's k7, k8): an http link with a port, and :80 on an https link, are not the default port either
     assert.strictEqual(apiRouteOf(u), null, u);
   }
   assert.strictEqual(apiRouteOf('https://github.com:443/TheColliery/CoalMine'), '/repos/TheColliery/CoalMine', 'the default port, written out, is the same page');
