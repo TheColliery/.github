@@ -1166,8 +1166,9 @@ test('thecolliery.mjs: the SkillEvaluator release watcher reads the releases fee
   const s = c.sources.find((x) => x.id === 'skillevaluator');
   assert.ok(s, 'the skillevaluator row is in the registry');
   assert.deepStrictEqual([s.name, s.url, s.kind, s.everyHours, s.tier], ['NVIDIA SkillEvaluator', 'https://github.com/NVIDIA/SkillEvaluator/releases.atom', 'atom', 24, undefined]);
-  assert.strictEqual(idsOf(c).indexOf('skillevaluator'), c.sources.length - 1, 'appended at the end (the stagger rule)');
-  assert.strictEqual(idsOf(c).indexOf('claude-code-changelog'), c.sources.length - 2, 'no earlier slot moved');
+  // 29a: this pinned "last" while it was the newest row; the IANA tz row now follows it, so it pins the slot it was appended at, which no later row moves
+  assert.strictEqual(idsOf(c).indexOf('skillevaluator'), 38, 'appended at the end of the list as it stood (the stagger rule)');
+  assert.strictEqual(idsOf(c).indexOf('claude-code-changelog'), 37, 'no earlier slot moved');
   const pick = (...titles) => parseFeed(atom(...titles), { ignoreTitle: s.ignoreTitle })?.title;
   const STABLE = 'stable: chore(ci): pin the verified SkillEvaluator 1.2.1 bundle (#895)';
   const BARE = 'v1.1.0: feat(reporting): add a GitHub Actions annotations report format (#794)';
@@ -1175,4 +1176,67 @@ test('thecolliery.mjs: the SkillEvaluator release watcher reads the releases fee
   assert.strictEqual(pick('SkillEvaluator v1.3.0', STABLE), 'SkillEvaluator v1.3.0', 'a release at the top is reported');
   assert.strictEqual(pick(STABLE, BARE), undefined, 'a feed whose entries are a stable: commit and a bare tag reports nothing');
   assert.strictEqual(pick('skillevaluator v2.0.0'), 'skillevaluator v2.0.0', 'the pattern is read case-blind, as the watcher builds it');
+});
+// ---- 29a (queue row UMB4-120, the owner's BB-640 of 2026-11-28): the house watcher learns of a new IANA tz release the day it is published. A refund window at Kolwen ends at "the end of
+// the customer's 14th day" in the customer's own zone, so a rule change inside an open window moves its end. The source is the tags feed of the maintainer's repository, https://github.com/eggert/tz/tags.atom:
+// an Atom feed answered without sign-in, read by hand on 2026-11-28 (HTTP 200, application/atom+xml, ten entries, newest `2026f` updated 2026-10-28T06:16:49Z, every title a bare tag name of four digits
+// and a letter, `<content>` empty). The mail list tz-announce and data.iana.org's releases directory carry no feed of their own. TZ_SAMPLE below is that feed as read, cut to its first three entries.
+const TZ_SAMPLE = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/" xml:lang="en-US">
+  <id>tag:github.com,2008:https://github.com/eggert/tz/releases</id>
+  <link type="text/html" rel="alternate" href="https://github.com/eggert/tz/releases"/>
+  <link type="application/atom+xml" rel="self" href="https://github.com/eggert/tz/releases.atom"/>
+  <title>Tags from tz</title>
+  <updated>2026-10-28T06:16:49Z</updated>
+  <entry>
+    <id>tag:github.com,2008:Repository/5092588/2026f</id>
+    <updated>2026-10-28T06:16:49Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/eggert/tz/releases/tag/2026f"/>
+    <title>2026f</title>
+    <content></content>
+    <author>
+      <name>eggert</name>
+    </author>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/5092588/2026e</id>
+    <updated>2026-09-30T00:14:38Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/eggert/tz/releases/tag/2026e"/>
+    <title>2026e</title>
+    <content></content>
+    <author>
+      <name>eggert</name>
+    </author>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/5092588/2026d</id>
+    <updated>2026-09-11T22:21:07Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/eggert/tz/releases/tag/2026d"/>
+    <title>2026d</title>
+    <content></content>
+    <author>
+      <name>eggert</name>
+    </author>
+  </entry>
+</feed>`;
+// a SYNTHETIC entry, not read from the feed: what a tag that is not a release would look like at the top, to show the ignore pattern
+const tzSampleWith = (title) => TZ_SAMPLE.replace('<entry>', `<entry><id>tag:github.com,2008:Repository/5092588/${title}</id><updated>2026-11-01T00:00:00Z</updated><link rel="alternate" href="https://github.com/eggert/tz/releases/tag/${title}"/><title>${title}</title></entry><entry>`);
+
+test('thecolliery.mjs: the IANA tz release watcher reads the maintainer\'s tags feed once a day, reports the newest release tag and stays quiet on a tag that is not a release -- RED before 29a', async () => {
+  const c = await load('thecolliery.mjs');
+  const s = c.sources.find((x) => x.id === 'iana-tz');
+  assert.ok(s, 'the iana-tz row is in the registry');
+  assert.deepStrictEqual([s.name, s.url, s.kind, s.everyHours, s.tier], ['IANA tz database releases', 'https://github.com/eggert/tz/tags.atom', 'atom', 24, undefined]);
+  assert.strictEqual(idsOf(c).indexOf('iana-tz'), c.sources.length - 1, 'appended at the end (the stagger rule)');
+  assert.strictEqual(idsOf(c).indexOf('skillevaluator'), c.sources.length - 2, 'no earlier slot moved');
+  const pick = (text) => parseFeed(text, { ignoreTitle: s.ignoreTitle });
+  const r = pick(TZ_SAMPLE);
+  assert.deepStrictEqual([r.title, r.link, r.updated], ['2026f', 'https://github.com/eggert/tz/releases/tag/2026f', '2026-10-28T06:16:49Z'], 'the newest release tag of the saved feed');
+  assert.strictEqual(pick(tzSampleWith('2026g-rc1')).title, '2026f', 'a tag that is not a release (a release candidate) is skipped, the release under it is the one reported');
+  assert.strictEqual(pick(tzSampleWith('2026g')).title, '2026g', 'a new release at the top is reported');
+  assert.strictEqual(pick(tzSampleWith('v1')).title, '2026f', 'a bare name is not a tz release');
+  assert.strictEqual(pick(tzSampleWith('2026fx')).title, '2026f', 'the pattern is anchored at the end: a longer name is not a release');
+  assert.strictEqual(pick(tzSampleWith('x2026g')).title, '2026f', 'the pattern is anchored at the start');
+  const only = TZ_SAMPLE.replace(/<entry>[\s\S]*<\/entry>/, '<entry><id>tag:github.com,2008:Repository/5092588/none</id><updated>2026-11-01T00:00:00Z</updated><link rel="alternate" href="https://example.invalid/none"/><title>none</title></entry>');
+  assert.strictEqual(pick(only), null, 'a feed whose only entry is not a release reports nothing (parseFeed answers null)');
 });

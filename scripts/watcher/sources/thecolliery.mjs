@@ -54,5 +54,8 @@ export default {
     { id: 'claude-code-changelog', name: 'Claude Code (CHANGELOG.md)', url: 'https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md', kind: 'raw', keyPattern: '## \\d+\\.\\d+\\.\\d+', everyHours: 24 },
     // CWK3-020 (a), main's ruling 2026-11-27 (order 27e): the detector for the SkillEvaluator mover row; only a release title is news, a `stable:` channel commit and a bare tag are not
     { id: 'skillevaluator', name: 'NVIDIA SkillEvaluator', url: 'https://github.com/NVIDIA/SkillEvaluator/releases.atom', kind: 'atom', everyHours: 24, ignoreTitle: '^(?!SkillEvaluator v\\d)' },
+    // UMB4-120 (the owner's BB-640, 2026-11-28): a new IANA tz release, the day it is published, because a refund window ends in the customer's own zone and a rule change inside an open window moves its end.
+    // The maintainer's tags feed (public, no token, read 2026-11-28: HTTP 200, ten entries, every title a bare tag of four digits and a letter); only such a tag is news, a release candidate or any other tag is not.
+    { id: 'iana-tz', name: 'IANA tz database releases', url: 'https://github.com/eggert/tz/tags.atom', kind: 'atom', everyHours: 24, ignoreTitle: '^(?!\\d{4}[a-z]$)' },
   ],
 };
