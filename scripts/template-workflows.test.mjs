@@ -2822,3 +2822,46 @@ test('the published-code ci.yml runs Node [22, 24, 26] and NEW-REPO-WIZARD.md na
   assert.ok(row, 'the wizard row exists');
   assert.match(row, /\[22, 24, 26\]/);
 });
+// 29f (the Articles head's P2, 2026-11-29): three gaps in the ARTICLE TEMPLATE itself, each copied into every new article room. (1) its .gitignore did not ignore the house's machine-local governance names, so a new public
+// article room could commit them; (2) it carried no SECURITY.md, and an article room under the HetCreep account gets no org default (the org's .github reaches only TheColliery's repositories); (3) its check.yml ran no test of the
+// room's own scripts/. The one exception to (1) is a room that SHIPS an AGENTS.md written for its readers' agents: it un-ignores that file in its own .gitignore and names the divergence there.
+test('the article template ignores CLAUDE.md, AGENTS.md and MEMORY.md and states the one exception, carries its own SECURITY.md (also in the article skeleton row), and its check.yml runs the room\'s own tests -- RED before 29f', async () => {
+  const art = path.join(TEMPLATES, 'article');
+  const gi = fs.readFileSync(path.join(art, '.gitignore'), 'utf8').replace(/\r\n/g, '\n').split('\n');
+  for (const name of ['CLAUDE.md', 'AGENTS.md', 'MEMORY.md']) assert.ok(gi.includes(name), `.gitignore ignores ${name}`);
+  assert.ok(gi.some((l) => l.startsWith('#') && /un-ignore/i.test(l) && /AGENTS\.md/.test(l) && /divergence/i.test(l)), 'the one exception is stated in the file');
+  const sec = path.join(art, 'SECURITY.md');
+  assert.ok(fs.existsSync(sec), 'templates/article/SECURITY.md exists');
+  const s = fs.readFileSync(sec, 'utf8');
+  assert.match(s, /^# /m); assert.match(s, /\{\{REPO_NAME\}\}/); assert.match(s, /security\/advisories\/new/, 'private vulnerability reporting');
+  assert.match(s, /wrong figure|error in the standard|incorrect/i, 'worded for an article: where to report a wrong figure');
+  const { SKELETON_FILES } = await import(pathToFileURL(path.join(here, 'lib', 'skeleton-check-lib.mjs')).href);
+  assert.ok(SKELETON_FILES.article.includes('SECURITY.md'), 'the article skeleton row lists SECURITY.md');
+  const y = fs.readFileSync(path.join(art, '.github', 'workflows', 'check.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const m = /- name: Run the room's own tests\n {8}shell: bash\n {8}run: \|\n((?: {10}[^\n]*\n)+)/.exec(y);
+  assert.ok(m, 'check.yml has the room-tests step with a bash run block');
+  assert.match(y, /^ {4}timeout-minutes: 15 /m, 'the job clock stays');
+  const bash = spawnSync('bash', ['-c', 'exit 0'], { encoding: 'utf8', timeout: 20000 });
+  if (bash.status !== 0) return; // the shell half needs bash; probed, never assumed from the platform
+  const script = m[1].split('\n').map((l) => l.slice(10)).join('\n');
+  const run = (setup) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'room-tests-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'scripts'));
+      fs.writeFileSync(path.join(dir, 'ok.test.mjs'), "import { test } from 'node:test';\ntest('ok', () => {});\n");
+      fs.writeFileSync(path.join(dir, 'bad.test.mjs'), "import { test } from 'node:test';\nimport assert from 'node:assert';\ntest('bad', () => { assert.fail('x'); });\n");
+      setup(dir);
+      const r = spawnSync('bash', ['-c', script], { cwd: dir, encoding: 'utf8', timeout: 120000, env: { PATH: process.env.PATH, Path: process.env.Path, SystemRoot: process.env.SystemRoot, SYSTEMROOT: process.env.SYSTEMROOT } });
+      return { status: r.status, out: String(r.stdout) + String(r.stderr) };
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  };
+  const list = (d, text) => fs.writeFileSync(path.join(d, 'scripts', 'tests.txt'), text);
+  const none = run(() => {});
+  assert.equal(none.status, 0, none.out); assert.match(none.out, /no scripts\/tests\.txt/, 'a room with no list: a one-line notice, no failure');
+  const gone = run((d) => list(d, 'ok.test.mjs\nnosuch.test.mjs\n'));
+  assert.equal(gone.status, 1); assert.match(gone.out, /nosuch\.test\.mjs is listed in scripts\/tests\.txt and does not exist/);
+  const bad = run((d) => list(d, '# the room\'s tests\nbad.test.mjs\n'));
+  assert.notEqual(bad.status, 0, 'a failing test fails the step');
+  const good = run((d) => list(d, '# the room\'s tests\nok.test.mjs\n'));
+  assert.equal(good.status, 0, good.out);
+});
