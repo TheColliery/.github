@@ -5,6 +5,7 @@
 // (node/runtime.md sec 1's own scope note) -- a crash here is an ordinary uncaught exception,
 // non-zero exit, no false green; static top-level lib imports are fine.
 import fs from 'node:fs';
+import path from 'node:path';
 // UMB-182: the workflow also hands in PREVIOUS_STABLE_TAG (the nearest stable tag of this tag's own line, found by its `git log --topo-order` walk; '' on a
 // first stable release) and LATEST_TAG (the repo's current Latest, '' when there is none). Unset
 // behaves as '' -- the heading check is then skipped and says so -- so the canon workflow always sets both.
@@ -213,10 +214,18 @@ function main() {
   }
 }
 
-// Runs only as the entry point, never on import (UMB3-193 round 3): a test or a tool can import this file and nothing runs. Both sides go through realpath.native
-// (node/runtime.md section 4: a Windows 8.3 name or a symlinked folder spells one file two ways). If either cannot be resolved the file runs, as it always did:
-// a silent no-op of a release deriver is worse than an unwanted run, and the workflow's four-file check would blame a stale script.
+// Runs only as the entry point, never on import (UMB3-193 round 3): a test or a tool can import this file and nothing runs.
+// ENTRY GUARD (one text in every canon script that carries it, held equal by TheColliery/.github's scripts/overlay-entry-guards.test.mjs; the ruled shape of e0eba02, UMB4-115): entry only, never on import.
+// Both sides go through realpath.native (node/runtime.md section 4): a junction, a symlinked folder or a Windows 8.3 name spells one file two ways, and a guard that compares the path as typed
+// is false there and the script exits 0 having done nothing. If a side cannot be resolved the guard falls back to file identity and then to the plain paths, so a missing argv path is not this file:
+// a guard that answered "the entry" there would run the script on import. A copy, not a module: a script that must stay import-free at its top (node/runtime.md section 1) cannot share one.
+const fileIdentity = (p) => { try { const s = fs.statSync(p, { bigint: true }); return s.ino === 0n ? null : `${s.dev}:${s.ino}`; } catch { return null; } };
 const isEntry = () => {
-  try { return fs.realpathSync.native(process.argv[1]) === fs.realpathSync.native(fileURLToPath(import.meta.url)); } catch { return true; }
+  const self = fileURLToPath(import.meta.url);
+  try { return fs.realpathSync.native(self) === fs.realpathSync.native(process.argv[1]); } catch {
+    const a = fileIdentity(self); const b = fileIdentity(process.argv[1]);
+    return a !== null && b !== null ? a === b : path.resolve(self) === path.resolve(process.argv[1]);
+  }
 };
+// END ENTRY GUARD
 if (process.argv[1] && isEntry()) main();
