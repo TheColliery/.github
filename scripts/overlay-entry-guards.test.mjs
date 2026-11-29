@@ -114,10 +114,10 @@ test('no canon file compares import.meta.url with the path as typed (the command
   // machine-reading.mjs was the last one (BB-87); CoalFace's guard was re-adopted 2026-11-15 (CoalFace 87e5cfb), so none is left
   assert.deepEqual(left.map((l) => l.replace(/:\d+$/, '').split('\\').join('/')), []);
 });
-// ---- 28m (queue row UMB4-115, part (a)): the entry guard of the scripts that carry no template copy is ONE text. Nine scripts hold it: the three deploy-payload.mjs, update-readme.mjs,
-// verify-landing.mjs, org-health-watch.mjs, (29b, part (b)) watcher/cold-read.mjs and (29d, ruling B) the two release-notes.mjs the rooms carry. Each copies the same bytes between two marker lines (a copy, not a module: a script that must stay import-free at its top, node/runtime.md
+// ---- 28m (queue row UMB4-115, part (a)): the entry guard of the scripts that carry no template copy is ONE text. Ten scripts hold it: the three deploy-payload.mjs, update-readme.mjs,
+// verify-landing.mjs, org-health-watch.mjs, (29b, part (b)) watcher/cold-read.mjs and (29d, ruling B) the two release-notes.mjs the rooms carry and (29e, main's ruling) the carried lcov-to-cobertura.mjs, the fourth shape (it failed closed, with no fallback to file identity). Each copies the same bytes between two marker lines (a copy, not a module: a script that must stay import-free at its top, node/runtime.md
 // section 1, cannot share one), and this test holds them equal. The ruled shape (e0eba02): realpath.native on both sides; if that throws, file identity; last, the plain paths.
-const GUARD_SCRIPTS = ['scripts/inbox/deploy-payload.mjs', 'scripts/mirror/deploy-payload.mjs', 'scripts/watcher/deploy-payload.mjs', 'scripts/update-readme.mjs', 'scripts/verify-landing.mjs', 'scripts/org-health-watch.mjs', 'scripts/watcher/cold-read.mjs', 'templates/overlay-coal-skill/scripts/release-notes.mjs', 'templates/article/scripts/release-notes.mjs'];
+const GUARD_SCRIPTS = ['scripts/inbox/deploy-payload.mjs', 'scripts/mirror/deploy-payload.mjs', 'scripts/watcher/deploy-payload.mjs', 'scripts/update-readme.mjs', 'scripts/verify-landing.mjs', 'scripts/org-health-watch.mjs', 'scripts/watcher/cold-read.mjs', 'templates/overlay-coal-skill/scripts/release-notes.mjs', 'templates/article/scripts/release-notes.mjs', 'templates/published-code/.github/scripts/lcov-to-cobertura.mjs'];
 const GUARD_BEGIN = '// ENTRY GUARD (one text';
 const GUARD_END = '// END ENTRY GUARD';
 function sharedGuardBlock(rel) {
@@ -127,7 +127,7 @@ function sharedGuardBlock(rel) {
   return a >= 0 && b > a ? lines.slice(a, b + 1).join('\n') : null;
 }
 
-test('28m: the scripts without a template copy carry ONE entry-guard text between the same two markers, and it is the ruled shape -- RED before 28m, widened to cold-read.mjs in 29b and to the two release-notes.mjs in 29d', () => {
+test('28m: the scripts without a template copy carry ONE entry-guard text between the same two markers, and it is the ruled shape -- RED before 28m, widened to cold-read.mjs in 29b, to the two release-notes.mjs in 29d and to lcov-to-cobertura.mjs in 29e', () => {
   const blocks = GUARD_SCRIPTS.map((rel) => [rel, sharedGuardBlock(rel)]);
   for (const [rel, b] of blocks) assert.ok(b, `${rel} has no guard between the markers`);
   const [, first] = blocks[0];
@@ -144,12 +144,12 @@ test('28m: the scripts without a template copy carry ONE entry-guard text betwee
 });
 // ---- 29d (ruling B on the two release-notes.mjs the rooms carry; they failed OPEN on purpose in UMB3-193 round 3, and the ruled shape fails closed): imported with an argv path that names no file,
 // each copy must run nothing. The old guard answered "the entry" when a side could not be resolved, so the import ran main() and printed an error.
-for (const rel of ['templates/overlay-coal-skill/scripts/release-notes.mjs', 'templates/article/scripts/release-notes.mjs']) {
+for (const rel of ['templates/overlay-coal-skill/scripts/release-notes.mjs', 'templates/article/scripts/release-notes.mjs', 'templates/published-code/.github/scripts/lcov-to-cobertura.mjs']) {
   test(`29d: ${rel} imported with an argv path that names no file does not run: the entry guard fails closed -- RED before 29d`, () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rn-import-'));
     try {
       const script = pathToFileURL(path.join(HERE, '..', ...rel.split('/'))).href;
-      const r = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', `await import(${JSON.stringify(script)})`, path.join(dir, 'nosuchfolder', 'release-notes.mjs')], { cwd: dir, encoding: 'utf8', timeout: 60000, env: sandboxEnv(dir) });
+      const r = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', `await import(${JSON.stringify(script)})`, path.join(dir, 'nosuchfolder', path.basename(rel))], { cwd: dir, encoding: 'utf8', timeout: 60000, env: sandboxEnv(dir) });
       assert.strictEqual(r.stdout + r.stderr, '', 'the import ran the command: ' + (r.stdout + r.stderr).slice(0, 120));
       assert.strictEqual(r.status, 0);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }

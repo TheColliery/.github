@@ -144,11 +144,17 @@ function main(argv) {
 }
 
 // Run only as an entry point, never on import (scripts/lcov-to-cobertura.test.mjs in the canon repo imports parseLcov and toCobertura above).
-// 27a (code scanning alert 36's class): the entry is resolved once and a path that does not resolve is "not this file"; the existsSync that stood before the
-// realpath judged the name before the realpath did.
-const entry = process.argv[1] && path.resolve(process.argv[1]);
-let entryReal = null;
-if (entry) { try { entryReal = fs.realpathSync.native(entry); } catch { /* an entry that does not resolve is not this file */ } }
-if (entryReal && entryReal === fs.realpathSync.native(fileURLToPath(import.meta.url))) {
-  main(process.argv);
-}
+// ENTRY GUARD (one text in every canon script that carries it, held equal by TheColliery/.github's scripts/overlay-entry-guards.test.mjs; the ruled shape of e0eba02, UMB4-115): entry only, never on import.
+// Both sides go through realpath.native (node/runtime.md section 4): a junction, a symlinked folder or a Windows 8.3 name spells one file two ways, and a guard that compares the path as typed
+// is false there and the script exits 0 having done nothing. If a side cannot be resolved the guard falls back to file identity and then to the plain paths, so a missing argv path is not this file:
+// a guard that answered "the entry" there would run the script on import. A copy, not a module: a script that must stay import-free at its top (node/runtime.md section 1) cannot share one.
+const fileIdentity = (p) => { try { const s = fs.statSync(p, { bigint: true }); return s.ino === 0n ? null : `${s.dev}:${s.ino}`; } catch { return null; } };
+const isEntry = () => {
+  const self = fileURLToPath(import.meta.url);
+  try { return fs.realpathSync.native(self) === fs.realpathSync.native(process.argv[1]); } catch {
+    const a = fileIdentity(self); const b = fileIdentity(process.argv[1]);
+    return a !== null && b !== null ? a === b : path.resolve(self) === path.resolve(process.argv[1]);
+  }
+};
+// END ENTRY GUARD
+if (process.argv[1] && isEntry()) main(process.argv);
