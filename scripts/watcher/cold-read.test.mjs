@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { coldRead } from './cold-read.mjs';
 import { pickRun } from './watcher.mjs';
 
@@ -75,5 +75,16 @@ test('CLI: -h prints the usage and exits 0; an unknown flag, no instance or an u
     fs.writeFileSync(bad, '{"v":2}\n');
     const r = run(['thecolliery', `--state=${bad}`, '--dry-run']);
     assert.strictEqual(r.status, 1); assert.match(r.stderr, /cannot be read/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// 29b (queue row UMB4-115 part (b)): the entry guard was `catch { return true; }`, so an import where process.argv[1] is a path that names no file ran the command. Imported that way it now
+// runs nothing: no output, exit 0. (Run with no instance, the command prints "name an instance" and exits 64, so the old guard shows on both.)
+test('cold-read.mjs imported with an argv path that names no file does not run: the entry guard fails closed -- RED before 29b', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cold-import-'));
+  try {
+    const r = spawnSync(process.execPath, ['--max-old-space-size=512', '--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(path.join(HERE, 'cold-read.mjs')).href)})`, path.join(dir, 'nosuchfolder', 'cold-read.mjs')], { encoding: 'utf8', timeout: 60000, cwd: dir, env: { PATH: process.env.PATH, Path: process.env.Path, SystemRoot: process.env.SystemRoot, SYSTEMROOT: process.env.SYSTEMROOT } });
+    assert.strictEqual(r.stdout + r.stderr, '', 'the import ran the command: ' + (r.stdout + r.stderr).slice(0, 120));
+    assert.strictEqual(r.status, 0);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
