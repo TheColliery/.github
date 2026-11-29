@@ -673,10 +673,13 @@ test('CLI: run through a folder link (a junction on Windows, a directory symlink
 // LOW 3: a folder link is removed by itself before its sandbox, so no recursive remove is ever asked to walk through it.
 function unlinkFolderLink(link) {
   try { fs.rmdirSync(link); } catch { try { fs.unlinkSync(link); } catch { /* not there: the test skipped before making it */ } }
+  let still = false;
+  try { fs.lstatSync(link); still = true; } catch { /* gone, or never made */ }
+  if (still) throw new Error(`the folder link ${link} is still there: the recursive remove would walk through it (29d, LOW 3 of the auditor's 28d)`);
 }
 // An import of the CLI through `node -e`, as e0eba02's test imports the five scripts; awaited, since the server it might fetch from is this process's.
-const importRun = (args) => new Promise((resolve) => {
-  const child = spawn(process.execPath, ['--max-old-space-size=512', '--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(CLI).href)})`, ...args], { timeout: 60000, cwd: os.tmpdir(), env: childEnv() });
+const importRun = (args, env = {}) => new Promise((resolve) => {
+  const child = spawn(process.execPath, ['--max-old-space-size=512', '--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(CLI).href)})`, ...args], { timeout: 60000, cwd: os.tmpdir(), env: childEnv(env) });
   let out = '';
   child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
   child.on('close', (status) => resolve({ status, out }));
@@ -733,4 +736,52 @@ test('checkFiles: a github.com link on a non-default port that stays 5xx is neve
   assert.equal(r.findings.length, 1, JSON.stringify(r.findings));
   assert.ok(!m.calls.some((c) => c.u.startsWith('https://api.github.com/')), 'no API call for a page that cannot be fetched');
   assert.ok(!m.calls.some((c) => c.auth), 'the token was not used');
+});
+// 29d, UMB4-115 (c) (the umbrella auditor's LOW 1 on #254, its mutants i7, i1, i2 and i3 of the copied fallback, which survived all 40 tests): the guard's fallback is pinned in this file's own words.
+// Realpath is made to throw by a preload; with `noFileId` the preload also makes every bigint stat answer dev 0, ino 0 (a volume that gives no file id). The four rows:
+//   i7  file identity is asked before the plain paths: a CLI run through a folder link still runs under the realpath fault (the plain paths differ, the file is one);
+//   i1  two DIFFERENT file ids are not one file: an import with an argv path that names another existing file runs nothing under the fault;
+//   i2  a zero inode is no identity: the same import under the no-file-id fault runs nothing (two zero ids would otherwise make any two files one);
+//   i3  the last resort answers by the plain paths and is not a bare false: a direct run of the plain path under the no-file-id fault still runs.
+function faultEnv(dir, noFileId) {
+  const nl = String.fromCharCode(10);
+  const lines = ["import fs from 'node:fs';", "fs.realpathSync.native = () => { throw Object.assign(new Error('injected: no final path'), { code: 'EIO' }); };"];
+  if (noFileId) lines.push("const real = fs.statSync; fs.statSync = (p, o) => (o && o.bigint ? { dev: 0n, ino: 0n } : real(p, o));");
+  const file = path.join(dir, noFileId ? 'no-file-id.mjs' : 'realpath-throws.mjs');
+  fs.writeFileSync(file, lines.join(nl) + nl);
+  return { NODE_OPTIONS: '--import ' + pathToFileURL(file).href };
+}
+const SUMMARY = /^1 finding\(s\); 1 link\(s\) in 1 file\(s\), 1 fetched$/m;
+test('CLI run through a folder link under a realpath fault still runs: file identity is asked before the plain paths (i7)', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
+  const link = path.join(dir, 'scripts-link');
+  try {
+    try { fs.symlinkSync(path.dirname(CLI), link, 'junction'); } catch (e) { t.skip('this volume or account cannot make a folder link: ' + e.code); return; }
+    const doc = path.join(dir, 'README.md');
+    fs.writeFileSync(doc, `[m](${base}/missing)\n`);
+    const r = await runAt(path.join(link, 'front-door-links.mjs'), [doc], faultEnv(dir, false));
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, SUMMARY, r.stdout + r.stderr);
+  } finally { unlinkFolderLink(link); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+test('CLI imported under a realpath fault with an argv path that names another existing file runs nothing: two different file ids are not one file (i1)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
+  try {
+    const doc = path.join(dir, 'README.md');
+    fs.writeFileSync(doc, `[m](${base}/missing)\n`);
+    const r = await importRun([doc], faultEnv(dir, false));
+    assert.deepEqual([r.status, r.out], [0, ''], 'the import ran the check: ' + r.out.slice(0, 160));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+test('CLI under a realpath fault AND no file id: an import of another existing file runs nothing (a zero id is no identity, i2), and a direct run of the plain path still runs (the last resort, i3)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
+  try {
+    const doc = path.join(dir, 'README.md');
+    fs.writeFileSync(doc, `[m](${base}/missing)\n`);
+    const imported = await importRun([doc], faultEnv(dir, true));
+    assert.deepEqual([imported.status, imported.out], [0, ''], 'two zero ids made two files one: ' + imported.out.slice(0, 160));
+    const direct = await runAt(CLI, [doc], faultEnv(dir, true));
+    assert.equal(direct.status, 1, direct.stdout + direct.stderr);
+    assert.match(direct.stdout, SUMMARY, direct.stdout + direct.stderr);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
