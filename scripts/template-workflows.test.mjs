@@ -1745,14 +1745,15 @@ test('claude-ai-zips.yml names 200 as the conservative trim and 1,024 as the sta
   assert.match(wf, /UMB-333/, 'the header names what keeps the trim');
 });
 
-// BB-98 (b), 2026-10-09: GitHub's default policy blocks the `pull_request_target` event in public repositories from 2026-11-02 (workflow execution protections). The
+// BB-98 (b), 2026-10-09: GitHub's default policy blocks the `pull_request_target` event in public repositories (workflow execution protections; from 2026-12-02 since the move of 29d). The
 // canon says no new workflow adopts it, and the templates and this repo's own workflows carry none (a grep over 85 workflows of the org, its templates and the rooms found none).
 test('no template or own workflow uses the pull_request_target event, and SKILL-REPO-PATTERN.md bans adopting it -- RED before BB-98 (b)', () => {
   const offenders = ALL_WORKFLOWS().filter((f) => fs.readFileSync(f, 'utf8').split(/\r?\n/).some((l) => !l.trim().startsWith('#') && /\bpull_request_target\b/.test(l)));
   assert.deepEqual(offenders.map((f) => path.relative(ROOT, f)), []);
   const row = PATTERN.split('\n').find((l) => /^- \*\*`pull_request_target` is never adopted/.test(l));
   assert.ok(row, 'the row exists');
-  assert.match(row, /2026-11-02/);
+  assert.match(row, /public repositories from 2026-12-02/);
+  assert.doesNotMatch(row, /from 2026-11-02/, 'GitHub moved enforcement from 2026-11-02 to 2026-12-02 (changelog of 2026-11-02, read 2026-11-29)');
   assert.match(row, /a new workflow never adopts it/);
   assert.match(row, /a job that must read a secret on an outside pull request waits for the belt's own event policy/);
 });
