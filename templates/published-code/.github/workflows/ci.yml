@@ -34,7 +34,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        node: [22, 24]  # supported LTS only (24 Active, 22 Maintenance); 18/20 are EOL — bump as the Node LTS schedule moves
+        node: [22, 24, 26]  # supported LTS only (26 Active, 24 and 22 Maintenance; Release WG schedule.json, read 2026-11-29); 18/20 are EOL — bump as the Node LTS schedule moves
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20 # testing.md: every run has a finite clock; a room re-sizes this from its own measured suite time
     steps:
