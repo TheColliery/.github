@@ -56,6 +56,9 @@ export default {
     { id: 'skillevaluator', name: 'NVIDIA SkillEvaluator', url: 'https://github.com/NVIDIA/SkillEvaluator/releases.atom', kind: 'atom', everyHours: 24, ignoreTitle: '^(?!SkillEvaluator v\\d)' },
     // UMB4-120 (the owner's BB-640, 2026-11-28): a new IANA tz release, the day it is published, because a refund window ends in the customer's own zone and a rule change inside an open window moves its end.
     // The maintainer's tags feed (public, no token, read 2026-11-28: HTTP 200, ten entries, every title a bare tag of four digits and a letter); only such a tag is news, a release candidate or any other tag is not.
-    { id: 'iana-tz', name: 'IANA tz database releases', url: 'https://github.com/eggert/tz/tags.atom', kind: 'atom', everyHours: 24, ignoreTitle: '^(?!\\d{4}[a-z]$)' },
+    { id: 'iana-tz', name: 'IANA tz database releases', url: 'https://github.com/eggert/tz/tags.atom', kind: 'atom', everyHours: 24, ignoreTitle: '^(?!\\d{4}[a-z]{1,2}$)' },
+    // UMB4-122 (a) (the owner 2026-11-28): a new release of CISA's ScubaGear, the week it is published. The SCuBA Microsoft 365 baselines live in the same repository as the tool and change with its releases (v2.0.0, 2026-10-22,
+    // retired the Defender baseline into the Security Suite baseline), and the Kolwen tenant checklist is a snapshot of one baseline version. The releases feed is public, no token (read 2026-11-29: HTTP 200, ten entries, every title a bare tag).
+    { id: 'scubagear', name: 'CISA ScubaGear releases (the SCuBA Microsoft 365 baselines)', url: 'https://github.com/cisagov/ScubaGear/releases.atom', kind: 'atom', everyHours: 24 },
   ],
 };

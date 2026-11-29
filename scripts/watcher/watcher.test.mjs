@@ -1227,16 +1227,73 @@ test('thecolliery.mjs: the IANA tz release watcher reads the maintainer\'s tags 
   const s = c.sources.find((x) => x.id === 'iana-tz');
   assert.ok(s, 'the iana-tz row is in the registry');
   assert.deepStrictEqual([s.name, s.url, s.kind, s.everyHours, s.tier], ['IANA tz database releases', 'https://github.com/eggert/tz/tags.atom', 'atom', 24, undefined]);
-  assert.strictEqual(idsOf(c).indexOf('iana-tz'), c.sources.length - 1, 'appended at the end (the stagger rule)');
-  assert.strictEqual(idsOf(c).indexOf('skillevaluator'), c.sources.length - 2, 'no earlier slot moved');
+  assert.strictEqual(idsOf(c).indexOf('iana-tz'), 39, 'appended at the end of the list as it stood (the stagger rule); 29d put the ScubaGear row after it, so this pins its slot');
+  assert.strictEqual(idsOf(c).indexOf('skillevaluator'), 38, 'no earlier slot moved');
   const pick = (text) => parseFeed(text, { ignoreTitle: s.ignoreTitle });
   const r = pick(TZ_SAMPLE);
   assert.deepStrictEqual([r.title, r.link, r.updated], ['2026f', 'https://github.com/eggert/tz/releases/tag/2026f', '2026-10-28T06:16:49Z'], 'the newest release tag of the saved feed');
   assert.strictEqual(pick(tzSampleWith('2026g-rc1')).title, '2026f', 'a tag that is not a release (a release candidate) is skipped, the release under it is the one reported');
   assert.strictEqual(pick(tzSampleWith('2026g')).title, '2026g', 'a new release at the top is reported');
   assert.strictEqual(pick(tzSampleWith('v1')).title, '2026f', 'a bare name is not a tz release');
-  assert.strictEqual(pick(tzSampleWith('2026fx')).title, '2026f', 'the pattern is anchored at the end: a longer name is not a release');
+  assert.strictEqual(pick(tzSampleWith('2026fx')).title, '2026fx', 'a tag of two letters is a release (29d, the auditor\'s LOW 6.1: the project may name a release past z)');
+  assert.strictEqual(pick(tzSampleWith('2026fxy')).title, '2026f', 'the pattern is anchored at the end: a name of three letters is not a release');
   assert.strictEqual(pick(tzSampleWith('x2026g')).title, '2026f', 'the pattern is anchored at the start');
   const only = TZ_SAMPLE.replace(/<entry>[\s\S]*<\/entry>/, '<entry><id>tag:github.com,2008:Repository/5092588/none</id><updated>2026-11-01T00:00:00Z</updated><link rel="alternate" href="https://example.invalid/none"/><title>none</title></entry>');
   assert.strictEqual(pick(only), null, 'a feed whose only entry is not a release reports nothing (parseFeed answers null)');
+});
+// ---- 29d (queue row UMB4-122 part (a), the owner 2026-11-28 "ตกลง ลงแถวคิวทั้งสองอย่างเลย"): the house watcher learns of a new ScubaGear release the week it is published, because the M365 checklist is a snapshot of one
+// baseline version (v2.0.0, 2026-10-22: the Defender baseline retired into the Security Suite baseline) and the tool does not announce itself. The source is the releases feed of CISA's repository,
+// https://github.com/cisagov/ScubaGear/releases.atom: an Atom feed answered without sign-in, read by hand on 2026-11-29 (HTTP 200, ten entries, newest v2.0.0 updated 2026-10-22T21:22:11Z, every title a bare tag
+// name). SCUBA_SAMPLE below is that feed as read, cut to its first three entries, release notes left out of <content>.
+const SCUBA_SAMPLE = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/" xml:lang="en-US">
+  <id>tag:github.com,2008:https://github.com/cisagov/ScubaGear/releases</id>
+  <link type="text/html" rel="alternate" href="https://github.com/cisagov/ScubaGear/releases"/>
+  <link type="application/atom+xml" rel="self" href="https://github.com/cisagov/ScubaGear/releases.atom"/>
+  <title>Release notes from ScubaGear</title>
+  <updated>2026-10-22T18:59:10Z</updated>
+  <entry>
+    <id>tag:github.com,2008:Repository/516451110/v2.0.0</id>
+    <updated>2026-10-22T21:22:11Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/cisagov/ScubaGear/releases/tag/v2.0.0"/>
+    <title>v2.0.0</title>
+    <content></content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/516451110/v1.8.0</id>
+    <updated>2026-05-07T21:44:29Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/cisagov/ScubaGear/releases/tag/v1.8.0"/>
+    <title>v1.8.0</title>
+    <content></content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/516451110/v1.7.1</id>
+    <updated>2026-02-20T21:11:36Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/cisagov/ScubaGear/releases/tag/v1.7.1"/>
+    <title>v1.7.1</title>
+    <content></content>
+    <author>
+      <name>github-actions[bot]</name>
+    </author>
+  </entry>
+</feed>
+`;
+
+test('thecolliery.mjs: the ScubaGear release watcher reads CISA\'s releases feed once a day and reports the newest release -- RED before 29d (UMB4-122 (a))', async () => {
+  const c = await load('thecolliery.mjs');
+  const s = c.sources.find((x) => x.id === 'scubagear');
+  assert.ok(s, 'the scubagear row is in the registry');
+  assert.deepStrictEqual([s.name, s.url, s.kind, s.everyHours, s.tier, s.ignoreTitle], ['CISA ScubaGear releases (the SCuBA Microsoft 365 baselines)', 'https://github.com/cisagov/ScubaGear/releases.atom', 'atom', 24, undefined, undefined]);
+  assert.strictEqual(idsOf(c).indexOf('scubagear'), c.sources.length - 1, 'appended at the end (the stagger rule)');
+  assert.strictEqual(idsOf(c).indexOf('iana-tz'), c.sources.length - 2, 'no earlier slot moved');
+  const r = parseFeed(SCUBA_SAMPLE, {});
+  assert.deepStrictEqual([r.title, r.link, r.updated], ['v2.0.0', 'https://github.com/cisagov/ScubaGear/releases/tag/v2.0.0', '2026-10-22T21:22:11Z'], 'the newest release of the saved feed');
+  const newer = SCUBA_SAMPLE.replace('<entry>', '<entry><id>tag:github.com,2008:Repository/516451110/v2.1.0</id><updated>2026-12-01T00:00:00Z</updated><link rel="alternate" href="https://github.com/cisagov/ScubaGear/releases/tag/v2.1.0"/><title>v2.1.0</title></entry><entry>');
+  assert.strictEqual(parseFeed(newer, {}).title, 'v2.1.0', 'a new release at the top is what the watcher reports, so a change of key reaches the digest');
 });
