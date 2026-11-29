@@ -2811,3 +2811,14 @@ test('the private-name wall reads the org-default community files and the profil
     assert.ok(PRIVATE_REPOS.includes('template-private-working'), 'the list names the private template repository');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+// 29d items 4 and 8 (node/runtime.md section 6, the umbrella rule of 4e721170): the published-code template's CI Node matrix is every LTS line, so Node 26 (Active LTS since 2026-10-28, the Release WG
+// schedule.json read 2026-11-29) joins [22, 24]; NEW-REPO-WIZARD.md names the same matrix, so the two move together and neither is left on the old pair.
+test('the published-code ci.yml runs Node [22, 24, 26] and NEW-REPO-WIZARD.md names the same matrix -- RED before 29d', () => {
+  const ci = fs.readFileSync(path.join(TEMPLATES, 'published-code', '.github', 'workflows', 'ci.yml'), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(ci, /^ {8}node: \[22, 24, 26\]/m, "the template gate job runs every LTS line");
+  assert.doesNotMatch(ci, /^ {8}node: \[22, 24\]/m, "the old pair is gone");
+  const wizard = fs.readFileSync(path.join(ROOT, 'NEW-REPO-WIZARD.md'), 'utf8');
+  const row = wizard.split(/\r?\n/).find((l) => /^12\. Node matrix floor/.test(l));
+  assert.ok(row, 'the wizard row exists');
+  assert.match(row, /\[22, 24, 26\]/);
+});
