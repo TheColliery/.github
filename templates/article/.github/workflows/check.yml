@@ -45,6 +45,18 @@ jobs:
         if: hashFiles('tools/check.mjs') != ''
         run: node tools/check.mjs
 
+      # The room's OWN tests (29f; the template's secret-scan tests are the canon's and run in the canon, not here). The room lists its test files, one path per line, in
+      # scripts/tests.txt (a line starting with # is a comment). A listed file that is missing FAILS loud, because `node --test` passes silently when one name of several is missing
+      # (node/runtime.md section 2); a list with no file fails too; a room with no scripts/tests.txt gets one notice line and no failure, so the skeleton stays green until the room has tests.
+      - name: Run the room's own tests
+        shell: bash
+        run: |
+          if [ ! -f scripts/tests.txt ]; then echo "no scripts/tests.txt: this room lists no test of its own scripts, nothing run"; exit 0; fi
+          files=$(grep -v -E '^[[:space:]]*(#|$)' scripts/tests.txt || true)
+          test -n "$files" || { echo "scripts/tests.txt lists no file"; exit 1; }
+          for f in $files; do test -f "$f" || { echo "$f is listed in scripts/tests.txt and does not exist"; exit 1; }; done
+          node --test --test-timeout=120000 $files
+
   # This job refuses a commit made by GitBook on the default branch. The platform's sync can carry an edit made in the GitBook editor back
   # into this repository as a commit whose subject starts with GITBOOK-.
   # The GITBOOK- subject prefix is the format measured on 2026-10-03 (n = 1: one such commit read), so if GitBook changes it, the guard
