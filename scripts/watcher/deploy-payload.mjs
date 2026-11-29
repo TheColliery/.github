@@ -138,7 +138,7 @@ function main() {
   }
 }
 
-// ENTRY GUARD (one text in the scripts that carry no template copy, held equal by scripts/overlay-entry-guards.test.mjs; the ruled shape of e0eba02, UMB4-115): entry only, never on import.
+// ENTRY GUARD (one text in every canon script that carries it, held equal by TheColliery/.github's scripts/overlay-entry-guards.test.mjs; the ruled shape of e0eba02, UMB4-115): entry only, never on import.
 // Both sides go through realpath.native (node/runtime.md section 4): a junction, a symlinked folder or a Windows 8.3 name spells one file two ways, and a guard that compares the path as typed
 // is false there and the script exits 0 having done nothing. If a side cannot be resolved the guard falls back to file identity and then to the plain paths, so a missing argv path is not this file:
 // a guard that answered "the entry" there would run the script on import. A copy, not a module: a script that must stay import-free at its top (node/runtime.md section 1) cannot share one.
