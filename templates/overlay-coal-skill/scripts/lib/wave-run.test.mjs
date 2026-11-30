@@ -1,6 +1,6 @@
-// wave-run.test.mjs -- BB-87 (owner 2026-10-08): the test runner that admits its files by the live machine reading.
+// wave-run.test.mjs -- the test runner that admits its files by the live machine reading.
 // Hermetic: the fixtures are written into a scratch folder at run time, the reading is a stub that answers what the test says, and every child runs under a heap cap and a
-// finite clock. RED before BB-87: ./wave-run.mjs did not exist.
+// finite clock.: ./wave-run.mjs did not exist.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -82,7 +82,7 @@ test('classifyFile: a real pass is PASS, a failing test is FAIL naming the test,
   assert.match(cancelled.reason, /cancelled 1/);
 });
 
-test('classifyFile: exit 0 and "# pass 1" where the only result line names the FILE is VACUOUS, in the relative, the bare and the absolute spelling -- RED before BB-87', () => {
+test('classifyFile: exit 0 and "# pass 1" where the only result line names the FILE is VACUOUS, in the relative, the bare and the absolute spelling', () => {
   for (const name of ['exit0-before.fixture.mjs', 'scripts/lib/exit0-before.fixture.mjs', 'C:\\work\\scripts\\lib\\exit0-before.fixture.mjs', 'C:\\\\work\\\\scripts\\\\lib\\\\exit0-before.fixture.mjs' /* TAP doubles each backslash */, '/work/scripts/lib/exit0-before.fixture.mjs']) {
     const r = classifyFile({ file: 'scripts/lib/exit0-before.fixture.mjs', code: 0, signal: null, stdout: FILE_ONLY(name) });
     assert.equal(r.status, STATUS.VACUOUS, name);
@@ -144,7 +144,7 @@ test('nodeOptionsWithHeap: the room\'s cap rides NODE_OPTIONS; a caller\'s own h
 });
 
 // ---- the admission loop (real children, a stub reading) ---------------------------------------------------------------------------------
-test('a permanent WAIT never stops the run: at least one file is always running, so every file still runs, one at a time -- RED before BB-87', async () => {
+test('a permanent WAIT never stops the run: at least one file is always running, so every file still runs, one at a time', async () => {
   const onEvent = trace();
   const r = await runWaves({ files: fx('pass', 'pass-slow', 'mixed'), cwd: SANDBOX, env: SANDBOX_ENV, ...LIMITS, read: scripted('WAIT'), onEvent });
   assert.deepEqual(r.results.map((x) => x.status), [STATUS.PASS, STATUS.PASS, STATUS.PASS]);
@@ -153,7 +153,7 @@ test('a permanent WAIT never stops the run: at least one file is always running,
   assert.equal(r.exitCode, 0);
 });
 
-test('a WAIT holds the next file until a running one exits, a BREATHE admits it beside the running one -- RED before BB-87', async () => {
+test('a WAIT holds the next file until a running one exits, a BREATHE admits it beside the running one', async () => {
   const held = trace();
   await runWaves({ files: fx('pass-slow', 'pass'), cwd: SANDBOX, env: SANDBOX_ENV, ...LIMITS, read: scripted('WAIT'), onEvent: held });
   const startOfSecond = held.events.findIndex((e) => e.type === 'start' && e.file.endsWith('pass.fixture.mjs'));
@@ -166,7 +166,7 @@ test('a WAIT holds the next file until a running one exits, a BREATHE admits it 
   assert.deepEqual(reading.calls, [{ running: 1 }], 'one reading, taken with the number of files already running');
 });
 
-test('a WAIT then a BREATHE: the file held at the first reading is admitted at the second -- RED before BB-87', async () => {
+test('a WAIT then a BREATHE: the file held at the first reading is admitted at the second', async () => {
   const onEvent = trace();
   const reading = scripted('WAIT', 'BREATHE');
   const r = await runWaves({ files: fx('pass-slow', 'pass', 'mixed'), cwd: SANDBOX, env: SANDBOX_ENV, ...LIMITS, read: reading, onEvent });
@@ -192,7 +192,7 @@ test('one failing file turns the run red and the summary names it; the other fil
   assert.deepEqual(r.results.find((x) => x.file.endsWith('fail.fixture.mjs')).failing, ['bad one']);
 });
 
-test('a file that exits 0 before its tests, and one that exits 0 inside a test, are VACUOUS: never a pass, never a fail, the run is red and names them -- RED before BB-87', async () => {
+test('a file that exits 0 before its tests, and one that exits 0 inside a test, are VACUOUS: never a pass, never a fail, the run is red and names them', async () => {
   const r = await runWaves({ files: fx('pass', 'exit0-before', 'exit0-inside', 'no-tests'), cwd: SANDBOX, env: SANDBOX_ENV, ...LIMITS, read: scripted('BREATHE') });
   assert.deepEqual(statuses(r), { pass: STATUS.PASS, 'exit0-before': STATUS.VACUOUS, 'exit0-inside': STATUS.VACUOUS, 'no-tests': STATUS.VACUOUS });
   assert.equal(r.exitCode, 1, 'a run with a vacuous file is not green');
@@ -201,12 +201,12 @@ test('a file that exits 0 before its tests, and one that exits 0 inside a test, 
   assert.match(r.summary.line, /reconciled 4 of 4/);
 });
 
-test('the NODE_TEST_CONTEXT of a parent test runner never reaches a child: it would switch the child to a binary format and leave no TAP to read -- RED before BB-87', async () => {
+test('the NODE_TEST_CONTEXT of a parent test runner never reaches a child: it would switch the child to a binary format and leave no TAP to read', async () => {
   const r = await runWaves({ files: fx('pass'), cwd: SANDBOX, env: sandboxEnv({ NODE_TEST_CONTEXT: 'child-v8' }), ...LIMITS, read: scripted('BREATHE') });
   assert.deepEqual(r.results.map((x) => x.status), [STATUS.PASS]);
 });
 
-test('a file that leaves a handle open still ends (--test-force-exit), and a test that never settles is cancelled at the clock of the room: FAIL naming the cancel -- RED before BB-87', async () => {
+test('a file that leaves a handle open still ends (--test-force-exit), and a test that never settles is cancelled at the clock of the room: FAIL naming the cancel', async () => {
   const open = await runWaves({ files: fx('open-handle'), cwd: SANDBOX, env: SANDBOX_ENV, ...LIMITS, serial: true, read: scripted('BREATHE') });
   assert.deepEqual(open.results.map((x) => x.status), [STATUS.PASS]);
   const hung = await runWaves({ files: fx('hang-async'), cwd: SANDBOX, env: SANDBOX_ENV, ...LIMITS, fileTimeoutMs: 1500, serial: true, read: scripted('BREATHE') });
@@ -223,7 +223,7 @@ test('a module that throws at load is FAIL; a listed file that does not exist is
   assert.equal(onEvent.events.filter((e) => e.type === 'start').length, 1, 'no child for the missing file');
 });
 
-test('the whole-run deadline kills a hung file\'s tree and the run ends; a file never started is NOT-RUN and the roster still reconciles -- RED before BB-87', async () => {
+test('the whole-run deadline kills a hung file\'s tree and the run ends; a file never started is NOT-RUN and the roster still reconciles', async () => {
   const r = await runWaves({ files: fx('hang-sync', 'pass'), cwd: SANDBOX, env: SANDBOX_ENV, ...LIMITS, deadlineMs: 2500, serial: true, read: scripted('BREATHE') });
   assert.deepEqual(r.results.map((x) => x.status), [STATUS.FAIL, STATUS.NOT_RUN]);
   assert.match(r.results[0].reason, /whole-run deadline/);
@@ -258,10 +258,10 @@ test('refuses a run with no finite clock, a duplicate file or an empty roster: t
 });
 
 // ---- the reading itself: the byte-equal core, called as a child --------------------------------------------------------------------------
-// CoalFace's machine-reading.mjs, adopted by blob id and NEVER edited here (the owner's rule, BB-87: an improvement found here goes back to CoalFace, whose head builds it in its own belt,
+// CoalFace's machine-reading.mjs, adopted by blob id and NEVER edited here (the owner's rule, an improvement found here goes back to CoalFace, whose head builds it in its own belt,
 // and this folder re-adopts by blob id). Source: CoalFace commit 87e5cfb (the file at skills/coalface/scripts/machine-reading.mjs, its plugin/ twin the same blob).
 const MACHINE_READING_BLOB = '12192a84b9bcce37573e236410b2b16da8db5257'; // re-pinned 2026-11-15: CoalFace 87e5cfb, skills/coalface/scripts/machine-reading.mjs (the entry guard compares real paths); was 5f861a34 (82f8eaf)
-test('machine-reading.mjs is CoalFace\'s file byte for byte (its git blob id, line endings as the repository stores them) -- RED before BB-87', () => {
+test('machine-reading.mjs is CoalFace\'s file byte for byte (its git blob id, line endings as the repository stores them)', () => {
   const text = fs.readFileSync(MACHINE_READING).toString('utf8').replace(/\r\n/g, '\n');
   const body = Buffer.from(text, 'utf8');
   const id = createHash('sha1').update(Buffer.concat([Buffer.from(`blob ${body.length}\0`), body])).digest('hex');
@@ -275,7 +275,7 @@ const stubReader = (name, code, body) => {
   return p;
 };
 
-test('defaultRead maps the exit codes of the core: 0 BREATHE, 1 WAIT, 2 or a garbage line or a missing reader UNMEASURED (never a block), 64 a usage error that throws -- RED before BB-87', async () => {
+test('defaultRead maps the exit codes of the core: 0 BREATHE, 1 WAIT, 2 or a garbage line or a missing reader UNMEASURED (never a block), 64 a usage error that throws', async () => {
   const t = LIMITS.fileTimeoutMs;
   assert.equal((await defaultRead({ readerPath: stubReader('r0.mjs', 0), timeoutMs: t })({ running: 1 })).verdict, 'BREATHE');
   assert.equal((await defaultRead({ readerPath: stubReader('r1.mjs', 1), timeoutMs: t })({ running: 1 })).verdict, 'WAIT');
@@ -285,7 +285,7 @@ test('defaultRead maps the exit codes of the core: 0 BREATHE, 1 WAIT, 2 or a gar
   await assert.rejects(defaultRead({ readerPath: stubReader('r64.mjs', 64), timeoutMs: t })({ running: 1 }), /usage/);
 });
 
-test('defaultRead passes the running count and the thresholds the room gives to the core as its own flags, and passes nothing it was not given -- RED before BB-87', async () => {
+test('defaultRead passes the running count and the thresholds the room gives to the core as its own flags, and passes nothing it was not given', async () => {
   const reader = stubReader('rargs.mjs', 0);
   const full = await defaultRead({ readerPath: reader, timeoutMs: LIMITS.fileTimeoutMs, cpuMax: 70, memMin: 15 })({ running: 3 });
   assert.deepEqual(full.raw.argv, ['--json', '--running', '3', '--cpu-max', '70', '--mem-min', '15']);
@@ -423,7 +423,7 @@ fs.writeFileSync(path.join(SANDBOX, 'many.fixture.mjs'), "import { test } from '
 // a hang BEFORE the first test: --test-timeout never applies to it, only a clock on the file itself can end it
 fs.writeFileSync(path.join(SANDBOX, 'hang-top.fixture.mjs'), "import { test } from 'node:test';" + String.fromCharCode(10) + 'setInterval(() => {}, 1000);' + String.fromCharCode(10) + 'await new Promise(() => {});' + String.fromCharCode(10));
 
-// A FILE CLOCK IS NEVER SIZED FROM A WALL TIME (19c, UMB4-048; it was sized from a measured solo run from 2026-10-25 to 19c, and that pair of runs saw different loads and flaked). The clock is the wall clock of
+// A FILE CLOCK IS NEVER SIZED FROM A WALL TIME (it was once sized from a measured solo run, and two such runs saw different loads and flaked). The clock is the wall clock of
 // EVERY file the run starts, so a fixed figure also kills a PASSING file whenever a loaded runner starts it late (CoalWash PR #23, run 38774701714). Its policy is tested with injected timers; a
 // command-line test hands a fixed clock only to a file that never ends on its own (a hang).
 // The limits that go with a file clock (2026-11-02a (b), CoalLedger CI run 41331643210): node's --test-timeout at twice the clock, never the fixed 20 s, so under load the
@@ -516,9 +516,9 @@ test('the stdout preload switches BOTH pipes, stdout and stderr, to blocking (a 
 
 // 2026-10-16 (CoalWash PR #23, run 38774701714, the Windows leg: [FAIL, FAIL] where [FAIL, PASS] was expected, 4.8 s): the clock is the wall clock of EVERY file the run starts, so a fixed 2,000 ms also killed the
 // PASSING file whenever a loaded runner took more than two seconds to start it (a node child with a heap cap and the stdout preload). Reproduced here by making every node start take 2.5 s (a preload that sleeps,
-// NODE_OPTIONS=--import=<it>): the old test read [FAIL, FAIL] in 4.7 s, the runner's own figure. The clock was then sized from a measured solo run of the passing file; since 19c (UMB4-048) no test sizes a
+// NODE_OPTIONS=--import=<it>): the old test read [FAIL, FAIL] in 4.7 s, the runner's own figure. The clock was then sized from a measured solo run of the passing file; since 19c no test sizes a
 // wall clock: the test below fires an injected clock from the run's own events.
-// 19c (UMB4-048, the F5 ticket): the clock's POLICY is tested with no wall time at all. runWaves takes its file clock from an injectable timer pair (`timers`); this test's clock fires only
+// 19c: the clock's POLICY is tested with no wall time at all. runWaves takes its file clock from an injectable timer pair (`timers`); this test's clock fires only
 // when the test fires it: as soon as the hanging file starts, and again after the run, when the passing file has ended. So a file still running at its clock is killed and named, a file that ended
 // before its clock is spared (its timer was cleared at its exit and the late firing does nothing), and the next file still runs, whatever the load. The command-line tests below keep only
 // what needs no sizing: a hang killed at a fixed clock (a hang never ends on its own), and the slow-start witness of why a wall clock cannot be sized for every machine.
@@ -531,7 +531,7 @@ const fakeTimers = () => {
     fire: () => { for (const h of made) if (!h.cleared && !h.fired) { h.fired = true; h.fn(); } },
   };
 };
-test('the file clock: a file still running at its clock is killed (FAIL naming it), a file that ended before it is spared, and the next file still runs -- an injected clock fired by the run\'s own events, no wall time (UMB4-048)', async () => {
+test('the file clock: a file still running at its clock is killed (FAIL naming it), a file that ended before it is spared, and the next file still runs -- an injected clock fired by the run\'s own events, no wall time', async () => {
   const ft = fakeTimers();
   const onEvent = (e) => { if (e.type === 'start' && e.file.endsWith('hang-top.fixture.mjs')) setImmediate(() => ft.fire()); };
   const r = await runWaves({ files: fx('hang-top', 'pass'), cwd: SANDBOX, env: SANDBOX_ENV, ...clockedLimits(20000), serial: true, read: scripted('BREATHE'), timers: ft, onEvent });
@@ -577,7 +577,7 @@ test('the command line: --file-clock-ms is accepted, shown in the usage, and kil
   const bad = cli(['--file-clock-ms', 'soon']);
   assert.equal(bad.status, 64);
   assert.match(bad.stderr, /--file-clock-ms needs a whole number/);
-  // a hang never ends on its own, so a fixed clock kills it on any machine; whether a passing file is spared is the injected-clock test's above (19c, UMB4-048)
+  // a hang never ends on its own, so a fixed clock kills it on any machine; whether a passing file is spared is the injected-clock test's above (19c)
   const r = cli(['--heap-mb', '512', '--file-timeout-ms', '20000', '--deadline-ms', '40000', '--file-clock-ms', '1000', '--serial', '--', ...fx('hang-top')]);
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /^FAIL .*hang-top\.fixture\.mjs: killed at the file clock \(1000 ms\)/m);
@@ -587,7 +587,7 @@ test('the command line: --file-clock-ms is accepted, shown in the usage, and kil
 // The CoalWorks chief's 25a flake, made deterministic (RED before this fix: the command-line test above hard-coded --file-clock-ms 2000, and under this slow start it read [FAIL, FAIL]). First the
 // witness that the slow start reaches the runner's children: a fixed clock below the node start (1,000 ms under 1,500 ms since 2026-11-07c; the flake's own figures were 2,000 under a loaded runner's
 // start) kills the hang AND the PASSING file. Then the sized clock, measured under the same
-// slow start, let the passing file through; since 19c (UMB4-048) no test sizes a wall clock: a solo run timed under load and the sized run after it saw different loads, so the pair flaked.
+// slow start, let the passing file through; since 19c no test sizes a wall clock: a solo run timed under load and the sized run after it saw different loads, so the pair flaked.
 // 2026-11-07c: the sized run no longer carries the hang. A hang is killed only AT the clock, so it held this run for the whole sized clock (about 30 s under the slow start, 41 s for the test, the
 // file 74 to 79 s on Node 24): past the 60 s that Node 22 gives a whole file when a room passes --test-timeout=60000, CoalGob's red after the 07b re-copy. The kill of a hang under the slow start
 // is the fixed run's witness; since 19c a passing file spared by its clock is the injected-clock test's above, so this run keeps only the fixed clock that kills both files.
@@ -664,7 +664,7 @@ test('display fails closed: a file outside the folder, and a path that cannot be
   }
 });
 
-// CWK2-050 (17b): a file under a real folder named `..cfg` is INSIDE the root; the lexical startsWith('..') read it as outside and printed the absolute path. The test is on the first segment.
+// A file under a real folder named `..cfg` is INSIDE the root; the lexical startsWith('..') read it as outside and printed the absolute path. The test is on the first segment.
 test('display: a test file under a folder whose name starts with two dots is shown relative to the root, not as an absolute path -- RED before 17b', async () => {
   const dotty = path.join(SANDBOX, '..cfg');
   fs.mkdirSync(dotty, { recursive: true });
@@ -710,7 +710,7 @@ test('the command line: a skipped leg beside a real pass prints its SKIPPED line
   assert.match(lines.at(-1), /^wave-run: 2 files · pass 2 · fail 0 · vacuous 0 · skipped 0 · not-run 0 · reconciled 2 of 2 — GREEN$/);
 });
 
-// 20a (the CoalWorks chief's c176, zone row CW-081): a GREEN run prints each file's wall time, so a room sizes its per-file clock from a measurement and not a guess. runWaves reads the time
+// A GREEN run prints each file's wall time, so a room sizes its per-file clock from a measurement and not a guess. runWaves reads the time
 // from `timers.now` (default Date.now), the injectable pair 19c added, so this test drives it with a clock of its own and no wall time: each reading moves 1,500 ms on.
 test('every file that ran carries its wall time, and a green run prints one TIME line per file before the summary -- RED before 20a (c176)', async () => {
   const { timeLines } = await import(pathToFileURL(WAVE_RUN).href);

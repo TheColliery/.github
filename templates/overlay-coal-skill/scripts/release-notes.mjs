@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// UMB-162 (a). Reads CHANGELOG.md, derives the canon Release title + body for the tag being posted
+// Reads CHANGELOG.md, derives the canon Release title + body for the tag being posted
 // (RELEASE_TAG when the workflow sets it, else the pushed tag, GITHUB_REF_NAME), and writes them to release-title.txt / release-body.md for the workflow's
 // next step to hand to `gh release create`/`gh release edit`. A plain CLI entry, not a gate
 // (node/runtime.md sec 1's own scope note) -- a crash here is an ordinary uncaught exception,
 // non-zero exit, no false green; static top-level lib imports are fine.
 import fs from 'node:fs';
 import path from 'node:path';
-// UMB-182: the workflow also hands in PREVIOUS_STABLE_TAG (the nearest stable tag of this tag's own line, found by its `git log --topo-order` walk; '' on a
+// The workflow also hands in PREVIOUS_STABLE_TAG (the nearest stable tag of this tag's own line, found by its `git log --topo-order` walk; '' on a
 // first stable release) and LATEST_TAG (the repo's current Latest, '' when there is none). Unset
 // behaves as '' -- the heading check is then skipped and says so -- so the canon workflow always sets both.
 import { spawnSync } from 'node:child_process';
@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { extractChangelogEntry, hasEntryHeading,buildReleaseTitle, buildReleaseBody, makeLatestFlag, titleBandWarning, mirroredTitleOverflow, parseReleaseTag, tagOf, ChangelogShapeError, ReleaseRefError } from './lib/release-shape.mjs';
 
 const BARE = /^v\d+\.\d+\.\d+$/;
-// The tag forms are read by parseReleaseTag (release-shape.mjs): a bare vX.Y.Z, or `<pkg>-vX.Y.Z` in a multi-package repository (UMB3-193), each with an
+// The tag forms are read by parseReleaseTag (release-shape.mjs): a bare vX.Y.Z, or `<pkg>-vX.Y.Z` in a multi-package repository, each with an
 // optional pre-release label. The launch form (RELEASE-PATTERN.md): ONE pre-release tag, posted as a pre-release Release, only when the workflow says
 // so out loud (LAUNCH_FORM=true) and only for a tag carrying the label.
 
@@ -77,9 +77,9 @@ function repoName(args) {
   const at = args.indexOf('--repo');
   if (at !== -1) return args[at + 1] || '';
   if (process.env.GITHUB_REPOSITORY) return process.env.GITHUB_REPOSITORY.split('/').pop();
-  // An EXPLICIT environment (UMB-443 ruling 2): only what git needs to start. A GIT_DIR or GIT_WORK_TREE a hook or a patrol leaves in the
+  // An EXPLICIT environment: only what git needs to start. A GIT_DIR or GIT_WORK_TREE a hook or a patrol leaves in the
   // environment would aim this at ANOTHER repository's origin, and --local reads this repository's own config only, never the user's.
-  // GIT_CEILING_DIRECTORIES is kept on purpose (UMB-456 (1) iii): it only NARROWS where git searches, and without it a plain folder inside a repository reads that repository's origin.
+  // GIT_CEILING_DIRECTORIES is kept on purpose: it only NARROWS where git searches, and without it a plain folder inside a repository reads that repository's origin.
   const keep = ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'GIT_CEILING_DIRECTORIES'];
   const env = { ...Object.fromEntries(keep.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
   const r = spawnSync('git', ['config', '--local', '--get', 'remote.origin.url'], { encoding: 'utf8', timeout: 30000, env });
@@ -87,13 +87,13 @@ function repoName(args) {
   return m ? m[1] : '';
 }
 
-// The pre-tag check (UMB-433): no tag, no files; the top entry's announcement title against GitHub's ceiling.
+// The pre-tag check: no tag, no files; the top entry's announcement title against GitHub's ceiling.
 function check(args) {
   const repo = repoName(args);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repo)) { console.error('release-notes --check: cannot tell the repository name; pass --repo <name>'); process.exitCode = 1; return; }
   let changelog;
   try { changelog = readChangelog(); } catch (e) { console.error('release-notes --check: could not read CHANGELOG.md: ' + e.message); process.exitCode = 1; return; }
-  // the top label is "X.Y.Z", or "<pkg> X.Y.Z" in a multi-package repository (UMB3-193): the package rides into the tag and the title
+  // the top label is "X.Y.Z", or "<pkg> X.Y.Z" in a multi-package repository: the package rides into the tag and the title
   const label = /^##\s*\[([^\]]+)\]/m.exec(changelog)?.[1] ?? '';
   // a line break inside the label leaves the second regex nothing to match (21i, 21h D18): a named failure, never a destructured null
   const parts = /^(?:([a-z][a-z0-9]*) )?(.*)$/.exec(label);
@@ -117,7 +117,7 @@ function check(args) {
 function main() {
   const args = process.argv.slice(2);
   if (args.includes('-h') || args.includes('--help')) { console.log(USAGE); return; }
-  // --repo names the repository for --check only (UMB-456 (1) vii); in the derive step it would be accepted and ignored.
+  // --repo names the repository for --check only; in the derive step it would be accepted and ignored.
   const checking = args.includes('--check');
   const known = (a, i) => a === '--check' || (checking && (a === '--repo' || args[i - 1] === '--repo'));
   const bad = args.find((a, i) => !known(a, i));
@@ -140,7 +140,7 @@ function main() {
   const tagVersion = parsed.version + parsed.pre;
   const prev = process.env.PREVIOUS_STABLE_TAG || '';
   const latest = process.env.LATEST_TAG || '';
-  // The previous stable tag is the SAME package line's; the current Latest may sit on another line (makeLatestFlag then leaves it standing, UMB3-193).
+  // The previous stable tag is the SAME package line's; the current Latest may sit on another line (makeLatestFlag then leaves it standing).
   for (const [name, value] of [['PREVIOUS_STABLE_TAG', prev], ['LATEST_TAG', latest]]) {
     if (!value) continue;
     const p = parseReleaseTag(value);
@@ -158,7 +158,7 @@ function main() {
 
   // The tag's own CHANGELOG.md is read first and used whenever it HAS the heading for exactly this version (and package). A tag cut BEFORE its entry
   // existed has none; the DISPATCH path (and only it: the workflow sets CHANGELOG_FALLBACK on a dispatch, never on a push) then reads that version's entry
-  // from the default branch's CHANGELOG at the dispatch commit, found by its exact label. The log says which source was used (UMB3-193 round 3).
+  // from the default branch's CHANGELOG at the dispatch commit, found by its exact label. The log says which source was used.
   let changelog = null;
   let fromFallback = false;
   const fallbackPath = process.env.CHANGELOG_FALLBACK || '';
@@ -214,8 +214,8 @@ function main() {
   }
 }
 
-// Runs only as the entry point, never on import (UMB3-193 round 3): a test or a tool can import this file and nothing runs.
-// ENTRY GUARD (one text in every canon script that carries it, held equal by TheColliery/.github's scripts/overlay-entry-guards.test.mjs; the ruled shape of e0eba02, UMB4-115): entry only, never on import.
+// Runs only as the entry point, never on import: a test or a tool can import this file and nothing runs.
+// ENTRY GUARD (one text in every canon script that carries it, held equal by TheColliery/.github's scripts/overlay-entry-guards.test.mjs; the ruled shape of e0eba02): entry only, never on import.
 // Both sides go through realpath.native (node/runtime.md section 4): a junction, a symlinked folder or a Windows 8.3 name spells one file two ways, and a guard that compares the path as typed
 // is false there and the script exits 0 having done nothing. If a side cannot be resolved the guard falls back to file identity and then to the plain paths, so a missing argv path is not this file:
 // a guard that answered "the entry" there would run the script on import. A copy, not a module: a script that must stay import-free at its top (node/runtime.md section 1) cannot share one.

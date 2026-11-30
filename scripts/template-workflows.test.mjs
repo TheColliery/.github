@@ -962,7 +962,7 @@ test('RELEASE-PATTERN.md and the overlay README state that a newer pre-release t
   assert.match(rp, /A NEWER pre-release tag RE-POINTS that one Release while no stable Release exists/);
   assert.match(rp, /the compare API calls the new tag ahead/);
   assert.match(rp, /a path that Immutable Releases closes once the owner switches it on \(AR-71 \(a1\), unsigned today\), so the launch form is re-decided before that switch, never after it/);
-  assert.match(fs.readFileSync(path.join(TEMPLATES, 'overlay-coal-skill', 'OVERLAY-README.md'), 'utf8'), /Immutable Releases closes, so the launch form is re-decided before AR-71 \(a1\) is switched on/);
+  assert.match(fs.readFileSync(path.join(TEMPLATES, 'overlay-coal-skill', 'OVERLAY-README.md'), 'utf8'), /Immutable Releases closes, so the launch form is re-decided before Immutable Releases is switched on/);
   assert.match(rp, /after which no re-point is possible/);
   assert.doesNotMatch(rp, /while any other tag already has a Release/, 'the old refusal sentence is gone');
   assert.match(fs.readFileSync(path.join(TEMPLATES, 'overlay-coal-skill', 'OVERLAY-README.md'), 'utf8'), /newer pre-release tag re-points/);
@@ -1743,7 +1743,7 @@ test('claude-ai-zips.yml names 200 as the conservative trim and 1,024 as the sta
   assert.doesNotMatch(wf, /skill-listing description cap is 200/, 'the header no longer calls 200 the cap');
   assert.match(wf, /1,024/, 'the header names the stated limit');
   assert.match(wf, /conservative/, 'the header names 200 as a conservative trim');
-  assert.match(wf, /UMB-333/, 'the header names what keeps the trim');
+  assert.match(wf, /until one real upload at the/, 'the header names what keeps the trim');
 });
 
 // BB-98 (b), 2026-10-09: GitHub's default policy blocks the `pull_request_target` event in public repositories (workflow execution protections; from 2026-12-02 since the move of 29d). The
@@ -2923,4 +2923,27 @@ test('private-working walks.yml runs the files scripts/walks.txt lists, and fail
   assert.notEqual(bad.status, 0, 'a failing walk fails the step');
   const good = run((d) => list(d, '# the room\'s walks\nok.test.mjs\n'));
   assert.equal(good.status, 0, good.out);
+});
+// 30c and 30d (the Articles head's P2 of 2026-11-30; main's ruling of option A): a file a public repository copies from the canon carries no house-internal ticket id, in ANY repo kind, and a template wording is for a stranger's repository ("The house's" is ours). Scope, stated: every text file under templates/, except the two copies of scripts/lib/secret-scan.mjs (held to Bankfire's source blob, so their five ids move there first; secret-scan-copies.test.mjs holds the two copies equal) and scripts/lib/machine-reading.mjs (CoalFace's file byte for byte, so its one id moves in CoalFace first). The id pattern is the house's queue prefixes, derived from the sheets under .claude/queues and the zone QUEUE.md files (UMB, UMB2 to UMB4; BB; the owner-sheet pairs A<letter> such as AR, AW, AT; CWK, CWK2, CWK3; CW, the CoalWorks chief's zone rows; LWK, LWK2 to LWK4; ARK; TG; SV; BA; LD, the LLM division rows; QT, the quota tickets; CLOUD, the cloud cards) and the review label F-R<n>-<n>; the files are read as text, so a test name or a message string counts like a comment.
+test('no template carries a house-internal ticket id, the article .gitignore says nothing is "the house\'s", and SECURITY.md names tools/ and .githooks/ -- RED before 30c', () => {
+  const ID = /\b(?:UMB[0-9]*-\d+|BB-\d+|A[A-Z]-\d+|CWK[0-9]*-\d+|CW-\d+|LWK[0-9]*-\d+|ARK-\d+|TG-\d+|SV-\d+|BA-\d+|LD-\d+|QT-\d+|CLOUD-\d+|F-R\d+-\d+)\b/;
+  const art = path.join(TEMPLATES, 'article');
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((en) => (en.name === 'node_modules' ? [] : en.isDirectory() ? walk(path.join(d, en.name)) : [path.join(d, en.name)]));
+  const files = walk(TEMPLATES).filter((f) => /\.(mjs|js|cjs|yml|yaml|md|json|jsonc|txt|sh)$|[\\/](pre-push|pre-commit|\.gitignore)$/.test(f) && !/lib[\\/](secret-scan|machine-reading)\.mjs$/.test(f));
+  assert.ok(files.length > 100, 'the walk reads the whole templates tree');
+  const hits = [];
+  for (const f of files) {
+    fs.readFileSync(f, 'utf8').split(/\r?\n/).forEach((l, i) => { if (ID.test(l)) hits.push(`${path.relative(TEMPLATES, f)}:${i + 1}`); });
+  }
+  assert.deepEqual(hits, [], 'ticket ids left in a file a public repository copies');
+  const gi = fs.readFileSync(path.join(art, '.gitignore'), 'utf8');
+  assert.ok(!/The house's/.test(gi), 'the article .gitignore names no house');
+  assert.ok(!/\bpublic\b/i.test(gi), 'the article .gitignore says nothing is public: a private article carries it too');
+  assert.ok(!/Coal\*/.test(fs.readFileSync(path.join(art, '.github', 'workflows', 'create-release.yml'), 'utf8').split('\n').slice(0, 12).join('\n')), 'the article create-release.yml header names no Coal* room');
+  for (const kind of ['article', 'published-code']) for (const h of ['pre-commit', 'pre-push']) assert.match(fs.readFileSync(path.join(TEMPLATES, kind, '.githooks', h), 'utf8'), /wide text \(UTF-16 or UTF-32\)/, `${kind} ${h} comment names the wide-text re-read the gate makes`);
+  const sec = fs.readFileSync(path.join(art, 'SECURITY.md'), 'utf8');
+  assert.match(sec, /`tools\/`/); assert.match(sec, /`\.githooks\/`/);
+  for (const rel of ['scripts/lib/release-shape.mjs', 'scripts/release-notes.mjs', 'scripts/verify-release-shape.mjs', '.github/workflows/create-release.yml']) {
+    assert.equal(fs.readFileSync(path.join(art, rel), 'utf8').replace(/\r\n/g, '\n'), fs.readFileSync(path.join(TEMPLATES, 'overlay-coal-skill', rel), 'utf8').replace(/\r\n/g, '\n'), `${rel} stays byte-equal to the overlay copy`);
+  }
 });

@@ -1,4 +1,4 @@
-// UMB3-035 row C9 (order 16i): the outward links of a front door answer at the page they name. Hermetic: a node:http server on the loopback
+// Front-door links: the outward links of a front door answer at the page they name. Hermetic: a node:http server on the loopback
 // stands in for every host, real fetch runs against it, and the CLI is spawned against a fixture that names it. No real network.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -737,7 +737,7 @@ test('checkFiles: a github.com link on a non-default port that stays 5xx is neve
   assert.ok(!m.calls.some((c) => c.u.startsWith('https://api.github.com/')), 'no API call for a page that cannot be fetched');
   assert.ok(!m.calls.some((c) => c.auth), 'the token was not used');
 });
-// 29d, UMB4-115 (c) (the umbrella auditor's LOW 1 on #254, its mutants i7, i1, i2 and i3 of the copied fallback, which survived all 40 tests): the guard's fallback is pinned in this file's own words.
+// Four mutants of the copied fallback once survived all 40 tests: the guard's fallback is pinned in this file's own words.
 // Realpath is made to throw by a preload; with `noFileId` the preload also makes every bigint stat answer dev 0, ino 0 (a volume that gives no file id). The four rows:
 //   i7  file identity is asked before the plain paths: a CLI run through a folder link still runs under the realpath fault (the plain paths differ, the file is one);
 //   i1  two DIFFERENT file ids are not one file: an import with an argv path that names another existing file runs nothing under the fault;

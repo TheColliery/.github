@@ -12,7 +12,7 @@ A wrong figure, a claim that a source no longer supports, or a rule that a reade
 
 ## What counts as a security fault
 
-- The scripts under `scripts/` and the workflows under `.github/`: a path escape, a command built from untrusted text, a secret written to a file or a log, a workflow that gives a token more than it needs.
+- The scripts under `scripts/`, the workflows under `.github/`, and any other code folder this repository ships, such as `tools/` or `.githooks/`: a path escape, a command built from untrusted text, a secret written to a file or a log, a workflow that gives a token more than it needs.
 - The published text carrying something it must not: a credential, a private address or personal data.
 
 A mistake of fact, wording or format in the document itself is an error in the standard, reported as above.

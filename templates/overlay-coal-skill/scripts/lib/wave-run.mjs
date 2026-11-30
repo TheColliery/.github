@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// wave-run.mjs -- run a room's enumerated test files in waves admitted by the LIVE machine reading (BB-87, owner 2026-10-08).
+// wave-run.mjs -- run a room's enumerated test files in waves admitted by the LIVE machine reading.
 //
 //   node scripts/lib/wave-run.mjs --heap-mb N --file-timeout-ms N --deadline-ms N [--file-clock-ms N] [--cpu-max N] [--mem-min N] [--serial] -- <test files...>
 //   (--file-timeout-ms is the clock of one TEST, passed to node --test as --test-timeout; --file-clock-ms is the wall clock of one FILE)
@@ -157,7 +157,7 @@ function killTree(child) {
 const posInt = (n) => Number.isInteger(n) && n > 0;
 
 export async function runWaves(opts) {
-  // timers: the setTimeout/clearTimeout pair the FILE clock runs on (19c, UMB4-048): a test hands its own, fired by the run's events, so the clock's policy is tested with no wall time;
+  // timers: the setTimeout/clearTimeout pair the FILE clock runs on (19c): a test hands its own, fired by the run's events, so the clock's policy is tested with no wall time;
   // timers.now times each file (20a); its default is performance.now, an interval clock, so a time of day stepped back never prints a negative TIME (21i)
   const { files, cwd = process.cwd(), env = process.env, heapMb, fileTimeoutMs, deadlineMs, fileClockMs, serial = false, onEvent = () => {}, timers = { setTimeout, clearTimeout } } = opts;
   if (!Array.isArray(files) || files.length === 0) throw new UsageError('no test files were given');
@@ -180,7 +180,7 @@ export async function runWaves(opts) {
     if (realCwd === null) return f;
     let rel;
     try { rel = path.relative(realCwd, fs.realpathSync.native(path.resolve(cwd, f))); } catch { return f; }
-    // a relative path leaves the root when its FIRST SEGMENT is `..`; a lexical startsWith('..') also read a real folder named `..cfg` as outside (CWK2-050, the exemplar's escapesRoot)
+    // a relative path leaves the root when its FIRST SEGMENT is `..`; a lexical startsWith('..') also read a real folder named `..cfg` as outside (the exemplar's escapesRoot)
     const escapes = rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel);
     return rel && !escapes ? rel.split(path.sep).join('/') : f;
   };

@@ -3,8 +3,8 @@ name: Publish to PyPI
 # Manual or tag-driven only. Never on every push — PyPI refuses a version that
 # already exists, so a push trigger would turn every commit into a red run.
 #
-# Re-synced 2026-09-21 (UMB-112 residue 6) from Kolwen's live .github/workflows/publish-pypi.yml
-# (LLMWorks/Kolwen, blob eb9ed2ef3915b40f91ce7c1b9a65e10c9b3edf32: the LWK-135 signed-annotated-tag
+# Re-synced 2026-09-21 (6) from Kolwen's live .github/workflows/publish-pypi.yml
+# (LLMWorks/Kolwen, blob eb9ed2ef3915b40f91ce7c1b9a65e10c9b3edf32: the signed-annotated-tag
 # gate). The substitutions are mechanical: Kolwen's own tag prefix becomes `{{TAG_PREFIX}}-v` and its `py`
 # package directory becomes `{{PY_DIR}}`. ONE declared divergence, the job-level `contents: read` below:
 # Kolwen is a PUBLIC repo, where checkout and the gate's API reads work without it, but a repo made
@@ -43,7 +43,7 @@ jobs:
       id-token: write # Trusted Publishing — no API token stored anywhere
     steps:
       # ── THE GATE: only a SIGNED ANNOTATED tag may publish. Fail-closed, every branch. ─────────
-      # LWK-135. A publish is irreversible at its version, so "who authorised this exact tree" is
+      # A publish is irreversible at its version, so "who authorised this exact tree" is
       # answered before anything is built, never after.
       #
       # A LIGHTWEIGHT tag is a ref pointing straight at a commit: no tag object, nothing signed,

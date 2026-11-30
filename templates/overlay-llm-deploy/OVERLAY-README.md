@@ -2,7 +2,7 @@
 
 Applied on top of `templates/published-code/` (or `private-working/`, per the target
 repo) for an LLM-zone product repo with a Cloudflare-Workers-served static page and/or a
-PyPI package. Built UMB-045 letter (D), 2026-09-03 — read from LLMWorks/Kolwen's own live
+PyPI package. Built 2026-09-03 — read from LLMWorks/Kolwen's own live
 deploy files first, nothing here is invented.
 
 ## Included this pass
@@ -12,13 +12,12 @@ deploy files first, nothing here is invented.
   `{{COMPAT_DATE}}`, `{{ASSETS_DIR}}` are placeholders.
 - **`.github/workflows/deploy-check.yml`** + **`scripts/post-deploy-check.mjs`** — the
   post-deploy smoke check that watches Workers Builds (which deploys OUTSIDE Actions on
-  push, and has genuinely produced no build at all before — a live Kolwen incident,
-  `LWK-077`). Sourced from `LLMWorks/Kolwen/.github/workflows/deploy-check.yml` +
+  push, and has genuinely produced no build at all before — a live Kolwen incident). Sourced from `LLMWorks/Kolwen/.github/workflows/deploy-check.yml` +
   `LLMWorks/Kolwen/scripts/post-deploy-check.mjs` (read live 2026-09-03). The mechanism
   (fixed-point Cloudflare-injected-script stripping, dual-origin fallback for a
   datacenter-egress-hostile edge, retry-until-budget so an in-flight deploy isn't read as
   a mismatch) is copied from it — genuinely load-bearing, do not simplify it away. Three
-  declared divergences, all UMB-112: the script bounds every fetch and the pause between
+  declared divergences: the script bounds every fetch and the pause between
   retry rounds by the remaining `--wait` budget, and the workflow's `paths:` also names
   itself; each file's header says so.
   `{{ASSETS_DIR}}` and the two `{{PLACEHOLDER}}` origin URLs need filling; the rest should

@@ -1,14 +1,14 @@
 // {{TOOL}} post-deploy smoke check — is what is SERVED what we committed?
 //
-// Closes the same class Kolwen's LWK-077 O1-O3 closed: Workers Builds deploys on push,
+// Closes the same class a live Kolwen incident closed: Workers Builds deploys on push,
 // outside Actions, and has silently produced no build at all before (a real incident:
 // a stale page served until a human curled it).
 //
 // Sourced from Kolwen's live scripts/post-deploy-check.mjs (LLMWorks/Kolwen, read
-// 2026-09-03, UMB-045 letter (D); re-synced against Kolwen commit 9c834a1, a CodeQL
+// 2026-09-03; re-synced against Kolwen commit 9c834a1, a CodeQL
 // js/trivial-conditional fix — the while-loop's own internal `if (matched) break;` already
 // made the removed `!matched` clause dead code). TWO declared divergences from Kolwen's
-// copy, both UMB-112 (2026-09-21): every fetch AND the pause between retry rounds are bounded
+// copy, both on 2026-09-21: every fetch AND the pause between retry rounds are bounded
 // by what is left of the --wait budget (Kolwen's loop lets one hung request, or a 15 s
 // pause, outlive it). The ORIGINS list and the assets directory are {{PLACEHOLDER}}s —
 // fill with this tool's own domain(s) and dir.

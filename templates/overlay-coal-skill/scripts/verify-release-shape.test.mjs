@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'verify-release-shape.mjs');
 
-// F-R19-2 and UMB-443 ruling 2: a spawned child gets an EXPLICIT environment, never the parent's, and its HOME, USERPROFILE, TEMP, TMP and
+// A spawned child gets an EXPLICIT environment, never the parent's, and its HOME, USERPROFILE, TEMP, TMP and
 // TMPDIR are the test's OWN scratch folder, so nothing it reads or writes can reach the developer's profile or temp folder, and
 // GIT_CEILING_DIRECTORIES stops git climbing out of the scratch folder into a repository above it. RELEASE_TAG, PREVIOUS_STABLE_TAG,
 // LATEST_TAG, LAUNCH_FORM, GITHUB_REF_NAME and the rest of an Actions run's variables change what these scripts do, so none of the
@@ -145,7 +145,7 @@ test('verify-release-shape.mjs: the derived files are missing (release-notes.mjs
   assert.match(res.stderr, /could not read the derived title\/body/);
 });
 
-// UMB-392 / BA-14: outside the band the rail prints a NAMED warning and PASSES (a signal, never a refusal); a mismatch still fails.
+// Outside the band the rail prints a NAMED warning and PASSES (a signal, never a refusal); a mismatch still fails.
 function bandRun(summaryLen) {
   const dir = scratch();
   const title = `v1.0.0 - ${'a'.repeat(summaryLen)}`;
@@ -180,8 +180,8 @@ test('verify-release-shape.mjs: a mismatch still fails with exit 1 even when the
   assert.equal(res.status, 1);
 });
 
-// F-R19-2: the rail's own output must not depend on the parent being an Actions run (GITHUB_ACTIONS adds a ::warning annotation prefix).
-test('verify-release-shape.mjs: the parent\'s GITHUB_ACTIONS never reaches the child, so the warning line is the same plain text everywhere -- RED before F-R19-2', () => {
+// The rail's own output must not depend on the parent being an Actions run (GITHUB_ACTIONS adds a ::warning annotation prefix).
+test('verify-release-shape.mjs: the parent\'s GITHUB_ACTIONS never reaches the child, so the warning line is the same plain text everywhere ', () => {
   const dir = scratch();
   fs.writeFileSync(path.join(dir, 'release-title.txt'), 'v1.0.0 - ' + 'a'.repeat(120) + '\n');
   fs.writeFileSync(path.join(dir, 'release-body.md'), 'A fix.\n');
@@ -194,8 +194,8 @@ test('verify-release-shape.mjs: the parent\'s GITHUB_ACTIONS never reaches the c
   } finally { if (saved === undefined) delete process.env.GITHUB_ACTIONS; else process.env.GITHUB_ACTIONS = saved; }
 });
 
-// UMB-443 ruling 2: the sandbox is real for this CLI too.
-test('verify-release-shape.mjs tests: the shared spawn gives the child the scratch folder as HOME, USERPROFILE, TEMP, TMP and TMPDIR and a git ceiling above it -- RED before UMB-443', () => {
+// The sandbox is real for this CLI too.
+test('verify-release-shape.mjs tests: the shared spawn gives the child the scratch folder as HOME, USERPROFILE, TEMP, TMP and TMPDIR and a git ceiling above it', () => {
   const dir = scratch();
   const probe = path.join(dir, 'probe.mjs');
   fs.writeFileSync(probe, "const e = process.env; console.log(JSON.stringify([e.HOME, e.USERPROFILE, e.TEMP, e.TMP, e.TMPDIR, e.GIT_CEILING_DIRECTORIES]));\n");
@@ -249,7 +249,7 @@ test('verify-release-shape.mjs: a published title or body that gained a LEADING 
   assert.equal(two.status, 1, two.stdout + two.stderr); assert.match(two.stderr, /BODY MISMATCH/);
 });
 
-// order 2026-11-07b (4), UMB3-180: the published name is the API's text, so a newline in it must not forge a line of the mismatch log (CWE-117).
+// order 2026-11-07b (4), the published name is the API's text, so a newline in it must not forge a line of the mismatch log (CWE-117).
 test('verify-release-shape.mjs: a published title holding a newline is printed escaped on the mismatch line, never as a second log line -- RED before 2026-11-07b', () => {
   const dir = scratch();
   fs.writeFileSync(path.join(dir, 'release-title.txt'), 'v1.0.0 - a fix\n');
@@ -273,8 +273,8 @@ test('verify-release-shape.mjs: an intended title holding a double quote is prin
   assert.ok(res.stderr.split(/\r?\n/).includes('verify-release-shape: TITLE MISMATCH -- intended "v1.0.0 - a \\"quoted\\" fix", published "v1.0.0 - a fix"'), res.stderr);
 });
 
-// UMB3-193 round 3, item 3: the harness rail -- a spawned child carries a heap cap. The probe prints the flags the child was started with.
-test('verify-release-shape.test.mjs spawnIn: the child is started with --max-old-space-size=2048 -- RED before UMB3-193 round 3', () => {
+// The harness rail -- a spawned child carries a heap cap. The probe prints the flags the child was started with.
+test('verify-release-shape.test.mjs spawnIn: the child is started with --max-old-space-size=2048', () => {
   const dir = scratch();
   const probe = path.join(dir, 'exec-argv-probe.mjs');
   fs.writeFileSync(probe, 'console.log(JSON.stringify(process.execArgv));\n');

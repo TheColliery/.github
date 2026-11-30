@@ -1,4 +1,4 @@
-// UMB-163 (signed 2026-09-21, "ใช่ เก็บ 2 ล็อกเลย" -- N=2): which release ZIP assets a
+// Which release ZIP assets a
 // stable-tag push should prune. Pure SELECTION logic only -- no network call lives here, so
 // the decision is unit-testable without touching the GitHub API. The executor
 // (prune-release-zips.mjs) makes the actual DELETE calls, and only when a room has opted in

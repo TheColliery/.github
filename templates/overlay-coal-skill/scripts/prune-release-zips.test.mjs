@@ -14,7 +14,7 @@ import { listReleases } from './prune-release-zips.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'prune-release-zips.mjs');
 
-// F-R19-2 and UMB-443 ruling 2: a spawned child gets an EXPLICIT environment, never the parent's, and its HOME, USERPROFILE, TEMP, TMP and
+// A spawned child gets an EXPLICIT environment, never the parent's, and its HOME, USERPROFILE, TEMP, TMP and
 // TMPDIR are the test's OWN scratch folder, so nothing it reads or writes can reach the developer's profile or temp folder, and
 // GIT_CEILING_DIRECTORIES stops git climbing out of the scratch folder into a repository above it. RELEASE_TAG, PREVIOUS_STABLE_TAG,
 // LATEST_TAG, LAUNCH_FORM, GITHUB_REF_NAME and the rest of an Actions run's variables change what these scripts do, so none of the
@@ -118,8 +118,8 @@ test('prune-release-zips.mjs tests: spawnIn is the only spawn call in this file,
   assert.match(src, /function run\([^)]*\) \{\s*return spawnIn\(scratch\(\), SCRIPT/);
 });
 
-// UMB-443 ruling 2: the sandbox is real for this CLI too.
-test('prune-release-zips.mjs tests: the shared spawn gives the child the scratch folder as HOME, USERPROFILE, TEMP, TMP and TMPDIR and a git ceiling above it -- RED before UMB-443', () => {
+// The sandbox is real for this CLI too.
+test('prune-release-zips.mjs tests: the shared spawn gives the child the scratch folder as HOME, USERPROFILE, TEMP, TMP and TMPDIR and a git ceiling above it', () => {
   const dir = scratch();
   const probe = path.join(dir, 'probe.mjs');
   fs.writeFileSync(probe, "const e = process.env; console.log(JSON.stringify([e.HOME, e.USERPROFILE, e.TEMP, e.TMP, e.TMPDIR, e.GIT_CEILING_DIRECTORIES]));\n");
