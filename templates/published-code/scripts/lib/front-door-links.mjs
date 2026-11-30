@@ -26,28 +26,81 @@ export const DEFAULT_TIMEOUT_MS = 10000;
 export const DEFAULT_RETRY_MS = 2000;
 export const USER_AGENT = 'TheColliery-front-door-links/1 (+https://thecolliery.org)';
 const SOON = /\b(?:publishing|coming)\s+soon\b/i;
+const RETURN_PARAMS = ['return_to', 'next', 'redirect', 'returnTo'];
 
 const segments = (u) => u.pathname.split('/').filter(Boolean).map((s) => { try { return decodeURIComponent(s).toLowerCase(); } catch { return s.toLowerCase(); } });
+
+/** The prose of a markdown text, line by line: [{ raw, line, n }] where `n` is the 1-based line number, `raw` the line as written and `line` the same with each inline code span replaced
+ * by one backtick; a fenced block is skipped whole. Shared by the reader and by the test's reference reader, so what counts as code is decided in one place. */
+export function proseLines(text) {
+  const out = [];
+  let fence = null; // while inside a fenced block: its character and the length of its opener
+  const lines = String(text).split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    if (fence) {
+      // CommonMark: a closing fence is at most three spaces in, of the opener's own character, at least as long, with nothing after it
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(raw);
+      if (close && close[1][0] === fence.ch && close[1].length >= fence.len) fence = null;
+      continue;
+    }
+    // an opening fence is at most three spaces in (a four-space line is an indented code block), and a backtick fence's info string holds no backtick (that line is an inline code span)
+    const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(raw);
+    if (open && !(open[1][0] === '`' && open[2].includes('`'))) { fence = { ch: open[1][0], len: open[1].length }; continue; }
+    out.push({ raw, line: maskCodeSpans(raw), n: i + 1 });
+  }
+  return out;
+}
 
 /** The outward links of a markdown text: [{ url, line, lineText }], fenced blocks and inline code spans skipped, fragments kept on `url` for the report.
  * `counter`, when given, receives `steps`: one per position the reader visits and one per character an autolink run reads (the work, not a clock). */
 export function extractLinks(text, counter) {
   const out = [];
-  let fenced = false;
-  const lines = String(text).split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i];
-    if (/^\s*(```|~~~)/.test(raw)) { fenced = !fenced; continue; }
-    if (fenced) continue;
-    const line = raw.replace(/`[^`]*`/g, '`');
+  for (const { raw, line, n } of proseLines(text)) {
     // a markdown link or image destination, an autolink, an HTML href: the three shapes a front door uses
     const images = [];
-    linkUrls(line, counter, images).forEach((url, k) => out.push({ url, line: i + 1, lineText: raw, image: images[k] }));
+    linkUrls(line, counter, images).forEach((url, k) => out.push({ url, line: n, lineText: raw, image: images[k] }));
   }
   return out;
 }
 
-const MARKDOWN_DEST = /\]\((https?:\/\/[^\s)>]+)/y;
+// A code span is a run of backticks closed by the next run of the SAME length (CommonMark); each span is replaced by one backtick so the text around it does not join. A run with no closer
+// is literal text. A span is read within one line, as a link is: one that runs over a line break is not seen.
+const maskCodeSpans = (line) => {
+  let out = '';
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] !== '`') { out += line[i++]; continue; }
+    let n = 0;
+    while (line[i + n] === '`') n++;
+    let j = i + n;
+    let close = -1;
+    while (j < line.length && close < 0) {
+      if (line[j] !== '`') { j++; continue; }
+      let m = 0;
+      while (line[j + m] === '`') m++;
+      if (m === n) close = j; else j += m;
+    }
+    if (close < 0) { out += line.slice(i, i + n); i += n; } else { out += '`'; i = close + n; }
+  }
+  return out;
+};
+// A markdown link destination starting at the `]` at p: `(` and an http(s) address read to a space, a `>` or the parenthesis that closes the link; a `(` inside the address is matched by
+// its own `)` (CommonMark allows balanced parentheses), so `item(v2)` is not cut at its first `)`. An unbalanced `(` runs the address to the end of its line.
+const markdownDest = (line, p) => {
+  if (line[p + 1] !== '(') return null;
+  const s = p + 2;
+  const scheme = line.startsWith('https://', s) ? 8 : line.startsWith('http://', s) ? 7 : 0;
+  if (!scheme) return null;
+  let depth = 0;
+  let e = s + scheme;
+  while (e < line.length && !/[\s>]/.test(line[e])) {
+    if (line[e] === '(') depth++;
+    else if (line[e] === ')') { if (depth === 0) break; depth--; }
+    e++;
+  }
+  return e > s + scheme ? { url: line.slice(s, e), end: e } : null;
+};
 const HREF_DEST = /href=["'](https?:\/\/[^"']+)["']/y;
 const isStop = (c) => c === undefined || c === '>' || /\s/.test(c);
 // CommonMark reads a character after an ODD run of backslashes as text, so `\![x](u)` is a bang and a link, and
@@ -69,9 +122,8 @@ export function linkUrls(line, counter, images) {
     if (line[p] === '[') brackets.push(p > 0 && line[p - 1] === '!' && !escaped(line, p - 1));
     else if (line[p] === ']') {
       const image = brackets.pop() === true;
-      MARKDOWN_DEST.lastIndex = p;
-      const m = MARKDOWN_DEST.exec(line);
-      if (m) hit = { url: m[1], end: p + m[0].length, image };
+      const d = markdownDest(line, p);
+      if (d) hit = { url: d.url, end: d.end, image };
     } else if (line[p] === 'h') {
       HREF_DEST.lastIndex = p;
       const m = HREF_DEST.exec(line);
@@ -109,6 +161,8 @@ export async function probe(fetchFn, url, { timeoutMs = DEFAULT_TIMEOUT_MS, maxH
     if (hops >= maxHops) return { status: r.status, error: `more than ${maxHops} redirects`, finalUrl: u, hops };
     let next;
     try { next = new URL(location, u); } catch { return { status: r.status, error: `a redirect to an unreadable location (${location})`, finalUrl: u, hops }; }
+    // a redirect to an address that is not a web page (data:, javascript:, ftp:) is a refusal, never a hop: its "answer" would be judged as the page's
+    if (next.protocol !== 'http:' && next.protocol !== 'https:') return { status: r.status, error: `a redirect to an address that is not a web address (${next.protocol})`, finalUrl: u, hops };
     if (skipHosts.includes(next.hostname.toLowerCase())) return { status: r.status, skippedHost: next.hostname.toLowerCase(), finalUrl: next.href, hops: hops + 1 };
     u = next.href;
   }
@@ -123,8 +177,11 @@ export function judge(link, result) {
   if (result.status === 429) return 'HTTP 429, rate limited: not retried, read it by hand';
   if (result.status < 200 || result.status >= 300) return `HTTP ${result.status}${result.finalUrl !== asked.href ? ` after a redirect to ${result.finalUrl}` : ''}`;
   const final = new URL(result.finalUrl);
-  // a sign-in wall that names the asked page in its query (GitHub's /login?return_to=..., a ?next=...) stands in front of the page, not instead of it
-  const wall = (() => { try { return decodeURIComponent(final.search).includes(asked.href); } catch { return false; } })();
+  if (final.protocol !== 'http:' && final.protocol !== 'https:') return `the final address is not a web address (${final.protocol})`;
+  // a sign-in wall that names the asked page in a recognised return parameter (GitHub's /login?return_to=<the page>, a ?next=...) stands in front of the page, not instead of it; a query that
+  // only contains the asked URL (a site search page, a "?q=<the page>") is a page that is gone
+  const sameAsked = (v) => { try { return new URL(v).href === asked.href; } catch { return false; } };
+  const wall = RETURN_PARAMS.some((k) => final.searchParams.getAll(k).some(sameAsked));
   const segs = segments(asked);
   if (segs.length >= 2 && !wall) {
     const last = segs[segs.length - 1];
@@ -171,7 +228,14 @@ export function apiRouteOf(url) {
   if (segs.length === 1 && /^[A-Za-z0-9-]+$/.test(segs[0])) return `/users/${segs[0]}`;
   const repo = segs.length >= 2 && /^[A-Za-z0-9._-]+$/.test(segs[0]) && /^[A-Za-z0-9._-]+$/.test(segs[1]);
   if (repo && segs.length === 2) return `/repos/${segs[0]}/${segs[1]}`;
-  if (repo && segs.length >= 5 && segs[2] === 'blob') return `/repos/${segs[0]}/${segs[1]}/contents/${segs.slice(4).join('/')}?ref=${segs[3]}`;
+  if (repo && segs.length >= 5 && segs[2] === 'blob') {
+    // the ref is a query value: decoded once, then percent-encoded, so a plus sign in a branch name reaches the API as %2B (a form decoder reads a bare + as a space) and a ref written with an
+    // encoded slash (release%2Fv1) stays one ref. A ref that holds a slash, written plainly (feature/x), cannot be told from the start of the path: it is read as ref `feature` and path `x/...`,
+    // the API answers 404, and that 404 is taken as the page's answer, a named limit of this fallback (it runs only when the anonymous answer stayed 5xx and a token is set).
+    let ref;
+    try { ref = encodeURIComponent(decodeURIComponent(segs[3])); } catch { return null; }
+    return `/repos/${segs[0]}/${segs[1]}/contents/${segs.slice(4).join('/')}?ref=${ref}`;
+  }
   return null;
 }
 /** GitHub's own word in the incident of 2026-11-09 (05:59Z, "Increased timeouts due to surge in anonymous users"; update 08:16Z): "Logged-in users and authenticated requests are
@@ -214,7 +278,8 @@ export async function checkFiles(files, { fetchFn = globalThis.fetch, timeoutMs 
       if (!result) {
         result = await probe(fetchFn, target.href, { timeoutMs, maxHops, skipHosts });
         if (transient(result)) { await sleep(retryMs); result = await probe(fetchFn, target.href, { timeoutMs, maxHops, skipHosts }); }
-        if (transient(result) && token) result = (await viaApi(fetchFn, target, token, timeoutMs)) || result;
+        // the REST fallback asks api.github.com: a caller who put that host on the skip list has said this check must never ask it
+        if (transient(result) && token && !skipHosts.includes('api.github.com')) result = (await viaApi(fetchFn, target, token, timeoutMs)) || result;
         seen.set(target.href, result);
       }
       if (result.skippedHost) { skipped.push(link.url); continue; }

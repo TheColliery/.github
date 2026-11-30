@@ -8,7 +8,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { extractLinks, probe, judge, checkFiles } from './lib/front-door-links.mjs';
+import { extractLinks, probe, judge, checkFiles, apiRouteOf, proseLines } from './lib/front-door-links.mjs';
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), 'front-door-links.mjs');
 let server; let base; let flakyHits = 0;
@@ -140,7 +140,7 @@ test('CLI: FAIL lines name file, line, url and why, the summary line always prin
     fs.writeFileSync(good, `[a](${base}/ok)\n[r](${base}/root1)\n[d](${base}/deep/page)\n`);
     const r = await run([bad, good]);
     assert.equal(r.status, 1, r.stdout + r.stderr);
-    assert.match(r.stdout, new RegExp(`^FAIL ${bad.replace(/[\\]/g, '\\\\')}:2: ${base}/missing: HTTP 404$`, 'm'));
+    assert.ok(r.stdout.split(/\r?\n/).includes(`FAIL ${bad}:2: ${base}/missing: HTTP 404`), r.stdout);
     assert.match(r.stdout, /:3: .*dropped "x"/);
     assert.match(r.stdout, /^2 finding\(s\); 5 link\(s\) in 2 file\(s\), 5 fetched$/m);
     const ok = await run([good]);
@@ -157,16 +157,11 @@ test('CLI: FAIL lines name file, line, url and why, the summary line always prin
 
 // ---- the autolink alternative of the link regex was quadratic on a repeated <https:// run with no closing >. The
 // witness counts the work the reader does (one count per position it visits and per character a run scan reads): no clock.
+// The reference reader keeps the old three-way regex alternation and takes what is code from the engine's own proseLines, so the differential tests the one-pass link reader and nothing else.
 const OLD_extractLinks = (text) => {
   const out = [];
-  let fenced = false;
-  const lines = String(text).split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i];
-    if (/^\s*(```|~~~)/.test(raw)) { fenced = !fenced; continue; }
-    if (fenced) continue;
-    const line = raw.replace(/`[^`]*`/g, '`');
-    for (const m of line.matchAll(/\]\((https?:\/\/[^\s)>]+)|<(https?:\/\/[^\s>]+)>|href=["'](https?:\/\/[^"']+)["']/g)) out.push({ url: m[1] || m[2] || m[3], line: i + 1, lineText: raw });
+  for (const { raw, line, n } of proseLines(text)) {
+    for (const m of line.matchAll(/\]\((https?:\/\/[^\s)>]+)|<(https?:\/\/[^\s>]+)>|href=["'](https?:\/\/[^"']+)["']/g)) out.push({ url: m[1] || m[2] || m[3], line: n, lineText: raw });
   }
   return out;
 };
@@ -208,7 +203,8 @@ test('the one-pass reader returns the same links as the old alternation on every
   }
   let seed = 7;
   const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed / 4294967296; };
-  const pieces = ['<', '>', 'https://', 'http://', 'x', ' ', '](', ')', 'href="', "href='", '"', "'", '`', '\n', '\t', '<https://a.b/c>', '](https://d.e)'];
+  // no bare '](' or ')' piece: the old alternation stops an address at its first ')', the reader balances parentheses (tested by name above), and the two agree only where no '(' sits inside an address
+  const pieces = ['<', '>', 'https://', 'http://', 'x', ' ', 'href="', "href='", '"', "'", '`', '\n', '\t', '<https://a.b/c>', '](https://d.e)'];
   for (let i = 0; i < 3000; i++) {
     let s = '';
     const n = Math.floor(rnd() * 40);
@@ -481,7 +477,7 @@ test('CLI: an image warning is a WARN line, counted in the summary, and leaves t
     fs.writeFileSync(img, `![badge](${base}/always-503)\n[a](${base}/ok)\n`);
     const r = await run([img]);
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.match(r.stdout, new RegExp(`^WARN ${img.replace(/[\\]/g, '\\\\')}:1: ${base}/always-503: HTTP 503 \\(an image: its host's answer says nothing about this repository, so it does not fail the run\\)$`, 'm'));
+    assert.ok(r.stdout.split(/\r?\n/).includes(`WARN ${img}:1: ${base}/always-503: HTTP 503 (an image: its host's answer says nothing about this repository, so it does not fail the run)`), r.stdout);
     assert.match(r.stdout, /^0 finding\(s\), 1 warning\(s\); 2 link\(s\) in 1 file\(s\), 2 fetched$/m);
     const link = path.join(dir, 'SECURITY.md');
     fs.writeFileSync(link, `[page](${base}/always-503)\n`);
@@ -784,4 +780,94 @@ test('CLI under a realpath fault AND no file id: an import of another existing f
     assert.equal(direct.status, 1, direct.stdout + direct.stderr);
     assert.match(direct.stdout, SUMMARY, direct.stdout + direct.stderr);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Nine findings on this file's engine and CLI, each read against the code with a witness before it was fixed; every test below fails on the engine that stood and passes on the engine that fixes it.
+// A fractional or oversized timeout reached AbortSignal.timeout, which takes an unsigned 32-bit integer, and failed every probe as "no answer (ERR_OUT_OF_RANGE)"; and a value from 2147483648 up is accepted there but read by the timer as 1 ms (measured on Node 26.13.1: TimeoutOverflowWarning, every request timed out). The setting is read first now and a bad value is a usage error that names it.
+test('CLI: FRONT_DOOR_LINKS_TIMEOUT_MS and FRONT_DOOR_LINKS_RETRY_MS must be whole milliseconds from 1 to 2147483647; anything else is a usage line naming the variable and exit 64, before any link is fetched', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
+  try {
+    const doc = path.join(dir, 'README.md');
+    fs.writeFileSync(doc, `[a](${base}/ok)\n`);
+    for (const [name, value] of [['FRONT_DOOR_LINKS_TIMEOUT_MS', '1.5'], ['FRONT_DOOR_LINKS_TIMEOUT_MS', '2147483648'], ['FRONT_DOOR_LINKS_TIMEOUT_MS', '4294967295'], ['FRONT_DOOR_LINKS_TIMEOUT_MS', '4294967296'], ['FRONT_DOOR_LINKS_TIMEOUT_MS', '0'], ['FRONT_DOOR_LINKS_TIMEOUT_MS', 'soon'], ['FRONT_DOOR_LINKS_RETRY_MS', '-5'], ['FRONT_DOOR_LINKS_RETRY_MS', '2.5']]) {
+      const r = await run([doc], { [name]: value });
+      assert.equal(r.status, 64, `${name}=${value}: ${r.stdout}${r.stderr}`);
+      assert.ok(r.stderr.includes(name), `${name}=${value} is named in the usage line: ${r.stderr}`);
+      assert.equal(r.stdout, '', `${name}=${value}: nothing was fetched or summarised`);
+    }
+    for (const value of ['2147483647', '']) {
+      const r = await run([doc], { FRONT_DOOR_LINKS_TIMEOUT_MS: value });
+      assert.equal(r.status, 0, `FRONT_DOOR_LINKS_TIMEOUT_MS=${JSON.stringify(value)} is accepted (an empty value is unset): ${r.stdout}${r.stderr}`);
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+// A fence is closed by a fence of the opener's own character, at least as long, with nothing after it, and an opener or a closer sits at most three spaces in (CommonMark); a four-space line is an indented code block, not a fence.
+test('extractLinks: a fence closes only on its own character, at least its length, nothing after it, at most three spaces in; a four-space line is no fence', () => {
+  const link = '[a](https://ex.test/a)';
+  assert.deepEqual(extractLinks('````\n```\n' + link + '\n````\n'), [], 'a three-backtick line inside a four-backtick fence does not close it');
+  assert.deepEqual(extractLinks('~~~~\n~~~\n' + link + '\n~~~~\n'), [], 'the same for tildes');
+  assert.deepEqual(extractLinks('```\n~~~\n' + link + '\n```\n'), [], 'a tilde line does not close a backtick fence');
+  assert.deepEqual(extractLinks('```\n``` x\n' + link + '\n```\n'), [], 'a closer carries nothing after it: this line stays inside');
+  assert.deepEqual(extractLinks('   ```\n' + link + '\n   ```\n'), [], 'three spaces in still opens and closes');
+  assert.deepEqual(extractLinks('    ```\n' + link + '\n').map((l) => l.url), ['https://ex.test/a'], 'a four-space line is an indented code block: the next line is prose');
+  assert.deepEqual(extractLinks('```\n' + link + '\n```\n' + link + '\n').map((l) => l.line), [4], 'a plain fence still closes, and the line after it is read');
+  assert.deepEqual(extractLinks('```a`b\n' + link + '\n').map((l) => l.url), ['https://ex.test/a'], 'a backtick fence whose info string holds a backtick is inline code, not a fence');
+});
+// An inline code span is a run of backticks closed by the next run of the SAME length; the single-backtick pairing read a double-backtick span's inside as prose.
+test('extractLinks: an inline code span is closed by a backtick run of its own length', () => {
+  assert.deepEqual(extractLinks('`` [x](https://ex.test/inside) ``'), [], 'a link inside a double-backtick span is code');
+  assert.deepEqual(extractLinks('`` a ` b [x](https://ex.test/inside) ``'), [], 'a single backtick inside a double span does not end it');
+  assert.deepEqual(extractLinks('``a`[x](https://ex.test/a)``'), [], 'a backtick before the link, inside the span, stays hidden');
+  assert.deepEqual(extractLinks('`a` [x](https://ex.test/a)').map((l) => l.url), ['https://ex.test/a'], 'a span that closed leaves the rest as prose');
+  assert.deepEqual(extractLinks('a `` b [x](https://ex.test/u)').map((l) => l.url), ['https://ex.test/u'], 'a run with no closer is literal text');
+  assert.deepEqual(extractLinks('x ``` [x](https://ex.test/a) `` still code ``` [y](https://ex.test/b)').map((l) => l.url), ['https://ex.test/b'], 'a run of three is closed by three, never by two');
+});
+// A destination may hold balanced parentheses (CommonMark), and the first closing one used to cut it.
+test('extractLinks: a destination with balanced parentheses is read whole, a titled link and a plain one are not changed', () => {
+  assert.deepEqual(extractLinks('[s](https://ex.test/api/item(v2))').map((l) => l.url), ['https://ex.test/api/item(v2)']);
+  assert.deepEqual(extractLinks('[s](https://ex.test/a(b)c)').map((l) => l.url), ['https://ex.test/a(b)c']);
+  assert.deepEqual(extractLinks('(see [s](https://ex.test/a))').map((l) => l.url), ['https://ex.test/a'], 'the closing parenthesis of the prose is not the URL\'s');
+  assert.deepEqual(extractLinks('[s](https://ex.test/a "a title") and [t](https://ex.test/b)').map((l) => l.url), ['https://ex.test/a', 'https://ex.test/b']);
+  assert.deepEqual(extractLinks('[s](https://ex.test/a)').map((l) => l.url), ['https://ex.test/a']);
+});
+// A redirect to an address that is not a web page was followed and its answer judged: a server that sends a gone page to data: passed. The gate lies in that direction, so probe refuses the hop and judge refuses a final address that is not http(s).
+test('probe and judge: a redirect to a scheme other than http or https is a finding, never a pass', async () => {
+  const fake = async (u) => (String(u).startsWith('https://ex.test/') ? new Response(null, { status: 302, headers: { location: 'data:text/plain,hi' } }) : new Response('x', { status: 200 }));
+  const r = await probe(fake, 'https://ex.test/page', LONG);
+  assert.match(r.error ?? '', /not a web address \(data:\)/, JSON.stringify(r));
+  assert.match(judge({ url: 'https://ex.test/page', line: 1, lineText: '' }, r) ?? '', /data:/, 'the finding is raised');
+  assert.match(judge({ url: 'https://ex.test/page', line: 1, lineText: '' }, { status: 200, finalUrl: 'data:text/plain,hi', hops: 1 }) ?? '', /not a web address/, 'judge itself refuses a final address that is not http(s)');
+  const ok = await probe(async (u) => (String(u).endsWith('/a') ? new Response(null, { status: 302, headers: { location: 'http://ex.test/b' } }) : new Response('x', { status: 200 })), 'https://ex.test/a', LONG);
+  assert.deepEqual(ok, { status: 200, finalUrl: 'http://ex.test/b', hops: 1 }, 'an http hop from an https page is still followed');
+});
+// A query that merely contains the asked URL (a site search page) is not a sign-in wall; only a recognised return parameter whose parsed value is the asked page is.
+test('judge: a sign-in wall is a recognised return parameter naming the asked page; a query that only echoes the URL is a dropped page', () => {
+  const link = (url) => ({ url, line: 1, lineText: '' });
+  const asked = 'https://docs.ex.test/docs/install';
+  assert.match(judge(link(asked), { status: 200, finalUrl: `https://docs.ex.test/search?q=${asked}`, hops: 1 }) ?? '', /dropped "install"/, 'a search page that echoes the URL is no wall');
+  assert.match(judge(link(asked), { status: 200, finalUrl: `https://docs.ex.test/login?title=${encodeURIComponent(asked)}`, hops: 1 }) ?? '', /dropped "install"/, 'an unrecognised parameter is no wall');
+  for (const param of ['return_to', 'next', 'redirect', 'returnTo']) {
+    assert.equal(judge(link(asked), { status: 200, finalUrl: `https://docs.ex.test/login?${param}=${encodeURIComponent(asked)}`, hops: 1 }), null, `${param} naming the asked page is a wall`);
+  }
+  assert.match(judge(link(asked), { status: 200, finalUrl: `https://docs.ex.test/login?return_to=${encodeURIComponent('https://docs.ex.test/docs/other')}`, hops: 1 }) ?? '', /dropped "install"/, 'a return parameter naming another page is no wall for this one');
+  assert.match(judge(link(asked), { status: 200, finalUrl: `https://docs.ex.test/login?return_to=${encodeURIComponent(asked + '/more')}`, hops: 1 }) ?? '', /dropped "install"/, 'a longer URL that merely starts with the asked page is no wall');
+});
+// The ref is a query value: a plus sign in a branch name is read as a space by a form decoder, so it is sent percent-encoded (a percent-encoded plus is a plus under every decoder); a ref written with an encoded slash is one segment and stays one.
+test('apiRouteOf: the blob ref is sent percent-encoded after one decode, and a link whose ref cannot be read has no route', () => {
+  assert.strictEqual(apiRouteOf('https://github.com/a/b/blob/v1+beta/x.md'), '/repos/a/b/contents/x.md?ref=v1%2Bbeta');
+  assert.strictEqual(apiRouteOf('https://github.com/a/b/blob/release%2Fv1/x.md'), '/repos/a/b/contents/x.md?ref=release%2Fv1');
+  assert.strictEqual(apiRouteOf('https://github.com/a/b/blob/caf%C3%A9/x.md'), '/repos/a/b/contents/x.md?ref=caf%C3%A9');
+  assert.strictEqual(apiRouteOf('https://github.com/a/b/blob/main/docs/My%20File.md'), '/repos/a/b/contents/docs/My%20File.md?ref=main');
+  assert.strictEqual(apiRouteOf('https://github.com/a/b/blob/%E0%A4%A/x.md'), null, 'a ref that is not valid percent-encoding has no route');
+});
+// The skip list names hosts this check must never ask; the REST fallback asks api.github.com, so a skipped api.github.com is never asked.
+test('checkFiles: with api.github.com on the skip list the REST fallback is not used, and the anonymous answer stands', async () => {
+  const m = apiStub(() => 503, () => 200);
+  const r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'T-123', skipHosts: ['api.github.com'] });
+  assert.ok(!m.calls.some((c) => c.u.startsWith('https://api.github.com/')), 'the skipped host was never asked');
+  assert.equal(r.findings.length, 1);
+  assert.match(r.findings[0].message, /HTTP 503/);
+  const free = apiStub(() => 503, () => 200);
+  const ok = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: free.fetchFn, retryMs: 0, token: 'T-123', skipHosts: ['example.org'] });
+  assert.deepEqual(ok.findings, [], 'a skip list that does not name the API host leaves the fallback on');
 });
