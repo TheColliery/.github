@@ -201,6 +201,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const transient = (r) => r.status === 0 || (r.status >= 500 && r.status < 600);
 
 export const API_HOST = 'https://api.github.com';
+const API_HOSTNAME = new URL(API_HOST).hostname;
 /** The REST route that answers for a github.com page that is a bare repository (/owner/repo), a bare account (/owner) or a file (/owner/repo/blob/<ref>/<path>, asked of
  * the contents API at that ref; the page's query and fragment are not the file), or null for any other page: an issue, a release or a tree has no REST twin here, so its
  * anonymous answer stands. A ref with a slash in it reads as ref plus path, so the API answers 404 and the link stays a finding, as its 5xx would have. */
@@ -279,7 +280,7 @@ export async function checkFiles(files, { fetchFn = globalThis.fetch, timeoutMs 
         result = await probe(fetchFn, target.href, { timeoutMs, maxHops, skipHosts });
         if (transient(result)) { await sleep(retryMs); result = await probe(fetchFn, target.href, { timeoutMs, maxHops, skipHosts }); }
         // the REST fallback asks api.github.com: a caller who put that host on the skip list has said this check must never ask it
-        if (transient(result) && token && !skipHosts.includes('api.github.com')) result = (await viaApi(fetchFn, target, token, timeoutMs)) || result;
+        if (transient(result) && token && !skipHosts.includes(API_HOSTNAME)) result = (await viaApi(fetchFn, target, token, timeoutMs)) || result;
         seen.set(target.href, result);
       }
       if (result.skippedHost) { skipped.push(link.url); continue; }
