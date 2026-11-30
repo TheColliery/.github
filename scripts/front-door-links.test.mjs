@@ -27,7 +27,7 @@ const routes = (req, res) => {
     case '/loop': return redirect('/loop');
     case '/flaky': flakyHits++; if (flakyHits % 2 === 1) { res.writeHead(503); return res.end(); } return ok();
     case '/limited': res.writeHead(429); return res.end();
-    case '/always-503': res.writeHead(503); return res.end(); // 27d: a host that never recovers within the retry
+    case '/always-503': res.writeHead(503); return res.end(); // a host that never recovers within the retry
 
     case '/bad-location': res.writeHead(302, { location: 'http://' }); return res.end();
     default: res.writeHead(404); return res.end();
@@ -39,14 +39,14 @@ before(async () => {
   base = `http://127.0.0.1:${server.address().port}`;
 });
 after(() => { server.closeAllConnections?.(); server.close(); });
-// No assertion in this file depends on how fast the loopback server answers (17c): a loaded windows runner answered a probe late and the 300 ms clock of 16i
+// No assertion in this file depends on how fast the loopback server answers: a loaded windows runner answered a probe late and the 300 ms clock then in use
 // read it as no answer (CoalMine run 64c3ffb and twice more, CoalWash 3 of 4 pushes). Every real-server probe gets a clock far beyond any load (the file's own
 // clock still catches a true hang), and the timeout itself is proved against a fetch that NEVER answers and only honours the abort signal, so it fires on time
 // whatever the box is doing.
 const LONG = { timeoutMs: 60000, retryMs: 10 };
 // A fetch that answers only when probe's own signal aborts it. If no abort reaches it, it fails the case at its own assertion (a named error in
-// slow.error) after a bound it owns, never at the runner's deadline (CoalHearth t190, order 18c). The bound is a ceiling for a regression, never a measured time.
-// The ceiling timer is NOT unref'd (CoalBoard t202, CoalMine t197, CoalFace t204, order 20a): AbortSignal.timeout's own timer is unref'd, so with this one
+// slow.error) after a bound it owns, never at the runner's deadline. The bound is a ceiling for a regression, never a measured time.
+// The ceiling timer is NOT unref'd: AbortSignal.timeout's own timer is unref'd, so with this one
 // unref'd too nothing holds the event loop and the process ends with the case unsettled (exit 13) instead of failing at its line. The abort, which
 // is due at 300 ms and cancels this timer, always runs before the 3 s ceiling even when a loaded runner stalls the loop past both (timers run in expiry order).
 const neverAnswers = (u, o) => new Promise((_, reject) => {
@@ -117,7 +117,7 @@ test('checkFiles: one fetch per distinct URL, a transient answer gets ONE retry,
 
 // The child is awaited, never spawnSync: the server it fetches from lives in THIS process, and a synchronous wait would starve it (measured: every
 // request timed out). The spawn carries its own timeout, as every spawn in a test must.
-// The child's environment is named keys and a sandbox for HOME and the temp folders, never a copy of the operator's own (CoalGob t147, 17b).
+// The child's environment is named keys and a sandbox for HOME and the temp folders, never a copy of the operator's own (CoalGob t147).
 const CHILD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-home-'));
 after(() => fs.rmSync(CHILD_HOME, { recursive: true, force: true }));
 const childEnv = (extra = {}) => ({
@@ -155,7 +155,7 @@ test('CLI: FAIL lines name file, line, url and why, the summary line always prin
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-// ---- 29e (b), CoalTipple 29d: the autolink alternative of the link regex was quadratic on a repeated <https:// run with no closing >. The
+// ---- the autolink alternative of the link regex was quadratic on a repeated <https:// run with no closing >. The
 // witness counts the work the reader does (one count per position it visits and per character a run scan reads): no clock.
 const OLD_extractLinks = (text) => {
   const out = [];
@@ -172,7 +172,7 @@ const OLD_extractLinks = (text) => {
 };
 const simplify = (links) => links.map((l) => [l.url, l.line]);
 
-test('the link reader does linear work on the repeated <https:// shapes: steps per character stay bounded, and doubling the text at most doubles the steps -- RED before 29e (b)', () => {
+test('the link reader does linear work on the repeated <https:// shapes: steps per character stay bounded, and doubling the text at most doubles the steps', () => {
   const shapes = { repeatedAutolink: (n) => '<https://x'.repeat(n), openAutolink: (n) => '<https://' + 'a'.repeat(n) };
   for (const [name, make] of Object.entries(shapes)) {
     const at = (n) => { const c = { steps: 0 }; const text = make(n); extractLinks(text, c); return { chars: text.length, steps: c.steps }; };
@@ -197,7 +197,7 @@ test('positive control: a counted stand-in that rescans from every < is quadrati
   assert.ok(b / a >= 3, `doubling took ${b / a} times the steps`);
 });
 
-test('the one-pass reader returns the same links as the old alternation on every markdown file in this tree and on 3000 seeded texts -- the differential for 29e (b)', () => {
+test('the one-pass reader returns the same links as the old alternation on every markdown file in this tree and on 3000 seeded texts', () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const md = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.name.startsWith('.') || e.name === 'node_modules' ? [] : e.isDirectory() ? md(path.join(dir, e.name)) : e.name.endsWith('.md') ? [path.join(dir, e.name)] : []));
   const files = md(root);
@@ -217,9 +217,9 @@ test('the one-pass reader returns the same links as the old alternation on every
   }
 });
 
-// ---- 2026-11-03a: the redirect chain honours the skip list, a control character never reaches a FAIL line raw, and a named file is read only as a
+// ---- the redirect chain honours the skip list, a control character never reaches a FAIL line raw, and a named file is read only as a
 // regular file under a byte bound. Each was RED on the code before it.
-test('checkFiles: a redirect into a skipped host is not followed -- that host is never fetched and the link counts as skipped -- RED before 2026-11-03a', async () => {
+test('checkFiles: a redirect into a skipped host is not followed -- that host is never fetched and the link counts as skipped', async () => {
   const asked = [];
   const fake = async (u) => {
     const host = new URL(u).hostname;
@@ -234,7 +234,7 @@ test('checkFiles: a redirect into a skipped host is not followed -- that host is
 
 const CONTROL = (s) => Array.from(s).filter((ch) => { const c = ch.codePointAt(0); return (c < 0x20 && c !== 0x0a && c !== 0x0d) || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029; });
 
-test('CLI: a control character in a link is written as its code point on the FAIL line, so no line can be forged or erased -- RED before 2026-11-03a', async () => {
+test('CLI: a control character in a link is written as its code point on the FAIL line, so no line can be forged or erased', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
   try {
     const f = path.join(dir, 'README.md');
@@ -248,7 +248,7 @@ test('CLI: a control character in a link is written as its code point on the FAI
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('CLI: a named file past the byte bound, or one that is not a regular file, is a FAIL line, never read -- RED before 2026-11-03a', async () => {
+test('CLI: a named file past the byte bound, or one that is not a regular file, is a FAIL line, never read', async () => {
   const bound = Number(/^const MAX_FILE_BYTES = ([0-9]+);/m.exec(fs.readFileSync(CLI, 'utf8'))?.[1]);
   assert.ok(bound > 0, 'the CLI states its byte bound');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
@@ -264,9 +264,9 @@ test('CLI: a named file past the byte bound, or one that is not a regular file, 
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-// order 2026-11-03b: a named file is opened before any check of its name, a link is refused rather than followed, and a pipe never holds the open.
+// A named file is opened before any check of its name, a link is refused rather than followed, and a pipe never holds the open.
 // The link and pipe legs need a file symlink and a real FIFO; each skips visibly where the account or the volume cannot make one, decided by PROBING the capability (AGENTS.md Hard-won lessons: never by process.platform).
-test('CLI: a named file that is a symlink is refused, never followed -- RED before 2026-11-03b where a file symlink can be made', async (t) => {
+test('CLI: a named file that is a symlink is refused, never followed -- where a file symlink can be made', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
   try {
     fs.writeFileSync(path.join(dir, 'real.md'), `[a](${base}/ok)\n`);
@@ -278,7 +278,7 @@ test('CLI: a named file that is a symlink is refused, never followed -- RED befo
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('CLI: a named file that is a pipe is refused at once, never waited on -- RED before 2026-11-03b where mkfifo exists', async (t) => {
+test('CLI: a named file that is a pipe is refused at once, never waited on -- where mkfifo exists', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
   try {
     const fifo = path.join(dir, 'README.md');
@@ -330,10 +330,10 @@ test('CLI: a named file whose open lands on another file than its name holds is 
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-// 2026-11-16l: GitHub's incident of 2026-11-09 answered anonymous requests 504 for 4.7 minutes while "authenticated requests are unaffected"; the one retry after 2 s did not span it and 17 front-door links went red.
+// GitHub's incident of 2026-11-09 answered anonymous requests 504 for 4.7 minutes while "authenticated requests are unaffected"; the one retry after 2 s did not span it and 17 front-door links went red.
 const apiStub = (web, api) => { const calls = []; return { calls, fetchFn: async (url, init) => { const u = String(url); calls.push({ u, auth: init.headers.authorization }); const s = u.startsWith('https://api.github.com/') ? api(u) : web(u); return { status: s, headers: { get: () => null }, body: null }; } }; };
 const oneLink = (u) => [{ name: 'README.md', text: `[x](${u})\n` }];
-test('checkFiles: a github.com repository or account link that stays 5xx is read through the REST API with the token, sent to the API host only; a 504 that persists stays a finding -- RED before 16l', async () => {
+test('checkFiles: a github.com repository or account link that stays 5xx is read through the REST API with the token, sent to the API host only; a 504 that persists stays a finding', async () => {
   let m = apiStub(() => 504, () => 200);
   let r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'T-123' });
   assert.deepEqual(r.findings, [], 'the REST answer is the page answer');
@@ -352,7 +352,7 @@ test('checkFiles: a github.com repository or account link that stays 5xx is read
     assert.match(r.findings[0].message, /HTTP 504/, 'an API that does not answer 2xx or 404 leaves the 504 standing');
   }
   m = apiStub(() => 504, () => 200);
-  // 23e: a blob link now has a REST twin (the contents API, tested below), so the deep page without one is an issue
+  // A blob link now has a REST twin (the contents API, tested below), so the deep page without one is an issue
   r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine/issues/1'), { fetchFn: m.fetchFn, retryMs: 0, token: 'T-123' });
   assert.match(r.findings[0].message, /HTTP 504/, 'a deep page has no REST twin here: its 504 stands');
   assert.ok(!m.calls.some((c) => c.u.startsWith('https://api.github.com/')), 'and the API is not asked');
@@ -366,8 +366,8 @@ test('checkFiles: a github.com repository or account link that stays 5xx is read
   assert.equal(m.calls.length, 1, 'a page that answers is never asked of the API');
 });
 
-// 2026-11-16m: the two guards the review found untested (the host check, redirect:'manual') and the reserved routes -- each is killed by removing it
-test('apiRouteOf and viaApi: only github.com itself is asked, the call never follows a redirect with the token, and a github.com product page is not an account or a repository -- RED before 16m (three survivors)', async () => {
+// The two guards the review found untested (the host check, redirect:'manual') and the reserved routes -- each is killed by removing it
+test('apiRouteOf and viaApi: only github.com itself is asked, the call never follows a redirect with the token, and a github.com product page is not an account or a repository', async () => {
   const { apiRouteOf } = await import('./lib/front-door-links.mjs');
   for (const u of ['https://gist.github.com/a/b', 'https://github.com.evil.example/a/b', 'https://example.com/a/b', 'https://api.github.com/repos/a/b', 'https://raw.githubusercontent.com/a/b']) assert.strictEqual(apiRouteOf(u), null, u);
   for (const u of ['https://github.com/pricing', 'https://github.com/sponsors/someone', 'https://github.com/orgs/TheColliery', 'https://github.com/topics/ai', 'https://github.com/Settings', 'https://github.com/features/actions']) assert.strictEqual(apiRouteOf(u), null, u);
@@ -391,7 +391,7 @@ test('apiRouteOf and viaApi: only github.com itself is asked, the call never fol
 });
 
 // 2026-11-17 (the m5 review): the list is ours and incomplete, a real organisation called community must keep its REST fallback, and the four routes the review named are reserved. Red-first: against the
-// 16m list community is reserved and home, mcp, sitemap and status are not.
+// The names list and community are reserved, and home, mcp, sitemap and status are not.
 test('apiRouteOf: github.com/community is an organisation (asked of the API), and /home, /mcp, /sitemap and /status are product pages (not asked); the list says it is ours -- RED before 2026-11-17', async () => {
   const { apiRouteOf, RESERVED_ROUTES } = await import('./lib/front-door-links.mjs');
   assert.strictEqual(apiRouteOf('https://github.com/community'), '/users/community');
@@ -401,9 +401,9 @@ test('apiRouteOf: github.com/community is an organisation (asked of the API), an
   assert.match(fs.readFileSync(new URL('./lib/front-door-links.mjs', import.meta.url), 'utf8'), /THE LIST IS OURS AND INCOMPLETE/, 'the code says whose list it is');
 });
 
-// 2026-11-23e: run 45182146410 went red on 24 github.com/<owner>/<repo>/blob/<ref>/<path> links that answered 503 to the runner while every file was there
+// Run 45182146410 went red on 24 github.com/<owner>/<repo>/blob/<ref>/<path> links that answered 503 to the runner while every file was there
 // (the re-run went green). A blob link that stays 5xx after the retry is now asked of the contents API, the same rails as the repository fallback.
-test('checkFiles: a github.com blob link that stays 5xx is read through the contents API at its ref, with the token on the API host only -- RED before 23e', async () => {
+test('checkFiles: a github.com blob link that stays 5xx is read through the contents API at its ref, with the token on the API host only', async () => {
   const { apiRouteOf } = await import('./lib/front-door-links.mjs');
   let m = apiStub(() => 503, () => 200);
   let r = await checkFiles(oneLink('https://github.com/TheColliery/.github/blob/main/benchmarks/CoalMine/RESULTS.md'), { fetchFn: m.fetchFn, retryMs: 0, token: 'T-123' });
@@ -419,7 +419,7 @@ test('checkFiles: a github.com blob link that stays 5xx is read through the cont
   for (const u of ['https://github.com/a/b/blob/main', 'https://github.com/a/b/blob', 'https://github.com/pricing/b/blob/main/x.md']) assert.strictEqual(apiRouteOf(u), null, u + ' names no file');
 });
 
-test('checkFiles: a blob link to a missing file stays a finding: the contents API 404 is the answer, and a page that answers 404 is never asked of the API -- RED before 23e', async () => {
+test('checkFiles: a blob link to a missing file stays a finding: the contents API 404 is the answer, and a page that answers 404 is never asked of the API', async () => {
   let m = apiStub(() => 503, () => 404);
   let r = await checkFiles(oneLink('https://github.com/TheColliery/.github/blob/main/NO-SUCH-FILE.md'), { fetchFn: m.fetchFn, retryMs: 0, token: 'T-123' });
   assert.equal(r.findings.length, 1);
@@ -430,7 +430,7 @@ test('checkFiles: a blob link to a missing file stays a finding: the contents AP
   assert.ok(!m.calls.some((c) => c.u.startsWith('https://api.github.com/')), 'a 404 is not transient, so the API is not asked');
 });
 
-// 27d (main's ruling on the 27b unit 3 study, the class "a link checker's verdict on an IMAGE a rendering service draws"): a badge image says nothing about
+// A badge image says nothing about
 // the repository. shields.io answers 200 even for a repository that does not exist (measured 2026-11-27), so a badge can only fail this check on transport,
 // and a slow badge host turned rooms red with nothing broken in them (CoalFace run 45917054673, CoalLedger 45924433003, this repo 44878552404). So an IMAGE
 // destination whose host gives no answer, a 5xx or a 429 is a WARNING that does not fail the run; an image that answers 4xx, and every link, still fail it.
@@ -441,20 +441,20 @@ const timeoutsFor = (prefixes, table = {}) => async (url) => {
   return { status, headers: { get: () => null }, body: null };
 };
 const BADGE = 'https://img.shields.io/github/v/tag/TheColliery/CoalLedger?label=version&color=blue';
-test('extractLinks: an image destination is marked as one, a link is not, a badge wrapped in a link gives both -- RED before 27d', () => {
+test('extractLinks: an image destination is marked as one, a link is not, a badge wrapped in a link gives both', () => {
   const ls = extractLinks(`[![version](${BADGE})](https://github.com/TheColliery/CoalLedger/releases)\n![plain](https://img.example.test/a.png)\n[page](https://docs.example.test/p)\n`);
   assert.deepEqual(ls.map((l) => [l.url, l.image === true]), [
     [BADGE, true], ['https://github.com/TheColliery/CoalLedger/releases', false], ['https://img.example.test/a.png', true], ['https://docs.example.test/p', false],
   ]);
 });
-test('checkFiles: a badge IMAGE whose host times out is a warning, never a finding (the 27b witness) -- RED before 27d', async () => {
+test('checkFiles: a badge IMAGE whose host times out is a warning, never a finding', async () => {
   const r = await checkFiles([{ name: 'README.md', text: `[![version](${BADGE})](https://github.com/TheColliery/CoalLedger/releases)\n` }], { fetchFn: timeoutsFor(['https://img.shields.io/']), retryMs: 0 });
   assert.deepEqual(r.findings, [], 'a slow badge host turned the run red');
   assert.equal(r.warnings.length, 1);
   assert.deepEqual([r.warnings[0].file, r.warnings[0].line, r.warnings[0].url], ['README.md', 1, BADGE]);
   assert.match(r.warnings[0].message, /no answer \(timeout\)/);
 });
-test('checkFiles: an image whose host answers 5xx or 429 after the retry is a warning; an image that answers 404 is still a finding -- RED before 27d', async () => {
+test('checkFiles: an image whose host answers 5xx or 429 after the retry is a warning; an image that answers 404 is still a finding', async () => {
   for (const status of [503, 504, 429]) {
     const r = await checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn: timeoutsFor([], { 'https://img.shields.io/': status }), retryMs: 0 });
     assert.deepEqual(r.findings, [], `an image answering ${status} is not a finding`);
@@ -465,7 +465,7 @@ test('checkFiles: an image whose host answers 5xx or 429 after the retry is a wa
   assert.match(r404.findings[0].message, /HTTP 404/);
   assert.deepEqual(r404.warnings, []);
 });
-test('checkFiles: a page LINK whose host times out or answers 503 is still a finding, the same URL as an image beside it notwithstanding -- kept by 27d', async () => {
+test('checkFiles: a page LINK whose host times out or answers 503 is still a finding, the same URL as an image beside it notwithstanding', async () => {
   let r = await checkFiles([{ name: 'R.md', text: '[docs](https://docs.example.test/page)\n' }], { fetchFn: timeoutsFor(['https://docs.example.test/']), retryMs: 0 });
   assert.equal(r.findings.length, 1);
   assert.match(r.findings[0].message, /no answer \(timeout\)/);
@@ -474,7 +474,7 @@ test('checkFiles: a page LINK whose host times out or answers 503 is still a fin
   assert.deepEqual(r.findings.map((f) => f.line), [2], 'the link fails; the image beside it at the same URL only warns');
   assert.deepEqual(r.warnings.map((w) => w.line), [1]);
 });
-test('CLI: an image warning is a WARN line, counted in the summary, and leaves the exit 0; a link at the same failing host still exits 1 -- RED before 27d', async () => {
+test('CLI: an image warning is a WARN line, counted in the summary, and leaves the exit 0; a link at the same failing host still exits 1', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
   try {
     const img = path.join(dir, 'README.md');
@@ -490,10 +490,10 @@ test('CLI: an image warning is a WARN line, counted in the summary, and leaves t
     assert.match(l.stdout, /^FAIL .*SECURITY\.md:1: .*\/always-503: HTTP 503$/m);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
-// 27e (the umbrella auditor's 27f INSPECT of #249, findings 1, 2 and 5): only a host that times out, answers a 5xx or answers 429 makes an image a
+// Only a host that times out, answers a 5xx or answers 429 makes an image a
 // warning. A name that does not resolve, a refused connection or a bad certificate says the host is gone or broken, and the run fails on it.
 const failsWith = (code) => async () => { throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error(code), { code }) }); };
-test('checkFiles: an image whose host name does not resolve, refuses the connection or shows an expired certificate is a finding, never a warning -- RED before 27e', async () => {
+test('checkFiles: an image whose host name does not resolve, refuses the connection or shows an expired certificate is a finding, never a warning', async () => {
   for (const code of ['ENOTFOUND', 'ECONNREFUSED', 'CERT_HAS_EXPIRED']) {
     const r = await checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn: failsWith(code), retryMs: 0 });
     assert.equal(r.findings.length, 1, `an image whose fetch fails with ${code} is a finding`);
@@ -501,16 +501,16 @@ test('checkFiles: an image whose host name does not resolve, refuses the connect
     assert.deepEqual(r.warnings, [], `an image whose fetch fails with ${code} is not a warning`);
   }
 });
-test('extractLinks: an escaped bang is text, so the link after it is a link, not an image; an escaped backslash before a bang leaves the image -- RED before 27e', () => {
+test('extractLinks: an escaped bang is text, so the link after it is a link, not an image; an escaped backslash before a bang leaves the image', () => {
   const ls = extractLinks('Read this\\![the guide](https://docs.example.test/guide)\nA path \\\\![b](https://img.example.test/b.png)\n');
   assert.deepEqual(ls.map((l) => [l.url, l.image === true]), [['https://docs.example.test/guide', false], ['https://img.example.test/b.png', true]]);
 });
-test('checkFiles: a link after an escaped bang whose host answers 503 is a finding (the auditor\'s P5) -- RED before 27e', async () => {
+test('checkFiles: a link after an escaped bang whose host answers 503 is a finding (the auditor\'s P5)', async () => {
   const r = await checkFiles([{ name: 'R.md', text: 'Read this\\![the guide](https://docs.example.test/guide)\n' }], { fetchFn: timeoutsFor([], { 'https://docs.example.test/': 503 }), retryMs: 0 });
   assert.equal(r.findings.length, 1);
   assert.deepEqual(r.warnings, []);
 });
-test('CLI under GitHub Actions: each WARN line also goes out as a ::warning annotation naming the file and the line, its values escaped; outside Actions no annotation is printed -- RED before 27e', async () => {
+test('CLI under GitHub Actions: each WARN line also goes out as a ::warning annotation naming the file and the line, its values escaped; outside Actions no annotation is printed', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
   try {
     const img = path.join(dir, 'a,b.md');
@@ -527,10 +527,10 @@ test('CLI under GitHub Actions: each WARN line also goes out as a ::warning anno
     assert.ok(!plain.stdout.includes('::warning'), 'outside GitHub Actions no workflow command is printed');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
-// 27g (the umbrella auditor's 27g attack on #249, LOW 1 to 3). LOW 1: a timeout reaches the engine under several names (the abort signal's own, undici's
+// Three cases. LOW 1: a timeout reaches the engine under several names (the abort signal's own, undici's
 // connect, headers and body timeouts, the system's ETIMEDOUT); each is the one cause the ruling names, so each makes an image a warning. A name that
 // does not resolve right now (EAI_AGAIN) is not a timeout and still fails.
-test('checkFiles: an image whose host times out under any of the timeout family\'s names is a warning; EAI_AGAIN is still a finding -- RED before 27g', async () => {
+test('checkFiles: an image whose host times out under any of the timeout family\'s names is a warning; EAI_AGAIN is still a finding', async () => {
   for (const code of ['UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'ETIMEDOUT']) {
     const r = await checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn: failsWith(code), retryMs: 0 });
     assert.deepEqual(r.findings, [], `an image whose fetch fails with ${code} is not a finding`);
@@ -545,7 +545,7 @@ test('checkFiles: an image whose host times out under any of the timeout family\
 // WARN or FAIL line into a legacy runner command. LOW 3: the annotation's data passes the same printable rule as the plain lines, so no control
 // character reaches the log raw.
 const BS = String.fromCharCode(92);
-test('CLI: a URL holding ##[ never prints ##[ in a WARN, FAIL or ::warning line, and a control character in a URL never reaches the annotation raw -- RED before 27g', async () => {
+test('CLI: a URL holding ##[ never prints ##[ in a WARN, FAIL or ::warning line, and a control character in a URL never reaches the annotation raw', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
   try {
     const ESC = String.fromCharCode(27);
@@ -563,10 +563,10 @@ test('CLI: a URL holding ##[ never prints ##[ in a WARN, FAIL or ::warning line,
     assert.ok(notes.some((l) => l.includes(`${BS}u{1b}x`)), 'the escape character is written as its code point');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
-// 27i (the umbrella auditor's 27h LOW notes on #251). (a) Node's own connect timeout: when address-family selection has tried every address and holds no
+// (a) Node's own connect timeout: when address-family selection has tried every address and holds no
 // error, net.js destroys the socket with ERR_SOCKET_CONNECTION_TIMEOUT (lib/net.js on v22.x and v24.x, the auditor's reading), a timeout like the others. And
 // the family is matched WHOLE: a code that only contains a family name is no timeout.
-test('checkFiles: an image whose connect times out in Node\'s own address selection (ERR_SOCKET_CONNECTION_TIMEOUT) is a warning; a code that only CONTAINS a family name is a finding -- RED before 27i', async () => {
+test('checkFiles: an image whose connect times out in Node\'s own address selection (ERR_SOCKET_CONNECTION_TIMEOUT) is a warning; a code that only CONTAINS a family name is a finding', async () => {
   const r = await checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn: failsWith('ERR_SOCKET_CONNECTION_TIMEOUT'), retryMs: 0 });
   assert.deepEqual(r.findings, [], 'ERR_SOCKET_CONNECTION_TIMEOUT is a timeout');
   assert.equal(r.warnings.length, 1);
@@ -577,7 +577,7 @@ test('checkFiles: an image whose connect times out in Node\'s own address select
   }
 });
 // (b) the annotation's file property passes printable too: a file whose name holds ##[ (Windows allows it) never prints the legacy mark on any line.
-test('CLI under GitHub Actions: a front door whose file name holds ##[ never prints ##[, the annotation\'s file= included -- RED before 27i (pins printable on file=)', async () => {
+test('CLI under GitHub Actions: a front door whose file name holds ##[ never prints ##[, the annotation\'s file= included', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
   try {
     const odd = path.join(dir, 'x##[error]y.md');
@@ -591,7 +591,7 @@ test('CLI under GitHub Actions: a front door whose file name holds ##[ never pri
     assert.ok(note.slice(0, note.indexOf('::', 2)).includes(`x#${BS}u{23}[error]y.md`), `the file property shows the broken mark: ${note}`);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
-// 28a (the umbrella auditor's 27i LOW notes on #253). (1) The family is matched case-sensitively: the codes are the runtimes' own spellings, and a
+// (1) The family is matched case-sensitively: the codes are the runtimes' own spellings, and a
 // lower-case near miss is no timeout (its case-blind mutant, n4, survived the suite).
 test('checkFiles: the timeout family is matched case-sensitively: etimedout is a finding, never a warning -- pins the case (the auditor\'s n4)', async () => {
   const r = await checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn: failsWith('etimedout'), retryMs: 0 });
@@ -600,17 +600,17 @@ test('checkFiles: the timeout family is matched case-sensitively: etimedout is a
 });
 // (2) The order of printable and the property escape on the annotation's file= (its swapped mutant, f2, survived): printable first makes a control
 // character a visible code point, and only then are `%`, `:` and `,` escaped. A unit test of the CLI's own helper, so no such file is needed on disk.
-test('annotationFile: printable runs before the property escape: a newline in a file name is shown as its code point, then : , % are escaped -- RED before 28a', async () => {
+test('annotationFile: printable runs before the property escape: a newline in a file name is shown as its code point, then : , % are escaped', async () => {
   const { annotationFile, annotationData } = await import(pathToFileURL(CLI).href);
   const NL = String.fromCharCode(10);
   assert.equal(annotationFile(`a${NL}::error::x,y%.md`), `a${BS}u{a}%3A%3Aerror%3A%3Ax%2Cy%25.md`);
   assert.equal(annotationData(`u${NL}##[error]v%`), `u${BS}u{a}#${BS}u{23}[error]v%25`, 'the data: printable first, then %, CR and LF');
 });
-// 28a unit 3 (main's ruling on the auditor's 27h hole 5 and its 27i point A): under GitHub Actions the CLI prints its count as ONE notice of its own,
+// Under GitHub Actions the CLI prints its count as ONE notice of its own,
 // `::notice title=front-door-links-count::N finding(s), M warning(s)`, before any warning, with BOTH numbers always (the summary line leaves the warnings
 // part out at zero). Notices have their own budget of ten per step (actions/runner ExecutionContext.cs), so the count survives ten warnings, and the weekly
 // watcher reads it from the run's annotations, never from the log.
-test('CLI under GitHub Actions: exactly one count notice, both numbers always, printed before the first warning; outside Actions none -- RED before 28a', async () => {
+test('CLI under GitHub Actions: exactly one count notice, both numbers always, printed before the first warning; outside Actions none', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
   try {
     const NOTICE = /^::notice title=front-door-links-count::(\d+) finding\(s\), (\d+) warning\(s\)$/;
@@ -635,7 +635,7 @@ test('CLI under GitHub Actions: exactly one count notice, both numbers always, p
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-// 28c (the umbrella auditor's 28a findings 1 and 2 on #254): the entry-point guard never answers "not the entry" by failing. When the platform's realpath
+// The entry-point guard never answers "not the entry" by failing. When the platform's realpath
 // throws (a volume whose final path it cannot name), the check still runs and still fails loud; a run that read nothing and passed is the worst outcome
 // this file has. And the realpath half is pinned: a CLI run through a folder link (a junction on Windows), without the preserve flags, still runs.
 const runAt = (script, args, env = {}) => new Promise((resolve) => {
@@ -644,7 +644,7 @@ const runAt = (script, args, env = {}) => new Promise((resolve) => {
   child.stdout.on('data', (d) => { stdout += d; }); child.stderr.on('data', (d) => { stderr += d; });
   child.on('close', (status) => resolve({ status, stdout, stderr }));
 });
-test('CLI: when fs.realpathSync.native throws, the check still runs: it prints its summary line and exits by its findings -- RED before 28c (finding 1)', async () => {
+test('CLI: when fs.realpathSync.native throws, the check still runs: it prints its summary line and exits by its findings', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
   try {
     const preload = path.join(dir, 'realpath-throws.mjs');
@@ -668,14 +668,14 @@ test('CLI: run through a folder link (a junction on Windows, a directory symlink
     assert.match(r.stdout, /^1 finding\(s\); 1 link\(s\) in 1 file\(s\), 1 fetched$/m, r.stdout + r.stderr);
   } finally { unlinkFolderLink(link); fs.rmSync(dir, { recursive: true, force: true }); }
 });
-// 28e (the umbrella auditor's 28b return, its finding 1 and LOW 1 to 3; main's ruling (a)): the guard takes the shape six scripts here already carry
+// The guard takes the shape six scripts here already carry
 // (e0eba02, 2026-11-16): realpath on both sides; if that throws, file identity; last, the plain paths. An import never runs the check.
 // LOW 3: a folder link is removed by itself before its sandbox, so no recursive remove is ever asked to walk through it.
 function unlinkFolderLink(link) {
   try { fs.rmdirSync(link); } catch { try { fs.unlinkSync(link); } catch { /* not there: the test skipped before making it */ } }
   let still = false;
   try { fs.lstatSync(link); still = true; } catch { /* gone, or never made */ }
-  if (still) throw new Error(`the folder link ${link} is still there: the recursive remove would walk through it (29d, LOW 3 of the auditor's 28d)`);
+  if (still) throw new Error(`the folder link ${link} is still there: the recursive remove would walk through it`);
 }
 // An import of the CLI through `node -e`, as e0eba02's test imports the five scripts; awaited, since the server it might fetch from is this process's.
 const importRun = (args, env = {}) => new Promise((resolve) => {
@@ -684,7 +684,7 @@ const importRun = (args, env = {}) => new Promise((resolve) => {
   child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
   child.on('close', (status) => resolve({ status, out }));
 });
-test('CLI imported with an argv path that names no file does not run, even when a later argument is a markdown file: the guard asks file identity before it answers -- RED before 28e (finding 1, e0eba02\'s pin)', async () => {
+test('CLI imported with an argv path that names no file does not run, even when a later argument is a markdown file: the guard asks file identity before it answers', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
   try {
     const doc = path.join(dir, 'README.md');
@@ -716,10 +716,10 @@ test('CLI run through a folder link WITH --preserve-symlinks-main still runs: bo
     assert.match(r.stdout, /^1 finding\(s\); 1 link\(s\) in 1 file\(s\), 1 fetched$/m, r.stdout + r.stderr);
   } finally { unlinkFolderLink(link); fs.rmSync(dir, { recursive: true, force: true }); }
 });
-// T-29sw-1 (CoalTipple's E1 at v1.8.16, a canon courier, 28l): apiRouteOf looked only at the hostname, so github.com:1/<owner>/<repo> got the same REST route as the
+// T-29sw-1 (CoalTipple's E1 at v1.8.16, a canon courier): apiRouteOf looked only at the hostname, so github.com:1/<owner>/<repo> got the same REST route as the
 // default port, and the API's 200 cleared a link whose page can never be fetched (a fetch of that URL throws "bad port", so the page probe reads status 0). A link with an
 // explicit non-default port has no REST twin: the page's own answer stands. WHATWG URL drops a default port (:443 on https), so port is empty for it.
-test('apiRouteOf: a github.com URL with an explicit non-default port has no REST route; the default port, written out, still has one -- RED before 28l', async () => {
+test('apiRouteOf: a github.com URL with an explicit non-default port has no REST route; the default port, written out, still has one', async () => {
   const { apiRouteOf } = await import('./lib/front-door-links.mjs');
   for (const u of ['https://github.com:1/TheColliery/CoalMine', 'https://github.com:8080/TheColliery', 'https://github.com:1/a/b/blob/main/x.md', 'https://github.com:65535/TheColliery/CoalMine/',
     'http://github.com:8080/TheColliery/CoalMine', 'https://github.com:80/TheColliery/CoalMine']) { // 28o (the auditor's k7, k8): an http link with a port, and :80 on an https link, are not the default port either
@@ -730,7 +730,7 @@ test('apiRouteOf: a github.com URL with an explicit non-default port has no REST
   assert.strictEqual(apiRouteOf('https://github.com:443/a/b/blob/main/x.md'), '/repos/a/b/contents/x.md?ref=main');
 });
 
-test('checkFiles: a github.com link on a non-default port that stays 5xx is never asked of the API, and stays a finding -- RED before 28l', async () => {
+test('checkFiles: a github.com link on a non-default port that stays 5xx is never asked of the API, and stays a finding', async () => {
   const m = apiStub(() => 503, () => 200);
   const r = await checkFiles(oneLink('https://github.com:1/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'T-123' });
   assert.equal(r.findings.length, 1, JSON.stringify(r.findings));

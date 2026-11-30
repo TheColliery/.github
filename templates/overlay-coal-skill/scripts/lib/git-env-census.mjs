@@ -1,5 +1,5 @@
 // ponytail: 915 lines at declaration -- one token census: the lexer, the binding index and every env rule (alias, helper, allowlist literal, key list, options object) read the same token arrays, so splitting them would force each rule to re-pass the shared indexes.
-// THE CANON GIT-SPAWN CENSUS (08d D1/D3, 2026-10-09) -- the ONE rule the flock holds for what environment a `git` child gets. Does every spawnSync/execFileSync('git', ...)
+// THE CANON GIT-SPAWN CENSUS -- the ONE rule the flock holds for what environment a `git` child gets. Does every spawnSync/execFileSync('git', ...)
 // carry an explicit `env:` whose value cannot let an ambient GIT_* name reach the child? A git hook exports an ABSOLUTE GIT_DIR / GIT_INDEX_FILE, and a fixture or a gate that
 // inherits them acts on (or re-initialises) the REAL repository. Seven rooms built this census seven ways and each reviewer found a bypass the others had
 // not; CoalTipple's token census is the base because it passed every one of the witness vectors the others had found, and this file carries it once, with the
@@ -43,7 +43,7 @@
 //      every such slash that has a closing slash on its line is read BOTH ways: as lexed, and again as the start of a regex, and
 //      every spawn after it, to the end of the file, is judged under either reading (a spawn found by either is counted, a
 //      finding from either is a finding). A second ambiguous slash that shows only once the first is forced is forced in turn
-//      (N26), and a file with more than MAX_READINGS (16) readings is refused as a whole (N27). The other way is read too (09f): a '/' the
+//      (N26), and a file with more than MAX_READINGS (16) readings is refused as a whole (N27). The other way is read too: a '/' the
 //      lexer read as a REGEX after `of`, `yield` or `await` (plain names in some files) or after the '}' of a function or class written as an
 //      expression is read again as division, and a '/' after a postfix ++ or -- is read as division and again as a regex. A keyword written
 //      as a property name (o.of / 2) is a name, and `default` starts a regex (export default /x/). What it still does not do: read a head or
@@ -52,7 +52,7 @@
 //      that ends inside a template, a template hole or a block comment is a finding, not a silent pass. The cost is a false finding on genuine division that
 //      is followed, later on its line, by a quote, a backtick or another slash, in a file that names a git spawn after it: a
 //      visible refusal, never a silent pass (re-derive how many a tree holds: import scanGitSpawns and collectScriptsMjs from this file
-//      in a node -e over a clone, no pin; 09f measured none of this class in nine trees, the org repository and eight rooms);
+//      in a node -e over a clone, no pin; a measurement found none of this class in nine trees, the org repository and eight rooms);
 //   2. identifier lookups are FILE-WIDE, not scope-aware: every declaration and use of a name counts, so two
 //      functions that each build a clean `env` are both refused (route one through gitEnv());
 //   3. an imported helper is trusted only under the names gitEnv and gitTestEnv, and only when it is imported under THAT name
@@ -90,7 +90,7 @@
 //      object. The canon's own control P9 passes this idiom, so the guard is the room's own test of the helper that holds it (R6). A name declared once
 //      with an object literal is told apart and refused; a parameter or any other name stays passed.
 //  13. a name is trusted as a helper only while the file never WRITES it (an assignment, a compound or logical assignment, ++ or --, a
-//      destructuring target) and never BINDS it again as a parameter, a catch binding or a destructured name (09f: CoalLedger F39 A5 A7,
+//      destructuring target) and never BINDS it again as a parameter, a catch binding or a destructured name (CoalLedger F39 A5 A7,
 //      CoalBoard 126 129 NEW-b, CoalWash C5 N8). A write through Object.prototype refuses the whole file; a READ of a prototype method
 //      (Object.prototype.hasOwnProperty.call(o, k)) does not. An escaped spelling in an options key (env) is refused, because the last
 //      duplicate key wins at run time.

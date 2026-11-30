@@ -75,7 +75,7 @@ test('prune-release-zips.mjs: flag on but GITHUB_TOKEN/GITHUB_REPOSITORY missing
   assert.match(res.stderr, /GITHUB_TOKEN and GITHUB_REPOSITORY must both be set/);
 });
 
-// 14h item 14 (7), CoalFace #9 = CoalLedger #7 (Major): `for (let page = 1; page < 10; page++)` read nine pages and stopped SILENTLY, so a repository with more than 900 Releases handed the
+// `for (let page = 1; page < 10; page++)` read nine pages and stopped SILENTLY, so a repository with more than 900 Releases handed the
 // selection a list that was missing its newest-or-oldest Releases and could prune the wrong one. The pager now reads until a short page, and fails loud when the cap is reached on a full page.
 
 const fakePages = (total, seen = []) => async (url) => {
@@ -87,7 +87,7 @@ const fakePages = (total, seen = []) => async (url) => {
   return { ok: true, status: 200, json: async () => body };
 };
 
-test('listReleases reads every page until a short one: 950 and 1,000 Releases are listed whole (a full last page is followed by an empty one) -- RED before 14h (7)', async () => {
+test('listReleases reads every page until a short one: 950 and 1,000 Releases are listed whole (a full last page is followed by an empty one)', async () => {
   for (const total of [0, 99, 100, 250, 900, 950, 1000]) {
     const seen = [];
     const got = await listReleases('o/r', 't', fakePages(total, seen));
@@ -109,8 +109,8 @@ test('listReleases: an HTTP error or a body that is not a list is a failure nami
   await assert.rejects(listReleases('o/r', 't', async () => ({ ok: true, status: 200, json: async () => ({ message: 'x' }) })), /page 1 .*not a list/);
 });
 
-// 14h (item 14, courier 10; CoalLedger PR #20 #12): every spawn of this file goes through the sandboxed spawnIn above, so no child of prune-release-zips.mjs sees the developer's profile, temp folder or an ambient token.
-test('prune-release-zips.mjs tests: spawnIn is the only spawn call in this file, and run() is built on it -- RED before 14h (10 #12)', () => {
+// Every spawn of this file goes through the sandboxed spawnIn above, so no child of prune-release-zips.mjs sees the developer's profile, temp folder or an ambient token.
+test('prune-release-zips.mjs tests: spawnIn is the only spawn call in this file, and run() is built on it', () => {
   const src = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
   const calls = src.split('\n').filter((l) => !l.trim().startsWith('//') && /spawnSync\(/.test(l)).map((l) => l.trim().slice(0, 60));
   assert.equal(calls.length, 1, calls.join(' | '));
@@ -142,8 +142,8 @@ test('childEnv: overriding a sandbox key without naming it in allow throws; nami
 });
 
 // CoalFace, CoalHearth and CoalLedger each carried a pin for this file because its sandboxEnv spread the caller's object and a conditional object and set no GIT_CONFIG_NOSYSTEM
-// (the CoalWorks chief's 08c, canon item 4 i). The literal below is what lets the pin come out: the system git config is off, and the only spread is the allowlisted base.
-test('sandboxEnv: one literal of named keys with GIT_CONFIG_NOSYSTEM the literal 1 and no spread but the allowlisted base -- RED before the 08c canon ticket', () => {
+// The literal below is what lets the pin come out: the system git config is off, and the only spread is the allowlisted base.
+test('sandboxEnv: one literal of named keys with GIT_CONFIG_NOSYSTEM the literal 1 and no spread but the allowlisted base', () => {
   assert.equal(sandboxEnv(path.join(os.tmpdir(), 'sandbox-env-probe')).GIT_CONFIG_NOSYSTEM, '1');
   const src = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
   const body = src.slice(src.indexOf('const sandboxEnv = (dir) => ({'), src.indexOf('// The environment of a spawned script'));

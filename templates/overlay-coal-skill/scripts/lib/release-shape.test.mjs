@@ -34,9 +34,9 @@ test('extractChangelogEntry: version mismatch (tag cut without updating CHANGELO
   assert.throws(() => extractChangelogEntry(CL, '3.20.1'), (e) => e instanceof ChangelogShapeError && /pushed tag is v3\.20\.1/.test(e.message));
 });
 
-// 14h (item 14, courier 10; CoalLedger PR #20 #8): the standard `## [Unreleased]` heading carries no date, so it used to throw from the DATE check, whose message merely quotes the heading;
+// The standard `## [Unreleased]` heading carries no date, so it used to throw from the DATE check, whose message merely quotes the heading;
 // the test matched /Unreleased/, which that message holds, so it stayed green with the [Unreleased] branch deleted. The test now holds the branch's own message, for the standard and the dated heading.
-test('extractChangelogEntry: [Unreleased] top entry fails loud with the rule\'s own message, dated or not -- RED before 14h (10 #8)', () => {
+test('extractChangelogEntry: [Unreleased] top entry fails loud with the rule\'s own message, dated or not', () => {
   for (const heading of ['## [Unreleased]', '## [unreleased]', '## [Unreleased] - 2026-10-14', '##[Unreleased]']) {
     const cl = `${heading}\n\nsomething\n`;
     assert.throws(() => extractChangelogEntry(cl, '1.0.0'), (e) => e instanceof ChangelogShapeError && /top entry is still \[Unreleased\] -- the CHANGELOG entry is written and finalized BEFORE the tag/.test(e.message), heading);
@@ -268,7 +268,7 @@ test('mirroredTitleOverflow counts UTF-16 units (the conservative count: an astr
   assert.ok(mirroredTitleOverflow('R', 'v1.0.0', name) !== null, '100 emoji are 200 units: held, never risked');
 });
 
-test('extractChangelogEntry: a summary line carrying a control character is refused by name, never printed or posted -- RED before 2026-11-03a', () => {
+test('extractChangelogEntry: a summary line carrying a control character is refused by name, never printed or posted', () => {
   // Built from code points so no escape travels through a tool: ESC (C0), a lone CR (C0), DEL, and CSI (C1).
   for (const cp of [0x1b, 0x0d, 0x7f, 0x9b]) {
     const bad = String.fromCharCode(cp);
@@ -373,9 +373,9 @@ test('extractChangelogEntry exact: the entry of THAT version is read from below 
   assert.throws(() => extractChangelogEntry(two, '0.0.1', { pkg: 'py' }), /first \[py\] entry is \[py 0\.0\.3\] but the pushed tag is py-v0\.0\.1/);
 });
 
-// 21i P10 (CodeRabbit on a carrier, 21h D11): a heading inside a fenced example of a newer entry was read as a heading, so an exact lookup took the example as the
+// A heading inside a fenced example of a newer entry was read as a heading, so an exact lookup took the example as the
 // entry, and the example's own `##` line cut the newer entry short. A fence holds literal text: no heading inside one is read.
-test('a heading inside a fenced example is literal text: the exact lookup finds the real entry, hasEntryHeading ignores it, and the newer entry is read whole -- RED before 21i', async () => {
+test('a heading inside a fenced example is literal text: the exact lookup finds the real entry, hasEntryHeading ignores it, and the newer entry is read whole', async () => {
   const { hasEntryHeading } = await import('./release-shape.mjs');
   const fence = '`'.repeat(3);
   const text = ['# Changelog', '', '## [1.3.0] - 2026-11-21', '', 'The newer entry, which shows an example.', '', '### Changed', '- A heading looks like this:', '', fence + 'markdown', '## [1.2.0] - 2026-01-01', '', 'Example summary.', '## [0.9.0] - 2026-01-01', fence, '- And the list goes on.', '', '## [1.2.0] - 2026-10-01', '', 'The real summary of 1.2.0.', '', '### Fixed', '- x', ''].join('\n');

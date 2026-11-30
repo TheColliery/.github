@@ -12,7 +12,7 @@
 // reaches, ends that file alone and the rest of the roster still runs. The reading is CoalFace's machine-reading.mjs, adopted byte for byte beside this file and called as a child:
 // it is the one core, `decide()` included, and an improvement to it belongs to CoalFace (its blob id is held by wave-run.test.mjs).
 //
-// A FORCE-EXITED FILE MUST NOT LOSE ITS TAIL (08d D2, 2026-10-09): --test-force-exit ends the file process with process.exit(), and on a POSIX pipe whatever the kernel buffer had not
+// A FORCE-EXITED FILE MUST NOT LOSE ITS TAIL: --test-force-exit ends the file process with process.exit(), and on a POSIX pipe whatever the kernel buffer had not
 // taken yet is discarded, so the reader counts fewer tests than ran and the file reads VACUOUS or, worse, a lost `not ok` reads green. Windows pipes are blocking, so the defect was
 // invisible on the machine that wrote this. Every child gets stdout-sync.mjs as a preload (withStdoutSync), which makes the pipes blocking.
 //

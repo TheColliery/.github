@@ -306,10 +306,10 @@ jobs:
       - name: Stage trimmed-description skill directories
         if: steps.pkg.outputs.package == 'true'
         working-directory: tag-src
-        # SOURCE_DATE_EPOCH = the tag commit's time: the staged files carry it as their mtime, so the ZIPs are reproducible (09g, M1)
+        # SOURCE_DATE_EPOCH = the tag commit's time: the staged files carry it as their mtime, so the ZIPs are reproducible
         run: SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" node scripts/build-claude-ai-zips.mjs
 
-      # Reproducible (09g, M1): TZ=UTC because zip stores a local DOS time; the file list is SORTED by byte value; -X drops the extra
+      # Reproducible: TZ=UTC because zip stores a local DOS time; the file list is SORTED by byte value; -X drops the extra
       # attributes and -D the folder entries; the dotfile exclusion '*/.*' reaches every depth. Rerun on a runner with the same zip, the bytes match.
       - name: Zip each staged skill directory
         if: steps.pkg.outputs.package == 'true'
@@ -448,7 +448,7 @@ jobs:
           fi
 
       # Measured: zip stores mtimes, so a re-run of a tag whose assets are already
-      # published ended RED here. Since 09g the staged files carry the tag commit's time and the list is
+      # published ended RED here. Now the staged files carry the tag commit's time and the list is
       # sorted, so the same zip program rebuilds the same bytes and the decision is `skip`; a different
       # zip program can still differ, and that red stays the safe outcome (nothing is overwritten; a fully
       # published tag has nothing left to do). A run that died before SHA256SUMS.txt was uploaded

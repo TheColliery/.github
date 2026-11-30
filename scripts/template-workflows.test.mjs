@@ -1781,7 +1781,7 @@ const readText = (rel) => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'u
 // The canon secret gate keeps GIT_INDEX_FILE BY DESIGN (commit mode reads the commit's own index, which a hook names through that variable), and GIT_INDEX_FILE is outside the three
 // GIT_ names the rule allows, so its two git spawns are findings the census is right to give. It is the ONE pinned carrier, at this blob; any edit spends the pin. The Bankfire source test was
 // the second until Bankfire returned gitEnv()'s literal alone (bd328f2e, 2026-10-09): it now passes the census with no pin, like the gate test.
-const GATE_PIN = { rel: 'scripts/secret-gate.mjs', blob: '65a54814bbeeab1d38ee25bca1ed8f113e62f7db', why: 'canon secret gate: keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (its gitEnv() copies process.env minus the other GIT_ names); the census counts gitIn\'s execFileSync, the one finding, and the streamed cat-file child (started by spawn, which the census does not count, its rule 5) takes the same gitEnv()' };
+const GATE_PIN = { rel: 'scripts/secret-gate.mjs', blob: '675818d00324205bb99234cdd365696b3190041c', why: 'canon secret gate: keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (its gitEnv() copies process.env minus the other GIT_ names); the census counts gitIn\'s execFileSync, the one finding, and the streamed cat-file child (started by spawn, which the census does not count, its rule 5) takes the same gitEnv()' };
 
 test('the canon secret-gate test passes the canon census with no pin: it builds every git environment from named keys, in all three places it lives -- RED before 08d D3', () => {
   for (const dir of CARRIER_DIRS) {
@@ -2948,5 +2948,28 @@ test('no template carries a house-internal ticket id, the article .gitignore say
   assert.match(sec, /`tools\/`/); assert.match(sec, /`\.githooks\/`/);
   for (const rel of ['scripts/lib/release-shape.mjs', 'scripts/release-notes.mjs', 'scripts/verify-release-shape.mjs', '.github/workflows/create-release.yml']) {
     assert.equal(fs.readFileSync(path.join(art, rel), 'utf8').replace(/\r\n/g, '\n'), fs.readFileSync(path.join(TEMPLATES, 'overlay-coal-skill', rel), 'utf8').replace(/\r\n/g, '\n'), `${rel} stays byte-equal to the overlay copy`);
+  }
+});
+// 12-01d (main's ruling 1, the count ratchet proposed in 12-01c): a carried file says nothing only this house can read, and the batch that took the review-round labels out of the carried files ("21i", "t345 #4", "2026-11-02a")
+// left each file at zero. This test holds that: a file's count of lines that carry such a label is its RECORD (absent = 0), the count must EQUAL the record, so a rise fails and a fall fails until the record is lowered:
+// a record only falls. The shape is a bare two-digit-and-a-letter token, "t" and three digits, or a dated letter, with one named false alarm, the ANSI colour code "31m". Held, as in the ticket-id test: the two scanner copies
+// (Bankfire's blob) and the vector file (its ids and "src" strings are provenance). A duration or size written as "24h" or "10m" is a false alarm the shape cannot tell from a label: write "24 hours" and "10 ms".
+test('no carried file holds a review-round label beyond its record, and a record only falls -- RED on a planted label', () => {
+  const ROUND = /\b(?:(?!31m\b)[0-9]{2}[a-n]|t3[0-9]{2}|2026-[0-9]{2}-[0-9]{2}[a-z])\b/;
+  const roundLines = (text) => text.split(/\r?\n/).filter((l) => ROUND.test(l)).length;
+  const RECORD = {};
+  assert.equal(roundLines('// 21i (21h D20): a held blob\ntest(\'x -- RED before 2026-11-02a\', () => {})\nvalue // t345 #4\nno label here\nthe ANSI code \x1b[31m and 24 hours and 10 ms'), 3, 'a planted label counts, an ANSI code and a spelled duration do not');
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((en) => (en.name === 'node_modules' ? [] : en.isDirectory() ? walk(path.join(d, en.name)) : [path.join(d, en.name)]));
+  const files = walk(TEMPLATES).filter((f) => /\.(mjs|js|cjs|yml|yaml|md|json|jsonc|txt|sh)$|[\\/](pre-push|pre-commit|\.gitignore)$/.test(f) && !/lib[\\/](secret-scan|machine-reading|git-env-census\.vectors)\.mjs$/.test(f));
+  assert.ok(files.length > 100, 'the walk reads the whole templates tree');
+  const off = [];
+  for (const f of files) {
+    const rel = path.relative(TEMPLATES, f).replace(/\\/g, '/');
+    const n = roundLines(fs.readFileSync(f, 'utf8'));
+    if (n !== (RECORD[rel] ?? 0)) off.push(`${rel}: ${n} lines, record ${RECORD[rel] ?? 0}`);
+  }
+  assert.deepEqual(off, [], 'a review-round label in a carried file (or a record that is now too high): reword the line, or lower the record');
+  for (const rel of ['scripts/secret-gate.mjs', 'scripts/secret-gate.test.mjs', 'scripts/front-door-links.mjs', 'scripts/front-door-links.test.mjs', 'scripts/lib/front-door-links.mjs']) {
+    assert.equal(roundLines(fs.readFileSync(path.join(ROOT, rel), 'utf8')), 0, `${rel} (the canon's own copy of a carried file) holds no label either`);
   }
 });
