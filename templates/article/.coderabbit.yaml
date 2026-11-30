@@ -1,5 +1,5 @@
 # CodeRabbit configuration for the article repo kind, DERIVED from the published-code canon, never retyped:
-# the hooks and scripts/** blocks are dropped (an article repository ships no hooks and no scripts of its own beyond the parity-held scanner copies, which keep their block);
+# the hooks and scripts/** blocks are dropped (an article repository ships no hooks, the scripts a room writes for itself get no scripts block here, and the parity-held scanner copies keep theirs);
 # the doc, workflow and scanner blocks and the knowledge_base block are the canon's, byte for byte (scripts/template-workflows.test.mjs holds that).
 #
 # CodeRabbit configuration for the published-code repo kind.

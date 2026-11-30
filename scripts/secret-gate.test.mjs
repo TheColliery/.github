@@ -866,7 +866,7 @@ test('the decode bound gives wide text past it one hit that follows its bytes, n
   assert.strictEqual(wideTexts(utf32le('x'.repeat(200000)))[0], 'x'.repeat(200000));
 });
 
-// 16a (15i NIT-2, the c175 item): the bound itself. Wide text of exactly WIDE_DECODE_MAX_BYTES is still decoded and scanned; one byte more is not
+// The bound itself. Wide text of exactly WIDE_DECODE_MAX_BYTES is still decoded and scanned; one byte more is not
 // (the bound unit test above). This file is exactly 8 MiB, AT the bound on purpose, the largest one still decoded; the unit test above holds the file that is over it. The key at the end is found, and no too-large hit is given.
 test('wide text of exactly the decode bound is still scanned, with no too-large hit', async () => {
   const { scanBytes, WIDE_DECODE_MAX_BYTES } = await import(pathToFileURL(LIB).href);
@@ -1379,7 +1379,7 @@ test('a staged or pushed path that is not valid UTF-8 fails the gate by name ins
 test('the failure message says where each kind of hit is acknowledged: a tree hit in HEAD, a pushed hit in the tip of the ref pushed -- RED before 21a', () => {
   const r = run(repo([{ 'k.txt': 'token = ' + 'gh' + 'p_' + 'Q7w'.repeat(12) + '\n' }]));
   assert.strictEqual(r.code, 1, r.out + r.err);
-  assert.ok(r.out.includes('committed where the gate reads it: for a "tree" hit in HEAD (the commit checked out), for a "pushed" hit in the tip of the ref you push (21i)'), r.out);
+  assert.ok(r.out.includes('committed where the gate reads it: for a "tree" hit in HEAD (the commit checked out), for a "pushed" hit in the tip of the ref you push:'), r.out);
   assert.ok(!r.out.includes('the branch you push'), r.out);
 });
 

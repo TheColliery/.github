@@ -115,7 +115,7 @@ jobs:
               while IFS= read -r rel; do
                 [[ -z "${rel}" || "${rel}" == "${tag}" ]] && continue
                 # The launch form is judged per package line; a Release of another line is neither a stable close nor a re-point candidate. A bare tag skips every
-                # package-prefixed Release the same way (2026-11-12a, CoalLedger t330 #4): counted, it refused a first bare launch or re-pointed the wrong Release.
+                # package-prefixed Release the same way: counted, it refused a first bare launch or re-pointed the wrong Release.
                 relv="${rel}"
                 if [[ -n "${pkg}" ]]; then [[ "${rel}" == "${pkg}-v"* ]] || continue; relv="${rel#"${pkg}-"}"
                 elif [[ "${rel}" =~ ${pkg_tag_re} ]]; then continue; fi

@@ -311,7 +311,7 @@ test('release-notes.mjs --check reads the origin of the repository it runs in, n
 });
 
 // The keep list passes GIT_CEILING_DIRECTORIES through, so a folder that is NOT a repository but sits inside one does not read the
-// enclosing repository's origin when a ceiling says where the search stops (CoalBoard LOW-2).: the ceiling was dropped.
+// enclosing repository's origin when a ceiling says where the search stops (a CoalBoard finding).: the ceiling was dropped.
 test('release-notes.mjs --check: a plain folder inside a repository honours GIT_CEILING_DIRECTORIES and never reads the enclosing origin', () => {
   const outer = scratchWithLib();
   const git = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8', timeout: 30000, env: sandboxEnv(cwd) });

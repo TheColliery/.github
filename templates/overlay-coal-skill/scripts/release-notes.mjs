@@ -95,7 +95,7 @@ function check(args) {
   try { changelog = readChangelog(); } catch (e) { console.error('release-notes --check: could not read CHANGELOG.md: ' + e.message); process.exitCode = 1; return; }
   // the top label is "X.Y.Z", or "<pkg> X.Y.Z" in a multi-package repository: the package rides into the tag and the title
   const label = /^##\s*\[([^\]]+)\]/m.exec(changelog)?.[1] ?? '';
-  // a line break inside the label leaves the second regex nothing to match (21i, 21h D18): a named failure, never a destructured null
+  // a line break inside the label leaves the second regex nothing to match: a named failure, never a destructured null
   const parts = /^(?:([a-z][a-z0-9]*) )?(.*)$/.exec(label);
   if (!parts) { console.error('release-notes --check: the top CHANGELOG heading label "' + label.replace(/\s+/g, ' ') + '" holds a line break; write it on one line'); process.exitCode = 1; return; }
   const [, pkg = '', version = ''] = parts;
@@ -186,7 +186,7 @@ function main() {
   }
 
   try {
-    // a dispatch (CHANGELOG_FALLBACK set) finds this version's entry by its exact heading in either source; only a push keeps the top-entry check (t346 F17)
+    // a dispatch (CHANGELOG_FALLBACK set) finds this version's entry by its exact heading in either source; only a push keeps the top-entry check
     const { summary, lead, sectionsBody } = extractChangelogEntry(changelog, tagVersion, { previousStable: prevVersion, pkg, exact: fromFallback || Boolean(fallbackPath) });
     // A pre-release is never Latest, even when the repo has no Latest yet.
     const latestFlag = launch ? 'false' : makeLatestFlag(tagVersion, latest, pkg);

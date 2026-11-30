@@ -129,7 +129,7 @@ jobs:
               while IFS= read -r rel; do
                 [[ -z "${rel}" || "${rel}" == "${tag}" ]] && continue
                 # The launch form is judged per package line; a Release of another line is neither a stable close nor a re-point candidate. A bare tag skips every
-                # package-prefixed Release the same way (2026-11-12a, CoalLedger t330 #4): counted, it refused a first bare launch or re-pointed the wrong Release.
+                # package-prefixed Release the same way: counted, it refused a first bare launch or re-pointed the wrong Release.
                 relv="${rel}"
                 if [[ -n "${pkg}" ]]; then [[ "${rel}" == "${pkg}-v"* ]] || continue; relv="${rel#"${pkg}-"}"
                 elif [[ "${rel}" =~ ${pkg_tag_re} ]]; then continue; fi
@@ -428,7 +428,7 @@ jobs:
 
       # A named divergence, closed here: `--clobber` used to run unconditionally on
       # every invocation of this workflow, silently overwriting whatever a prior run had
-      # already published. 14h (CoalFace #1 = CoalLedger #4, Major): the check used to end in `|| true`, which turned an API or
+      # already published. The check used to end in `|| true`, which turned an API or
       # network failure into "no prior sums", and the decision then said upload-clobber over published assets, the safe direction
       # reversed. The Release's assets are LISTED first: a failed listing fails the step, a Release without SHA256SUMS.txt is a first
       # run, and a listed SHA256SUMS.txt that cannot be downloaded fails the step too.

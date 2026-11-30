@@ -1781,7 +1781,7 @@ const readText = (rel) => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'u
 // The canon secret gate keeps GIT_INDEX_FILE BY DESIGN (commit mode reads the commit's own index, which a hook names through that variable), and GIT_INDEX_FILE is outside the three
 // GIT_ names the rule allows, so its two git spawns are findings the census is right to give. It is the ONE pinned carrier, at this blob; any edit spends the pin. The Bankfire source test was
 // the second until Bankfire returned gitEnv()'s literal alone (bd328f2e, 2026-10-09): it now passes the census with no pin, like the gate test.
-const GATE_PIN = { rel: 'scripts/secret-gate.mjs', blob: '8a10f8625de40e967a7131d0e4697b36684a69a2', why: 'canon secret gate: keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (its gitEnv() copies process.env minus the other GIT_ names); the census counts gitIn\'s execFileSync, the one finding, and the streamed cat-file child (started by spawn, which the census does not count, its rule 5) takes the same gitEnv()' };
+const GATE_PIN = { rel: 'scripts/secret-gate.mjs', blob: '65a54814bbeeab1d38ee25bca1ed8f113e62f7db', why: 'canon secret gate: keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (its gitEnv() copies process.env minus the other GIT_ names); the census counts gitIn\'s execFileSync, the one finding, and the streamed cat-file child (started by spawn, which the census does not count, its rule 5) takes the same gitEnv()' };
 
 test('the canon secret-gate test passes the canon census with no pin: it builds every git environment from named keys, in all three places it lives -- RED before 08d D3', () => {
   for (const dir of CARRIER_DIRS) {
@@ -2926,14 +2926,17 @@ test('private-working walks.yml runs the files scripts/walks.txt lists, and fail
 });
 // 30c and 30d (the Articles head's P2 of 2026-11-30; main's ruling of option A): a file a public repository copies from the canon carries no house-internal ticket id, in ANY repo kind, and a template wording is for a stranger's repository ("The house's" is ours). Scope, stated: every text file under templates/, except the two copies of scripts/lib/secret-scan.mjs (held to Bankfire's source blob, so their five ids move there first; secret-scan-copies.test.mjs holds the two copies equal) and scripts/lib/machine-reading.mjs (CoalFace's file byte for byte, so its one id moves in CoalFace first). The id pattern is the house's queue prefixes, derived from the sheets under .claude/queues and the zone QUEUE.md files (UMB, UMB2 to UMB4; BB; the owner-sheet pairs A<letter> such as AR, AW, AT; CWK, CWK2, CWK3; CW, the CoalWorks chief's zone rows; LWK, LWK2 to LWK4; ARK; TG; SV; BA; LD, the LLM division rows; QT, the quota tickets; CLOUD, the cloud cards) and the review label F-R<n>-<n>; the files are read as text, so a test name or a message string counts like a comment.
 test('no template carries a house-internal ticket id, the article .gitignore says nothing is "the house\'s", and SECURITY.md names tools/ and .githooks/ -- RED before 30c', () => {
-  const ID = /\b(?:UMB[0-9]*-\d+|BB-\d+|A[A-Z]-\d+|CWK[0-9]*-\d+|CW-\d+|LWK[0-9]*-\d+|ARK-\d+|TG-\d+|SV-\d+|BA-\d+|LD-\d+|QT-\d+|CLOUD-\d+|F-R\d+-\d+)\b/;
+  // UMB4-137 (first run 2026-12-01): the class, not the families. Any token shaped like an id (two or more capitals, an optional run of digits, a hyphen, digits) fails, except a standard or a placeholder the allow-list names.
+  const ALLOWED = /^(?:UTF|SHA|CWE|CVE|RFC|ISO|ECMA|LICENSE|ISSUE)-/;
+  const idsOf = (text) => [...(text.match(/\b(?:[A-Z]{2,}[0-9]*-[0-9]+[a-z]?|F-R[0-9]+-[0-9]+)\b/g) ?? [])].filter((x) => !ALLOWED.test(x));
+  assert.deepEqual(idsOf('see MOV-12, PD-3 and CG-7b; UTF-8, SHA-256, CWE-117, CVE-2024-1, RFC-9110, ISO-8601, ECMA-262, LICENSE-2, ISSUE-123 stay'), ['MOV-12', 'PD-3', 'CG-7b'], 'a family nobody listed is still an id; a standard is not');
   const art = path.join(TEMPLATES, 'article');
   const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((en) => (en.name === 'node_modules' ? [] : en.isDirectory() ? walk(path.join(d, en.name)) : [path.join(d, en.name)]));
-  const files = walk(TEMPLATES).filter((f) => /\.(mjs|js|cjs|yml|yaml|md|json|jsonc|txt|sh)$|[\\/](pre-push|pre-commit|\.gitignore)$/.test(f) && !/lib[\\/](secret-scan|machine-reading)\.mjs$/.test(f));
+  const files = walk(TEMPLATES).filter((f) => /\.(mjs|js|cjs|yml|yaml|md|json|jsonc|txt|sh)$|[\\/](pre-push|pre-commit|\.gitignore)$/.test(f) && !/lib[\\/](secret-scan|machine-reading|git-env-census\.vectors)\.mjs$/.test(f));
   assert.ok(files.length > 100, 'the walk reads the whole templates tree');
   const hits = [];
   for (const f of files) {
-    fs.readFileSync(f, 'utf8').split(/\r?\n/).forEach((l, i) => { if (ID.test(l)) hits.push(`${path.relative(TEMPLATES, f)}:${i + 1}`); });
+    fs.readFileSync(f, 'utf8').split(/\r?\n/).forEach((l, i) => { if (idsOf(l).length) hits.push(`${path.relative(TEMPLATES, f)}:${i + 1}`); });
   }
   assert.deepEqual(hits, [], 'ticket ids left in a file a public repository copies');
   const gi = fs.readFileSync(path.join(art, '.gitignore'), 'utf8');

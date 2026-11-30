@@ -13,13 +13,13 @@
 // not recognized as a skill) and checks every archive's layout before upload.
 // Canonical exemplar: CoalMine (board #40).
 //
-// THE ENTRY GUARD (2026-11-12a, CoalLedger's r33/r34 INSPECT fixes, taken into the canon): the build runs only as the entry point, never on import, which would run it against the importer's
-// cwd and set the importer's own exit code (LOW-3). The compare is on REAL paths (MED-3): import.meta.url is the loader's realpath of the entry while process.argv[1] is only path.resolve'd,
+// THE ENTRY GUARD: the build runs only as the entry point, never on import, which would run it against the importer's
+// cwd and set the importer's own exit code. The compare is on REAL paths: import.meta.url is the loader's realpath of the entry while process.argv[1] is only path.resolve'd,
 // so a lexical compare through a junction or a symlinked folder never matches and the guard fails OPEN (the script silently does nothing). Both sides go through fs.realpathSync.native
 // (never the plain call, which does not expand a Windows 8.3 short name); where either cannot be resolved the PLAIN resolved paths are compared, the house entry guard (release-notes.mjs).
 // CoalLedger's own copy failed CLOSED there (an unresolvable path read as not the entry); the canon compares plain paths instead, so a build of an entry whose real path cannot be read still runs.
 //
-// REPRODUCIBLE, AND REFUSING WHAT IT CANNOT PACKAGE (09g, CoalMine issue 42 M1-M3). A junction or symlink directly under plugin/skills is refused by name too (29e (a)). A symlink or any entry that is neither a regular file nor a folder is REFUSED, never
+// REPRODUCIBLE, AND REFUSING WHAT IT CANNOT PACKAGE. A junction or symlink directly under plugin/skills is refused by name too. A symlink or any entry that is neither a regular file nor a folder is REFUSED, never
 // followed (copyFileSync would read the link's target into a public asset); an entry whose name starts with a dot is not staged at any depth (a nested .DS_Store); a name with a
 // control character is refused. When SOURCE_DATE_EPOCH is set (whole seconds, 1980 or later: the reproducible-builds variable, which the workflow sets to the tag commit's time) every
 // staged file and folder gets that mtime, because zip stores mtimes and a time of the build would make every rebuild a different archive. The zip step then zips a sorted list.
@@ -54,7 +54,7 @@ function copyDirRecursive(src, dest) {
   }
 }
 
-// 27b (the umbrella auditor's finding 3 on PR #244, code scanning alert 36's class): a file is copied from ONE descriptor. It is opened without following
+// A file is copied from ONE descriptor. It is opened without following
 // a link where the platform can, the descriptor is judged by fstat, and the name is pinned AFTER the open: it must still be the file the descriptor
 // holds (no link, same device and inode), or the stage refuses. The lstat-then-copyFileSync that stood here judged the name before the copy opened it,
 // so a name swapped between the two was followed. The release-notes.mjs readChangelog shape, used here for the same refusal.
@@ -122,7 +122,7 @@ async function main() {
   const { frontmatterField } = await import('./lib/desc-cap.mjs');
   const { trimDescription, CLAUDE_AI_DESC_CAP } = await import('./lib/claude-ai-trim.mjs');
 
-  // 27a (code scanning alert 36's class): the folder is listed once, before anything is deleted, and "does not exist" is read from the listing's own
+  // The folder is listed once, before anything is deleted, and "does not exist" is read from the listing's own
   // ENOENT; the existsSync that stood here judged the name before the listing did. Any other failure to list it is a named FAIL too, never a raw crash.
   let listed;
   try { listed = fs.readdirSync(pluginSkills, { withFileTypes: true }); } catch (e) {
