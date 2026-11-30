@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// UMB-050's re-read rail, run BY the workflow itself now that the workflow is the sole
-// Release creator (UMB-162 (a)): a 200 on `gh release create`/`gh release edit` is evidence
+// The re-read rail, run BY the workflow itself now that the workflow is the sole
+// Release creator: a 200 on `gh release create`/`gh release edit` is evidence
 // the request was well-formed, never evidence the body it carried survived transport intact
 // (RELEASE-PATTERN.md "A Release body is re-read after every write" -- the CoalHearth em-dash
 // and the PowerShell ETS-decoration incidents it cites are exactly this failure mode, just

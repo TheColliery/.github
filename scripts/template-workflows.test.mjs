@@ -1743,7 +1743,7 @@ test('claude-ai-zips.yml names 200 as the conservative trim and 1,024 as the sta
   assert.doesNotMatch(wf, /skill-listing description cap is 200/, 'the header no longer calls 200 the cap');
   assert.match(wf, /1,024/, 'the header names the stated limit');
   assert.match(wf, /conservative/, 'the header names 200 as a conservative trim');
-  assert.match(wf, /UMB-333/, 'the header names what keeps the trim');
+  assert.match(wf, /until one real upload at the/, 'the header names what keeps the trim');
 });
 
 // BB-98 (b), 2026-10-09: GitHub's default policy blocks the `pull_request_target` event in public repositories (workflow execution protections; from 2026-12-02 since the move of 29d). The
@@ -2923,4 +2923,24 @@ test('private-working walks.yml runs the files scripts/walks.txt lists, and fail
   assert.notEqual(bad.status, 0, 'a failing walk fails the step');
   const good = run((d) => list(d, '# the room\'s walks\nok.test.mjs\n'));
   assert.equal(good.status, 0, good.out);
+});
+// 30c (the Articles head's P2 of 2026-11-30, three canon defects): a file a public repository copies from the canon carries no house-internal ticket id, and a template wording is for a stranger's repository ("The house's" is ours). Scope, stated: every file of templates/article except the scanner (scripts/lib/secret-scan.mjs is held to Bankfire's source blob, so its two ids move there first), the byte-equal overlay copies of the release family, the three CodeRabbit templates, and the entry-guard header of the ten scripts that carry it. The id pattern is the house's queue prefixes; a line that is no comment cannot carry one in these files.
+test('the article template and its byte-equal copies carry no house-internal ticket id, the article .gitignore says nothing is "the house\'s", and SECURITY.md names tools/ and .githooks/ -- RED before 30c', () => {
+  const ID = /\b(?:UMB[0-9]*-\d+|BB-\d+|AR-\d+|CWK-\d+|ARK-\d+)\b/;
+  const art = path.join(TEMPLATES, 'article');
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
+  const files = walk(art).filter((f) => !f.endsWith(path.join('lib', 'secret-scan.mjs')));
+  const extra = ['overlay-coal-skill/.github/workflows/claude-ai-zips.yml', 'overlay-coal-skill/.github/workflows/create-release.yml', 'overlay-coal-skill/scripts/lib/release-shape.mjs', 'overlay-coal-skill/scripts/release-notes.mjs', 'overlay-coal-skill/scripts/verify-release-shape.mjs', 'published-code/.coderabbit.yaml', 'private-working/.coderabbit.yaml', 'published-code/.github/scripts/lcov-to-cobertura.mjs'].map((r) => path.join(TEMPLATES, r));
+  const hits = [];
+  for (const f of [...files, ...extra]) {
+    fs.readFileSync(f, 'utf8').split(/\r?\n/).forEach((l, i) => { if (ID.test(l)) hits.push(`${path.relative(TEMPLATES, f)}:${i + 1}`); });
+  }
+  assert.deepEqual(hits, [], 'ticket ids left in a file a public repository copies');
+  const gi = fs.readFileSync(path.join(art, '.gitignore'), 'utf8');
+  assert.ok(!/The house's/.test(gi), 'the article .gitignore names no house');
+  const sec = fs.readFileSync(path.join(art, 'SECURITY.md'), 'utf8');
+  assert.match(sec, /`tools\/`/); assert.match(sec, /`\.githooks\/`/);
+  for (const rel of ['scripts/lib/release-shape.mjs', 'scripts/release-notes.mjs', 'scripts/verify-release-shape.mjs', '.github/workflows/create-release.yml']) {
+    assert.equal(fs.readFileSync(path.join(art, rel), 'utf8').replace(/\r\n/g, '\n'), fs.readFileSync(path.join(TEMPLATES, 'overlay-coal-skill', rel), 'utf8').replace(/\r\n/g, '\n'), `${rel} stays byte-equal to the overlay copy`);
+  }
 });
