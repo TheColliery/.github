@@ -571,19 +571,21 @@ test('.coderabbit.yaml, every kind: knowledge_base.code_guidelines.enabled is fa
   }
 });
 
-test('.coderabbit.yaml article kind: derived from the canon -- no hooks or scripts block, the doc, workflow and scanner blocks byte-equal to the canon\'s, the same knowledge_base block -- RED before BB-82', () => {
+test('.coderabbit.yaml article kind: derived from the canon -- no hooks block, the scripts block with its one named path divergence, the doc, workflow and scanner blocks byte-equal to the canon\'s, the same knowledge_base block -- RED before BB-82', () => {
   const canon = crLines(CR_TEMPLATE);
   const art = crLines(CR_ARTICLE);
   assert.equal(CR_CODE(CR_ARTICLE).filter((l) => /^\S/.test(l)).map((l) => l.split(':')[0]).join(','), 'inheritance,knowledge_base,reviews');
   assert.ok(art.includes('inheritance: true') && art.includes('  profile: assertive'));
   const paths = art.filter((l) => /^ {4}- path: /.test(l)).map((l) => l.trim());
   assert.deepEqual(paths, [
-    '- path: "{README,SECURITY,CONTRIBUTING}.md"', '- path: ".github/workflows/**"',
+    '- path: "{scripts,tools}/**"', '- path: "{README,SECURITY,CONTRIBUTING}.md"', '- path: ".github/workflows/**"',
     '- path: "scripts/{lib/secret-scan.mjs,secret-scan.test.mjs,secret-gate.mjs,secret-gate.test.mjs}"',
   ]);
   for (const p of paths) {
     const line = '    ' + p;
-    assert.equal(crBlock(art, line), crBlock(canon, line), 'the block is the canon\'s, never retyped: ' + p);
+    // the one named divergence: the article scripts block is the canon's scripts/** block with the path widened to {scripts,tools}/** (Sprite keeps its checkers in tools/)
+    const canonLine = p === '- path: "{scripts,tools}/**"' ? '    - path: "scripts/**"' : line;
+    assert.equal(crBlock(art, line), crBlock(canon, canonLine).replace(canonLine, line), 'the block is the canon\'s, never retyped: ' + p);
   }
   const kb = (ls) => ls.slice(ls.indexOf('knowledge_base:'), ls.indexOf('knowledge_base:') + 4).join('\n');
   assert.equal(kb(art), kb(canon));
