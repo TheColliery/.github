@@ -2867,3 +2867,60 @@ test('the article template ignores CLAUDE.md, AGENTS.md and MEMORY.md and states
   const good = run((d) => list(d, '# the room\'s tests\nok.test.mjs\n'));
   assert.equal(good.status, 0, good.out);
 });
+
+// 29d item 7 (card BB-644 signed (1), the owner 2026-11-29): a private repository whose suite does not fit the one `gate` job (20 minutes) may run its long files (its "walks") as an OPTIONAL second job: weekly on a
+// schedule, and on the out-of-round button (workflow_dispatch), never on a push or a pull request (a walk spends the private Actions allowance, which is money). It is a file of its own, not a skeleton file, so a room
+// without walks changes nothing; it stays OFF until the room sets the repository variable WALKS_ENABLED and lists its own walk files in scripts/walks.txt. The clock is the room's own, never the canon's number.
+test('private-working walks.yml is the OPTIONAL weekly walks job: schedule and workflow_dispatch only, off until WALKS_ENABLED, a clock of its own, and SERIES-CANON.md describes it -- RED before 29d', async () => {
+  const file = path.join(TEMPLATES, 'private-working', '.github', 'workflows', 'walks.yml');
+  assert.ok(fs.existsSync(file), 'templates/private-working/.github/workflows/walks.yml exists');
+  const y = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+  const lines = y.split('\n');
+  const at = lines.findIndex((l) => /^on:\s*$/.test(l));
+  assert.ok(at >= 0, 'a block under on:');
+  const keys = [];
+  for (let i = at + 1; i < lines.length && !/^\S/.test(lines[i]); i++) { const m = /^ {2}([a-z_]+):/.exec(lines[i]); if (m) keys.push(m[1]); }
+  assert.deepEqual(keys, ['schedule', 'workflow_dispatch'], 'never push, never pull_request');
+  assert.equal(y.split('cron:').length - 1, 1, 'one weekly cron');
+  assert.match(y, /cron: '\d+ \d+ \* \* [0-6]'/, 'weekly: a weekday in the last field');
+  assert.match(y, /^ {4}if: vars\.WALKS_ENABLED == 'true'$/m, 'off until the room turns it on');
+  assert.match(y, /^ {4}timeout-minutes: \d+ /m, 'its own clock, the room resizes it');
+  assert.match(y, /--test-timeout=/, 'a per-file clock');
+  assert.match(y, /scripts\/walks\.txt/, 'the room lists its own walk files');
+  assert.match(y, /persist-credentials: false/);
+  const { SKELETON_FILES } = await import(pathToFileURL(path.join(here, 'lib', 'skeleton-check-lib.mjs')).href);
+  assert.ok(!SKELETON_FILES['private-working'].includes('.github/workflows/walks.yml'), 'optional: a room without walks.yml is not drift');
+  const row = fs.readFileSync(path.join(ROOT, 'SERIES-CANON.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('| Workflows'));
+  for (const want of ['walks.yml', 'WALKS_ENABLED', 'scripts/walks.txt', 'workflow_dispatch', '2026-11-29', 'never on a push']) assert.ok(row.includes(want), `the canon's Workflows row names ${want}`);
+});
+// The step's own shell, run for real (bash is probed, never assumed from the platform): no list, an empty list, a listed file that is missing and a failing walk all FAIL loud; a list of one passing file passes.
+test('private-working walks.yml runs the files scripts/walks.txt lists, and fails loud on a missing list, an empty one, a missing file and a failing walk -- RED before 29d', (t) => {
+  const bash = spawnSync('bash', ['-c', 'exit 0'], { encoding: 'utf8', timeout: 20000 });
+  if (bash.status !== 0) { t.skip('bash is not available here'); return; }
+  const y = fs.readFileSync(path.join(TEMPLATES, 'private-working', '.github', 'workflows', 'walks.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const m = /- name: walks\n {8}shell: bash\n {8}run: \|\n((?: {10}[^\n]*\n)+)/.exec(y);
+  assert.ok(m, 'the walks step has a bash run block');
+  const script = m[1].split('\n').map((l) => l.slice(10)).join('\n');
+  const run = (setup) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'walks-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'scripts'));
+      fs.writeFileSync(path.join(dir, 'ok.test.mjs'), "import { test } from 'node:test';\ntest('ok', () => {});\n");
+      fs.writeFileSync(path.join(dir, 'bad.test.mjs'), "import { test } from 'node:test';\nimport assert from 'node:assert';\ntest('bad', () => { assert.fail('walk failed'); });\n");
+      setup(dir);
+      const r = spawnSync('bash', ['-c', script], { cwd: dir, encoding: 'utf8', timeout: 120000, env: { PATH: process.env.PATH, Path: process.env.Path, SystemRoot: process.env.SystemRoot, SYSTEMROOT: process.env.SYSTEMROOT, WALK_TEST_TIMEOUT_MS: '60000' } });
+      return { status: r.status, out: String(r.stdout) + String(r.stderr) };
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  };
+  const list = (dir, text) => fs.writeFileSync(path.join(dir, 'scripts', 'walks.txt'), text);
+  const none = run(() => {});
+  assert.equal(none.status, 1); assert.match(none.out, /scripts\/walks\.txt is missing/);
+  const empty = run((d) => list(d, '# only a comment\n\n'));
+  assert.equal(empty.status, 1); assert.match(empty.out, /lists no file/);
+  const gone = run((d) => list(d, 'ok.test.mjs\nnosuch.test.mjs\n'));
+  assert.equal(gone.status, 1); assert.match(gone.out, /nosuch\.test\.mjs is listed in scripts\/walks\.txt and does not exist/);
+  const bad = run((d) => list(d, '# the room\'s walks\nbad.test.mjs\n'));
+  assert.notEqual(bad.status, 0, 'a failing walk fails the step');
+  const good = run((d) => list(d, '# the room\'s walks\nok.test.mjs\n'));
+  assert.equal(good.status, 0, good.out);
+});
