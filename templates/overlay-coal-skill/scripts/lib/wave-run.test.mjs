@@ -664,7 +664,7 @@ test('display fails closed: a file outside the folder, and a path that cannot be
   }
 });
 
-// CWK2-050 (17b): a file under a real folder named `..cfg` is INSIDE the root; the lexical startsWith('..') read it as outside and printed the absolute path. The test is on the first segment.
+// A file under a real folder named `..cfg` is INSIDE the root; the lexical startsWith('..') read it as outside and printed the absolute path. The test is on the first segment.
 test('display: a test file under a folder whose name starts with two dots is shown relative to the root, not as an absolute path -- RED before 17b', async () => {
   const dotty = path.join(SANDBOX, '..cfg');
   fs.mkdirSync(dotty, { recursive: true });
@@ -710,7 +710,7 @@ test('the command line: a skipped leg beside a real pass prints its SKIPPED line
   assert.match(lines.at(-1), /^wave-run: 2 files · pass 2 · fail 0 · vacuous 0 · skipped 0 · not-run 0 · reconciled 2 of 2 — GREEN$/);
 });
 
-// 20a (the CoalWorks chief's c176, zone row CW-081): a GREEN run prints each file's wall time, so a room sizes its per-file clock from a measurement and not a guess. runWaves reads the time
+// A GREEN run prints each file's wall time, so a room sizes its per-file clock from a measurement and not a guess. runWaves reads the time
 // from `timers.now` (default Date.now), the injectable pair 19c added, so this test drives it with a clock of its own and no wall time: each reading moves 1,500 ms on.
 test('every file that ran carries its wall time, and a green run prints one TIME line per file before the summary -- RED before 20a (c176)', async () => {
   const { timeLines } = await import(pathToFileURL(WAVE_RUN).href);

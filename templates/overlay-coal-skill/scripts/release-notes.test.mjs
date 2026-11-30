@@ -42,7 +42,7 @@ const spawnIn = (cwd, script, args = [], { env, allow, input } = {}) => spawnSyn
 const made = [];
 // Teardown of a tree git children just used: on Windows a git.exe that outlives its launcher by a few seconds still holds the tree, and one plain rmSync
 // answers EBUSY, EPERM or ENOTEMPTY, failing the test for a reason that is not the test's (CoalWash e63, measured: a loop of fresh calls clears it, the
-// retry options of one call do not; CWK2-041, order 16j). A tree still held past the budget throws: a real leak stays loud.
+// retry options of one call do not). A tree still held past the budget throws: a real leak stays loud.
 function removeTree(dir, budgetMs = 30000) {
   const until = Date.now() + budgetMs;
   for (;;) {

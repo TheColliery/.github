@@ -10,7 +10,7 @@ on:
     branches: [main]
     paths-ignore: ['**/*.png', 'LICENSE', 'NOTICE']
   # NO path filter on pull_request, MUST: a ruleset that requires `gate` would leave the check of a workflow a path filter skipped
-  # "Pending", blocking the merge (GitHub, troubleshooting required status checks, read 2026-11-27; SKILL-REPO-PATTERN.md, CW-103 (c)).
+  # "Pending", blocking the merge (GitHub, troubleshooting required status checks, read 2026-11-27; SKILL-REPO-PATTERN.md).
   pull_request:
     branches: [main]
 

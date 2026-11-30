@@ -17,7 +17,7 @@ deploy files first, nothing here is invented.
   (fixed-point Cloudflare-injected-script stripping, dual-origin fallback for a
   datacenter-egress-hostile edge, retry-until-budget so an in-flight deploy isn't read as
   a mismatch) is copied from it — genuinely load-bearing, do not simplify it away. Three
-  declared divergences, all the script bounds every fetch and the pause between
+  declared divergences: the script bounds every fetch and the pause between
   retry rounds by the remaining `--wait` budget, and the workflow's `paths:` also names
   itself; each file's header says so.
   `{{ASSETS_DIR}}` and the two `{{PLACEHOLDER}}` origin URLs need filling; the rest should

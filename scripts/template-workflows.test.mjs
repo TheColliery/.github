@@ -2924,9 +2924,9 @@ test('private-working walks.yml runs the files scripts/walks.txt lists, and fail
   const good = run((d) => list(d, '# the room\'s walks\nok.test.mjs\n'));
   assert.equal(good.status, 0, good.out);
 });
-// 30c and 30d (the Articles head's P2 of 2026-11-30; main's ruling of option A): a file a public repository copies from the canon carries no house-internal ticket id, in ANY repo kind, and a template wording is for a stranger's repository ("The house's" is ours). Scope, stated: every text file under templates/, except the two copies of scripts/lib/secret-scan.mjs (held to Bankfire's source blob, so their five ids move there first; secret-scan-copies.test.mjs holds the two copies equal) and scripts/lib/machine-reading.mjs (CoalFace's file byte for byte, so its one id moves in CoalFace first). The id pattern is the house's queue prefixes (UMB, BB, AR, CWK, ARK, BA, LWK) and the review label F-R<n>-<n>; the files are read as text, so a test name or a message string counts like a comment.
+// 30c and 30d (the Articles head's P2 of 2026-11-30; main's ruling of option A): a file a public repository copies from the canon carries no house-internal ticket id, in ANY repo kind, and a template wording is for a stranger's repository ("The house's" is ours). Scope, stated: every text file under templates/, except the two copies of scripts/lib/secret-scan.mjs (held to Bankfire's source blob, so their five ids move there first; secret-scan-copies.test.mjs holds the two copies equal) and scripts/lib/machine-reading.mjs (CoalFace's file byte for byte, so its one id moves in CoalFace first). The id pattern is the house's queue prefixes, derived from the sheets under .claude/queues and the zone QUEUE.md files (UMB, UMB2 to UMB4; BB; the owner-sheet pairs A<letter> such as AR, AW, AT; CWK, CWK2, CWK3; CW, the CoalWorks chief's zone rows; LWK, LWK2 to LWK4; ARK; TG; SV; BA) and the review label F-R<n>-<n>; the files are read as text, so a test name or a message string counts like a comment.
 test('no template carries a house-internal ticket id, the article .gitignore says nothing is "the house\'s", and SECURITY.md names tools/ and .githooks/ -- RED before 30c', () => {
-  const ID = /\b(?:UMB[0-9]*-\d+|BB-\d+|AR-\d+|CWK-\d+|ARK-\d+|BA-\d+|LWK-\d+|F-R\d+-\d+)\b/;
+  const ID = /\b(?:UMB[0-9]*-\d+|BB-\d+|A[A-Z]-\d+|CWK[0-9]*-\d+|CW-\d+|LWK[0-9]*-\d+|ARK-\d+|TG-\d+|SV-\d+|BA-\d+|F-R\d+-\d+)\b/;
   const art = path.join(TEMPLATES, 'article');
   const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((en) => (en.name === 'node_modules' ? [] : en.isDirectory() ? walk(path.join(d, en.name)) : [path.join(d, en.name)]));
   const files = walk(TEMPLATES).filter((f) => /\.(mjs|js|cjs|yml|yaml|md|json|jsonc|txt|sh)$|[\\/](pre-push|pre-commit|\.gitignore)$/.test(f) && !/lib[\\/](secret-scan|machine-reading)\.mjs$/.test(f));
@@ -2938,6 +2938,9 @@ test('no template carries a house-internal ticket id, the article .gitignore say
   assert.deepEqual(hits, [], 'ticket ids left in a file a public repository copies');
   const gi = fs.readFileSync(path.join(art, '.gitignore'), 'utf8');
   assert.ok(!/The house's/.test(gi), 'the article .gitignore names no house');
+  assert.ok(!/\bpublic\b/i.test(gi), 'the article .gitignore says nothing is public: a private article carries it too');
+  assert.ok(!/Coal\*/.test(fs.readFileSync(path.join(art, '.github', 'workflows', 'create-release.yml'), 'utf8').split('\n').slice(0, 12).join('\n')), 'the article create-release.yml header names no Coal* room');
+  for (const kind of ['article', 'published-code']) for (const h of ['pre-commit', 'pre-push']) assert.match(fs.readFileSync(path.join(TEMPLATES, kind, '.githooks', h), 'utf8'), /wide text \(UTF-16 or UTF-32\)/, `${kind} ${h} comment names the wide-text re-read the gate makes`);
   const sec = fs.readFileSync(path.join(art, 'SECURITY.md'), 'utf8');
   assert.match(sec, /`tools\/`/); assert.match(sec, /`\.githooks\/`/);
   for (const rel of ['scripts/lib/release-shape.mjs', 'scripts/release-notes.mjs', 'scripts/verify-release-shape.mjs', '.github/workflows/create-release.yml']) {

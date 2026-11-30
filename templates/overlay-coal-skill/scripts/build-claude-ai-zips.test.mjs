@@ -215,7 +215,7 @@ test('a block-scalar description with a blank line inside is replaced whole: no 
   assert.ok(front.includes('license: Apache-2.0') && front.includes('name: alpha'), 'the fields around it stay: ' + text);
 });
 
-// 2026-11-12a (CoalLedger's re-copy, its CW-054 row): the house entry guard. A script that is also a module runs only as the entry point, never on import, and the compare is on REAL paths:
+// The entry guard. A script that is also a module runs only as the entry point, never on import, and the compare is on REAL paths:
 // import.meta.url is the loader's realpath of the entry, process.argv[1] only path.resolve'd, so a lexical compare through a junction or a symlinked folder never matches and the guard fails OPEN
 // (the script silently does nothing). Both sides go through fs.realpathSync.native; where either cannot be resolved the PLAIN resolved paths are compared.
 const importProbe = (root) => {

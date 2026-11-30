@@ -1,6 +1,6 @@
 name: create-release
 
-# The sole Release creator for a Coal* room that ships NO claude.ai ZIPs. It posts the Release for
+# The sole Release creator for a room that ships NO claude.ai ZIPs. It posts the Release for
 # ONE tag, derived from that tag's own CHANGELOG entry, and re-reads it byte for byte. No packaging, no assets.
 # A room carries EXACTLY ONE of this file and claude-ai-zips.yml, never both (two workflows creating the same
 # Release is a race). The resolve, derive, create and re-read steps are the same lines as

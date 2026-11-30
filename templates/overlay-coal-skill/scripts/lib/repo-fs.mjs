@@ -1,4 +1,4 @@
-// The config's file routes for scripts/configure.mjs (21d), ported from the rooms' exemplar: CoalFace's scripts/lib/repo-fs.mjs (CWK2-042, 17c), itself from CoalLedger's.
+// The config's file routes for scripts/configure.mjs, ported from the rooms' exemplar: CoalFace's scripts/lib/repo-fs.mjs, itself from CoalLedger's.
 // Only what the template's configure.mjs needs. A room that walks agent folders or migrates an old config keeps its own, larger copy.
 import fs from 'node:fs';
 
