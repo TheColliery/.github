@@ -1,4 +1,4 @@
-// front-door-links.mjs -- every outward http(s) link of a front-door markdown file answers, at the page it names (UMB3-035 row C9, order 16i).
+// front-door-links.mjs -- every outward http(s) link of a front-door markdown file answers, at the page it names (row C9, order 16i).
 //
 // WHY: a room's link-check.yml checks the links INSIDE the repository (relative paths, anchors); nothing read the links that leave it. That class
 // slipped past every room for weeks: six READMEs said their GitBook page was "publishing soon" while the page was live, one Docs link answered 404,

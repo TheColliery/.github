@@ -962,7 +962,7 @@ test('RELEASE-PATTERN.md and the overlay README state that a newer pre-release t
   assert.match(rp, /A NEWER pre-release tag RE-POINTS that one Release while no stable Release exists/);
   assert.match(rp, /the compare API calls the new tag ahead/);
   assert.match(rp, /a path that Immutable Releases closes once the owner switches it on \(AR-71 \(a1\), unsigned today\), so the launch form is re-decided before that switch, never after it/);
-  assert.match(fs.readFileSync(path.join(TEMPLATES, 'overlay-coal-skill', 'OVERLAY-README.md'), 'utf8'), /Immutable Releases closes, so the launch form is re-decided before AR-71 \(a1\) is switched on/);
+  assert.match(fs.readFileSync(path.join(TEMPLATES, 'overlay-coal-skill', 'OVERLAY-README.md'), 'utf8'), /Immutable Releases closes, so the launch form is re-decided before Immutable Releases is switched on/);
   assert.match(rp, /after which no re-point is possible/);
   assert.doesNotMatch(rp, /while any other tag already has a Release/, 'the old refusal sentence is gone');
   assert.match(fs.readFileSync(path.join(TEMPLATES, 'overlay-coal-skill', 'OVERLAY-README.md'), 'utf8'), /newer pre-release tag re-points/);
@@ -2924,15 +2924,15 @@ test('private-working walks.yml runs the files scripts/walks.txt lists, and fail
   const good = run((d) => list(d, '# the room\'s walks\nok.test.mjs\n'));
   assert.equal(good.status, 0, good.out);
 });
-// 30c (the Articles head's P2 of 2026-11-30, three canon defects): a file a public repository copies from the canon carries no house-internal ticket id, and a template wording is for a stranger's repository ("The house's" is ours). Scope, stated: every file of templates/article except the scanner (scripts/lib/secret-scan.mjs is held to Bankfire's source blob, so its two ids move there first), the byte-equal overlay copies of the release family, the three CodeRabbit templates, and the entry-guard header of the ten scripts that carry it. The id pattern is the house's queue prefixes; a line that is no comment cannot carry one in these files.
-test('the article template and its byte-equal copies carry no house-internal ticket id, the article .gitignore says nothing is "the house\'s", and SECURITY.md names tools/ and .githooks/ -- RED before 30c', () => {
-  const ID = /\b(?:UMB[0-9]*-\d+|BB-\d+|AR-\d+|CWK-\d+|ARK-\d+)\b/;
+// 30c and 30d (the Articles head's P2 of 2026-11-30; main's ruling of option A): a file a public repository copies from the canon carries no house-internal ticket id, in ANY repo kind, and a template wording is for a stranger's repository ("The house's" is ours). Scope, stated: every text file under templates/, except the two copies of scripts/lib/secret-scan.mjs (held to Bankfire's source blob, so their five ids move there first; secret-scan-copies.test.mjs holds the two copies equal) and scripts/lib/machine-reading.mjs (CoalFace's file byte for byte, so its one id moves in CoalFace first). The id pattern is the house's queue prefixes (UMB, BB, AR, CWK, ARK, BA, LWK) and the review label F-R<n>-<n>; the files are read as text, so a test name or a message string counts like a comment.
+test('no template carries a house-internal ticket id, the article .gitignore says nothing is "the house\'s", and SECURITY.md names tools/ and .githooks/ -- RED before 30c', () => {
+  const ID = /\b(?:UMB[0-9]*-\d+|BB-\d+|AR-\d+|CWK-\d+|ARK-\d+|BA-\d+|LWK-\d+|F-R\d+-\d+)\b/;
   const art = path.join(TEMPLATES, 'article');
-  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
-  const files = walk(art).filter((f) => !f.endsWith(path.join('lib', 'secret-scan.mjs')));
-  const extra = ['overlay-coal-skill/.github/workflows/claude-ai-zips.yml', 'overlay-coal-skill/.github/workflows/create-release.yml', 'overlay-coal-skill/scripts/lib/release-shape.mjs', 'overlay-coal-skill/scripts/release-notes.mjs', 'overlay-coal-skill/scripts/verify-release-shape.mjs', 'published-code/.coderabbit.yaml', 'private-working/.coderabbit.yaml', 'published-code/.github/scripts/lcov-to-cobertura.mjs'].map((r) => path.join(TEMPLATES, r));
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((en) => (en.name === 'node_modules' ? [] : en.isDirectory() ? walk(path.join(d, en.name)) : [path.join(d, en.name)]));
+  const files = walk(TEMPLATES).filter((f) => /\.(mjs|js|cjs|yml|yaml|md|json|jsonc|txt|sh)$|[\\/](pre-push|pre-commit|\.gitignore)$/.test(f) && !/lib[\\/](secret-scan|machine-reading)\.mjs$/.test(f));
+  assert.ok(files.length > 100, 'the walk reads the whole templates tree');
   const hits = [];
-  for (const f of [...files, ...extra]) {
+  for (const f of files) {
     fs.readFileSync(f, 'utf8').split(/\r?\n/).forEach((l, i) => { if (ID.test(l)) hits.push(`${path.relative(TEMPLATES, f)}:${i + 1}`); });
   }
   assert.deepEqual(hits, [], 'ticket ids left in a file a public repository copies');

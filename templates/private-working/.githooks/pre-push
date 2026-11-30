@@ -30,7 +30,7 @@ if [ ! -f "$gate" ]; then
   exit 1
 fi
 
-# THE GATE CONTRACT (UMB-232, from Bankfire's LWK-212 divergence, now the template's shape): the gate
+# THE GATE CONTRACT: the gate
 # is run with --pre-push and --remote=<name>. git hands this hook the remote's NAME (or its URL for a
 # push to a bare URL) as $1 and, on stdin, one "<local ref> <local sha> <remote ref> <remote sha>"
 # line per ref being pushed; node INHERITS that stdin. A gate that reads them can scan the ADDED lines

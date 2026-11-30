@@ -1,6 +1,6 @@
 name: walks
 
-# OPTIONAL, and OFF by default (the canon's `private-working` Workflows row, SERIES-CANON.md; owner card BB-644 signed (1), 2026-11-29). A private repository whose suite does not fit the one `gate`
+# OPTIONAL, and OFF by default (the canon's `private-working` Workflows row, SERIES-CANON.md; the owner's ruling of 2026-11-29). A private repository whose suite does not fit the one `gate`
 # job (20 minutes) runs its long files, its "walks", here instead: once a week on a schedule, and on the out-of-round button (workflow_dispatch). NEVER on a push or a pull request: a walk spends
 # the private Actions allowance, which is money (GitHub Linux 2-core, $0.006 a minute, read 2026-11-29; the Team plan includes $18 USD a month shared by every private repository).
 # A room that has no walks changes nothing: it does not keep this file, or keeps it and leaves WALKS_ENABLED unset, and the job is skipped (a skipped job is not billed).

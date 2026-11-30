@@ -1,5 +1,5 @@
 {
-  "$comment": "UMB-048. article repos are public, so they get the same security-feature set as published-code — the DIFFERENCE from published-code is only in what CI checks exist (check.yml/watch-sources.yml, not ci.yml/codeql.yml), which is why the ruleset note below names 'check', not 'gate'/'all-green'.",
+  "$comment": "article repos are public, so they get the same security-feature set as published-code — the DIFFERENCE from published-code is only in what CI checks exist (check.yml/watch-sources.yml, not ci.yml/codeql.yml), which is why the ruleset note below names 'check', not 'gate'/'all-green'.",
   "kind": "article",
   "repoPatch": {
     "is_template": false,

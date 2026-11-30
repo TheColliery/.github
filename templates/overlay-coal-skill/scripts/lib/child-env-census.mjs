@@ -1,4 +1,4 @@
-// THE CANON CHILD-ENV CENSUS (UMB3-193 round 5, 2026-11-09; main's ruling on CodeRabbit's three cries in one review, CoalWash t326: a cry a deterministic check catches the same
+// THE CANON CHILD-ENV CENSUS (2026-11-09; main's ruling on CodeRabbit's three cries in one review, CoalWash t326: a cry a deterministic check catches the same
 // way becomes a CI gate, common/code-review.md "Outside patrols"). The rule: a TEST that starts a child process must not hand the child the REAL environment. A child that inherits
 // the operator's HOME, USERPROFILE, TEMP, TMP and TMPDIR can read and write the operator's profile and temp folder, and a fixture that does so is one typo from a real write. So in
 // a test file (scripts/**/*.test.mjs) a spawner called with an options object whose `env` is

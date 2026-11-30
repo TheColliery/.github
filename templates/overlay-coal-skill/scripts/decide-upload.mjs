@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// UMB-163's --clobber-only-on-first-run fix. Reads the SHA256SUMS.txt already on the Release
+// The --clobber-only-on-first-run fix. Reads the SHA256SUMS.txt already on the Release
 // (if the workflow's check of the Release's assets found one) and the fresh one this
 // run just built, decides upload-clobber / skip / fail, and PRINTS the action on its own line
 // so the workflow's bash step can branch on it (`ACTION=$(node scripts/decide-upload.mjs ...)`)

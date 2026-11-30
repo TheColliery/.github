@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'release-notes.mjs');
 const LIB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'lib');
 
-// F-R19-2 and UMB-443 ruling 2: a spawned child gets an EXPLICIT environment, never the parent's, and its HOME, USERPROFILE, TEMP, TMP and
+// A spawned child gets an EXPLICIT environment, never the parent's, and its HOME, USERPROFILE, TEMP, TMP and
 // TMPDIR are the test's OWN scratch folder, so nothing it reads or writes can reach the developer's profile or temp folder, and
 // GIT_CEILING_DIRECTORIES stops git climbing out of the scratch folder into a repository above it. RELEASE_TAG, PREVIOUS_STABLE_TAG,
 // LATEST_TAG, LAUNCH_FORM, GITHUB_REF_NAME and the rest of an Actions run's variables change what these scripts do, so none of the
@@ -91,10 +91,10 @@ test('release-notes.mjs: CHANGELOG.md missing fails loud, exit 1, names the prob
   assert.match(res.stderr, /could not read CHANGELOG\.md/);
 });
 
-// UMB-182: the workflow passes PREVIOUS_STABLE_TAG (the nearest stable tag of the same line, by its git log walk) and LATEST_TAG (the repo's current Latest).
+// The workflow passes PREVIOUS_STABLE_TAG (the nearest stable tag of the same line, by its git log walk) and LATEST_TAG (the repo's current Latest).
 const TWO = '## [1.2.0] - 2026-09-22\n\nNew.\n\n### Added\n- x\n\n## [1.1.0] - 2026-09-01\n\nOld.\n';
 
-test('release-notes.mjs: release-latest.txt is "true" with no Latest yet and "false" for a tag older than Latest -- RED before UMB-182', () => {
+test('release-notes.mjs: release-latest.txt is "true" with no Latest yet and "false" for a tag older than Latest', () => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), TWO);
   let res = run(dir, { GITHUB_REF_NAME: 'v1.2.0', PREVIOUS_STABLE_TAG: 'v1.1.0', LATEST_TAG: '' });
@@ -134,7 +134,7 @@ test('release-notes.mjs: a tag/entry version mismatch fails loud rather than wri
   assert.equal(fs.existsSync(path.join(dir, 'release-title.txt')), false);
 });
 
-// UMB-182 posting path for a tag that already exists: a workflow_dispatch run sits on the DEFAULT BRANCH,
+// Posting path for a tag that already exists: a workflow_dispatch run sits on the DEFAULT BRANCH,
 // so GITHUB_REF_NAME is the branch name and the tag being posted arrives as RELEASE_TAG.
 test('release-notes.mjs: RELEASE_TAG wins over GITHUB_REF_NAME, so a dispatch run on main derives the named tag -- RED before the posting path', () => {
   const dir = scratchWithLib();
@@ -182,8 +182,8 @@ test('release-notes.mjs: a hyphenated tag without LAUNCH_FORM, and LAUNCH_FORM o
   assert.equal(fs.existsSync(path.join(dir, 'release-title.txt')), false);
 });
 
-// UMB-392: a lead paragraph under the summary line rides into the body (right after the Lead, before the sections); the title stays the summary only.
-test('release-notes.mjs: a lead paragraph under the summary line is carried into release-body.md after the Lead -- RED before UMB-392', () => {
+// A lead paragraph under the summary line rides into the body (right after the Lead, before the sections); the title stays the summary only.
+test('release-notes.mjs: a lead paragraph under the summary line is carried into release-body.md after the Lead', () => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), '## [1.2.0] - 2026-10-03\n\nA short summary line.\n\nThe longer explanation, in a paragraph.\n\n### Added\n- x\n');
   const res = run(dir, { GITHUB_REF_NAME: 'v1.2.0' });
@@ -192,9 +192,9 @@ test('release-notes.mjs: a lead paragraph under the summary line is carried into
   assert.equal(fs.readFileSync(path.join(dir, 'release-body.md'), 'utf8'), 'A short summary line.\n\nThe longer explanation, in a paragraph.\n\n### Added\n- x\n');
 });
 
-// F-R19-2: the environment of the PARENT never reaches the child. An exported RELEASE_TAG, a launch-form flag and stale tags in the
+// The environment of the PARENT never reaches the child. An exported RELEASE_TAG, a launch-form flag and stale tags in the
 // parent must not change what the CLI derives (the witness: RELEASE_TAG=v9.9.9 turned the lead-paragraph test red).
-test('release-notes.mjs: the parent\'s RELEASE_TAG, PREVIOUS_STABLE_TAG, LATEST_TAG and LAUNCH_FORM never reach the child -- RED before F-R19-2', () => {
+test('release-notes.mjs: the parent\'s RELEASE_TAG, PREVIOUS_STABLE_TAG, LATEST_TAG and LAUNCH_FORM never reach the child ', () => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), '## [1.2.0] - 2026-10-03\n\nA short summary line.\n\n### Added\n- x\n');
   const saved = {};
@@ -210,7 +210,7 @@ test('release-notes.mjs: the parent\'s RELEASE_TAG, PREVIOUS_STABLE_TAG, LATEST_
   }
 });
 
-// UMB-433: the pre-tag check. "node scripts/release-notes.mjs --check" reads the TOP CHANGELOG entry (no tag needed, so it runs BEFORE the
+// The pre-tag check. "node scripts/release-notes.mjs --check" reads the TOP CHANGELOG entry (no tag needed, so it runs BEFORE the
 // tag) and fails a summary whose announcement title would overflow GitHub's 200-character ceiling; the band stays an advisory warning.
 const checkEntry = (summaryLen) => '## [1.2.0] - 2026-10-04\n\n' + 'Word '.repeat(Math.ceil(summaryLen / 5)).slice(0, summaryLen).trimEnd() + '.\n\n### Added\n- x\n';
 
@@ -233,7 +233,7 @@ test('release-notes.mjs --check: a summary whose announcement title fits passes 
   assert.equal(fs.existsSync(path.join(dir, 'release-title.txt')), false, 'a check writes no release file');
 });
 
-test('release-notes.mjs --check: a summary that overflows the 200-character ceiling FAILS by name, exit 1; one over the 75 band only warns and passes -- RED before UMB-433', () => {
+test('release-notes.mjs --check: a summary that overflows the 200-character ceiling FAILS by name, exit 1; one over the 75 band only warns and passes', () => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), checkEntry(192));
   const bad = run(dir, {}, ['--check', '--repo', 'CoalBoard']);
@@ -265,19 +265,19 @@ test('release-notes.mjs (the derive step after the tag): an announcement overflo
   assert.ok(fs.existsSync(path.join(dir, 'release-title.txt')), 'the Release is still derived');
 });
 
-// UMB-456 (1) i: the keys a node child is expected to hold are a NAMED set, not an inline guess. Two of them are not ours and not the parent's: macOS adds
+// The keys a node child is expected to hold are a NAMED set, not an inline guess. Two of them are not ours and not the parent's: macOS adds
 // __CF_USER_TEXT_ENCODING to every process it starts, and node:test adds NODE_V8_COVERAGE to a child when the run measures coverage (CoalBoard's run
 // 37224469491 failed on the first; a coverage run on this box fails on the second). A parent's credential or a workflow variable is still refused.
 const CHILD_KEY_NAMES = ['path', 'systemroot', 'home', 'userprofile', 'temp', 'tmp', 'tmpdir', 'git_ceiling_directories', 'systemdrive', 'comspec', 'pathext', 'windir', 'homedrive', 'homepath', 'username', 'userdomain', 'logonserver', '__cf_user_text_encoding', 'node_v8_coverage'];
 const CHILD_KEYS_OK = new RegExp('^(' + CHILD_KEY_NAMES.join('|') + ')$', 'i');
 
-test('the allowed child keys take the two a runtime or an OS injects and refuse a credential or a workflow variable -- RED before UMB-456 (1) i', () => {
+test('the allowed child keys take the two a runtime or an OS injects and refuse a credential or a workflow variable', () => {
   for (const k of ['__CF_USER_TEXT_ENCODING', 'NODE_V8_COVERAGE', 'PATH', 'Path', 'HOME']) assert.ok(CHILD_KEYS_OK.test(k), k);
   for (const k of ['GITHUB_TOKEN', 'GH_TOKEN', 'RELEASE_TAG', 'GITHUB_REF_NAME', 'GIT_DIR', 'NODE_OPTIONS', 'LATEST_TAG']) assert.ok(!CHILD_KEYS_OK.test(k), k);
 });
 
-// UMB-443 ruling 2: the sandbox is real. A probe run through the same spawn function every test uses prints what the child sees.
-test('the spawn the tests share gives the child the scratch folder as HOME, USERPROFILE, TEMP, TMP and TMPDIR, a git ceiling above it, and nothing of the parent\'s -- RED before UMB-443', () => {
+// The sandbox is real. A probe run through the same spawn function every test uses prints what the child sees.
+test('the spawn the tests share gives the child the scratch folder as HOME, USERPROFILE, TEMP, TMP and TMPDIR, a git ceiling above it, and nothing of the parent\'s', () => {
   const dir = scratchWithLib();
   const probe = path.join(dir, 'probe.mjs');
   fs.writeFileSync(probe, "const e = process.env; console.log(JSON.stringify({ HOME: e.HOME, USERPROFILE: e.USERPROFILE, TEMP: e.TEMP, TMP: e.TMP, TMPDIR: e.TMPDIR, CEIL: e.GIT_CEILING_DIRECTORIES, HOMEDRIVE: e.HOMEDRIVE, HOMEPATH: e.HOMEPATH, NOSYS: e.GIT_CONFIG_NOSYSTEM, KEYS: Object.keys(e).sort() }));\n");
@@ -296,9 +296,9 @@ test('the spawn the tests share gives the child the scratch folder as HOME, USER
   } finally { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
 });
 
-// UMB-443 ruling 2: the git spawn inside --check gets an explicit env too. A GIT_DIR a hook (or a patrol) leaves in the environment would aim it
+// The git spawn inside --check gets an explicit env too. A GIT_DIR a hook (or a patrol) leaves in the environment would aim it
 // at ANOTHER repository's origin; the check must read the repository it runs in.
-test('release-notes.mjs --check reads the origin of the repository it runs in, never the one a GIT_DIR names -- RED before UMB-443', () => {
+test('release-notes.mjs --check reads the origin of the repository it runs in, never the one a GIT_DIR names', () => {
   const dir = scratchWithLib();
   const decoy = scratchWithLib();
   const git = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8', timeout: 30000, env: sandboxEnv(cwd) });
@@ -310,9 +310,9 @@ test('release-notes.mjs --check reads the origin of the repository it runs in, n
   assert.doesNotMatch(res.stdout, /Decoyrepo/);
 });
 
-// UMB-456 (1) iii: the keep list passes GIT_CEILING_DIRECTORIES through, so a folder that is NOT a repository but sits inside one does not read the
-// enclosing repository's origin when a ceiling says where the search stops (CoalBoard LOW-2). RED before UMB-456 (1) iii: the ceiling was dropped.
-test('release-notes.mjs --check: a plain folder inside a repository honours GIT_CEILING_DIRECTORIES and never reads the enclosing origin -- RED before UMB-456 (1) iii', () => {
+// The keep list passes GIT_CEILING_DIRECTORIES through, so a folder that is NOT a repository but sits inside one does not read the
+// enclosing repository's origin when a ceiling says where the search stops (CoalBoard LOW-2).: the ceiling was dropped.
+test('release-notes.mjs --check: a plain folder inside a repository honours GIT_CEILING_DIRECTORIES and never reads the enclosing origin', () => {
   const outer = scratchWithLib();
   const git = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8', timeout: 30000, env: sandboxEnv(cwd) });
   git(outer, 'init', '-q'); git(outer, 'remote', 'add', 'origin', 'https://github.com/TheColliery/Enclosing.git');
@@ -328,8 +328,8 @@ test('release-notes.mjs --check: a plain folder inside a repository honours GIT_
   assert.match(open.stdout, /announcement title "Enclosing v1\.2\.0 - /);
 });
 
-// UMB-456 (1) vii: --repo names the repository for --check only. In the derive step it was silently accepted and ignored.
-test('release-notes.mjs: --repo outside --check is an unknown argument (exit 64), and --check --repo still works -- RED before UMB-456 (1) vii', () => {
+// --repo names the repository for --check only. In the derive step it was silently accepted and ignored.
+test('release-notes.mjs: --repo outside --check is an unknown argument (exit 64), and --check --repo still works', () => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), '## [1.2.0] - 2026-09-22\n\nA proof.\n');
   const res = run(dir, { GITHUB_REF_NAME: 'v1.2.0' }, ['--repo', 'CoalBoard']);
@@ -571,10 +571,10 @@ test('release-notes.mjs: any other open error (EACCES) still reaches the reader 
   assert.doesNotMatch(res.stderr, /not a regular file/);
 });
 
-// UMB3-193 (2026-11-09): the multi-package form, end to end through the CLI. The CHANGELOG is shaped as Kolwen's: two package lines interleaved.
+// The multi-package form, end to end through the CLI. The CHANGELOG is shaped as Kolwen's: two package lines interleaved.
 const TWO_LINES = '## [npm 0.0.2] - 2026-11-03\n\nThe npm package publishes its first client.\n\n### Added\n- n\n\n## [py 0.0.1] - 2026-11-02\n\nThe Python package publishes its first client.\n\n### Added\n- p\n\n## [npm 0.0.1] - 2026-11-01\n\nThe first npm shell.\n\n### Added\n- shell\n';
 
-test('release-notes.mjs: a <pkg>-vX.Y.Z tag derives from the first [<pkg> X.Y.Z] entry: the title carries the package, the body is that entry, Latest stays on another package\'s line -- RED before UMB3-193', () => {
+test('release-notes.mjs: a <pkg>-vX.Y.Z tag derives from the first [<pkg> X.Y.Z] entry: the title carries the package, the body is that entry, Latest stays on another package\'s line', () => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), TWO_LINES);
   const res = run(dir, { RELEASE_TAG: 'py-v0.0.1', GITHUB_REF_NAME: 'main', PREVIOUS_STABLE_TAG: '', LATEST_TAG: 'npm-v0.0.2' });
@@ -591,7 +591,7 @@ test('release-notes.mjs: a <pkg>-vX.Y.Z tag derives from the first [<pkg> X.Y.Z]
   assert.match(npm.stdout, /followed by the previous stable tag's heading \[npm 0\.0\.1\]/);
 });
 
-test('release-notes.mjs: a package with no [<pkg> X.Y.Z] heading is refused by name, exit 1, no files; a PREVIOUS_STABLE_TAG from another package line is refused -- RED before UMB3-193', () => {
+test('release-notes.mjs: a package with no [<pkg> X.Y.Z] heading is refused by name, exit 1, no files; a PREVIOUS_STABLE_TAG from another package line is refused', () => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), TWO_LINES);
   let res = run(dir, { GITHUB_REF_NAME: 'rs-v1.0.0' });
@@ -604,7 +604,7 @@ test('release-notes.mjs: a package with no [<pkg> X.Y.Z] heading is refused by n
   assert.equal(fs.existsSync(path.join(dir, 'release-title.txt')), false);
 });
 
-test('release-notes.mjs: a tag whose package name is outside the grammar, or whose version part is no vX.Y.Z, is refused as before -- RED before UMB3-193', () => {
+test('release-notes.mjs: a tag whose package name is outside the grammar, or whose version part is no vX.Y.Z, is refused as before', () => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), TWO_LINES);
   for (const bad of ['Py-v0.0.1', 'my_pkg-v1.0.0', 'py-v0.0.1.dev1', 'py-0.0.1']) {
@@ -619,7 +619,7 @@ test('release-notes.mjs: a tag whose package name is outside the grammar, or who
   assert.equal(launch.status, 1, launch.stderr); assert.match(launch.stderr, /first \[py\] entry is \[py 0\.0\.1\] but the pushed tag is py-v0\.0\.1-beta\.1/);
 });
 
-test('release-notes.mjs --check on a multi-package CHANGELOG: the top entry\'s package rides into the tag and the announcement title ("<Repo> <pkg> vX.Y.Z - ...") -- RED before UMB3-193', () => {
+test('release-notes.mjs --check on a multi-package CHANGELOG: the top entry\'s package rides into the tag and the announcement title ("<Repo> <pkg> vX.Y.Z - ...")', () => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), TWO_LINES);
   const res = run(dir, {}, ['--check', '--repo', 'Kolwen']);
@@ -627,7 +627,7 @@ test('release-notes.mjs --check on a multi-package CHANGELOG: the top entry\'s p
   assert.match(res.stdout, /release-notes --check: npm-v0\.0\.2, announcement title "Kolwen npm v0\.0\.2 - the npm package publishes its first client" fits GitHub's 200-character ceiling/);
 });
 
-// UMB3-193 round 3 (2026-11-09), item 1: the back-fill of a tag cut before its entry. The dispatch path (and only it) hands release-notes.mjs the default
+// The back-fill of a tag cut before its entry. The dispatch path (and only it) hands release-notes.mjs the default
 // branch's CHANGELOG as CHANGELOG_FALLBACK; the tag's own tree is read first and used whenever it HAS the heading. The push path never sets the variable.
 const DEFAULT_BRANCH_CHANGELOG = '## [py 0.0.3] - 2026-11-05\n\nNewer py.\n\n### Added\n- later\n\n## [npm 0.0.2] - 2026-11-03\n\nThe npm package publishes its first client.\n\n### Added\n- n\n\n## [py 0.0.1] - 2026-11-02\n\nThe Python package publishes its first client.\n\n### Added\n- from the default branch\n';
 const TAG_TREE_NO_ENTRY = '## [npm 0.0.1] - 2026-11-01\n\nThe first npm shell.\n\n### Added\n- shell\n';
@@ -640,7 +640,7 @@ function backfillDir(tagChangelog) {
 }
 const FALLBACK = { CHANGELOG_FALLBACK: 'canon/CHANGELOG.md' };
 
-test('release-notes.mjs back-fill: a tag tree WITHOUT the heading posts from the default branch\'s entry for that exact version, and the log names the source -- RED before UMB3-193 round 3', () => {
+test('release-notes.mjs back-fill: a tag tree WITHOUT the heading posts from the default branch\'s entry for that exact version, and the log names the source', () => {
   const dir = backfillDir(TAG_TREE_NO_ENTRY);
   const res = run(dir, { GITHUB_REF_NAME: 'py-v0.0.1', ...FALLBACK });
   assert.equal(res.status, 0, res.stdout + res.stderr);
@@ -652,7 +652,7 @@ test('release-notes.mjs back-fill: a tag tree WITHOUT the heading posts from the
   assert.equal(none.status, 0, none.stdout + none.stderr); assert.match(none.stdout, /source: the default branch's CHANGELOG\.md/, 'a tag tree with no CHANGELOG at all has no heading either');
 });
 
-test('release-notes.mjs back-fill: a tag tree that HAS the heading uses its own entry and ignores the default branch; the log says so -- RED before UMB3-193 round 3', () => {
+test('release-notes.mjs back-fill: a tag tree that HAS the heading uses its own entry and ignores the default branch; the log says so', () => {
   const own = '## [py 0.0.1] - 2026-11-02\n\nThe tag\'s own words.\n\n### Added\n- own\n';
   const dir = backfillDir(own);
   const res = run(dir, { GITHUB_REF_NAME: 'py-v0.0.1', ...FALLBACK });
@@ -674,7 +674,7 @@ test('release-notes.mjs back-fill: on a dispatch the entry in the tag tree is fo
   assert.equal(push.status, 1, 'a push still refuses a tag that is not the top entry: ' + push.stdout + push.stderr);
 });
 
-test('release-notes.mjs back-fill: the PUSH path never falls back -- no CHANGELOG_FALLBACK, a tag tree without the heading is refused as before -- RED before UMB3-193 round 3 (only the log line)', () => {
+test('release-notes.mjs back-fill: the PUSH path never falls back -- no CHANGELOG_FALLBACK, a tag tree without the heading is refused as before (only the log line)', () => {
   const dir = backfillDir(TAG_TREE_NO_ENTRY);
   const res = run(dir, { GITHUB_REF_NAME: 'py-v0.0.1' });
   assert.equal(res.status, 1, res.stdout + res.stderr);
@@ -686,7 +686,7 @@ test('release-notes.mjs back-fill: the PUSH path never falls back -- no CHANGELO
   assert.equal(refused.status, 1); assert.match(refused.stderr, /top entry is \[1\.3\.0\] but the pushed tag is v1\.2\.0/);
 });
 
-test('release-notes.mjs back-fill: a heading absent from BOTH trees is refused naming both; an oversize or non-regular fallback is refused, never read -- RED before UMB3-193 round 3', () => {
+test('release-notes.mjs back-fill: a heading absent from BOTH trees is refused naming both; an oversize or non-regular fallback is refused, never read', () => {
   const dir = backfillDir(TAG_TREE_NO_ENTRY);
   const res = run(dir, { GITHUB_REF_NAME: 'rs-v1.0.0', ...FALLBACK });
   assert.equal(res.status, 1, res.stdout + res.stderr);
@@ -700,8 +700,8 @@ test('release-notes.mjs back-fill: a heading absent from BOTH trees is refused n
   assert.equal(dirLike.status, 1, dirLike.stdout + dirLike.stderr); assert.match(dirLike.stderr, /not a regular file|EISDIR|EPERM|EACCES/);
 });
 
-// UMB3-193 round 3, item 3: the harness rail -- a spawned child carries a heap cap. The probe prints the flags the child was started with.
-test('release-notes.test.mjs spawnIn: the child is started with --max-old-space-size=2048 -- RED before UMB3-193 round 3', () => {
+// The harness rail -- a spawned child carries a heap cap. The probe prints the flags the child was started with.
+test('release-notes.test.mjs spawnIn: the child is started with --max-old-space-size=2048', () => {
   const dir = scratchWithLib();
   const probe = path.join(dir, 'exec-argv-probe.mjs');
   fs.writeFileSync(probe, 'console.log(JSON.stringify(process.execArgv));\n');
@@ -710,8 +710,8 @@ test('release-notes.test.mjs spawnIn: the child is started with --max-old-space-
   assert.ok(JSON.parse(res.stdout).includes('--max-old-space-size=2048'), res.stdout);
 });
 
-// UMB3-193 round 3, item 4: release-notes.mjs is an entry point, so importing it (a test, a tool) runs nothing.
-test('release-notes.mjs: importing it runs nothing -- no output, no files, exit 0; run as the entry it still derives -- RED before UMB3-193 round 3', () => {
+// release-notes.mjs is an entry point, so importing it (a test, a tool) runs nothing.
+test('release-notes.mjs: importing it runs nothing -- no output, no files, exit 0; run as the entry it still derives', () => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), ENTRY_FOR_IMPORT);
   const probe = path.join(dir, 'import-probe.mjs');

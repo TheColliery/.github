@@ -1,7 +1,7 @@
 // ponytail: 915 lines at declaration -- one token census: the lexer, the binding index and every env rule (alias, helper, allowlist literal, key list, options object) read the same token arrays, so splitting them would force each rule to re-pass the shared indexes.
 // THE CANON GIT-SPAWN CENSUS (08d D1/D3, 2026-10-09) -- the ONE rule the flock holds for what environment a `git` child gets. Does every spawnSync/execFileSync('git', ...)
 // carry an explicit `env:` whose value cannot let an ambient GIT_* name reach the child? A git hook exports an ABSOLUTE GIT_DIR / GIT_INDEX_FILE, and a fixture or a gate that
-// inherits them acts on (or re-initialises) the REAL repository (CWK-133, CWK-136). Seven rooms built this census seven ways and each reviewer found a bypass the others had
+// inherits them acts on (or re-initialises) the REAL repository. Seven rooms built this census seven ways and each reviewer found a bypass the others had
 // not; CoalTipple's token census is the base because it passed every one of the witness vectors the others had found, and this file carries it once, with the
 // witnesses as its test corpus (git-env-census.vectors.mjs, git-env-census.test.mjs). A room adopts this file by blob id instead of keeping its own, and passes its own
 // pins to scanGitSpawns(files, pins); a room-local widening past the witness list is a named divergence, and a new bypass goes back to the list as a candidate row.
@@ -102,7 +102,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 
-// BLOB-PINNED EXEMPTIONS (CWK-174). A room whose own file cannot be fixed room-side (a byte-equal copy of a source elsewhere, a test that plants GIT_DIR on purpose) passes a
+// BLOB-PINNED EXEMPTIONS. A room whose own file cannot be fixed room-side (a byte-equal copy of a source elsewhere, a test that plants GIT_DIR on purpose) passes a
 // row { rel, blob, why } to scanGitSpawns(files, pins). A row matches only while the file's git blob id (line endings normalised to LF) equals `blob`, so any edit, or a new
 // source blob, re-arms the census on that file. The canon ships NO pins of its own: the default is the empty list, and the canon's one pinned carrier (the secret gate, which
 // keeps GIT_INDEX_FILE by design) is a pin of the room that carries it, never of the canon: the canon test asserts that none ships. With the token census a file that defines its OWN gitEnv() is judged by
@@ -1090,7 +1090,7 @@ function scanOne(rel, ctx, accept) {
         for (const x of found) sites.push({ ...x, spread });
       }
     }
-    if (!sites.length) { findings.push(`${rel}:${t.ln} ${t.v}('git', ...) carries no 'env:' -- must route through gitEnv() (CWK-133/C-4)`); continue; }
+    if (!sites.length) { findings.push(`${rel}:${t.ln} ${t.v}('git', ...) carries no 'env:' -- must route through gitEnv()`); continue; }
     for (const s of sites) fileSites.add(s.shorthand ? s.j : s.b - s.a === 1 ? s.a : -1);
     spawns.push({ t, open, close, sites });
   }
@@ -1102,9 +1102,9 @@ function scanOne(rel, ctx, accept) {
     }
     if (!bad) { calls.set(t.i, true); continue; }
     const whole = holdsWholeEnv(ctx, bad.s.a, bad.s.b);
-    if (whole) findings.push(`${rel}:${t.ln} ${t.v}('git', ...) env: holds process.env without gitEnv() -- ambient GIT_* reaches the child (CWK-133/C-4, CWK-136)`);
-    else if (bad.s.shorthand) findings.push(`${rel}:${t.ln} ${t.v}('git', ...) shorthand env is neither an allowlist env (named keys, GIT_CONFIG_NOSYSTEM=1, no GIT_* beyond the safe three) nor resolvable here (${bad.reason}) -- route it through gitEnv() (CWK-133/C-4)`);
-    else findings.push(`${rel}:${t.ln} ${t.v}('git', ...) env: is neither gitEnv() nor an allowlist env of named keys (${bad.reason}) -- route it through gitEnv() (CWK-133/C-4)`);
+    if (whole) findings.push(`${rel}:${t.ln} ${t.v}('git', ...) env: holds process.env without gitEnv() -- ambient GIT_* reaches the child`);
+    else if (bad.s.shorthand) findings.push(`${rel}:${t.ln} ${t.v}('git', ...) shorthand env is neither an allowlist env (named keys, GIT_CONFIG_NOSYSTEM=1, no GIT_* beyond the safe three) nor resolvable here (${bad.reason}) -- route it through gitEnv()`);
+    else findings.push(`${rel}:${t.ln} ${t.v}('git', ...) env: is neither gitEnv() nor an allowlist env of named keys (${bad.reason}) -- route it through gitEnv()`);
   }
   return { findings, calls };
 }

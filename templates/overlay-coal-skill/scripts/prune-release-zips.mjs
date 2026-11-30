@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// UMB-163 step 2's EXECUTOR. NOTHING here runs unless a room's own head has opted in: the
+// The EXECUTOR of the release-ZIP prune. NOTHING here runs unless a room's own head has opted in: the
 // workflow's own `if:` already gates the step on `vars.PRUNE_OLD_RELEASE_ZIPS == 'true'`
 // (a per-repo GitHub Actions variable, off by default, an owner/head UI click), and this file
 // checks the SAME flag again itself -- defense in depth, never trust one gate alone for a

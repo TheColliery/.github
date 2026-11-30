@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// front-door-links: every outward http(s) link of the named markdown files answers, at the page it names (UMB3-035 row C9, order 16i).
+// front-door-links: every outward http(s) link of the named markdown files answers, at the page it names (row C9, order 16i).
 // The engine and its reasons: scripts/lib/front-door-links.mjs. Run by .github/workflows/front-door-links.yml on every change to a front door and
 // on a weekly clock, and by hand before a README ships a new link.
 //

@@ -21,7 +21,7 @@ reads — every key, always the CASCADE, never the bare project file:** `~/.clau
 first, then the project config, project wins per key. A bare project read is ABSENT on a
 machine configured only globally, so it silently yields defaults.
 
-**3. STATE — an error-rate signal (gold-standard UMB-023, prefer not MUST):** a
+**3. STATE — an error-rate signal (prefer, not MUST):** a
 failure/abnormal-outcome count beside the activity + state above, if this tool tracks
 one (a failed hook run, a refused admission, a gate FAIL). Omit the row honestly if
 nothing counts this today, rather than fabricating a zero.

@@ -38,10 +38,10 @@ test('post-deploy-check.mjs: the CodeQL #13 trivial-conditional pattern (`while 
   );
 });
 
-// UMB-112 row 26: a fetch with no timeout inside the wait loop lets ONE hung request outlive
+// A fetch with no timeout inside the wait loop lets ONE hung request outlive
 // the whole --wait budget (the loop only re-checks the clock BETWEEN requests). Source-text guard,
 // same reason as above: the script cannot run unfilled. The behaviour was also proved once by a
-// hung-socket spawn at authoring time (recorded in the UMB-112 return, not shipped).
+// hung-socket spawn at authoring time (not shipped).
 test('post-deploy-check.mjs: every fetch is bounded by the REMAINING wait budget (AbortSignal.timeout), never unbounded', () => {
   const src = readFileSync(SCRIPT, 'utf8');
   assert.match(src, /fetch\([^;]*signal:\s*AbortSignal\.timeout\(/, 'the probe fetch must carry signal: AbortSignal.timeout(<remaining budget>)');
@@ -56,7 +56,7 @@ test('post-deploy-check.mjs: the loop still exits on match via its own internal 
   assert.match(src, /if\s*\(\s*matched\s*\)\s*break\s*;/, 'the internal break-on-match must still exist -- it is what makes the while-condition\'s own matched-check redundant');
 });
 
-// UMB-112 residue (7): the pause BETWEEN retry rounds was a constant 15 s, so a wait budget shorter
+// The pause BETWEEN retry rounds was a constant 15 s, so a wait budget shorter
 // than that (or a round that ends near the deadline) overshot --wait by up to 15 s -- the exact
 // unbounded-wait class row 26 closed for the fetch. This one is a spawn test on a FILLED copy of the
 // script (placeholders replaced in a temp dir) with a stub preloaded that (a) answers every fetch

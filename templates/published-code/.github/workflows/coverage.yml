@@ -1,6 +1,6 @@
 name: Coverage
 
-# REPORT-ONLY (UMB-120). Publishes one thing: a Cobertura line-coverage report that GitHub's
+# REPORT-ONLY. Publishes one thing: a Cobertura line-coverage report that GitHub's
 # built-in code coverage renders on the pull request. It gates NOTHING -- no threshold, no
 # --test-coverage-* flag, and this workflow is never a required check (a coverage number
 # nothing enforces is a diagnostic; the retired 80% mandate is the standing proof that a

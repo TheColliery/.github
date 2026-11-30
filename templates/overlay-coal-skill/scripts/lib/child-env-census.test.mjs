@@ -1,4 +1,4 @@
-// child-env-census.test.mjs -- the canon child-env census against its WITNESS LIST (UMB3-193 round 5, 2026-11-09): one leg per vector, each fixture run through scanChildEnv with NO pins.
+// child-env-census.test.mjs -- the canon child-env census against its WITNESS LIST: one leg per vector, each fixture run through scanChildEnv with NO pins.
 // Hermetic: the fixtures are strings, written nowhere. Portable: a room that adopts the census by blob id adopts this file with it (and git-env-census.mjs, whose lexer it reads),
 // and adds its own pins and its own tree in a test of its own (this file names no path outside scripts/lib/).
 import { test } from 'node:test';

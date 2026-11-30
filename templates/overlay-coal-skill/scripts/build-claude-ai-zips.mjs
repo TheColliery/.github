@@ -5,7 +5,7 @@
 // is 1024, desc-cap.mjs). claude.ai's skills page, read 2026-10-02, states a
 // 1,024-char limit, so the 200 trim is conservative: a description that is too
 // short still uploads, one that is too long may not. It stays until one real
-// upload at the longer length is on record (UMB-333). A DERIVED artifact;
+// upload at the longer length is on record. A DERIVED artifact;
 // skills/*/SKILL.md and plugin/skills/*/SKILL.md are never touched. The
 // claude-ai-zips workflow zips each staged directory and attaches it to
 // the GitHub Release as an asset. The workflow zips each staged FOLDER from its

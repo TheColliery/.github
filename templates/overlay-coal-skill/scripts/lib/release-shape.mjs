@@ -154,7 +154,7 @@ export function extractChangelogEntry(changelogText, tagVersion, { previousStabl
   return { version, date, summary, lead, sectionsBody };
 }
 
-// The title's summary length is a SIGNAL with a band, never a hard cap (RELEASE-PATTERN.md "The title", BA-14): aim 60 characters, 45 to 75
+// The title's summary length is a SIGNAL with a band, never a hard cap (RELEASE-PATTERN.md "The title"): aim 60 characters, 45 to 75
 // passes clean, outside the band a named warning that passes. The numbers are the house's own; no formal standard sets one.
 export const SUMMARY_AIM = 60;
 export const SUMMARY_BAND = [45, 75];
