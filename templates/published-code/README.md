@@ -4,7 +4,7 @@
 
 > {{ONE_SENTENCE_TAGLINE}}
 
-**{{ONE_SENTENCE_WHAT_IT_DOES}}.**
+**{{ONE_SENTENCE_WHAT_IT_DOES_NO_FULL_STOP}}.**
 
 ![version](https://img.shields.io/github/v/tag/{{ORG}}/{{REPO_NAME}}?label=version&color=blue)
 ![license](https://img.shields.io/badge/license-{{LICENSE_BADGE}}-blue)

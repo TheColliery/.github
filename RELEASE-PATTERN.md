@@ -127,6 +127,8 @@ Rules for ours:
 
 A missed stable Release is back-filled from its CHANGELOG entry, never skipped, and by the workflow's dispatch path (the posting-path bullet), not by hand.
 
+A back-fill meets one more case: a Release that was PUBLISHED with no asset and no `SHA256SUMS.txt` (an older publish-first workflow, a tag that predates the packaging scripts, or a head's interim REST post). The ZIP workflow answers `fail` for a published Release with no sums ("published without assets: this version ships without ZIPs"), because a published version is immutable and a re-run never adds ZIPs to it. That Release stays as published; the ZIPs ship with the room's next version. Only a Release still in DRAFT with no sums is a first run.
+
 > [!IMPORTANT]
 > **Re-pin `Latest` after any back-fill, then re-read it.** Back-filling sets `published_at` to NOW, so the back-filled Release silently steals the `Latest` badge from the newest stable—the panel then advertises an old version as current. The tag-push workflows pass `make_latest: false` for an older tag (above); the dispatch path does the same; a back-fill posted any other way (a named interim) sets it by hand. Either way, CONFIRM the badge by reading the panel back; the badge is the one thing a visitor sees without scrolling. (Caught live on a back-fill, 2026-07-25.)
 
