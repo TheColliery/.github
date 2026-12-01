@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { normalizePins, pinsOf } from './lib/pin-normalize.mjs';
 import { scanGitSpawns, gitBlobId } from '../templates/overlay-coal-skill/scripts/lib/git-env-census.mjs';
+import { checkConfigKeys } from '../templates/overlay-coal-skill/scripts/lib/config-keys.mjs';
 
 // GitHub's own context-availability table (docs: contexts.md, "jobs.<job_id>.if") allows only
 // always/cancelled/success/failure at JOB level -- hashFiles is available at STEP level only.
@@ -166,19 +167,33 @@ const lines = (f) => fs.readFileSync(f, 'utf8').split(/\r?\n/);
 // The one workflow that pushes: it checks out with a PAT on purpose and keeps it for its push step.
 const PUSHING = new Set(['.github/workflows/update-readme.yml']);
 
-test('every job in every template workflow, and in this repo\'s own, declares timeout-minutes (testing.md: a finite clock; RED before UMB-216)', () => {
+// The jobs of one workflow file that carry no timeout-minutes, as [line number, job name]. A job that CALLS a reusable workflow (`uses:` at the job's own level) is exempt: GitHub lists the keywords such a job may carry and
+// timeout-minutes is not among them (SKILL-REPO-PATTERN.md, the timeout-minutes bullet), so the limit lives in the called workflow, whose own jobs this rule reads.
+const jobsMissingTimeout = (ls) => {
+  const missing = [];
+  const jobsAt = ls.indexOf('jobs:');
+  for (let i = jobsAt + 1; i < ls.length; i++) {
+    if (!/^  [a-z][a-z0-9_-]*:$/.test(ls[i])) continue;
+    let j = i + 1;
+    let found = false;
+    let calls = false;
+    while (j < ls.length && !/^  [a-z][a-z0-9_-]*:$/.test(ls[j])) {
+      if (/^    timeout-minutes: \d+( #.*)?$/.test(ls[j])) found = true;
+      if (/^    uses: \S+/.test(ls[j])) calls = true;
+      j++;
+    }
+    if (!found && !calls) missing.push([i + 1, ls[i].trim()]);
+  }
+  return missing;
+};
+test('every job in every template workflow, and in this repo\'s own, declares timeout-minutes (testing.md: a finite clock; RED before UMB-216), a job that calls a reusable workflow excepted', () => {
+  const planted = ['name: x', 'jobs:', '  plain:', '    runs-on: ubuntu-latest', '  clocked:', '    timeout-minutes: 5', '  calls:', '    uses: ./.github/workflows/called.yml', '    with:', '      a: b'];
+  assert.deepEqual(jobsMissingTimeout(planted), [[3, 'plain:']], 'a plain job with no clock is missing one, a clocked job and a reusable-workflow call are not');
   const missing = [];
   for (const f of ALL_WORKFLOWS()) {
     const ls = lines(f);
-    const jobsAt = ls.indexOf('jobs:');
-    assert.ok(jobsAt >= 0, `${rel(f)} has a jobs: block`);
-    for (let i = jobsAt + 1; i < ls.length; i++) {
-      if (!/^  [a-z][a-z0-9_-]*:$/.test(ls[i])) continue;
-      let j = i + 1;
-      let found = false;
-      while (j < ls.length && !/^  [a-z][a-z0-9_-]*:$/.test(ls[j])) { if (/^    timeout-minutes: \d+( #.*)?$/.test(ls[j])) found = true; j++; }
-      if (!found) missing.push(`${rel(f)}:${i + 1} ${ls[i].trim()}`);
-    }
+    assert.ok(ls.indexOf('jobs:') >= 0, `${rel(f)} has a jobs: block`);
+    for (const [at, name] of jobsMissingTimeout(ls)) missing.push(`${rel(f)}:${at} ${name}`);
   }
   assert.deepEqual(missing, [], 'a job with no timeout-minutes can hold a runner for 360 minutes');
 });
@@ -571,19 +586,21 @@ test('.coderabbit.yaml, every kind: knowledge_base.code_guidelines.enabled is fa
   }
 });
 
-test('.coderabbit.yaml article kind: derived from the canon -- no hooks or scripts block, the doc, workflow and scanner blocks byte-equal to the canon\'s, the same knowledge_base block -- RED before BB-82', () => {
+test('.coderabbit.yaml article kind: derived from the canon -- no hooks block, the scripts block with its one named path divergence, the doc, workflow and scanner blocks byte-equal to the canon\'s, the same knowledge_base block -- RED before BB-82', () => {
   const canon = crLines(CR_TEMPLATE);
   const art = crLines(CR_ARTICLE);
   assert.equal(CR_CODE(CR_ARTICLE).filter((l) => /^\S/.test(l)).map((l) => l.split(':')[0]).join(','), 'inheritance,knowledge_base,reviews');
   assert.ok(art.includes('inheritance: true') && art.includes('  profile: assertive'));
   const paths = art.filter((l) => /^ {4}- path: /.test(l)).map((l) => l.trim());
   assert.deepEqual(paths, [
-    '- path: "{README,SECURITY,CONTRIBUTING}.md"', '- path: ".github/workflows/**"',
+    '- path: "{scripts,tools}/**"', '- path: "{README,SECURITY,CONTRIBUTING}.md"', '- path: ".github/workflows/**"',
     '- path: "scripts/{lib/secret-scan.mjs,secret-scan.test.mjs,secret-gate.mjs,secret-gate.test.mjs}"',
   ]);
   for (const p of paths) {
     const line = '    ' + p;
-    assert.equal(crBlock(art, line), crBlock(canon, line), 'the block is the canon\'s, never retyped: ' + p);
+    // the one named divergence: the article scripts block is the canon's scripts/** block with the path widened to {scripts,tools}/** (Sprite keeps its checkers in tools/)
+    const canonLine = p === '- path: "{scripts,tools}/**"' ? '    - path: "scripts/**"' : line;
+    assert.equal(crBlock(art, line), crBlock(canon, canonLine).replace(canonLine, line), 'the block is the canon\'s, never retyped: ' + p);
   }
   const kb = (ls) => ls.slice(ls.indexOf('knowledge_base:'), ls.indexOf('knowledge_base:') + 4).join('\n');
   assert.equal(kb(art), kb(canon));
@@ -1781,7 +1798,7 @@ const readText = (rel) => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'u
 // The canon secret gate keeps GIT_INDEX_FILE BY DESIGN (commit mode reads the commit's own index, which a hook names through that variable), and GIT_INDEX_FILE is outside the three
 // GIT_ names the rule allows, so its two git spawns are findings the census is right to give. It is the ONE pinned carrier, at this blob; any edit spends the pin. The Bankfire source test was
 // the second until Bankfire returned gitEnv()'s literal alone (bd328f2e, 2026-10-09): it now passes the census with no pin, like the gate test.
-const GATE_PIN = { rel: 'scripts/secret-gate.mjs', blob: '8a10f8625de40e967a7131d0e4697b36684a69a2', why: 'canon secret gate: keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (its gitEnv() copies process.env minus the other GIT_ names); the census counts gitIn\'s execFileSync, the one finding, and the streamed cat-file child (started by spawn, which the census does not count, its rule 5) takes the same gitEnv()' };
+const GATE_PIN = { rel: 'scripts/secret-gate.mjs', blob: '675818d00324205bb99234cdd365696b3190041c', why: 'canon secret gate: keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (its gitEnv() copies process.env minus the other GIT_ names); the census counts gitIn\'s execFileSync, the one finding, and the streamed cat-file child (started by spawn, which the census does not count, its rule 5) takes the same gitEnv()' };
 
 test('the canon secret-gate test passes the canon census with no pin: it builds every git environment from named keys, in all three places it lives -- RED before 08d D3', () => {
   for (const dir of CARRIER_DIRS) {
@@ -2924,16 +2941,30 @@ test('private-working walks.yml runs the files scripts/walks.txt lists, and fail
   const good = run((d) => list(d, '# the room\'s walks\nok.test.mjs\n'));
   assert.equal(good.status, 0, good.out);
 });
+// Every text file a template tree carries, as { rel, text } (rel with forward slashes, from templates/): the extensionless ones too (.gitattributes, LICENSE, NOTICE), a file holding a NUL byte is binary and is left out. The two rules
+// below that read the tree (the ticket-id rule and the review-round ratchet) take their files from here, so neither can miss a file by its name; each names its own held files.
+function carriedTextFiles() {
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((en) => (en.name === 'node_modules' ? [] : en.isDirectory() ? walk(path.join(d, en.name)) : [path.join(d, en.name)]));
+  const out = [];
+  for (const f of walk(TEMPLATES)) {
+    const buf = fs.readFileSync(f);
+    if (buf.includes(0)) continue;
+    out.push({ rel: path.relative(TEMPLATES, f).split(path.sep).join('/'), text: buf.toString('utf8') });
+  }
+  return out;
+}
 // 30c and 30d (the Articles head's P2 of 2026-11-30; main's ruling of option A): a file a public repository copies from the canon carries no house-internal ticket id, in ANY repo kind, and a template wording is for a stranger's repository ("The house's" is ours). Scope, stated: every text file under templates/, except the two copies of scripts/lib/secret-scan.mjs (held to Bankfire's source blob, so their five ids move there first; secret-scan-copies.test.mjs holds the two copies equal) and scripts/lib/machine-reading.mjs (CoalFace's file byte for byte, so its one id moves in CoalFace first). The id pattern is the house's queue prefixes, derived from the sheets under .claude/queues and the zone QUEUE.md files (UMB, UMB2 to UMB4; BB; the owner-sheet pairs A<letter> such as AR, AW, AT; CWK, CWK2, CWK3; CW, the CoalWorks chief's zone rows; LWK, LWK2 to LWK4; ARK; TG; SV; BA; LD, the LLM division rows; QT, the quota tickets; CLOUD, the cloud cards) and the review label F-R<n>-<n>; the files are read as text, so a test name or a message string counts like a comment.
 test('no template carries a house-internal ticket id, the article .gitignore says nothing is "the house\'s", and SECURITY.md names tools/ and .githooks/ -- RED before 30c', () => {
-  const ID = /\b(?:UMB[0-9]*-\d+|BB-\d+|A[A-Z]-\d+|CWK[0-9]*-\d+|CW-\d+|LWK[0-9]*-\d+|ARK-\d+|TG-\d+|SV-\d+|BA-\d+|LD-\d+|QT-\d+|CLOUD-\d+|F-R\d+-\d+)\b/;
+  // UMB4-137 (first run 2026-12-01): the class, not the families. Any token shaped like an id (two or more capitals, an optional run of digits, a hyphen, digits) fails, except a standard or a placeholder the allow-list names.
+  const ALLOWED = /^(?:UTF|SHA|CWE|CVE|RFC|ISO|ECMA|LICENSE|ISSUE)-/;
+  const idsOf = (text) => [...(text.match(/\b(?:[A-Z]{2,}[0-9]*-[0-9]+[a-z]?|F-R[0-9]+-[0-9]+)\b/g) ?? [])].filter((x) => !ALLOWED.test(x));
+  assert.deepEqual(idsOf('see MOV-12, PD-3 and CG-7b; UTF-8, SHA-256, CWE-117, CVE-2024-1, RFC-9110, ISO-8601, ECMA-262, LICENSE-2, ISSUE-123 stay'), ['MOV-12', 'PD-3', 'CG-7b'], 'a family nobody listed is still an id; a standard is not');
   const art = path.join(TEMPLATES, 'article');
-  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((en) => (en.name === 'node_modules' ? [] : en.isDirectory() ? walk(path.join(d, en.name)) : [path.join(d, en.name)]));
-  const files = walk(TEMPLATES).filter((f) => /\.(mjs|js|cjs|yml|yaml|md|json|jsonc|txt|sh)$|[\\/](pre-push|pre-commit|\.gitignore)$/.test(f) && !/lib[\\/](secret-scan|machine-reading)\.mjs$/.test(f));
+  const files = carriedTextFiles().filter((f) => !/(^|\/)lib\/(secret-scan|machine-reading|git-env-census\.vectors)\.mjs$/.test(f.rel));
   assert.ok(files.length > 100, 'the walk reads the whole templates tree');
   const hits = [];
-  for (const f of files) {
-    fs.readFileSync(f, 'utf8').split(/\r?\n/).forEach((l, i) => { if (ID.test(l)) hits.push(`${path.relative(TEMPLATES, f)}:${i + 1}`); });
+  for (const { rel, text } of files) {
+    text.split(/\r?\n/).forEach((l, i) => { if (idsOf(l).length) hits.push(`${rel}:${i + 1}`); });
   }
   assert.deepEqual(hits, [], 'ticket ids left in a file a public repository copies');
   const gi = fs.readFileSync(path.join(art, '.gitignore'), 'utf8');
@@ -2946,4 +2977,53 @@ test('no template carries a house-internal ticket id, the article .gitignore say
   for (const rel of ['scripts/lib/release-shape.mjs', 'scripts/release-notes.mjs', 'scripts/verify-release-shape.mjs', '.github/workflows/create-release.yml']) {
     assert.equal(fs.readFileSync(path.join(art, rel), 'utf8').replace(/\r\n/g, '\n'), fs.readFileSync(path.join(TEMPLATES, 'overlay-coal-skill', rel), 'utf8').replace(/\r\n/g, '\n'), `${rel} stays byte-equal to the overlay copy`);
   }
+});
+// 12-01d and 12-01e (main's ruling 1 and the umbrella auditor's findings 1.1, 1.2 and 1.3 on #282): a carried file says nothing only this house can read, and the batch that took the review-round labels out of the carried
+// files ("21i", "t345 #4", "2026-11-02a") left each file at zero. This test holds that: a file's count of lines that carry such a label is its RECORD (absent = 0), and the count must EQUAL the record, so a rise fails and a fall fails until
+// the record is lowered: a record only falls.
+// THE SHAPE is keyed on the question "what labels does this house write", not on the ones seen: two digits and a letter (any letter), a thread or a chief's round ("t" or "c" and two or three digits; "t1" and "c0" are git tag names and stay unread), a dated letter, and an id of ONE capital
+// ("T-43", "C-2"). It leaves out, on purpose: a label of one digit and a letter ("9a" is also what a hex range `[0-9a-f]` spells, 50 lines of noise), an uppercase finding letter and a number alone ("F39", "R1", "D8"), and a round with no
+// letter and no thread number. A duration, a size or a colour code that spells the shape ("24h", "90d", "64k", "32m", "10x") is a FALSE ALARM the shape cannot tell from a label (the ANSI code "31m" is the one the test names and skips).
+// The remedy depends on where it sits. In a comment, write it out ("24 hours"). In CODE, where a token must keep the shape ('90d' in a script), the file is recorded below with the REASON beside the count: `{ lines, why }`, and `why` must say it.
+// The walk reads EVERY text file under templates/ (a file with a NUL byte is binary and is not read), the extensionless ones too (.gitattributes, LICENSE, NOTICE), except the three held by name: the two scanner copies (Bankfire's
+// blob) and the vector file (its ids and "src" strings are provenance). The canon's own copies of the carried files are asserted at zero at the end.
+test('no carried file holds a review-round label beyond its record, and a record only falls -- RED on a planted label', () => {
+  const ROUND = /\b(?:(?!31m\b)[0-9]{2}[a-z]|[tc][0-9]{2,3}|[A-Z]-[0-9]+[a-z]?|2026-[0-9]{2}-[0-9]{2}[a-z])\b/;
+  const roundLines = (text) => text.split(/\r?\n/).filter((l) => ROUND.test(l)).length;
+  // the record: a file whose copies the canon does not own, or whose code must keep the shape, with the count and the reason
+  const RECORD = {
+    'article/scripts/secret-scan.test.mjs': { lines: 12, why: "pinned to the scanner source's blob (Bankfire): its \"10x\", \"16x\" and \"40x\" are factors and its B-1, G-1, T-2, U-2 and X-1 are its reviewers' labels; the source room rewords them and the copies take the new blob" },
+    'published-code/scripts/secret-scan.test.mjs': { lines: 12, why: "the same blob as the article copy: pinned to the scanner source (Bankfire)" },
+  };
+  assert.equal(roundLines('// 21i (21h D20): a held blob\ntest(\'x -- RED before 2026-11-02a\', () => {})\nvalue // t345 #4\nno label here\nthe ANSI code \x1b[31m and 24 hours and 10 ms and UTF-16'), 3, 'a planted label counts, an ANSI code and a spelled duration do not');
+  assert.equal(roundLines(['CoalLedger T-43', 'CoalGob t147', 'the c176 round', 'round 12p', 'thread t412', 'patrol t24 #5'].join('\n')), 6, "the auditor's run R6: a one-capital id, a thread under three hundred, a chief's round, a letter past n and a thread past 399 are all seen");
+  assert.equal(roundLines(['# runs every 24h', "export const WINDOW = '90d';"].join('\n')), 2, 'the false alarms are counted, and the remedy for each is in the comment above');
+  const HELD = /(^|\/)lib\/(secret-scan|machine-reading|git-env-census\.vectors)\.mjs$/;
+  const files = carriedTextFiles().filter((f) => !HELD.test(f.rel));
+  assert.ok(files.length > 100, 'the walk reads the whole templates tree');
+  for (const name of ['.gitattributes', 'LICENSE', 'NOTICE']) assert.ok(files.some((f) => f.rel.split('/').pop() === name), 'the walk reads the extensionless ' + name + ' files (the auditor found nine of them unread)');
+  const off = [];
+  for (const { rel, text } of files) {
+    const n = roundLines(text);
+    const rec = RECORD[rel];
+    if (n !== (rec?.lines ?? 0)) off.push(`${rel}: ${n} lines, record ${rec?.lines ?? 0}`);
+  }
+  assert.deepEqual(off, [], 'a review-round label in a carried file (or a record that is now too high): reword the line, or lower the record');
+  for (const [rel, rec] of Object.entries(RECORD)) assert.ok(typeof rec.why === 'string' && rec.why.length >= 40, `${rel} is recorded with a reason beside its count`);
+  for (const rel of ['scripts/secret-gate.mjs', 'scripts/secret-gate.test.mjs', 'scripts/front-door-links.mjs', 'scripts/front-door-links.test.mjs', 'scripts/lib/front-door-links.mjs']) {
+    assert.equal(roundLines(fs.readFileSync(path.join(ROOT, rel), 'utf8')), 0, `${rel} (the canon's own copy of a carried file) holds no label either`);
+  }
+});
+
+// A canon row from the CoalWorks zone, read at the file (templates/overlay-coal-skill/scripts/lib/config-keys.mjs): the undeclared-key findings were sorted with localeCompare, whose order depends on the machine's locale
+// (Czech reads "ch" as a letter after "h"; other locales fold case differently), so the same tree could list its findings in a different order on two machines, and a room's recorded output would differ by locale. The sort
+// is by code point now. The witness replaces localeCompare with one that orders the other way, which is what a locale can do: the findings must still come out in code point order.
+test('config-keys.mjs: the undeclared keys are listed in code point order whatever the locale compare says -- RED while it sorts with localeCompare', () => {
+  const original = String.prototype.localeCompare;
+  String.prototype.localeCompare = function reversed(other) { return this < other ? 1 : this > other ? -1 : 0; };
+  try {
+    const findings = checkConfigKeys({ schemaKeys: ['someKey'], mdFiles: ['a.md'], read: () => '`alphaKey` `betaKey` `gammaKey`' });
+    const order = findings.filter((f) => /^config key /.test(f.msg)).map((f) => f.msg.split(' ')[2]);
+    assert.deepEqual(order, ['alphaKey', 'betaKey', 'gammaKey']);
+  } finally { String.prototype.localeCompare = original; }
 });

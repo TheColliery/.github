@@ -45,7 +45,7 @@ jobs:
         if: hashFiles('tools/check.mjs') != ''
         run: node tools/check.mjs
 
-      # The room's OWN tests (29f; the template's secret-scan tests are the canon's and run in the canon, not here). The room lists its test files, one path per line, in
+      # The room's OWN tests (the template's secret-scan tests are the canon's and run in the canon, not here). The room lists its test files, one path per line, in
       # scripts/tests.txt (a line starting with # is a comment). A listed file that is missing FAILS loud, because `node --test` passes silently when one name of several is missing
       # (node/runtime.md section 2); a list with no file fails too; a room with no scripts/tests.txt gets one notice line and no failure, so the skeleton stays green until the room has tests.
       - name: Run the room's own tests

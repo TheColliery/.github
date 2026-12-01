@@ -23,7 +23,7 @@ function scratchWithLib() {
 // parent's reaches the child. Only what a node child needs to start (the program path and, on Windows, SystemRoot) is passed through.
 const BASE_ENV_KEYS = ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT'];
 // The keys that make this a sandbox. A caller's `extra` env may add or change anything else, but changing one of these needs the caller to name it in `allow`:
-// a silent override of HOME, TEMP or the ceiling would defeat the sandbox every other test here relies on (CoalBoard's patrol, t24 #5).
+// a silent override of HOME, TEMP or the ceiling would defeat the sandbox every other test here relies on.
 const SANDBOX_KEYS = ['HOME', 'USERPROFILE', 'TEMP', 'TMP', 'TMPDIR', 'HOMEDRIVE', 'HOMEPATH', 'GIT_CEILING_DIRECTORIES'];
 // The sandbox environment as one literal built from named keys: the allowlist shape a room's git-spawn census accepts without a pin (an allowlisted base, named
 // keys, GIT_CONFIG_NOSYSTEM the literal 1, no spread of a caller's object). Windows puts HOMEDRIVE and HOMEPATH (the real profile) into every process it starts;
@@ -112,8 +112,8 @@ test('decide-upload.mjs: the fresh sums path itself does not exist -- exit 2, ne
   assert.match(res.stderr, /could not read the freshly built/);
 });
 
-// 14h (item 14, courier 10; CoalLedger PR #20 #12): every spawn of this file goes through the sandboxed spawnIn above, so no child of decide-upload.mjs sees the developer's profile, temp folder or an ambient token.
-test('decide-upload.mjs tests: spawnIn is the only spawn call in this file, and run() is built on it -- RED before 14h (10 #12)', () => {
+// Every spawn of this file goes through the sandboxed spawnIn above, so no child of decide-upload.mjs sees the developer's profile, temp folder or an ambient token.
+test('decide-upload.mjs tests: spawnIn is the only spawn call in this file, and run() is built on it', () => {
   const src = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
   const calls = src.split('\n').filter((l) => !l.trim().startsWith('//') && /spawnSync\(/.test(l)).map((l) => l.trim().slice(0, 60));
   assert.equal(calls.length, 1, calls.join(' | '));
@@ -131,7 +131,7 @@ test('decide-upload.mjs tests: the shared spawn gives the child the scratch fold
   assert.deepEqual(JSON.parse(r.stdout), [dir, dir, dir, dir, dir, path.dirname(dir)]);
 });
 
-// CoalBoard's patrol (t24 #5, 2026-10-08): `extra` was spread last, so a caller could override HOME, TEMP or the ceiling and silently defeat the sandbox. A sandbox key now
+// `extra` was spread last, so a caller could override HOME, TEMP or the ceiling and silently defeat the sandbox. A sandbox key now
 // changes only when the caller names it in `allow`; any other key (GITHUB_REF_NAME, LATEST_TAG ...) passes as before.
 test('childEnv: overriding a sandbox key without naming it in allow throws; naming it, or changing any other key, works -- RED before the CoalBoard canon ticket', () => {
   const dir = path.join(os.tmpdir(), 'sandbox-env-probe');
@@ -145,8 +145,8 @@ test('childEnv: overriding a sandbox key without naming it in allow throws; nami
 });
 
 // CoalFace, CoalHearth and CoalLedger each carried a pin for this file because its sandboxEnv spread the caller's object and a conditional object and set no GIT_CONFIG_NOSYSTEM
-// (the CoalWorks chief's 08c, canon item 4 i). The literal below is what lets the pin come out: the system git config is off, and the only spread is the allowlisted base.
-test('sandboxEnv: one literal of named keys with GIT_CONFIG_NOSYSTEM the literal 1 and no spread but the allowlisted base -- RED before the 08c canon ticket', () => {
+// The literal below is what lets the pin come out: the system git config is off, and the only spread is the allowlisted base.
+test('sandboxEnv: one literal of named keys with GIT_CONFIG_NOSYSTEM the literal 1 and no spread but the allowlisted base', () => {
   assert.equal(sandboxEnv(path.join(os.tmpdir(), 'sandbox-env-probe')).GIT_CONFIG_NOSYSTEM, '1');
   const src = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
   const body = src.slice(src.indexOf('const sandboxEnv = (dir) => ({'), src.indexOf('// The environment of a spawned script'));
@@ -155,7 +155,7 @@ test('sandboxEnv: one literal of named keys with GIT_CONFIG_NOSYSTEM the literal
   assert.ok(/GIT_CONFIG_NOSYSTEM: '1'/.test(body));
 });
 
-// 27a (the alert-36 class, js/file-system-race): the earlier sums file is read once and its failure is judged by its code. A folder at that path was
+// The earlier sums file is read once and its failure is judged by its code. A folder at that path was
 // "exists" to the old check, so the read after it threw a raw EISDIR; now anything but "not found" is a named refusal, exit 2, never read as "no earlier upload".
 test('decide-upload.mjs: the existing sums path is a folder -- a named refusal, exit 2, never a raw crash and never read as no prior upload', () => {
   const dir = scratchWithLib();

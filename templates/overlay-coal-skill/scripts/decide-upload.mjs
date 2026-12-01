@@ -9,7 +9,7 @@
 // Usage: node decide-upload.mjs <fresh-sums-path> [existing-sums-path]
 // The existing path is OPTIONAL and, when given, may legitimately not exist: the workflow's check lists the
 // Release's assets first and downloads SHA256SUMS.txt only when it is there, so a missing file means "no prior
-// SHA256SUMS.txt", never "the lookup failed" (a failed lookup fails that step before this script runs, 14h).
+// SHA256SUMS.txt", never "the lookup failed" (a failed lookup fails that step before this script runs).
 import fs from 'node:fs';
 import { decideUpload } from './lib/asset-upload-mode.mjs';
 
@@ -28,7 +28,7 @@ function main() {
     process.exitCode = 2;
     return;
   }
-  // 27a (code scanning alert 36's class): read once, judge the error by its code. Only "not found" means no earlier upload; a folder, a denied read or any other
+  // Read once, judge the error by its code. Only "not found" means no earlier upload; a folder, a denied read or any other
   // failure is a named refusal, never read as "absent" (which would answer upload-clobber over an asset this run could not compare).
   let existing = null;
   if (existingPath) {

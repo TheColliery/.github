@@ -78,7 +78,7 @@ export function makeLatestFlag(tagVersion, latestTag, pkg = '') {
 // With `exact` the entry is found by its own label wherever it sits (the back-fill of a tag cut before its entry reads the default
 // branch's CHANGELOG, which has newer entries above that version); without it the top (or the package's first) entry must be the one.
 const headingLabel = (line) => line.match(/^##\s*\[([^\]]+)\]/)?.[1];
-// 21i (21h D11): the lines with every fenced code block blanked, the fence lines too (CommonMark: a fence of 3 or more backticks or tildes, indented up to 3 spaces, closed
+// The lines with every fenced code block blanked, the fence lines too (CommonMark: a fence of 3 or more backticks or tildes, indented up to 3 spaces, closed
 // by a fence of the same character at least as long with nothing after it). Every heading search reads these; the entry's text is still cut from the lines as written.
 function maskFences(lines) {
   let open = null;
@@ -107,7 +107,7 @@ export function extractChangelogEntry(changelogText, tagVersion, { previousStabl
     throw new ChangelogShapeError(pkg ? `CHANGELOG.md has no [${pkg} X.Y.Z] heading ("## [${pkg} X.Y.Z] - YYYY-MM-DD")` : 'CHANGELOG.md has no version heading ("## [X.Y.Z] - YYYY-MM-DD")');
   }
 
-  // the unfinished entry is named before the date is read: the standard `## [Unreleased]` carries no date, so reaching the date check first reported it as a malformed heading (14h, CoalLedger #8)
+  // the unfinished entry is named before the date is read: the standard `## [Unreleased]` carries no date, so reaching the date check first reported it as a malformed heading
   if ((pkg ? new RegExp(`^##\\s*\\[${pkg}\\s+unreleased\\s*\\]`, 'i') : /^##\s*\[\s*unreleased\s*\]/i).test(lines[headingIdx])) {
     throw new ChangelogShapeError('top entry is still [Unreleased] -- the CHANGELOG entry is written and finalized BEFORE the tag (RELEASE-PATTERN.md "The chain around the press", step 1)');
   }
@@ -201,7 +201,7 @@ export function buildReleaseTitle(version, summary, pkg = '') {
   // ONE capital followed by lower-case letters (with an optional contraction, hyphenated lower-case compound or closing punctuation:
   // "Fixed,", "It's", "Two-phase"). Every other opener is left as written: "CoalFace", "McKinsey", "SHA256SUMS.txt", "CI", "V8",
   // "Node.js", "Python3".
-  // THE CEILING, named (pass 15 A-2): a proper noun with ONE leading capital ("Windows", "Linux", "Cloudflare", "Thai") has the shape of an
+  // THE CEILING, named: a proper noun with ONE leading capital ("Windows", "Linux", "Cloudflare", "Thai") has the shape of an
   // ordinary word, and no shape test can tell it from "Fixed", so it lowers ("windows paths ..."). The DRAFTER words such a summary verb
   // first, or accepts the lowered name; the CHECKER looks for it (RELEASE-PATTERN.md, "The title", Summary row).
   const firstWord = s.match(/^\S+/)?.[0] ?? '';

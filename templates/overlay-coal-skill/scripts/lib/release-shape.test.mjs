@@ -34,9 +34,9 @@ test('extractChangelogEntry: version mismatch (tag cut without updating CHANGELO
   assert.throws(() => extractChangelogEntry(CL, '3.20.1'), (e) => e instanceof ChangelogShapeError && /pushed tag is v3\.20\.1/.test(e.message));
 });
 
-// 14h (item 14, courier 10; CoalLedger PR #20 #8): the standard `## [Unreleased]` heading carries no date, so it used to throw from the DATE check, whose message merely quotes the heading;
+// The standard `## [Unreleased]` heading carries no date, so it used to throw from the DATE check, whose message merely quotes the heading;
 // the test matched /Unreleased/, which that message holds, so it stayed green with the [Unreleased] branch deleted. The test now holds the branch's own message, for the standard and the dated heading.
-test('extractChangelogEntry: [Unreleased] top entry fails loud with the rule\'s own message, dated or not -- RED before 14h (10 #8)', () => {
+test('extractChangelogEntry: [Unreleased] top entry fails loud with the rule\'s own message, dated or not', () => {
   for (const heading of ['## [Unreleased]', '## [unreleased]', '## [Unreleased] - 2026-10-14', '##[Unreleased]']) {
     const cl = `${heading}\n\nsomething\n`;
     assert.throws(() => extractChangelogEntry(cl, '1.0.0'), (e) => e instanceof ChangelogShapeError && /top entry is still \[Unreleased\] -- the CHANGELOG entry is written and finalized BEFORE the tag/.test(e.message), heading);
@@ -107,26 +107,26 @@ The sole-creator workflow.
 older.
 `;
 
-test('extractChangelogEntry (C-2): the released entry followed by the previous stable tag heading passes', () => {
+test('extractChangelogEntry: the released entry followed by the previous stable tag heading passes', () => {
   const e = extractChangelogEntry(CL, '3.20.0', { previousStable: '3.19.0' });
   assert.equal(e.version, '3.20.0');
 });
 
-test('extractChangelogEntry (C-2): a replaced heading (next stable heading is NOT the previous stable tag) throws -- RED before the check', () => {
+test('extractChangelogEntry: a replaced heading (next stable heading is NOT the previous stable tag) throws -- RED before the check', () => {
   assert.throws(() => extractChangelogEntry(REPLACED, '0.12.0', { previousStable: '0.11.0' }), (err) => err instanceof ChangelogShapeError && /\[0\.10\.0\].*v0\.11\.0|v0\.11\.0.*\[0\.10\.0\]/.test(err.message));
 });
 
-test('extractChangelogEntry (C-2): pre-release headings between the entry and the previous stable one are skipped, not compared', () => {
+test('extractChangelogEntry: pre-release headings between the entry and the previous stable one are skipped, not compared', () => {
   const text = '## [1.0.0] - 2026-09-25\n\nFirst stable.\n\n## [1.0.0-rc.1] - 2026-09-20\n\nrc.\n\n## [0.9.0] - 2026-09-01\n\nold.\n';
   assert.equal(extractChangelogEntry(text, '1.0.0', { previousStable: '0.9.0' }).version, '1.0.0');
 });
 
-test('extractChangelogEntry (C-2): a previous stable tag with no heading after the entry throws', () => {
+test('extractChangelogEntry: a previous stable tag with no heading after the entry throws', () => {
   const text = '## [1.1.0] - 2026-09-25\n\nOnly entry.\n';
   assert.throws(() => extractChangelogEntry(text, '1.1.0', { previousStable: '1.0.0' }), ChangelogShapeError);
 });
 
-test('extractChangelogEntry (C-2): no previous stable tag (a first stable release) skips the check', () => {
+test('extractChangelogEntry: no previous stable tag (a first stable release) skips the check', () => {
   assert.equal(extractChangelogEntry(REPLACED, '0.12.0').version, '0.12.0');
   assert.equal(extractChangelogEntry(REPLACED, '0.12.0', { previousStable: '' }).version, '0.12.0');
 });
@@ -207,7 +207,7 @@ test('buildReleaseTitle: a CamelCase first word keeps its case (the product name
   assert.equal(buildReleaseTitle('1.0.0', 'A project config is now reported'), 'v1.0.0 - a project config is now reported');
 });
 
-// A-2 (pass 14): only a first word made of ONE capital followed by lower-case letters is an ordinary sentence opener and lower-cases;
+// Only a first word made of ONE capital followed by lower-case letters is an ordinary sentence opener and lower-cases;
 // every other opener is left as written ("V8 flags", "Node.js 22", "CoalFace", "SHA256SUMS.txt", "CI", "Python3").
 test('buildReleaseTitle: V8, Node.js and every other non-ordinary opener keeps its case; only One-capital-then-lowercase lowers -- RED before the pass 14 fix', () => {
   const t = (s) => buildReleaseTitle('1.0.0', s);
@@ -268,7 +268,7 @@ test('mirroredTitleOverflow counts UTF-16 units (the conservative count: an astr
   assert.ok(mirroredTitleOverflow('R', 'v1.0.0', name) !== null, '100 emoji are 200 units: held, never risked');
 });
 
-test('extractChangelogEntry: a summary line carrying a control character is refused by name, never printed or posted -- RED before 2026-11-03a', () => {
+test('extractChangelogEntry: a summary line carrying a control character is refused by name, never printed or posted', () => {
   // Built from code points so no escape travels through a tool: ESC (C0), a lone CR (C0), DEL, and CSI (C1).
   for (const cp of [0x1b, 0x0d, 0x7f, 0x9b]) {
     const bad = String.fromCharCode(cp);
@@ -318,7 +318,7 @@ test('extractChangelogEntry with a package: no heading of that package is refuse
   assert.throws(() => extractChangelogEntry('## [py Unreleased] - 2026-11-02\n\nx\n', '0.0.1', { pkg: 'py' }), /\[Unreleased\]/);
 });
 
-test('extractChangelogEntry with a package (C-2): the previous stable tag is matched against the next stable heading of the SAME package; another package\'s headings in between are skipped', () => {
+test('extractChangelogEntry with a package: the previous stable tag is matched against the next stable heading of the SAME package; another package\'s headings in between are skipped', () => {
   assert.doesNotThrow(() => extractChangelogEntry(KOLWEN_SHAPED, '0.0.2', { pkg: 'npm', previousStable: '0.0.1' }));
   assert.throws(() => extractChangelogEntry(KOLWEN_SHAPED, '0.0.2', { pkg: 'npm', previousStable: '0.0.0' }), /followed by \[npm 0\.0\.1\], but the previous stable tag is npm-v0\.0\.0/);
   assert.throws(() => extractChangelogEntry(KOLWEN_SHAPED, '0.0.1', { pkg: 'py', previousStable: '0.0.0' }), /followed by no stable heading, but the previous stable tag is py-v0\.0\.0/);
@@ -373,9 +373,9 @@ test('extractChangelogEntry exact: the entry of THAT version is read from below 
   assert.throws(() => extractChangelogEntry(two, '0.0.1', { pkg: 'py' }), /first \[py\] entry is \[py 0\.0\.3\] but the pushed tag is py-v0\.0\.1/);
 });
 
-// 21i P10 (CodeRabbit on a carrier, 21h D11): a heading inside a fenced example of a newer entry was read as a heading, so an exact lookup took the example as the
+// A heading inside a fenced example of a newer entry was read as a heading, so an exact lookup took the example as the
 // entry, and the example's own `##` line cut the newer entry short. A fence holds literal text: no heading inside one is read.
-test('a heading inside a fenced example is literal text: the exact lookup finds the real entry, hasEntryHeading ignores it, and the newer entry is read whole -- RED before 21i', async () => {
+test('a heading inside a fenced example is literal text: the exact lookup finds the real entry, hasEntryHeading ignores it, and the newer entry is read whole', async () => {
   const { hasEntryHeading } = await import('./release-shape.mjs');
   const fence = '`'.repeat(3);
   const text = ['# Changelog', '', '## [1.3.0] - 2026-11-21', '', 'The newer entry, which shows an example.', '', '### Changed', '- A heading looks like this:', '', fence + 'markdown', '## [1.2.0] - 2026-01-01', '', 'Example summary.', '## [0.9.0] - 2026-01-01', fence, '- And the list goes on.', '', '## [1.2.0] - 2026-10-01', '', 'The real summary of 1.2.0.', '', '### Fixed', '- x', ''].join('\n');

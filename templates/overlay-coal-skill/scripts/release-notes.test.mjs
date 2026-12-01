@@ -19,7 +19,7 @@ const LIB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'lib');
 // parent's reaches the child. Only what a node child needs to start (the program path and, on Windows, SystemRoot) is passed through.
 const BASE_ENV_KEYS = ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT'];
 // The keys that make this a sandbox. A caller's `extra` env may add or change anything else, but changing one of these needs the caller to name it in `allow`:
-// a silent override of HOME, TEMP or the ceiling would defeat the sandbox every other test here relies on (CoalBoard's patrol, t24 #5).
+// a silent override of HOME, TEMP or the ceiling would defeat the sandbox every other test here relies on.
 const SANDBOX_KEYS = ['HOME', 'USERPROFILE', 'TEMP', 'TMP', 'TMPDIR', 'HOMEDRIVE', 'HOMEPATH', 'GIT_CEILING_DIRECTORIES'];
 // The sandbox environment as one literal built from named keys: the allowlist shape a room's git-spawn census accepts without a pin (an allowlisted base, named
 // keys, GIT_CONFIG_NOSYSTEM the literal 1, no spread of a caller's object). Windows puts HOMEDRIVE and HOMEPATH (the real profile) into every process it starts;
@@ -105,7 +105,7 @@ test('release-notes.mjs: release-latest.txt is "true" with no Latest yet and "fa
   assert.equal(fs.readFileSync(path.join(dir, 'release-latest.txt'), 'utf8'), 'false');
 });
 
-test('release-notes.mjs: an entry not followed by the previous stable tag heading fails loud, no files written (C-2)', () => {
+test('release-notes.mjs: an entry not followed by the previous stable tag heading fails loud, no files written', () => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), TWO);
   const res = run(dir, { GITHUB_REF_NAME: 'v1.2.0', PREVIOUS_STABLE_TAG: 'v1.1.5', LATEST_TAG: '' });
@@ -214,8 +214,8 @@ test('release-notes.mjs: the parent\'s RELEASE_TAG, PREVIOUS_STABLE_TAG, LATEST_
 // tag) and fails a summary whose announcement title would overflow GitHub's 200-character ceiling; the band stays an advisory warning.
 const checkEntry = (summaryLen) => '## [1.2.0] - 2026-10-04\n\n' + 'Word '.repeat(Math.ceil(summaryLen / 5)).slice(0, summaryLen).trimEnd() + '.\n\n### Added\n- x\n';
 
-// 21i P10 (CodeRabbit on a carrier, 21h D18): a line break inside the top `## [...]` label made the label regex return null, and destructuring it threw a raw stack.
-test('release-notes.mjs --check: a line break inside the top heading label fails by name, exit 1, with no stack trace -- RED before 21i', () => {
+// A line break inside the top `## [...]` label made the label regex return null, and destructuring it threw a raw stack.
+test('release-notes.mjs --check: a line break inside the top heading label fails by name, exit 1, with no stack trace', () => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), '## [1.2\n.0] - 2026-10-04\n\nWord.\n\n### Added\n- x\n');
   const res = run(dir, {}, ['--check', '--repo', 'CoalBoard']);
@@ -311,7 +311,7 @@ test('release-notes.mjs --check reads the origin of the repository it runs in, n
 });
 
 // The keep list passes GIT_CEILING_DIRECTORIES through, so a folder that is NOT a repository but sits inside one does not read the
-// enclosing repository's origin when a ceiling says where the search stops (CoalBoard LOW-2).: the ceiling was dropped.
+// enclosing repository's origin when a ceiling says where the search stops (a CoalBoard finding).: the ceiling was dropped.
 test('release-notes.mjs --check: a plain folder inside a repository honours GIT_CEILING_DIRECTORIES and never reads the enclosing origin', () => {
   const outer = scratchWithLib();
   const git = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8', timeout: 30000, env: sandboxEnv(cwd) });
@@ -339,7 +339,7 @@ test('release-notes.mjs: --repo outside --check is an unknown argument (exit 64)
   assert.equal(run(dir, {}, ['--check', '--repo', 'CoalBoard']).status, 0);
 });
 
-// CoalBoard's patrol (t24 #5, 2026-10-08): `extra` was spread last, so a caller could override HOME, TEMP or the ceiling and silently defeat the sandbox. A sandbox key now
+// `extra` was spread last, so a caller could override HOME, TEMP or the ceiling and silently defeat the sandbox. A sandbox key now
 // changes only when the caller names it in `allow`; any other key (GITHUB_REF_NAME, LATEST_TAG ...) passes as before.
 test('childEnv: overriding a sandbox key without naming it in allow throws; naming it, or changing any other key, works -- RED before the CoalBoard canon ticket', () => {
   const dir = path.join(os.tmpdir(), 'sandbox-env-probe');
@@ -353,8 +353,8 @@ test('childEnv: overriding a sandbox key without naming it in allow throws; nami
 });
 
 // CoalFace, CoalHearth and CoalLedger each carried a pin for this file because its sandboxEnv spread the caller's object and a conditional object and set no GIT_CONFIG_NOSYSTEM
-// (the CoalWorks chief's 08c, canon item 4 i). The literal below is what lets the pin come out: the system git config is off, and the only spread is the allowlisted base.
-test('sandboxEnv: one literal of named keys with GIT_CONFIG_NOSYSTEM the literal 1 and no spread but the allowlisted base -- RED before the 08c canon ticket', () => {
+// The literal below is what lets the pin come out: the system git config is off, and the only spread is the allowlisted base.
+test('sandboxEnv: one literal of named keys with GIT_CONFIG_NOSYSTEM the literal 1 and no spread but the allowlisted base', () => {
   assert.equal(sandboxEnv(path.join(os.tmpdir(), 'sandbox-env-probe')).GIT_CONFIG_NOSYSTEM, '1');
   const src = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
   const body = src.slice(src.indexOf('const sandboxEnv = (dir) => ({'), src.indexOf('// The environment of a spawned script'));
@@ -363,9 +363,9 @@ test('sandboxEnv: one literal of named keys with GIT_CONFIG_NOSYSTEM the literal
   assert.ok(/GIT_CONFIG_NOSYSTEM: '1'/.test(body));
 });
 
-// 2026-11-03a: the CHANGELOG is read only as a regular file under a byte bound, and the four release files are written by replacing their directory entry, never
+// The CHANGELOG is read only as a regular file under a byte bound, and the four release files are written by replacing their directory entry, never
 // through whatever an existing entry points at (a link left in the tag's tree, or a second name of another file).
-test('release-notes.mjs: a CHANGELOG.md past the byte bound is refused by name before it is read, exit 1, no files written -- RED before 2026-11-03a', () => {
+test('release-notes.mjs: a CHANGELOG.md past the byte bound is refused by name before it is read, exit 1, no files written', () => {
   // read from the script's text: importing it would run it
   const MAX_CHANGELOG_BYTES = Number((/^const MAX_CHANGELOG_BYTES = ([0-9]+);/m.exec(fs.readFileSync(SCRIPT, 'utf8')) || [])[1]);
   assert.ok(Number.isInteger(MAX_CHANGELOG_BYTES) && MAX_CHANGELOG_BYTES > 0, 'the bound is a named number');
@@ -381,7 +381,7 @@ test('release-notes.mjs: a CHANGELOG.md past the byte bound is refused by name b
   assert.match(chk.stderr, /CHANGELOG\.md .*byte bound/);
 });
 
-test('release-notes.mjs: a CHANGELOG.md that is a symlink is refused by name, never followed (skipped visibly where the account cannot make one) -- RED before 2026-11-03a', (t) => {
+test('release-notes.mjs: a CHANGELOG.md that is a symlink is refused by name, never followed (skipped visibly where the account cannot make one)', (t) => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'real.md'), '## [1.2.0] - 2026-09-22\n\nA test-only CLI wiring proof.\n\n### Added\n- x\n');
   try { fs.symlinkSync(path.join(dir, 'real.md'), path.join(dir, 'CHANGELOG.md'), 'file'); } catch { t.skip('this account cannot make a file symlink here'); return; }
@@ -390,7 +390,7 @@ test('release-notes.mjs: a CHANGELOG.md that is a symlink is refused by name, ne
   assert.match(res.stderr, /CHANGELOG\.md .*not a regular file/);
 });
 
-test('release-notes.mjs: a release file that already exists as a second name of another file is replaced, and the other file keeps its bytes -- RED before 2026-11-03a', () => {
+test('release-notes.mjs: a release file that already exists as a second name of another file is replaced, and the other file keeps its bytes', () => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), '## [1.2.0] - 2026-09-22\n\nA test-only CLI wiring proof.\n\n### Added\n- x\n');
   const victim = path.join(dir, 'victim.txt');
@@ -403,7 +403,7 @@ test('release-notes.mjs: a release file that already exists as a second name of 
   assert.deepEqual(fs.readdirSync(dir).filter((n) => n.includes('.tmp-')), [], 'no temporary file is left behind');
 });
 
-test('release-notes.mjs: a release file that is a symlink is replaced by a plain file, never written through (skipped visibly where the account cannot make one) -- RED before 2026-11-03a', (t) => {
+test('release-notes.mjs: a release file that is a symlink is replaced by a plain file, never written through (skipped visibly where the account cannot make one)', (t) => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), '## [1.2.0] - 2026-09-22\n\nA test-only CLI wiring proof.\n\n### Added\n- x\n');
   const victim = path.join(dir, 'victim.txt');
@@ -415,10 +415,10 @@ test('release-notes.mjs: a release file that is a symlink is replaced by a plain
   assert.equal(fs.lstatSync(path.join(dir, 'release-body.md')).isSymbolicLink(), false);
 });
 
-// order 2026-11-03b: the CHANGELOG is opened FIRST and every check reads the open descriptor. A stat of the name before the open leaves a window in
+// The CHANGELOG is opened FIRST and every check reads the open descriptor. A stat of the name before the open leaves a window in
 // which the entry can be swapped for a link to another file between the check and the read (a file-system race). A preload records the order in which
 // the script touches CHANGELOG.md; the script's own code is never changed for the test.
-test('release-notes.mjs: CHANGELOG.md is opened before any check of its name, so no swap can land between a check and the read -- RED before 2026-11-03b', () => {
+test('release-notes.mjs: CHANGELOG.md is opened before any check of its name, so no swap can land between a check and the read', () => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), '## [1.2.0] - 2026-09-22\n\nA test-only CLI wiring proof.\n\n### Added\n- x\n');
   const preload = path.join(dir, 'order-probe.mjs');
@@ -444,7 +444,7 @@ test('release-notes.mjs: CHANGELOG.md is opened before any check of its name, so
     assert.ok(!order.slice(open).includes('readFileSync'), 'the read goes through the open descriptor, never the name');
   }
 });
-// order 2026-11-07a (CoalLedger's CodeQL #29 hardening, brought into the canon): the descriptor that is read must be the file the name names when the
+// The descriptor that is read must be the file the name names when the
 // checks run. A preload swaps the entry right after the script's own open returns, the window a race would use; the script's code is never changed.
 const swapProbe = (dir) => {
   const preload = path.join(dir, 'swap-probe.mjs');
@@ -464,7 +464,7 @@ const swapProbe = (dir) => {
 };
 const ENTRY = '## [1.2.0] - 2026-09-22\n\nA test-only CLI wiring proof.\n\n### Added\n- x\n';
 
-test('release-notes.mjs: a CHANGELOG.md swapped for another file between the open and the read is refused by name, exit 1, no release files -- RED before 2026-11-07a', () => {
+test('release-notes.mjs: a CHANGELOG.md swapped for another file between the open and the read is refused by name, exit 1, no release files', () => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), ENTRY);
   fs.writeFileSync(path.join(dir, 'other.md'), ENTRY.replace('A test-only', 'Another'));
@@ -475,7 +475,7 @@ test('release-notes.mjs: a CHANGELOG.md swapped for another file between the ope
   assert.equal(fs.existsSync(path.join(dir, 'release-title.txt')), false, 'no release file is written from the file the name no longer names');
 });
 
-test('release-notes.mjs: a CHANGELOG.md that is a link when opened and a plain file by the read is refused with the link message, on every platform (skipped visibly where the account cannot make a file symlink) -- RED before 2026-11-07a where no-follow is missing (Windows)', (t) => {
+test('release-notes.mjs: a CHANGELOG.md that is a link when opened and a plain file by the read is refused with the link message, on every platform (skipped visibly where the account cannot make a file symlink) -- where no-follow is missing (Windows)', (t) => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'real.md'), ENTRY);
   fs.writeFileSync(path.join(dir, 'other.md'), ENTRY.replace('A test-only', 'Another'));
@@ -495,7 +495,7 @@ test('release-notes.mjs: an untouched regular CHANGELOG.md still derives (the de
   assert.equal(fs.readFileSync(path.join(dir, 'release-title.txt'), 'utf8'), 'v1.2.0 - a test-only CLI wiring proof');
 });
 
-// order 2026-11-07b (1): the size check reads the descriptor at its fstat, so a CHANGELOG.md that grows after it must still be read only up to the bound. The seam is a
+// The size check reads the descriptor at its fstat, so a CHANGELOG.md that grows after it must still be read only up to the bound. The seam is a
 // preload: right after the script's own fstat of the open descriptor returns, it appends to the file, the growth a race would make; the script's code is never changed.
 const BOUND = 8388608;
 const growProbe = (dir) => {
@@ -519,7 +519,7 @@ const growProbe = (dir) => {
 };
 const growEnv = (dir, preload, bytes) => ({ GITHUB_REF_NAME: 'v1.2.0', NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`, GROW_PATH: path.join(dir, 'CHANGELOG.md'), GROW_BYTES: String(bytes) });
 
-test('release-notes.mjs: a CHANGELOG.md that grows past the byte bound after the size check is refused by the read, exit 1, no release files -- RED before 2026-11-07b', () => {
+test('release-notes.mjs: a CHANGELOG.md that grows past the byte bound after the size check is refused by the read, exit 1, no release files', () => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), ENTRY);
   const res = spawnIn(dir, SCRIPT, [], { env: growEnv(dir, growProbe(dir), BOUND) });
@@ -537,7 +537,7 @@ test('release-notes.mjs: a CHANGELOG.md that grows after the size check to exact
 });
 
 
-// order 2026-11-07b (2): an O_NOFOLLOW open of a link fails ELOOP on Linux and macOS, EMLINK on FreeBSD and EFTYPE on NetBSD (their open(2) pages); each is the link
+// An O_NOFOLLOW open of a link fails ELOOP on Linux and macOS, EMLINK on FreeBSD and EFTYPE on NetBSD (their open(2) pages); each is the link
 // message. The seam is a preload whose open of CHANGELOG.md throws that code, since this box raises none of the three; any other open error still reaches the reader as itself.
 const openErrorProbe = (dir, code) => {
   const preload = path.join(dir, `open-error-${code}.mjs`);
@@ -552,7 +552,7 @@ const openErrorProbe = (dir, code) => {
 };
 
 for (const [code, where] of [['ELOOP', 'Linux and macOS, so this box tests it too'], ['EMLINK', 'FreeBSD'], ['EFTYPE', 'NetBSD']]) {
-  test(`release-notes.mjs: an open that fails ${code} (a no-follow open of a link on ${where}) is refused with the link message, exit 1${code === 'ELOOP' ? '' : ' -- RED before 2026-11-07b'}`, () => {
+  test(`release-notes.mjs: an open that fails ${code} (a no-follow open of a link on ${where}) is refused with the link message, exit 1${code === 'ELOOP' ? '' : ''}`, () => {
     const dir = scratchWithLib();
     fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), ENTRY);
     const res = spawnIn(dir, SCRIPT, [], { env: { GITHUB_REF_NAME: 'v1.2.0', NODE_OPTIONS: `--import=${pathToFileURL(openErrorProbe(dir, code)).href}` } });
@@ -663,7 +663,7 @@ test('release-notes.mjs back-fill: a tag tree that HAS the heading uses its own 
   assert.doesNotMatch(res.stdout, /default branch/);
 });
 
-test('release-notes.mjs back-fill: on a dispatch the entry in the tag tree is found by its exact heading, so a newer entry of the same package above it does not stop the run; the push path keeps the top-entry check -- RED before 19a (t346 F17)', () => {
+test('release-notes.mjs back-fill: on a dispatch the entry in the tag tree is found by its exact heading, so a newer entry of the same package above it does not stop the run; the push path keeps the top-entry check', () => {
   const own = '## [py 0.0.2] - 2026-11-04\n\nA newer py.\n\n### Added\n- newer\n\n## [py 0.0.1] - 2026-11-02\n\nThe tag\'s own words.\n\n### Added\n- own\n';
   const dir = backfillDir(own);
   const res = run(dir, { GITHUB_REF_NAME: 'py-v0.0.1', ...FALLBACK });
@@ -737,7 +737,29 @@ test('release-notes.mjs: a bare launch-form tag in a repository whose current La
   fs.writeFileSync(path.join(stableDir, 'CHANGELOG.md'), TWO);
   const stable = run(stableDir, { GITHUB_REF_NAME: 'v1.2.0', PREVIOUS_STABLE_TAG: 'v1.1.0', LATEST_TAG: 'core-v2.0.0' });
   assert.equal(stable.status, 1, stable.stderr);
-  // a CHANGELOG read failure or a shape error also exits 1 with no title (t342 F8, 2026-11-17): the refusal is the one makeLatestFlag words, so the leg pins its sentence
+  // a CHANGELOG read failure or a shape error also exits 1 with no title: the refusal is the one makeLatestFlag words, so the leg pins its sentence
   assert.match(stable.stderr, /the current Latest release is tagged "core-v2.0.0", not a bare vX.Y.Z -- refusing to guess whether v1.2.0 should take Latest/, stable.stderr);
   assert.equal(fs.existsSync(path.join(stableDir, 'release-title.txt')), false);
+});
+
+// A temporary name that already stands is not this run's to remove (a canon row from the CoalWorks zone, read at the file: writeOutput's finally removed the temporary name even when its own exclusive create had failed because
+// something else already held the name). The test pins the process id the temporary name is built from, plants a file under that name, and the run must refuse and leave the planted file alone; and a name this run DID create is cleaned
+// up when the rename that follows fails (the destination is a folder), so the guard does not trade one leak for another.
+test('release-notes.mjs: a temporary name that already stands is left alone, and a temporary file this run made is removed when its rename fails', () => {
+  const dir = scratchWithLib();
+  fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), '## [1.2.0] - 2026-09-22\n\nA summary.\n\n### Added\n- x\n');
+  const pin = path.join(dir, 'pin-pid.mjs');
+  fs.writeFileSync(pin, "Object.defineProperty(process, 'pid', { value: 424242, configurable: true });\n");
+  const env = { GITHUB_REF_NAME: 'v1.2.0', NODE_OPTIONS: '--import=' + pathToFileURL(pin).href };
+  const foreign = path.join(dir, 'release-title.txt.tmp-424242');
+  fs.writeFileSync(foreign, 'not ours');
+  const refused = run(dir, env);
+  assert.notEqual(refused.status, 0, 'the write refuses a temporary name that stands');
+  assert.equal(fs.readFileSync(foreign, 'utf8'), 'not ours', 'a file this run did not create is not removed');
+  fs.rmSync(foreign);
+  fs.mkdirSync(path.join(dir, 'release-title.txt'));
+  fs.writeFileSync(path.join(dir, 'release-title.txt', 'keep'), 'x');
+  const failed = run(dir, env);
+  assert.notEqual(failed.status, 0, 'a destination that is a folder fails the rename');
+  assert.equal(fs.existsSync(path.join(dir, 'release-title.txt.tmp-424242')), false, 'the temporary file this run made is removed after the failed rename');
 });

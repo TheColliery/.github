@@ -100,10 +100,10 @@ test('post-deploy-check.mjs: the pause between retry rounds never exceeds the re
   }
 });
 
-// 27b (the umbrella auditor's finding 9 on PR #244): since 27a the assets listing is read by Dirent, so a link in the assets folder is not walked. A file
+// The assets listing is read by Dirent, so a link in the assets folder is not walked. A file
 // this check never looked at must not hide under "deploy confirmed": the skipped entry is named on its own line. A junction is used because Windows makes
-// one without privilege; on POSIX the same call makes a folder symlink. Red before 27b: the run confirmed and said nothing about the link.
-test('post-deploy-check.mjs: a link in the assets folder is named as skipped, never passed over in silence (spawn, filled copy) -- RED before 27b', (t) => {
+// one without privilege; on POSIX the same call makes a folder symlink. Before the fix the run confirmed and said nothing about the link.
+test('post-deploy-check.mjs: a link in the assets folder is named as skipped, never passed over in silence (spawn, filled copy)', (t) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'pdc-'));
   try {
     const assets = path.join(dir, 'public');
