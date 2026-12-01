@@ -37,7 +37,7 @@ jobs:
           # persist-credentials: false.
           # zizmor reports this as artipacked (a credential left in .git/config) and the finding is answered, not hidden: the
           # "Commit and Push Changes" step is the one that needs the credential to push, and between this checkout and that
-          # push run only actions/setup-node (pinned to a commit SHA) and the house's own scripts/update-readme.mjs.
+          # push run only actions/setup-node (pinned to a commit SHA) and the house's own scripts/update-readme.mjs, and the job uploads no artifact.
           token: ${{ secrets.PAT_TOKEN }}
 
       - name: Set up Node.js

@@ -1,6 +1,6 @@
 # CodeRabbit configuration for the published-code repo kind.
 #
-# It carries two things and only two:
+# It carries three things and only three:
 #   1. reviews.profile: assertive -- a MEASURED TRIAL against the organization's Chill profile, to be
 #      judged on the next snapshot round. It is not a verdict on the profile, and the organization-level
 #      setting stays Chill until that measurement reads.

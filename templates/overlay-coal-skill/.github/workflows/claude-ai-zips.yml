@@ -8,7 +8,7 @@ name: claude-ai-zips
 # (scripts/build-claude-ai-zips.mjs — a DERIVED artifact, source skills/*/SKILL.md is
 # never edited), zip each staged directory, and attach the ZIPs to the GitHub Release
 # as assets. The user downloads a ZIP from the Release and uploads it to claude.ai
-# directly. Canonical exemplar: CoalMine (board #40 / C2-v2 design).
+# directly. Canonical exemplar: CoalMine.
 #
 # TWO WAYS IN, ONE WRITER (RELEASE-PATTERN.md, "The posting path for a tag that already exists"):
 #   1. A stable tag push. The run is the tag's own: its CHANGELOG, its commit, its packaging scripts.

@@ -23,9 +23,9 @@ distribution and a hook layer, which a generic published-code repo does not have
 skill, paste them in its place (`{{SSOT_FILE}}` and `{{SSOT_CONTENT}}` name the file the
 generated copies are built from, and what it holds):
 
-* **{{SSOT_FILE}} is the Single Source of Truth** for {{SSOT_CONTENT}} — edit there, then rebuild `plugin/`. Do not hand-edit the generated distribution.
-* **Synchronize `plugin/`:** rebuild the distribution after modifying source, hooks, or the manifest.
-* **Keep hooks Phoenix-pure:** zero dependencies, fail-silent (wrap in try/catch, never exit non-zero), 100% local — hooks ship a hermetic spawn test.
+- **{{SSOT_FILE}} is the Single Source of Truth** for {{SSOT_CONTENT}} — edit there, then rebuild `plugin/`. Do not hand-edit the generated distribution.
+- **Synchronize `plugin/`:** rebuild the distribution after modifying source, hooks, or the manifest.
+- **Keep hooks Phoenix-pure:** zero dependencies, fail-silent (wrap in try/catch, never exit non-zero), 100% local — hooks ship a hermetic spawn test.
 
 ## Adopt it as one set
 
@@ -44,14 +44,14 @@ The set is derived from the workflow, so the list cannot rot. The files it names
 - `.github/workflows/claude-ai-zips.yml` + `scripts/build-claude-ai-zips.mjs` — the
   claude.ai ZIP-packaging pair, reconciled from the three live copies (CoalMine ·
   CoalFace · CoalLedger). **CoalMine is the canonical source**
-  (`board #40`, explicitly the flock exemplar in its own `MEMORY.md`; its own
+  (explicitly the flock exemplar in its own `MEMORY.md`; its own
   `claude-ai-zips.yml` was the most recently touched of the three, `2026-08-22`).
   CoalFace's fork's two real improvements are now **merged in** (letter (B),
   2026-09-03, citing CoalFace commit `6f1f3458009c039de44fa2c3fcd548222b0ebc2b`): the
   ref-type + stability check is one env-driven step instead of a job-level `if:` plus a
   separate step, and the step's own `name:` carries the full provenance rationale
   inline (double-quoted, so GitHub's YAML parser does not truncate it at the first
-  unescaped `#` — the exact defect CoalFace's own board #119 found and fixed in this
+  unescaped `#` — the exact defect CoalFace's own review found and fixed in this
   same file).
   2026-10-02: the Zip step zips each staged skill FOLDER from its parent (the archive holds
   `<name>/SKILL.md`; claude.ai does not recognize a `SKILL.md` at the archive root), and a following step

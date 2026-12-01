@@ -600,7 +600,15 @@ test('.coderabbit.yaml article kind: derived from the canon -- no hooks block, t
     const line = '    ' + p;
     // the one named divergence: the article scripts block is the canon's scripts/** block with the path widened to {scripts,tools}/** (Sprite keeps its checkers in tools/)
     const canonLine = p === '- path: "{scripts,tools}/**"' ? '    - path: "scripts/**"' : line;
-    assert.equal(crBlock(art, line), crBlock(canon, canonLine).replace(canonLine, line), 'the block is the canon\'s, never retyped: ' + p);
+    let want = crBlock(canon, canonLine).replace(canonLine, line);
+    if (p === '- path: "{scripts,tools}/**"') {
+      // the second named divergence (2026-12-01h, the Articles head's finding): the zero-dependency bullet names the one exception the article's own check workflow makes (npx prettier@3), so the
+      // instruction is not contradicted by the workflow beside it. It is the canon's bullet with that one sentence after it, and nothing else.
+      const zero = '        - Node built-in modules only: no npm install, no dependency declared in a manifest.';
+      assert.ok(want.includes(zero + '\n'), 'the canon bullet is where the divergence is applied');
+      want = want.replace(zero + '\n', zero + ' The one named exception is the corpus checker (tools/check.mjs), which may call npx prettier@3 on demand, as the check workflow says; that is not a declared dependency.\n');
+    }
+    assert.equal(crBlock(art, line), want, 'the block is the canon\'s, never retyped: ' + p);
   }
   const kb = (ls) => ls.slice(ls.indexOf('knowledge_base:'), ls.indexOf('knowledge_base:') + 4).join('\n');
   assert.equal(kb(art), kb(canon));
@@ -1725,7 +1733,7 @@ test('SKILL-REPO-PATTERN.md states the workflow analyser (G-1): where it runs, t
   const bullet = PATTERN.split('\n').find((l) => l.startsWith('- **A workflow static analyser runs in CI'));
   assert.ok(bullet, 'the bullet exists');
   assert.match(bullet, /`\.github\/workflows\/zizmor\.yml`/);
-  assert.match(bullet, /REPORT-ONLY for its first runs, as `markdownlint\.yml` is/);
+  assert.match(bullet, /REPORT-ONLY for its first runs \(`markdownlint\.yml` was too, until its whole list was answered and its report-only switch came off\)/);
   assert.match(bullet, /`--no-exit-codes`/);
   assert.match(bullet, /SHA-256/);
   assert.match(bullet, /org's allowlist/);
@@ -2957,8 +2965,11 @@ function carriedTextFiles() {
 test('no template carries a house-internal ticket id, the article .gitignore says nothing is "the house\'s", and SECURITY.md names tools/ and .githooks/ -- RED before 30c', () => {
   // UMB4-137 (first run 2026-12-01): the class, not the families. Any token shaped like an id (two or more capitals, an optional run of digits, a hyphen, digits) fails, except a standard or a placeholder the allow-list names.
   const ALLOWED = /^(?:UTF|SHA|CWE|CVE|RFC|ISO|ECMA|LICENSE|ISSUE)-/;
-  const idsOf = (text) => [...(text.match(/\b(?:[A-Z]{2,}[0-9]*-[0-9]+[a-z]?|F-R[0-9]+-[0-9]+)\b/g) ?? [])].filter((x) => !ALLOWED.test(x));
+  // The class of CoalFace's own scan of its shipped text (its skill-houseid.test.mjs, read at its main on 2026-12-01h): an id by shape, AND the house's own vocabulary of numbering, which has no letters to match: a board or campaign
+  // number ("board #40") and "owner sheet". Its shapes that are also ordinary identifiers (a lowercase r and digits, a capital and one digit such as M1) are NOT here: they are the count ratchet's declared gap below, with its count.
+  const idsOf = (text) => [...(text.match(/\b(?:[A-Z]{2,}[0-9]*-[0-9]+[a-z]?|F-R[0-9]+-[0-9]+)\b/g) ?? []), ...(text.match(/\b(?:board|campaign) #[0-9]+|\bowner sheet\b/gi) ?? [])].filter((x) => !ALLOWED.test(x));
   assert.deepEqual(idsOf('see MOV-12, PD-3 and CG-7b; UTF-8, SHA-256, CWE-117, CVE-2024-1, RFC-9110, ISO-8601, ECMA-262, LICENSE-2, ISSUE-123 stay'), ['MOV-12', 'PD-3', 'CG-7b'], 'a family nobody listed is still an id; a standard is not');
+  assert.deepEqual(idsOf('the exemplar (board #40) and Campaign #7 and the owner sheet; a board of 40, the campaign number, a sheet'), ['board #40', 'Campaign #7', 'owner sheet'], "the house's numbering words are read; the same words with no number are not");
   const art = path.join(TEMPLATES, 'article');
   const files = carriedTextFiles().filter((f) => !/(^|\/)lib\/(secret-scan|machine-reading|git-env-census\.vectors)\.mjs$/.test(f.rel));
   assert.ok(files.length > 100, 'the walk reads the whole templates tree');
@@ -2985,8 +2996,7 @@ test('no template carries a house-internal ticket id, the article .gitignore say
 // ("T-43", "C-2"). It leaves out, on purpose: a label of one digit and a letter ("9a" is also what a hex range `[0-9a-f]` spells, 50 lines of noise), an uppercase finding letter and a number alone ("F39", "R1", "D8"), and a round with no
 // letter and no thread number. The two gaps were MEASURED on 2026-12-01 at main 93ab95f, over the files this test reads (the held and the recorded ones left out): a capital and one to three digits ("F18", "A6") is on 100 lines in 17
 // files, 69 of them comments or test titles, 80 lines once the real terms "T2", "C0" and "C1" (a test's own name, two control-character classes) are set aside; one digit and a letter ("0n", "7z", "1b"), with the hex range "9a" left out,
-// is on 13 lines in 11 files, none in a comment. The umbrella auditor's own count of the first was 73 lines in 15 files, by a method he did not record, so the number is a reading and moves with the method; the gap is real either
-// way. Whether the reviewers' labels may stay in a carried file is main's scope ruling, still open. A duration, a size or a colour code that spells the shape ("24h", "90d", "64k", "32m", "10x") is a FALSE ALARM the shape cannot tell from a label (the ANSI code "31m" is the one the test names and skips).
+// is on 13 lines in 11 files, none in a comment. The first count is of the lines that match \b[A-Z][0-9]{1,3}\b; a narrower pattern that skips a token touching a quote, a backtick, a dot or a hyphen reads 73 lines in 15 files over the same 110 files, so the number moves with the pattern and the gap is real either way. Whether the reviewers' labels may stay in a carried file is main's scope ruling, still open. A duration, a size or a colour code that spells the shape ("24h", "90d", "64k", "32m", "10x") is a FALSE ALARM the shape cannot tell from a label (the ANSI code "31m" is the one the test names and skips).
 // The remedy depends on where it sits. In a comment, write it out ("24 hours"). In CODE, where a token must keep the shape ('90d' in a script), the file is recorded below with the REASON beside the count: `{ lines, why }`, and `why` must say it.
 // The walk reads EVERY text file under templates/ (a file with a NUL byte is binary and is not read), the extensionless ones too (.gitattributes, LICENSE, NOTICE), except the three held by name: the two scanner copies (Bankfire's
 // blob) and the vector file (its ids and "src" strings are provenance). The canon's own copies of the carried files are asserted at zero at the end.

@@ -11,7 +11,7 @@
 // the GitHub Release as an asset. The workflow zips each staged FOLDER from its
 // parent, so an archive holds <name>/SKILL.md (a SKILL.md at the archive root is
 // not recognized as a skill) and checks every archive's layout before upload.
-// Canonical exemplar: CoalMine (board #40).
+// Canonical exemplar: CoalMine.
 //
 // THE ENTRY GUARD: the build runs only as the entry point, never on import, which would run it against the importer's
 // cwd and set the importer's own exit code. The compare is on REAL paths: import.meta.url is the loader's realpath of the entry while process.argv[1] is only path.resolve'd,

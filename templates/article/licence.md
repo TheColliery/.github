@@ -4,7 +4,7 @@ This is the repository's own `LICENSE` file, reproduced in full below so a reade
 has to leave it to learn their rights. The two are one document on two faces—change one, change the
 other in the same edit.
 
-```
+```text
 {{ARTICLE_TITLE}}
 
 Copyright {{YEAR}} {{COPYRIGHT_HOLDER}}

@@ -29,7 +29,7 @@ on:
         required: true
         type: string
       launch_form:
-        description: "Post ONE pre-release tag (vX.Y.Z-label) as the launch-form Release (prerelease: true). Refused for a stable tag, and once the repository has a stable Release. A newer pre-release tag re-points the one launch-form Release."
+        description: "Post ONE pre-release tag (vX.Y.Z-label) as the launch-form Release (prerelease: true). Refused for a stable tag, and once the tag's package line (the whole repository where it has one package) has a stable Release. A newer pre-release tag re-points the one launch-form Release of its line."
         required: false
         type: boolean
         default: false

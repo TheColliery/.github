@@ -1,10 +1,10 @@
 # CodeRabbit configuration for the article repo kind, DERIVED from the published-code canon, never retyped:
-# the `hooks/**` block is dropped (an article repository has no `hooks/` folder; its git hooks live in `.githooks/`, which that block never matched); the scripts block is kept for the scripts a room writes for itself, with its path widened to {scripts,tools}/** because an article room keeps checkers in tools/ too, the one named divergence;
+# the `hooks/**` block is dropped (an article repository has no `hooks/` folder; its git hooks live in `.githooks/`, which that block never matched); the scripts block is kept for the scripts a room writes for itself, with its path widened to {scripts,tools}/** because an article room keeps checkers in tools/ too, and its zero-dependency line names the one exception the article check workflow itself makes (the corpus checker may call `npx prettier@3`): the two named divergences;
 # the scripts, doc, workflow and scanner blocks and the knowledge_base block are the canon's otherwise, byte for byte (scripts/template-workflows.test.mjs holds that).
 #
 # CodeRabbit configuration for the published-code repo kind.
 #
-# It carries two things and only two:
+# It carries three things and only three:
 #   1. reviews.profile: assertive -- a MEASURED TRIAL against the organization's Chill profile, to be
 #      judged on the next snapshot round. It is not a verdict on the profile, and the organization-level
 #      setting stays Chill until that measurement reads.
@@ -49,7 +49,7 @@ reviews:
     - path: "{scripts,tools}/**"
       instructions: |
         Report a change that breaks any of these:
-        - Node built-in modules only: no npm install, no dependency declared in a manifest.
+        - Node built-in modules only: no npm install, no dependency declared in a manifest. The one named exception is the corpus checker (tools/check.mjs), which may call npx prettier@3 on demand, as the check workflow says; that is not a declared dependency.
         - A user-invoked script exits non-zero when any unit of work fails, and its done-summary line reports the failed count.
         - A gate script wraps every per-item check, so one bad input produces a FAIL <item>: <reason> line while the remaining checks still run, and never a raw stack trace.
     # Restates DOC-PATTERN.md: "Data is verbatim from its source, never invented" and "a behaviour claim = the code".
