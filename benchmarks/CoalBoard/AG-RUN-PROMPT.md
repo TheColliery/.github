@@ -4,7 +4,7 @@ Paste the block below into Antigravity (in the TheColliery project, so it can wr
 
 ---
 
-```
+```text
 Run a small benchmark and WRITE the results to a file. Do TWO arms over the same 5 tasks.
 
 ARM 1 — SOLO: answer each task casually, ONE direct pass, the way you'd normally reply. No special rigor.

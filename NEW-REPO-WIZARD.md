@@ -1,7 +1,7 @@
 # New-Repo Wizard (TheColliery)
 
 > **THE 3-KIND SKELETON (UMB-045, 2026-09-03) supersedes phases A–C below for a repo of a
-> known KIND—published-code (a Coal* skill or Kolwen-shaped repo) · private-working (a
+> known KIND—published-code (a Coal\* skill or Kolwen-shaped repo) · private-working (a
 > Free-plan private repo, Bankfire-shaped) · article (a GitBook-published standard,
 > SpriteDesignDatum-shaped).** One command replaces the manual walk for everything a
 > skeleton owns: `node .github/scripts/new-repo.mjs <kind> [--overlay coal-skill|llm-deploy]
@@ -44,6 +44,9 @@
 
 ## Phase 0—Before the repo exists · owner: main, or the zone chief for its zone
 
+<!-- the steps are numbered across the phases and cited by number ("step 18 below"), so each phase's list starts at its own step on purpose, and the numbering rule is switched off for this stretch -->
+<!-- markdownlint-disable MD029 -->
+
 0. **A new SYSTEM is born by its own sequence first.** `.claude/SYSTEM-BIRTH.md` (umbrella) governs it: §1 the home and the team (a repository created with the org custom properties `repo-kind` and `zone` and the canon for its kind; Phases A to F below are the mechanics of that home step only), §2 the study visit, §3 the blueprint judged by the build anchor, §4 the prototype, §5 the build and first life. Nothing in Phases A to F replaces §2 to §5.
    A working folder that will host seats is set up before its first seat, per the umbrella `.claude/CWD-SETUP.md`. That is a wider category than a new system: a tool yard or an article room is one too.
 
@@ -51,7 +54,7 @@
 
 1. `git init`, default branch `main`.
 2. The flock-canonical tree (plugin manifests, source-vs-dist split, config system, scripts/gates) → [`SKILL-REPO-PATTERN.md`](./SKILL-REPO-PATTERN.md) §"The shape" + its own "New-repo checklist" (items 1-4). Only build what the tool's variant actually needs—§"Variant matrix" names which layers a tool type ships.
-3. License—**per zone, never one blanket licence** → the portfolio table in the umbrella `.claude/DESIGNER-CONTRACT.md`, section "LICENSE—the org-wide family rule" (a pointer only): the Coal* suite Apache-2.0, Chotmeter FSL-1.1-Apache-2.0, articles © plus CC BY-NC-ND 4.0, Kolwen open, Bankfire proprietary. A new zone's licence is a fresh per-artifact decision, never read off that table. The full legal text goes in `LICENSE`: never SPDX-only, never a stub. `new-repo.mjs --license <file>` takes that text, and `--license-id` names a licence its recognizer does not know (a proprietary body is one); the script refuses a stub and a badge that contradicts the body. The three deliberate MIT keeps in the Coal* suite are named in the umbrella `MEMORY.md` portfolio bullet: do not copy those paths, and do not "fix" a repo that kept MIT.
+3. License—**per zone, never one blanket licence** → the portfolio table in the umbrella `.claude/DESIGNER-CONTRACT.md`, section "LICENSE—the org-wide family rule" (a pointer only): the Coal\* suite Apache-2.0, Chotmeter FSL-1.1-Apache-2.0, articles © plus CC BY-NC-ND 4.0, Kolwen open, Bankfire proprietary. A new zone's licence is a fresh per-artifact decision, never read off that table. The full legal text goes in `LICENSE`: never SPDX-only, never a stub. `new-repo.mjs --license <file>` takes that text, and `--license-id` names a licence its recognizer does not know (a proprietary body is one); the script refuses a stub and a badge that contradicts the body. The three deliberate MIT keeps in the Coal\* suite are named in the umbrella `MEMORY.md` portfolio bullet: do not copy those paths, and do not "fix" a repo that kept MIT.
 4. `.gitattributes`—**state the SHAPE below verbatim; do not point at one sibling and say "copy that one."** This exact instruction broke on its first customer (CoalGob, 2026-08-04): it named CoalBoard as the exemplar, CoalBoard carries the THIN shape (hooks-only, no base LF rule), and without the base rule a Windows box commits CRLF into `.mjs` source—caught in CoalGob only by luck of commit sequencing, before the wizard existed to catch it.
    ```gitattributes
    # Normalize line endings: LF everywhere except Windows-only scripts.
@@ -99,6 +102,8 @@
 ## Phase F—Org landing · owner: **`.github` deputy** (steps 1-4, 7-8) + each new room's own people (steps 5-6, 9)
 
 21. `SWEEP-MARKS.md` §"Event 4—New skill/tool launch" already enumerates the full mark list with an owner per mark—**cited, not copied here.** A copied count drifts; this org has measured that exact drift once already (the `SKILL_REGISTRY.md` rule against embedding version numbers exists for the identical reason).
+
+<!-- markdownlint-enable MD029 -->
 
 ## Where the org has a rule but no mechanism—every instance found while writing this
 

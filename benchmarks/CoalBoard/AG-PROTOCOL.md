@@ -14,7 +14,7 @@ Claude Code cannot actuate Antigravity, so the AG numbers are produced **by you,
 ## Fill in `results/antigravity.md`
 Copy this table, fill the two arms, date it:
 
-```
+```markdown
 # CoalBoard eval — Antigravity (run YYYY-MM-DD, models: <main / lens models>)
 
 | task | domain | WITHOUT (solo) | WITH (board) | gold met by board? |

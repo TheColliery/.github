@@ -1218,7 +1218,7 @@ test('RELEASE-PATTERN.md: condensing happens in the CHANGELOG entry, never at re
   const t = fs.readFileSync(path.join(ROOT, 'RELEASE-PATTERN.md'), 'utf8');
   assert.doesNotMatch(t, /Condensing is allowed;/, 'the unqualified permission contradicts the unchanged derivation');
   assert.match(t, /condensed when the CHANGELOG entry is written, never when the Release is posted/, 'where condensing happens');
-  assert.match(t, /after the last `### ` section of the entry/, 'where Parts 3-5 go');
+  assert.match(t, /after the last `###` section of the entry/, 'where Parts 3-5 go');
   const lib = await import(pathToFileURL(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', 'release-shape.mjs')).href);
   const entry = (block) => `## [1.2.3] - 2026-10-03\n\nA lead sentence.\n\n${block.before}### Fixed\n- a fix\n\n${block.after}\n## [1.2.2] - 2026-09-01\n\nOld.\n\n### Fixed\n- old\n`;
   const before = lib.extractChangelogEntry(entry({ before: '**What you need to do:** run the update.\n\n', after: '' }), '1.2.3');
@@ -2983,7 +2983,10 @@ test('no template carries a house-internal ticket id, the article .gitignore say
 // the record is lowered: a record only falls.
 // THE SHAPE is keyed on the question "what labels does this house write", not on the ones seen: two digits and a letter (any letter), a thread or a chief's round ("t" or "c" and two or three digits; "t1" and "c0" are git tag names and stay unread), a dated letter, and an id of ONE capital
 // ("T-43", "C-2"). It leaves out, on purpose: a label of one digit and a letter ("9a" is also what a hex range `[0-9a-f]` spells, 50 lines of noise), an uppercase finding letter and a number alone ("F39", "R1", "D8"), and a round with no
-// letter and no thread number. A duration, a size or a colour code that spells the shape ("24h", "90d", "64k", "32m", "10x") is a FALSE ALARM the shape cannot tell from a label (the ANSI code "31m" is the one the test names and skips).
+// letter and no thread number. The two gaps were MEASURED on 2026-12-01 at main 93ab95f, over the files this test reads (the held and the recorded ones left out): a capital and one to three digits ("F18", "A6") is on 100 lines in 17
+// files, 69 of them comments or test titles, 80 lines once the real terms "T2", "C0" and "C1" (a test's own name, two control-character classes) are set aside; one digit and a letter ("0n", "7z", "1b"), with the hex range "9a" left out,
+// is on 13 lines in 11 files, none in a comment. The umbrella auditor's own count of the first was 73 lines in 15 files, by a method he did not record, so the number is a reading and moves with the method; the gap is real either
+// way. Whether the reviewers' labels may stay in a carried file is main's scope ruling, still open. A duration, a size or a colour code that spells the shape ("24h", "90d", "64k", "32m", "10x") is a FALSE ALARM the shape cannot tell from a label (the ANSI code "31m" is the one the test names and skips).
 // The remedy depends on where it sits. In a comment, write it out ("24 hours"). In CODE, where a token must keep the shape ('90d' in a script), the file is recorded below with the REASON beside the count: `{ lines, why }`, and `why` must say it.
 // The walk reads EVERY text file under templates/ (a file with a NUL byte is binary and is not read), the extensionless ones too (.gitattributes, LICENSE, NOTICE), except the three held by name: the two scanner copies (Bankfire's
 // blob) and the vector file (its ids and "src" strings are provenance). The canon's own copies of the carried files are asserted at zero at the end.
@@ -3017,12 +3020,13 @@ test('no carried file holds a review-round label beyond its record, and a record
 
 // A canon row from the CoalWorks zone, read at the file (templates/overlay-coal-skill/scripts/lib/config-keys.mjs): the undeclared-key findings were sorted with localeCompare, whose order depends on the machine's locale
 // (Czech reads "ch" as a letter after "h"; other locales fold case differently), so the same tree could list its findings in a different order on two machines, and a room's recorded output would differ by locale. The sort
-// is by code point now. The witness replaces localeCompare with one that orders the other way, which is what a locale can do: the findings must still come out in code point order.
-test('config-keys.mjs: the undeclared keys are listed in code point order whatever the locale compare says -- RED while it sorts with localeCompare', () => {
+// is by code unit now (the `<` of JavaScript compares UTF-16 code units; for a config key, which is ASCII, that is also code point order). The witness replaces localeCompare with one that orders the other way, which is what a
+// locale can do, and hands the keys in out of order, so a sort that is gone fails it too: the findings must come out in code unit order.
+test('config-keys.mjs: the undeclared keys are listed in code unit order, whatever the locale compare says and however the input is ordered -- RED while it sorts with localeCompare or does not sort', () => {
   const original = String.prototype.localeCompare;
   String.prototype.localeCompare = function reversed(other) { return this < other ? 1 : this > other ? -1 : 0; };
   try {
-    const findings = checkConfigKeys({ schemaKeys: ['someKey'], mdFiles: ['a.md'], read: () => '`alphaKey` `betaKey` `gammaKey`' });
+    const findings = checkConfigKeys({ schemaKeys: ['someKey'], mdFiles: ['a.md'], read: () => '`gammaKey` `alphaKey` `betaKey`' });
     const order = findings.filter((f) => /^config key /.test(f.msg)).map((f) => f.msg.split(' ')[2]);
     assert.deepEqual(order, ['alphaKey', 'betaKey', 'gammaKey']);
   } finally { String.prototype.localeCompare = original; }

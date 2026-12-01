@@ -23,7 +23,7 @@ jobs:
     permissions:
       contents: write   # least-privilege: granted at the JOB, not the whole workflow
     steps:
-      - name: Checkout Repository
+      - name: Checkout Repository # zizmor: ignore[artipacked]
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # PAT_TOKEN is the owner's classic PAT (no expiry; scopes narrowed 2026-09-25, AR-75 (1)).
@@ -35,6 +35,9 @@ jobs:
           # the umbrella); none of them is the identity that pushes here. checkout persists this
           # credential on purpose, for the push step below; every other workflow in this repo sets
           # persist-credentials: false.
+          # zizmor reports this as artipacked (a credential left in .git/config) and the finding is answered, not hidden: the
+          # "Commit and Push Changes" step is the one that needs the credential to push, and between this checkout and that
+          # push run only actions/setup-node (pinned to a commit SHA) and the house's own scripts/update-readme.mjs.
           token: ${{ secrets.PAT_TOKEN }}
 
       - name: Set up Node.js
