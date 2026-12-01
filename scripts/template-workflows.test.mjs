@@ -1630,7 +1630,7 @@ test('the census row of SKILL-REPO-PATTERN.md says a room keeps a behaviour test
 const FAKE_GH = [
   '#!/usr/bin/env bash',
   'case "$1 $2" in',
-  '  "release view") if [ -n "${FAKE_VIEW_FAIL:-}" ]; then echo "HTTP 502: Bad Gateway" >&2; exit 1; fi; printf "%s\\n" "${FAKE_ASSETS:-}"; exit 0;;',
+  '  "release view") case "$*" in *isDraft*) if [ -n "${FAKE_STATE_FAIL:-}" ]; then echo "HTTP 502: Bad Gateway" >&2; exit 1; fi; printf "%s\\n" "${FAKE_STATE:-draft 0 0}"; exit 0;; esac; if [ -n "${FAKE_VIEW_FAIL:-}" ]; then echo "HTTP 502: Bad Gateway" >&2; exit 1; fi; printf "%s\\n" "${FAKE_ASSETS:-}"; exit 0;;',
   '  "release download") if [ -n "${FAKE_DL_FAIL:-}" ]; then echo "download failed" >&2; exit 1; fi; out=""; while [ $# -gt 0 ]; do if [ "$1" = "-O" ]; then out="$2"; fi; shift; done; printf "abc  x.zip\\n" > "$out"; exit 0;;',
   'esac',
   'exit 99',
@@ -1640,10 +1640,11 @@ function existingSums(env, stale = false) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zips-sums-'));
   try {
     fs.mkdirSync(path.join(dir, 'bin'));
-    if (stale) fs.writeFileSync(path.join(dir, 'existing-SHA256SUMS.txt'), 'leftover  old.zip\n');
+    if (stale) { fs.writeFileSync(path.join(dir, 'existing-SHA256SUMS.txt'), 'leftover  old.zip\n'); fs.writeFileSync(path.join(dir, 'release-state.txt'), 'draft 9 9\n'); }
     fs.writeFileSync(path.join(dir, 'bin', 'gh'), FAKE_GH, { mode: 0o755 });
     const r = spawnSync('bash', ['-c', 'PATH="$PWD/bin:$PATH"\n' + stepRun('Check for an already-published SHA256SUMS.txt')], { encoding: 'utf8', timeout: 30000, cwd: dir, env: { ...process.env, RELEASE_TAG: 'v1.0.0', ...env } });
-    return { r, downloaded: fs.existsSync(path.join(dir, 'existing-SHA256SUMS.txt')) };
+    const stateFile = path.join(dir, 'release-state.txt');
+    return { r, downloaded: fs.existsSync(path.join(dir, 'existing-SHA256SUMS.txt')), state: fs.existsSync(stateFile) ? fs.readFileSync(stateFile, 'utf8') : null };
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 test('the already-published SHA256SUMS.txt check tells "asset absent" from "the API failed": a failed listing fails the step (it must never read as a first run) -- RED before 14h (6)', { skip: !HAS_BASH && 'no bash' }, () => {
@@ -1667,6 +1668,24 @@ test('the check removes a leftover existing-SHA256SUMS.txt before it looks: a re
   const { r, downloaded } = existingSums({ FAKE_ASSETS: 'a.zip' }, true);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(downloaded, false);
+});
+// C-t417-12: the check reads the Release's STATE in the same step (draft or published, how many assets, how many ZIPs) and writes it where decide-upload reads it. A failed read fails the step, as the listing does, and a state left by
+// an earlier run on the same workspace is removed before the look.
+test('the check writes the Release state beside the sums: a draft, and a published one with its asset and ZIP counts; a leftover state file is replaced', { skip: !HAS_BASH && 'no bash' }, () => {
+  assert.equal(existingSums({ FAKE_ASSETS: '' }).state, 'draft 0 0\n', 'a draft with nothing on it');
+  assert.equal(existingSums({ FAKE_ASSETS: 'a.zip', FAKE_STATE: 'published 1 1' }).state, 'published 1 1\n');
+  assert.equal(existingSums({ FAKE_ASSETS: '', FAKE_STATE: 'published 0 0' }).state, 'published 0 0\n');
+  assert.equal(existingSums({ FAKE_ASSETS: 'a.zip' }, true).state, 'draft 0 0\n', 'the state left by an earlier run is not read');
+});
+test('the check: a Release state that cannot be read fails the step and leaves no state file, never a draft by default', { skip: !HAS_BASH && 'no bash' }, () => {
+  const { r, state } = existingSums({ FAKE_ASSETS: 'a.zip', FAKE_STATE_FAIL: '1' });
+  assert.notEqual(r.status, 0, r.stdout);
+  assert.equal(state, null);
+  assert.match(r.stdout + r.stderr, /could not read the state of the Release/);
+});
+test('the decide step hands decide-upload the state file the check wrote', () => {
+  const wf = fs.readFileSync(path.join(TEMPLATES, 'overlay-coal-skill', '.github', 'workflows', 'claude-ai-zips.yml'), 'utf8');
+  assert.match(wf, /decide-upload\.mjs dist-claude-ai\/SHA256SUMS\.txt existing-SHA256SUMS\.txt --state-file release-state\.txt/);
 });
 test('the check: a SHA256SUMS.txt that is listed but cannot be downloaded fails the step, never "no prior sums" -- RED before 14h (6)', { skip: !HAS_BASH && 'no bash' }, () => {
   const { r, downloaded } = existingSums({ FAKE_ASSETS: 'SHA256SUMS.txt', FAKE_DL_FAIL: '1' });
@@ -2891,6 +2910,9 @@ test('the article template ignores CLAUDE.md, AGENTS.md and MEMORY.md and states
   assert.notEqual(bad.status, 0, 'a failing test fails the step');
   const good = run((d) => list(d, '# the room\'s tests\nok.test.mjs\n'));
   assert.equal(good.status, 0, good.out);
+  // a Bankfire finding on the canon (2026-12-01): the list was split on spaces and read as globs, so a file whose name holds a space was two missing files. One path per LINE, whole.
+  const spaced = run((d) => { fs.writeFileSync(path.join(d, 'my room test.test.mjs'), "import { test } from 'node:test';\ntest('ok', () => {});\n"); list(d, 'my room test.test.mjs\nok.test.mjs\n'); });
+  assert.equal(spaced.status, 0, 'a listed file with spaces in its name is one file: ' + spaced.out);
 });
 
 // 29d item 7 (card BB-644 signed (1), the owner 2026-11-29): a private repository whose suite does not fit the one `gate` job (20 minutes) may run its long files (its "walks") as an OPTIONAL second job: weekly on a
@@ -2948,6 +2970,9 @@ test('private-working walks.yml runs the files scripts/walks.txt lists, and fail
   assert.notEqual(bad.status, 0, 'a failing walk fails the step');
   const good = run((d) => list(d, '# the room\'s walks\nok.test.mjs\n'));
   assert.equal(good.status, 0, good.out);
+  // the same finding (Bankfire's and Pithead's, 2026-12-01): one path per LINE, whole, never split on spaces or read as a glob.
+  const spaced = run((d) => { fs.writeFileSync(path.join(d, 'my walk file.test.mjs'), "import { test } from 'node:test';\ntest('ok', () => {});\n"); list(d, 'my walk file.test.mjs\nok.test.mjs\n'); });
+  assert.equal(spaced.status, 0, 'a listed file with spaces in its name is one file: ' + spaced.out);
 });
 // Every text file a template tree carries, as { rel, text } (rel with forward slashes, from templates/): the extensionless ones too (.gitattributes, LICENSE, NOTICE), a file holding a NUL byte is binary and is left out. The two rules
 // below that read the tree (the ticket-id rule and the review-round ratchet) take their files from here, so neither can miss a file by its name; each names its own held files.

@@ -439,8 +439,11 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          rm -f existing-SHA256SUMS.txt
+          rm -f existing-SHA256SUMS.txt release-state.txt
           assets=$(gh release view "${RELEASE_TAG}" --json assets --jq '.assets[].name') || { echo "::error::could not list the assets of the Release of ${RELEASE_TAG} (an API or network failure is not 'no prior SHA256SUMS.txt'); nothing was uploaded"; exit 1; }
+          # The Release's state, read in the same listing step (a failed read fails the step, like the listing): a published Release with no sums is not a first run (decide-upload.mjs reads this file)
+          state=$(gh release view "${RELEASE_TAG}" --json isDraft,assets --jq '[(if .isDraft then "draft" else "published" end), (.assets | length), ([.assets[].name | select(endswith(".zip"))] | length)] | map(tostring) | join(" ")') || { echo "::error::could not read the state of the Release of ${RELEASE_TAG} (a draft or a published one decides whether a missing SHA256SUMS.txt is a first run); nothing was uploaded"; exit 1; }
+          printf '%s\n' "${state}" > release-state.txt
           if printf '%s\n' "${assets}" | grep -qx 'SHA256SUMS.txt'; then
             gh release download "${RELEASE_TAG}" -p 'SHA256SUMS.txt' -O existing-SHA256SUMS.txt --clobber || { echo "::error::SHA256SUMS.txt is on the Release of ${RELEASE_TAG} but could not be downloaded; nothing was uploaded"; exit 1; }
           else
@@ -452,13 +455,13 @@ jobs:
       # sorted, so the same zip program rebuilds the same bytes and the decision is `skip`; a different
       # zip program can still differ, and that red stays the safe outcome (nothing is overwritten; a fully
       # published tag has nothing left to do). A run that died before SHA256SUMS.txt was uploaded
-      # finds no prior file and uploads normally. scripts/lib/asset-upload-mode.mjs has the detail.
+      # finds no prior file and uploads normally while the Release is still a DRAFT; a PUBLISHED Release with no sums is a fail (release-state.txt). scripts/lib/asset-upload-mode.mjs has the detail.
       - name: Decide whether to upload, skip, or fail (a published version must never silently change)
         id: decide
         if: steps.pkg.outputs.package == 'true'
         working-directory: tag-src
         run: |
-          ACTION=$(node ../canon/scripts/decide-upload.mjs dist-claude-ai/SHA256SUMS.txt existing-SHA256SUMS.txt)
+          ACTION=$(node ../canon/scripts/decide-upload.mjs dist-claude-ai/SHA256SUMS.txt existing-SHA256SUMS.txt --state-file release-state.txt)
           echo "action=${ACTION}" >> "$GITHUB_OUTPUT"
 
       - name: Attach ZIPs + SHA256SUMS.txt to the GitHub Release for this tag

@@ -54,8 +54,10 @@ jobs:
           if [ ! -f scripts/tests.txt ]; then echo "no scripts/tests.txt: this room lists no test of its own scripts, nothing run"; exit 0; fi
           files=$(grep -v -E '^[[:space:]]*(#|$)' scripts/tests.txt || true)
           test -n "$files" || { echo "scripts/tests.txt lists no file"; exit 1; }
-          for f in $files; do test -f "$f" || { echo "$f is listed in scripts/tests.txt and does not exist"; exit 1; }; done
-          node --test --test-timeout=120000 $files
+          # one path per LINE, whole: never split on a space or read as a glob (an unquoted $files did both)
+          mapfile -t list <<< "$files"
+          for f in "${list[@]}"; do test -f "$f" || { echo "$f is listed in scripts/tests.txt and does not exist"; exit 1; }; done
+          node --test --test-timeout=120000 "${list[@]}"
 
   # This job refuses a commit made by GitBook on the default branch. The platform's sync can carry an edit made in the GitBook editor back
   # into this repository as a commit whose subject starts with GITBOOK-.
