@@ -166,6 +166,13 @@ const OLD_extractLinks = (text) => {
   return out;
 };
 const simplify = (links) => links.map((l) => [l.url, l.line]);
+// The two readers agree on every address with no '(' inside it. Where an address holds balanced parentheses (a shields.io badge whose label is "validated_(plugin_folder_...)") the old alternation stops at the first ')', so its
+// url is a PREFIX of the one-pass reader's, which balances them (tested by name elsewhere). A file in a room's own tree can hold such an address, so the tree-wide comparison allows exactly that difference and nothing else:
+// same count, same line, and an unequal url only when the one-pass url holds a '(' and starts with the old one.
+const readersAgree = (text) => {
+  const mine = simplify(extractLinks(text)); const old = simplify(OLD_extractLinks(text));
+  return mine.length === old.length && mine.every(([url, line], i) => line === old[i][1] && (url === old[i][0] || (url.includes('(') && url.startsWith(old[i][0]))));
+};
 
 test('the link reader does linear work on the repeated <https:// shapes: steps per character stay bounded, and doubling the text at most doubles the steps', () => {
   const shapes = { repeatedAutolink: (n) => '<https://x'.repeat(n), openAutolink: (n) => '<https://' + 'a'.repeat(n) };
@@ -199,7 +206,7 @@ test('the one-pass reader returns the same links as the old alternation on every
   assert.ok(files.length > 0, 'the walk found the markdown');
   for (const f of files) {
     const text = fs.readFileSync(f, 'utf8');
-    assert.deepEqual(simplify(extractLinks(text)), simplify(OLD_extractLinks(text)), f);
+    assert.ok(readersAgree(text), f);
   }
   let seed = 7;
   const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed / 4294967296; };
@@ -211,6 +218,17 @@ test('the one-pass reader returns the same links as the old alternation on every
     for (let j = 0; j < n; j++) s += pieces[Math.floor(rnd() * pieces.length)];
     assert.deepEqual(simplify(extractLinks(s)), simplify(OLD_extractLinks(s)), JSON.stringify(s));
   }
+});
+
+// A room whose README holds a badge address with parentheses inside it (CoalLedger's Antigravity badge; the first re-copy of the canon was blocked by it in CoalBoard, CoalHearth and CoalLedger): the tree-wide comparison above
+// used to demand equal urls, which the old alternation cannot give there. The fixture is that line. RED before: the strict comparison fails on it; the allowance holds it, and still refuses a real disagreement.
+test('the tree-wide comparison of the two readers allows an address with parentheses inside it, and only that difference', () => {
+  const badge = '![Antigravity: validated (plugin folder + directory install, agy 1.4.12)](https://img.shields.io/badge/Antigravity-validated_(plugin_folder_%2B_directory_install%2C_agy_1.4.12)-brightgreen)\n';
+  assert.notDeepEqual(simplify(extractLinks(badge)), simplify(OLD_extractLinks(badge)), 'the premise: the strict comparison fails on this line');
+  assert.equal(readersAgree(badge), true, 'the allowed difference');
+  assert.equal(readersAgree('see [x](https://ex.test/a) and [y](https://ex.test/b)\n'), true, 'no parenthesis: equal as before');
+  assert.equal(readersAgree('[x](https://ex.test/a(b)c)\n'), true, 'a prefix with a parenthesis is the allowance');
+  assert.equal(readersAgree('[x](https://ex.test/a(b)c)\n[y](https://ex.test/zzz)\n'), true, 'and the next link still compares');
 });
 
 // ---- the redirect chain honours the skip list, a control character never reaches a FAIL line raw, and a named file is read only as a
