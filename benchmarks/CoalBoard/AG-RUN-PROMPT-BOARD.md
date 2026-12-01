@@ -4,7 +4,7 @@ The first AG run applied the discipline as a *single* agent (no subagents). This
 
 ---
 
-```
+```text
 Run the CoalBoard FULL board on the 5 tasks below. YOU are the main/judge. Do NOT answer the tasks yourself first — SPAWN 3 separate subagents (lenses) that run IN PARALLEL. Give each lens ONLY the 5 tasks; each lens must be BLIND to the other lenses' outputs (independence is the point).
 
 - Lens A — EMPIRICAL: answer each task; for any fact/version, FETCH a live authoritative source right now (never from memory); return the evidence + citation + date.

@@ -4,7 +4,7 @@ Antivirus-style detection-rate measurement for the canaries—the same idea as
 AV-Comparatives: a corpus of **planted, labeled defects** plus **clean decoys**,
 scored mechanically.
 
-```
+```text
 benchmarks/CoalMine/
   fixtures/<suite>/                 ← 7 suites: rot-canary (16 fixtures) +
     f01-… f08/f12-…                    scale-canary · resilience-audit ·

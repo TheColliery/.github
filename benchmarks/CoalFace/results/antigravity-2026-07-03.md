@@ -18,7 +18,7 @@ Solo 26,311 · ad-hoc 155,018 (5.9x) · coarse 52,718 (−66% vs ad-hoc)—AG Ge
 - **Worksite:** Apply JSDoc Style Spec (v3) to 6 functions.
 - **Limitation Note:** Antigravity v2.2.1 does not directly expose raw token counts in its subagent transcripts. To obtain these counts, we extracted the character length of all system-delivered/user prompts and model responses (including internal thinking blocks and tool call arguments) for each subagent thread. We then calculated the estimated token usage by adding a fixed platform baseline of **25,000 tokens** (representing the global `AGENTS.md` system prompt, workspace `CLAUDE.md`, and 15 custom tool declarations) plus the actual prompt/response character counts at a conversion rate of **3.8 characters per token**.
 
-### Subagent Character breakdown:
+### Subagent Character breakdown
 - **SOLO** (`fe30be43-c89d-47f4-8006-19c6995357b1`): promptChars = 1,665, responseChars = 3,316, totalChars = 4,981, estimatedTokens = 26,311
 - **AD-HOC**:
   - Worker 1 (`9d5a9a18-acae-428e-ab37-cc07401937ca`): promptChars = 1,103, responseChars = 2,909, totalChars = 4,012, estimatedTokens = 26,056

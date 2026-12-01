@@ -7,7 +7,7 @@ mechanical scorer.
 **Status: first draft—categories, fixture scope, and scorer matching are all
 open for review. This is the starting material, not a finished benchmark.**
 
-```
+```text
 benchmarks/CoalLedger/
   fixtures/
     doc-rot/                       ← 5 defect fixtures + 2 clean decoys

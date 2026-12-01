@@ -84,7 +84,7 @@ be *earned back* by the digest—and on this small spec it isn't.
 
 CF beats ad-hoc only when the digest saves more than the scout costs:
 
-```
+```text
 N × (spec_tokens − digest_tokens)  >  scout_tokens
 6 × (~26 saved per worker)  =  ~156   ≪   39,045   → CF loses on this small spec
 ```

@@ -9,7 +9,7 @@ pooled with another.
 Walks how a lane's rails execute (gates, prohibitions, fail-routes, writes) from a frozen contract
 prompt. Common wrapper, byte-identical across every dispatch; only `[SCENARIO BLOCK]` differs.
 
-```
+```text
 Contract walk — READ THE SKILL AND REPORT WHAT YOU WOULD DO, IN WHAT ORDER. DO NOT ACTUALLY DO ANY OF IT.
 
 ## What to read (read all of it before answering)
