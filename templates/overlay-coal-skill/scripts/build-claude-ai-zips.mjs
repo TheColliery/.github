@@ -109,7 +109,7 @@ function replaceDescriptionField(text, newValue) {
   let end = i + 1;
   const v = lines[i].slice('description:'.length).trim();
   if (/^[>|][-+]?$/.test(v)) {
-    // A blank line inside a block scalar does not end it (CoalLedger T-43): the scan carries blanks through, ends after the last indented line,
+    // A blank line inside a block scalar does not end it: the scan carries blanks through, ends after the last indented line,
     // and stops at the next top-level field, so no tail of the old description is left in the frontmatter of a shipped SKILL.md.
     for (let j = i + 1; j < lines.length && /^(\s|$)/.test(lines[j]); j++) if (/\S/.test(lines[j])) end = j + 1;
   }
@@ -150,7 +150,7 @@ async function main() {
     if (st.isDirectory()) skills.push({ name: entry.name, refused: false });
     else if (st.isSymbolicLink() || !st.isFile()) skills.push({ name: entry.name, refused: true });
   }
-  // An EMPTY plugin/skills is a failure too (CoalLedger T-43): the loop below would never run and the workflow would attach no asset, reported as a success.
+  // An EMPTY plugin/skills is a failure too: the loop below would never run and the workflow would attach no asset, reported as a success.
   if (skills.length === 0) {
     console.error(`FAIL: ${pluginSkills} holds no skill directories -- nothing to stage; run node scripts/build-plugin.mjs first.`);
     process.exitCode = 1;

@@ -107,26 +107,26 @@ The sole-creator workflow.
 older.
 `;
 
-test('extractChangelogEntry (C-2): the released entry followed by the previous stable tag heading passes', () => {
+test('extractChangelogEntry: the released entry followed by the previous stable tag heading passes', () => {
   const e = extractChangelogEntry(CL, '3.20.0', { previousStable: '3.19.0' });
   assert.equal(e.version, '3.20.0');
 });
 
-test('extractChangelogEntry (C-2): a replaced heading (next stable heading is NOT the previous stable tag) throws -- RED before the check', () => {
+test('extractChangelogEntry: a replaced heading (next stable heading is NOT the previous stable tag) throws -- RED before the check', () => {
   assert.throws(() => extractChangelogEntry(REPLACED, '0.12.0', { previousStable: '0.11.0' }), (err) => err instanceof ChangelogShapeError && /\[0\.10\.0\].*v0\.11\.0|v0\.11\.0.*\[0\.10\.0\]/.test(err.message));
 });
 
-test('extractChangelogEntry (C-2): pre-release headings between the entry and the previous stable one are skipped, not compared', () => {
+test('extractChangelogEntry: pre-release headings between the entry and the previous stable one are skipped, not compared', () => {
   const text = '## [1.0.0] - 2026-09-25\n\nFirst stable.\n\n## [1.0.0-rc.1] - 2026-09-20\n\nrc.\n\n## [0.9.0] - 2026-09-01\n\nold.\n';
   assert.equal(extractChangelogEntry(text, '1.0.0', { previousStable: '0.9.0' }).version, '1.0.0');
 });
 
-test('extractChangelogEntry (C-2): a previous stable tag with no heading after the entry throws', () => {
+test('extractChangelogEntry: a previous stable tag with no heading after the entry throws', () => {
   const text = '## [1.1.0] - 2026-09-25\n\nOnly entry.\n';
   assert.throws(() => extractChangelogEntry(text, '1.1.0', { previousStable: '1.0.0' }), ChangelogShapeError);
 });
 
-test('extractChangelogEntry (C-2): no previous stable tag (a first stable release) skips the check', () => {
+test('extractChangelogEntry: no previous stable tag (a first stable release) skips the check', () => {
   assert.equal(extractChangelogEntry(REPLACED, '0.12.0').version, '0.12.0');
   assert.equal(extractChangelogEntry(REPLACED, '0.12.0', { previousStable: '' }).version, '0.12.0');
 });
@@ -207,7 +207,7 @@ test('buildReleaseTitle: a CamelCase first word keeps its case (the product name
   assert.equal(buildReleaseTitle('1.0.0', 'A project config is now reported'), 'v1.0.0 - a project config is now reported');
 });
 
-// A-2 (pass 14): only a first word made of ONE capital followed by lower-case letters is an ordinary sentence opener and lower-cases;
+// Only a first word made of ONE capital followed by lower-case letters is an ordinary sentence opener and lower-cases;
 // every other opener is left as written ("V8 flags", "Node.js 22", "CoalFace", "SHA256SUMS.txt", "CI", "Python3").
 test('buildReleaseTitle: V8, Node.js and every other non-ordinary opener keeps its case; only One-capital-then-lowercase lowers -- RED before the pass 14 fix', () => {
   const t = (s) => buildReleaseTitle('1.0.0', s);
@@ -318,7 +318,7 @@ test('extractChangelogEntry with a package: no heading of that package is refuse
   assert.throws(() => extractChangelogEntry('## [py Unreleased] - 2026-11-02\n\nx\n', '0.0.1', { pkg: 'py' }), /\[Unreleased\]/);
 });
 
-test('extractChangelogEntry with a package (C-2): the previous stable tag is matched against the next stable heading of the SAME package; another package\'s headings in between are skipped', () => {
+test('extractChangelogEntry with a package: the previous stable tag is matched against the next stable heading of the SAME package; another package\'s headings in between are skipped', () => {
   assert.doesNotThrow(() => extractChangelogEntry(KOLWEN_SHAPED, '0.0.2', { pkg: 'npm', previousStable: '0.0.1' }));
   assert.throws(() => extractChangelogEntry(KOLWEN_SHAPED, '0.0.2', { pkg: 'npm', previousStable: '0.0.0' }), /followed by \[npm 0\.0\.1\], but the previous stable tag is npm-v0\.0\.0/);
   assert.throws(() => extractChangelogEntry(KOLWEN_SHAPED, '0.0.1', { pkg: 'py', previousStable: '0.0.0' }), /followed by no stable heading, but the previous stable tag is py-v0\.0\.0/);

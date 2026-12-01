@@ -1,5 +1,5 @@
 # CodeRabbit configuration for the article repo kind, DERIVED from the published-code canon, never retyped:
-# the hooks block is dropped (an article repository ships no hooks); the scripts block is kept for the scripts a room writes for itself, with its path widened to {scripts,tools}/** because an article room keeps checkers in tools/ too, the one named divergence;
+# the `hooks/**` block is dropped (an article repository has no `hooks/` folder; its git hooks live in `.githooks/`, which that block never matched); the scripts block is kept for the scripts a room writes for itself, with its path widened to {scripts,tools}/** because an article room keeps checkers in tools/ too, the one named divergence;
 # the scripts, doc, workflow and scanner blocks and the knowledge_base block are the canon's otherwise, byte for byte (scripts/template-workflows.test.mjs holds that).
 #
 # CodeRabbit configuration for the published-code repo kind.

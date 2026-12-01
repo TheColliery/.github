@@ -117,7 +117,7 @@ test('checkFiles: one fetch per distinct URL, a transient answer gets ONE retry,
 
 // The child is awaited, never spawnSync: the server it fetches from lives in THIS process, and a synchronous wait would starve it (measured: every
 // request timed out). The spawn carries its own timeout, as every spawn in a test must.
-// The child's environment is named keys and a sandbox for HOME and the temp folders, never a copy of the operator's own (CoalGob t147).
+// The child's environment is named keys and a sandbox for HOME and the temp folders, never a copy of the operator's own.
 const CHILD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-home-'));
 after(() => fs.rmSync(CHILD_HOME, { recursive: true, force: true }));
 const childEnv = (extra = {}) => ({
@@ -331,25 +331,25 @@ const apiStub = (web, api) => { const calls = []; return { calls, fetchFn: async
 const oneLink = (u) => [{ name: 'README.md', text: `[x](${u})\n` }];
 test('checkFiles: a github.com repository or account link that stays 5xx is read through the REST API with the token, sent to the API host only; a 504 that persists stays a finding', async () => {
   let m = apiStub(() => 504, () => 200);
-  let r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'T-123' });
+  let r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
   assert.deepEqual(r.findings, [], 'the REST answer is the page answer');
   assert.deepEqual(m.calls.map((c) => c.u), ['https://github.com/TheColliery/CoalMine', 'https://github.com/TheColliery/CoalMine', 'https://api.github.com/repos/TheColliery/CoalMine']);
-  assert.deepEqual(m.calls.map((c) => c.auth), [undefined, undefined, 'Bearer T-123'], 'the token reaches the API host only');
+  assert.deepEqual(m.calls.map((c) => c.auth), [undefined, undefined, 'Bearer fake-token'], 'the token reaches the API host only');
   m = apiStub(() => 504, () => 200);
-  r = await checkFiles(oneLink('https://github.com/TheColliery'), { fetchFn: m.fetchFn, retryMs: 0, token: 'T-123' });
+  r = await checkFiles(oneLink('https://github.com/TheColliery'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
   assert.deepEqual(r.findings, []);
   assert.equal(m.calls[2].u, 'https://api.github.com/users/TheColliery', 'an account link asks /users/<name>, which answers for an organisation too');
   m = apiStub(() => 504, () => 404);
-  r = await checkFiles(oneLink('https://github.com/TheColliery/Gone'), { fetchFn: m.fetchFn, retryMs: 0, token: 'T-123' });
+  r = await checkFiles(oneLink('https://github.com/TheColliery/Gone'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
   assert.match(r.findings[0].message, /HTTP 404/, 'a repository the API says is not there is a finding');
   for (const api of [() => 504, () => 403, () => 401]) {
     m = apiStub(() => 504, api);
-    r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'T-123' });
+    r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
     assert.match(r.findings[0].message, /HTTP 504/, 'an API that does not answer 2xx or 404 leaves the 504 standing');
   }
   m = apiStub(() => 504, () => 200);
   // A blob link now has a REST twin (the contents API, tested below), so the deep page without one is an issue
-  r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine/issues/1'), { fetchFn: m.fetchFn, retryMs: 0, token: 'T-123' });
+  r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine/issues/1'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
   assert.match(r.findings[0].message, /HTTP 504/, 'a deep page has no REST twin here: its 504 stands');
   assert.ok(!m.calls.some((c) => c.u.startsWith('https://api.github.com/')), 'and the API is not asked');
   m = apiStub(() => 504, () => 200);
@@ -357,7 +357,7 @@ test('checkFiles: a github.com repository or account link that stays 5xx is read
   assert.match(r.findings[0].message, /HTTP 504/, 'with no token the behaviour is what it was');
   assert.ok(!m.calls.some((c) => c.u.startsWith('https://api.github.com/')));
   m = apiStub(() => 200, () => 500);
-  r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'T-123' });
+  r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
   assert.deepEqual(r.findings, []);
   assert.equal(m.calls.length, 1, 'a page that answers is never asked of the API');
 });
@@ -374,15 +374,15 @@ test('apiRouteOf and viaApi: only github.com itself is asked, the call never fol
   const fetchFn = async (url, init) => { seen.push({ u: String(url), redirect: init.redirect, auth: init.headers.authorization }); return { status: String(url).startsWith('https://api.github.com/') ? 200 : 504, headers: { get: () => null }, body: null }; };
   for (const u of ['https://github.com.evil.example/a/b', 'https://github.com/pricing', 'https://github.com/sponsors/someone']) {
     seen.length = 0;
-    const r = await checkFiles([{ name: 'R.md', text: `[x](${u})\n` }], { fetchFn, retryMs: 0, token: 'T-123' });
+    const r = await checkFiles([{ name: 'R.md', text: `[x](${u})\n` }], { fetchFn, retryMs: 0, token: 'fake-token' });
     assert.match(r.findings[0].message, /HTTP 504/, u);
     assert.ok(!seen.some((c) => c.u.startsWith('https://api.github.com/')), u + ' is not asked of the API');
   }
   seen.length = 0;
-  await checkFiles([{ name: 'R.md', text: '[x](https://github.com/TheColliery/CoalMine)\n' }], { fetchFn, retryMs: 0, token: 'T-123' });
+  await checkFiles([{ name: 'R.md', text: '[x](https://github.com/TheColliery/CoalMine)\n' }], { fetchFn, retryMs: 0, token: 'fake-token' });
   const api = seen.find((c) => c.u.startsWith('https://api.github.com/'));
   assert.strictEqual(api.redirect, 'manual', 'the token is never sent along a redirect');
-  assert.strictEqual(api.auth, 'Bearer T-123');
+  assert.strictEqual(api.auth, 'Bearer fake-token');
   assert.ok(seen.filter((c) => c !== api).every((c) => c.auth === undefined), 'the token goes to the API host only');
 });
 
@@ -402,13 +402,13 @@ test('apiRouteOf: github.com/community is an organisation (asked of the API), an
 test('checkFiles: a github.com blob link that stays 5xx is read through the contents API at its ref, with the token on the API host only', async () => {
   const { apiRouteOf } = await import('./lib/front-door-links.mjs');
   let m = apiStub(() => 503, () => 200);
-  let r = await checkFiles(oneLink('https://github.com/TheColliery/.github/blob/main/benchmarks/CoalMine/RESULTS.md'), { fetchFn: m.fetchFn, retryMs: 0, token: 'T-123' });
+  let r = await checkFiles(oneLink('https://github.com/TheColliery/.github/blob/main/benchmarks/CoalMine/RESULTS.md'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
   assert.deepEqual(r.findings, [], 'the contents answer is the page answer');
   assert.deepEqual(m.calls.map((c) => c.u), ['https://github.com/TheColliery/.github/blob/main/benchmarks/CoalMine/RESULTS.md', 'https://github.com/TheColliery/.github/blob/main/benchmarks/CoalMine/RESULTS.md',
     'https://api.github.com/repos/TheColliery/.github/contents/benchmarks/CoalMine/RESULTS.md?ref=main'], 'the ordinary check runs first, twice, then the API');
-  assert.deepEqual(m.calls.map((c) => c.auth), [undefined, undefined, 'Bearer T-123'], 'the token reaches the API host only');
+  assert.deepEqual(m.calls.map((c) => c.auth), [undefined, undefined, 'Bearer fake-token'], 'the token reaches the API host only');
   m = apiStub(() => 503, () => 200);
-  r = await checkFiles(oneLink('https://github.com/TheColliery/.github/blob/main/DOC-PATTERN.md#platform-tiers'), { fetchFn: m.fetchFn, retryMs: 0, token: 'T-123' });
+  r = await checkFiles(oneLink('https://github.com/TheColliery/.github/blob/main/DOC-PATTERN.md#platform-tiers'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
   assert.deepEqual(r.findings, []);
   assert.equal(m.calls[2].u, 'https://api.github.com/repos/TheColliery/.github/contents/DOC-PATTERN.md?ref=main', 'the fragment is the page, not the file');
   assert.strictEqual(apiRouteOf('https://github.com/a/b/blob/main/docs/My%20File.md?plain=1'), '/repos/a/b/contents/docs/My%20File.md?ref=main', 'the path stays encoded, the page query is dropped');
@@ -417,11 +417,11 @@ test('checkFiles: a github.com blob link that stays 5xx is read through the cont
 
 test('checkFiles: a blob link to a missing file stays a finding: the contents API 404 is the answer, and a page that answers 404 is never asked of the API', async () => {
   let m = apiStub(() => 503, () => 404);
-  let r = await checkFiles(oneLink('https://github.com/TheColliery/.github/blob/main/NO-SUCH-FILE.md'), { fetchFn: m.fetchFn, retryMs: 0, token: 'T-123' });
+  let r = await checkFiles(oneLink('https://github.com/TheColliery/.github/blob/main/NO-SUCH-FILE.md'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
   assert.equal(r.findings.length, 1);
   assert.match(r.findings[0].message, /HTTP 404/, 'the file is not there');
   m = apiStub(() => 404, () => 200);
-  r = await checkFiles(oneLink('https://github.com/TheColliery/.github/blob/main/NO-SUCH-FILE.md'), { fetchFn: m.fetchFn, retryMs: 0, token: 'T-123' });
+  r = await checkFiles(oneLink('https://github.com/TheColliery/.github/blob/main/NO-SUCH-FILE.md'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
   assert.match(r.findings[0].message, /HTTP 404/);
   assert.ok(!m.calls.some((c) => c.u.startsWith('https://api.github.com/')), 'a 404 is not transient, so the API is not asked');
 });
@@ -718,7 +718,7 @@ test('CLI run through a folder link WITH --preserve-symlinks-main still runs: bo
 test('apiRouteOf: a github.com URL with an explicit non-default port has no REST route; the default port, written out, still has one', async () => {
   const { apiRouteOf } = await import('./lib/front-door-links.mjs');
   for (const u of ['https://github.com:1/TheColliery/CoalMine', 'https://github.com:8080/TheColliery', 'https://github.com:1/a/b/blob/main/x.md', 'https://github.com:65535/TheColliery/CoalMine/',
-    'http://github.com:8080/TheColliery/CoalMine', 'https://github.com:80/TheColliery/CoalMine']) { // 28o (the auditor's k7, k8): an http link with a port, and :80 on an https link, are not the default port either
+    'http://github.com:8080/TheColliery/CoalMine', 'https://github.com:80/TheColliery/CoalMine']) { // an http link with a port, and :80 on an https link, are not the default port either
     assert.strictEqual(apiRouteOf(u), null, u);
   }
   assert.strictEqual(apiRouteOf('https://github.com:443/TheColliery/CoalMine'), '/repos/TheColliery/CoalMine', 'the default port, written out, is the same page');
@@ -728,7 +728,7 @@ test('apiRouteOf: a github.com URL with an explicit non-default port has no REST
 
 test('checkFiles: a github.com link on a non-default port that stays 5xx is never asked of the API, and stays a finding', async () => {
   const m = apiStub(() => 503, () => 200);
-  const r = await checkFiles(oneLink('https://github.com:1/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'T-123' });
+  const r = await checkFiles(oneLink('https://github.com:1/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
   assert.equal(r.findings.length, 1, JSON.stringify(r.findings));
   assert.ok(!m.calls.some((c) => c.u.startsWith('https://api.github.com/')), 'no API call for a page that cannot be fetched');
   assert.ok(!m.calls.some((c) => c.auth), 'the token was not used');
@@ -863,11 +863,11 @@ test('apiRouteOf: the blob ref is sent percent-encoded after one decode, and a l
 // The skip list names hosts this check must never ask; the REST fallback asks api.github.com, so a skipped api.github.com is never asked.
 test('checkFiles: with api.github.com on the skip list the REST fallback is not used, and the anonymous answer stands', async () => {
   const m = apiStub(() => 503, () => 200);
-  const r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'T-123', skipHosts: ['api.github.com'] });
+  const r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token', skipHosts: ['api.github.com'] });
   assert.ok(!m.calls.some((c) => c.u.startsWith('https://api.github.com/')), 'the skipped host was never asked');
   assert.equal(r.findings.length, 1);
   assert.match(r.findings[0].message, /HTTP 503/);
   const free = apiStub(() => 503, () => 200);
-  const ok = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: free.fetchFn, retryMs: 0, token: 'T-123', skipHosts: ['example.org'] });
+  const ok = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: free.fetchFn, retryMs: 0, token: 'fake-token', skipHosts: ['example.org'] });
   assert.deepEqual(ok.findings, [], 'a skip list that does not name the API host leaves the fallback on');
 });

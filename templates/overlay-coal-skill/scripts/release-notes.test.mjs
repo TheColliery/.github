@@ -105,7 +105,7 @@ test('release-notes.mjs: release-latest.txt is "true" with no Latest yet and "fa
   assert.equal(fs.readFileSync(path.join(dir, 'release-latest.txt'), 'utf8'), 'false');
 });
 
-test('release-notes.mjs: an entry not followed by the previous stable tag heading fails loud, no files written (C-2)', () => {
+test('release-notes.mjs: an entry not followed by the previous stable tag heading fails loud, no files written', () => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), TWO);
   const res = run(dir, { GITHUB_REF_NAME: 'v1.2.0', PREVIOUS_STABLE_TAG: 'v1.1.5', LATEST_TAG: '' });
