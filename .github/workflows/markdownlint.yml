@@ -5,10 +5,14 @@ on:
     branches: [main]
     paths:
       - '**.md'
+      - '.markdownlint.json'
+      - '.markdownlint-cli2.jsonc'
   pull_request:
     branches: [main]
     paths:
       - '**.md'
+      - '.markdownlint.json'
+      - '.markdownlint-cli2.jsonc'
 
 permissions:
   contents: read
@@ -30,6 +34,5 @@ jobs:
           # rest of the job, readable by every later step (SKILL-REPO-PATTERN.md, Layer 5).
           persist-credentials: false
       - uses: DavidAnson/markdownlint-cli2-action@696eb3f2509270d7b882d2aa68347bc676e7af34 # v25.0.0
-        continue-on-error: true  # report-only: a focused markdownlint cleanup is a separate pass
         with:
           globs: '**/*.md'

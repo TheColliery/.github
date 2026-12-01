@@ -884,6 +884,14 @@ test('extractLinks: a fenced block inside a list item is code, read relative to 
   assert.deepEqual(extractLinks(`1. Install:\n\n        \`\`\`sh\n    [x](https://ex.test/indented-code)\n`).map((l) => l.url), ['https://ex.test/indented-code'], 'five spaces past the item column is an indented code block, not a fence: the next line is prose');
   assert.deepEqual(extractLinks(`    \`\`\`\n${link}\n`).map((l) => l.url), ['https://ex.test/in-code'], 'at the top level four spaces is still no fence');
 });
+// Three branches of the list reader the test above leaves to luck (each was put back by hand as a mutant and seen to survive): an item ends at a line less indented than its column,
+// a tab is four columns wide, and a marker followed by five spaces or more starts an indented code block one space in, so the item's column stays small. Each case is read against the one answer that kills its mutant.
+test('extractLinks: a list item ends at a less indented line, a tab counts four columns, and a marker with five spaces after it keeps the item\'s column at two', () => {
+  const link = '[x](https://ex.test/in-code)';
+  assert.deepEqual(extractLinks(`1. item\n\nprose\n\n    \`\`\`\n    [x](https://ex.test/after)\n`).map((l) => l.url), ['https://ex.test/after'], 'a paragraph at column 0 ends the item: a fence four spaces in after it is no fence (a reader whose item never ends hides the next line)');
+  assert.deepEqual(extractLinks(`1. a\n\tcontinued\n    \`\`\`\n    ${link}\n    \`\`\`\n`).map((l) => l.url), [], 'a tab-indented line is four columns in, so it stays inside the item and the fence after it is read against the item\'s column (a reader that counts a tab as one column ends the item)');
+  assert.deepEqual(extractLinks(`-     code\n\n    \`\`\`\n    ${link}\n    \`\`\`\n`).map((l) => l.url), [], 'five spaces after a marker: the item starts one space after it (column two), so a fence four spaces in is a fence (a reader that takes all five spaces as the item\'s indent ends it)');
+});
 // Two mutants of the engine's own rules that the tests above did not kill: a longer backtick run closes a code span, and a closing fence is accepted at any indent.
 test('extractLinks: a run of three never closes a span of two, and a four-space line inside a fence is not its closer', () => {
   assert.deepEqual(extractLinks('`` [x](https://ex.test/a) ``` more').map((l) => l.url), ['https://ex.test/a'], 'no closer of the same length: the opener is literal text and the link is read');

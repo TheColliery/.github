@@ -224,6 +224,21 @@ test('release-notes.mjs --check: a line break inside the top heading label fails
   assert.doesNotMatch(res.stderr, /^\s+at /m, 'no stack frame: ' + res.stderr);
 });
 
+// The pre-tag check judges the tag the top label would post by the same reader the derive step uses (parseReleaseTag): a label that is no version ("[banana]") posts the tag "vbanana",
+// which the derive step refuses, so the check says so before the tag is pushed (a CodeRabbit finding on the room copies, read at the canon and found true).
+test('release-notes.mjs --check: a top heading label that is no version fails by name, exit 1, before any tag exists', () => {
+  const dir = scratchWithLib();
+  for (const label of ['banana', 'pkg banana', '1.2', 'v1.2.0']) {
+    fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `## [${label}] - 2026-10-04\n\nWord.\n\n### Added\n- x\n`);
+    const res = run(dir, {}, ['--check', '--repo', 'CoalBoard']);
+    assert.equal(res.status, 1, `${label}: ` + res.stdout + res.stderr);
+    assert.match(res.stderr, /^release-notes --check: .*is not a version/m, `${label}: a named failure line: ` + res.stderr);
+    assert.doesNotMatch(res.stderr, /^\s+at /m, `${label}: no stack frame`);
+  }
+  fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), checkEntry(60));
+  assert.equal(run(dir, {}, ['--check', '--repo', 'CoalBoard']).status, 0, 'a real version still passes');
+});
+
 test('release-notes.mjs --check: a summary whose announcement title fits passes (exit 0) and prints what it checked', () => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), checkEntry(60));
