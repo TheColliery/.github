@@ -90,6 +90,16 @@ Five parts, in this order. **1-2 are REQUIRED; 3-5 are conditional—except 3 is
 
 **NEVER move, re-cut, force-push over, or delete a published tag; NEVER edit a published Release's substance after the fact.** A tag a user may already have built against, or a Release a user may already have read, is a promise about a specific point in history—moving it silently breaks that promise for anyone who trusted it between the two states. This is the RELEASE half of a rule already half-shipped: the CHANGELOG half already exists—`DOC-PATTERN.md`'s "**A released entry is IMMUTABLE**… to correct one, add a forward-pointing note in the NEW entry"—this section is the same rule applied to the tag and the Release object, not a duplicate of it. A correction to a published Release follows the CHANGELOG's own pattern: a NEW release with a forward-pointing note, never an edit to the old one. There are two sanctioned exceptions, each named here and nowhere else: [Back-filling a missed Release](#back-filling-a-missed-release) below, which is filling a GAP, not altering a published state; and the launch-form re-point of the posting-path bullet at the top of this file, which moves the ONE launch-form Release (its title, its body and the tag it names) to a newer pre-release tag. That re-point is the only edit of a published Release's tag the house allows, and only while no stable Release exists. It edits a published Release, which Immutable Releases closes once the owner switches it on (AR-71 (a1), unsigned today), so the form is re-decided before that switch, never after.
 
+<!-- coalmine: verified 2026-12-01 · exemplar GitHub "Collaborating in a temporary private fork to resolve a repository security vulnerability" (docs.github.com, read 2026-12-01: "integrations, including CI, cannot access temporary private forks") · revalidate 90d -->
+## A security advisory's fix
+
+A fix developed in an advisory's temporary private fork reaches the default branch by the advisory page's own merge. That fork runs no CI (GitHub's page: "integrations, including CI, cannot access temporary private forks", read 2026-12-01), so the merge is the one commit on the default branch that no required check has seen.
+
+- **The fork's branch carries the fix and its tests, and no version bump.** A bump on the default branch is the publish event, and nothing has gated this commit yet.
+- **After the merge, read the first CI run at the merge commit.** A red is fixed before anything else.
+- **Then the bump goes through the ordinary release chain** (the CHANGELOG entry, the version, the checks, the tag, the Release), and the advisory is published once the Release exists, naming the patched version.
+- **No ruleset keeps a standing bypass for this.** The default branch's protection is opened by a maintainer for the one merge and closed straight after it.
+
 <!-- coalmine: verified 2026-09-22 · exemplar GitHub "Managing releases in a repository" (docs.github.com/en/repositories/releasing-projects-on-github/about-releases, "Storage and bandwidth quotas": each file under 2 GiB, no total-size or bandwidth limit) + the owner's own N=2 ruling · revalidate 90d -->
 ## Build-artefact retention—pruning a ZIP is not a substance edit
 
