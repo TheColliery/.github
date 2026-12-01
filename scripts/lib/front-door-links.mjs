@@ -30,23 +30,62 @@ const RETURN_PARAMS = ['return_to', 'next', 'redirect', 'returnTo'];
 
 const segments = (u) => u.pathname.split('/').filter(Boolean).map((s) => { try { return decodeURIComponent(s).toLowerCase(); } catch { return s.toLowerCase(); } });
 
+// A line's indentation in columns (a tab runs to the next multiple of four) and what follows it.
+const leadOf = (s) => {
+  let col = 0;
+  let i = 0;
+  for (; i < s.length; i++) {
+    if (s[i] === ' ') col++;
+    else if (s[i] === '\t') col += 4 - (col % 4);
+    else break;
+  }
+  return { ind: col, rest: s.slice(i) };
+};
+const LIST_MARK = /^([-+*]|[0-9]{1,9}[.)])(?:([ \t]+)|$)/;
+const FENCE_OPEN = /^(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE = /^(`{3,}|~{3,})[ \t]*$/;
+
 /** The prose of a markdown text, line by line: [{ raw, line, n }] where `n` is the 1-based line number, `raw` the line as written and `line` the same with each inline code span replaced
- * by one backtick; a fenced block is skipped whole. Shared by the reader and by the test's reference reader, so what counts as code is decided in one place. */
+ * by one backtick; a fenced block is skipped whole. Shared by the reader and by the test's reference reader, so what counts as code is decided in one place.
+ * A fence is read relative to the list item it sits in (CommonMark): its opener and closer sit at most three spaces past the item's content column, so a fenced sample under "1. Install" is
+ * code at four spaces in, and a line less indented than that column ends the item and, with it, an unclosed fence. A named approximation: a lazy continuation line (less indented than its item,
+ * still part of its paragraph) ends the item here, which only ever leaves a later fence read against a smaller column. */
 export function proseLines(text) {
   const out = [];
-  let fence = null; // while inside a fenced block: its character and the length of its opener
+  let fence = null; // while inside a fenced block: its character, the length of its opener and the content column of the item it sits in (0 at the top level)
+  const items = []; // the content columns of the list items the current line sits in, outermost first
   const lines = String(text).split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
+    const { ind, rest } = leadOf(raw);
+    const blank = rest === '';
     if (fence) {
-      // CommonMark: a closing fence is at most three spaces in, of the opener's own character, at least as long, with nothing after it
-      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(raw);
-      if (close && close[1][0] === fence.ch && close[1].length >= fence.len) fence = null;
-      continue;
+      if (blank || ind >= fence.base) {
+        // a closing fence is at most three spaces past the item's column, of the opener's own character, at least as long, with nothing after it
+        const close = FENCE_CLOSE.exec(rest);
+        if (!blank && ind - fence.base <= 3 && close && close[1][0] === fence.ch && close[1].length >= fence.len) fence = null;
+        continue;
+      }
+      fence = null; // the line is less indented than the item the fence sat in: the item is over, and the fence with it; this line is read below
     }
-    // an opening fence is at most three spaces in (a four-space line is an indented code block), and a backtick fence's info string holds no backtick (that line is an inline code span)
-    const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(raw);
-    if (open && !(open[1][0] === '`' && open[2].includes('`'))) { fence = { ch: open[1][0], len: open[1].length }; continue; }
+    if (!blank) while (items.length && ind < items[items.length - 1]) items.pop();
+    const base = items.length ? items[items.length - 1] : 0;
+    let at = ind;
+    let body = rest;
+    const mark = !blank && ind - base <= 3 ? LIST_MARK.exec(rest) : null;
+    if (mark) {
+      const gap = mark[2] === undefined ? 1 : mark[2].length;
+      const w = gap >= 5 ? 1 : gap; // five spaces or more after the marker: the item starts one space after it and the rest is an indented code block
+      items.push(ind + mark[1].length + w);
+      at = ind + mark[1].length + w;
+      body = rest.slice(mark[1].length + (mark[2] === undefined ? 0 : w));
+      if (gap >= 5) body = ' '.repeat(gap - 1) + body;
+      const inner = leadOf(body);
+      at += inner.ind;
+      body = inner.rest;
+    }
+    const open = !blank && at - (mark ? items[items.length - 1] : base) <= 3 ? FENCE_OPEN.exec(body) : null;
+    if (open && !(open[1][0] === '`' && open[2].includes('`'))) { fence = { ch: open[1][0], len: open[1].length, base: mark ? items[items.length - 1] : base }; continue; }
     out.push({ raw, line: maskCodeSpans(raw), n: i + 1 });
   }
   return out;

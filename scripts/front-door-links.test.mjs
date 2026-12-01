@@ -871,3 +871,22 @@ test('checkFiles: with api.github.com on the skip list the REST fallback is not 
   const ok = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: free.fetchFn, retryMs: 0, token: 'fake-token', skipHosts: ['example.org'] });
   assert.deepEqual(ok.findings, [], 'a skip list that does not name the API host leaves the fallback on');
 });
+
+// A fence inside a list item (the fence rule above would have read it as prose, a false red): CommonMark reads a fence relative to the item it sits in, so a fenced sample under
+// "1. Install" is code at four spaces in, and a line less indented than the item's content column ends the item and with it an unclosed fence.
+test('extractLinks: a fenced block inside a list item is code, read relative to the item; the numbered and the nested case', () => {
+  const link = '[x](https://ex.test/in-code)';
+  assert.deepEqual(extractLinks(`1. Install:\n\n    \`\`\`sh\n    see ${link}\n    \`\`\`\n\n2. Read [x](https://ex.test/prose)\n`).map((l) => l.url), ['https://ex.test/prose'], 'a numbered item: the sample is hidden, the next item is read');
+  assert.deepEqual(extractLinks(`- a\n  - b\n\n      \`\`\`\n      ${link}\n      \`\`\`\n\n- c [x](https://ex.test/prose)\n`).map((l) => l.url), ['https://ex.test/prose'], 'a nested bullet six spaces in');
+  assert.deepEqual(extractLinks(`- \`\`\`sh\n  ${link}\n  \`\`\`\n- d [x](https://ex.test/prose)\n`).map((l) => l.url), ['https://ex.test/prose'], 'a fence that opens on the marker line');
+  assert.deepEqual(extractLinks(`1. Install:\n\n   \`\`\`sh\n   ${link}\n   \`\`\`\n`).map((l) => l.url), [], 'three spaces in, the item\'s own column');
+  assert.deepEqual(extractLinks(`- item\n\n  \`\`\`\n  ${link}\nprose [x](https://ex.test/after)\n`).map((l) => l.url), ['https://ex.test/after'], 'a line less indented than the item ends it, and its unclosed fence with it');
+  assert.deepEqual(extractLinks(`1. Install:\n\n        \`\`\`sh\n    [x](https://ex.test/indented-code)\n`).map((l) => l.url), ['https://ex.test/indented-code'], 'five spaces past the item column is an indented code block, not a fence: the next line is prose');
+  assert.deepEqual(extractLinks(`    \`\`\`\n${link}\n`).map((l) => l.url), ['https://ex.test/in-code'], 'at the top level four spaces is still no fence');
+});
+// Two mutants of the engine's own rules that the tests above did not kill: a longer backtick run closes a code span, and a closing fence is accepted at any indent.
+test('extractLinks: a run of three never closes a span of two, and a four-space line inside a fence is not its closer', () => {
+  assert.deepEqual(extractLinks('`` [x](https://ex.test/a) ``` more').map((l) => l.url), ['https://ex.test/a'], 'no closer of the same length: the opener is literal text and the link is read');
+  assert.deepEqual(extractLinks('````\n[a](https://ex.test/a)\n    ````\n[b](https://ex.test/b)\n````\n'), [], 'a closer four spaces in is fence content, so the block runs to its real closer');
+  assert.deepEqual(extractLinks('```\n[a](https://ex.test/a)\n   ```\n[b](https://ex.test/b)\n').map((l) => l.url), ['https://ex.test/b'], 'three spaces in still closes');
+});
