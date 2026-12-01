@@ -1856,12 +1856,12 @@ test('the canon release-notes.mjs and its test (the list\'s P1 and P2) read clea
   }
 });
 
-test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob 663dd5ac; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
+test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob 3f0d8689; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
   for (const name of ['secret-scan.test.mjs', 'secret-gate.test.mjs', 'secret-gate.mjs']) {
     const blobs = CARRIER_DIRS.map((d) => gitBlobId(readText(`${d}/${name}`)));
     assert.equal(new Set(blobs).size, 1, `${name} differs between the three places: ${blobs.join(' ')}`);
   }
-  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('663dd5ac'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
+  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('3f0d8689'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
 });
 
 test('the public hooks say what the secret scan does NOT catch, including a token header with a scheme word: the answer to CoalMine LOW-1 -- the scan-limit sentence', () => {
@@ -3004,10 +3004,7 @@ test('no carried file holds a review-round label beyond its record, and a record
   const ROUND = /\b(?:(?!31m\b)[0-9]{2}[a-z]|[tc][0-9]{2,3}|[A-Z]-[0-9]+[a-z]?|2026-[0-9]{2}-[0-9]{2}[a-z])\b/;
   const roundLines = (text) => text.split(/\r?\n/).filter((l) => ROUND.test(l)).length;
   // the record: a file whose copies the canon does not own, or whose code must keep the shape, with the count and the reason
-  const RECORD = {
-    'article/scripts/secret-scan.test.mjs': { lines: 12, why: "pinned to the scanner source's blob (Bankfire): its \"10x\", \"16x\" and \"40x\" are factors and its B-1, G-1, T-2, U-2 and X-1 are its reviewers' labels; the source room rewords them and the copies take the new blob" },
-    'published-code/scripts/secret-scan.test.mjs': { lines: 12, why: "the same blob as the article copy: pinned to the scanner source (Bankfire)" },
-  };
+  const RECORD = {}; // empty today: the two scanner test copies were the last entries, and Bankfire's source rewrote them without a label (the canon took its blobs on 2026-12-01)
   assert.equal(roundLines('// 21i (21h D20): a held blob\ntest(\'x -- RED before 2026-11-02a\', () => {})\nvalue // t345 #4\nno label here\nthe ANSI code \x1b[31m and 24 hours and 10 ms and UTF-16'), 3, 'a planted label counts, an ANSI code and a spelled duration do not');
   assert.equal(roundLines(['CoalLedger T-43', 'CoalGob t147', 'the c176 round', 'round 12p', 'thread t412', 'patrol t24 #5'].join('\n')), 6, "the auditor's run R6: a one-capital id, a thread under three hundred, a chief's round, a letter past n and a thread past 399 are all seen");
   assert.equal(roundLines(['# runs every 24h', "export const WINDOW = '90d';"].join('\n')), 2, 'the false alarms are counted, and the remedy for each is in the comment above');
