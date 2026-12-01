@@ -447,7 +447,7 @@ jobs:
           if printf '%s\n' "${assets}" | grep -qx 'SHA256SUMS.txt'; then
             gh release download "${RELEASE_TAG}" -p 'SHA256SUMS.txt' -O existing-SHA256SUMS.txt --clobber || { echo "::error::SHA256SUMS.txt is on the Release of ${RELEASE_TAG} but could not be downloaded; nothing was uploaded"; exit 1; }
           else
-            echo "no SHA256SUMS.txt on the Release of ${RELEASE_TAG}: a first run for this tag"
+            echo "no SHA256SUMS.txt on the Release of ${RELEASE_TAG}"
           fi
 
       # Measured: zip stores mtimes, so a re-run of a tag whose assets are already

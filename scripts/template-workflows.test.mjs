@@ -495,6 +495,23 @@ test('update-readme.yml: an empty top-level permissions block, the write declare
 });
 
 // ---- AR-46: the canon .coderabbit.yaml (measured trial) --------------------------------------------
+// The lint job is a GATE (no continue-on-error since the canon of 2026-12-01) and the workflow file is in its own `paths`, so the commit that changes it runs it. The umbrella auditor's 01l 1.a: nothing pinned either rail, and two
+// mutants (the path line gone from the org copy only; the comment no longer saying the job blocks) kept every suite green. The org copy and the template are twins.
+test('markdownlint.yml is a gate: the org copy and the template are byte-equal, each trigger lists the workflow file under its paths, no continue-on-error stands in the code, and the comment says the job blocks -- RED before 12-02a (01l 1.a)', () => {
+  const own = fs.readFileSync(path.join(OWN_WF, 'markdownlint.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const tpl = fs.readFileSync(path.join(TEMPLATES, 'published-code', '.github', 'workflows', 'markdownlint.yml'), 'utf8').replace(/\r\n/g, '\n');
+  assert.equal(own, tpl, 'the org copy and the template are one file');
+  for (const ev of ['push', 'pull_request']) {
+    const block = new RegExp(`^ {2}${ev}:\\n((?: {4}.*\\n)+)`, 'm').exec(tpl);
+    assert.ok(block, `${ev} has a block`);
+    const paths = /^ {4}paths:\n((?: {6}- .*\n)+)/m.exec(block[1]);
+    assert.ok(paths, `${ev} has a paths list`);
+    assert.ok(paths[1].split('\n').includes("      - '.github/workflows/markdownlint.yml'"), `${ev} lists the workflow file itself`);
+  }
+  assert.doesNotMatch(tpl.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n'), /continue-on-error/, 'the job blocks');
+  assert.match(tpl, /# This job BLOCKS \(no continue-on-error since the canon of 2026-12-01\)/, 'the comment says so where the switch stood');
+});
+
 // No YAML parser is available without an npm install (Phoenix #2), so the file is read with a dumb line
 // check, and the check says what it is: it proves the SHAPE the owner signed, not that the vendor's
 // schema accepts it (that is read back with "@coderabbitai configuration" on the first review).
@@ -1676,6 +1693,15 @@ test('the check writes the Release state beside the sums: a draft, and a publish
   assert.equal(existingSums({ FAKE_ASSETS: 'a.zip', FAKE_STATE: 'published 1 1' }).state, 'published 1 1\n');
   assert.equal(existingSums({ FAKE_ASSETS: '', FAKE_STATE: 'published 0 0' }).state, 'published 0 0\n');
   assert.equal(existingSums({ FAKE_ASSETS: 'a.zip' }, true).state, 'draft 0 0\n', 'the state left by an earlier run is not read');
+});
+// The umbrella auditor's 01l 1.e: the line printed for a Release with no sums states the fact and leaves the verdict to the decide step, so a published Release the decide step is about to fail is never called "a first run".
+test('the check line for a Release with no SHA256SUMS.txt states the fact and not the verdict: a published one is not called a first run', { skip: !HAS_BASH && 'no bash' }, () => {
+  for (const state of ['draft 0 0', 'published 1 1', 'published 0 0']) {
+    const r = existingSums({ FAKE_ASSETS: state === 'published 1 1' ? 'a.zip' : '', FAKE_STATE: state }).r;
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /no SHA256SUMS\.txt on the Release of v1\.0\.0/, state);
+    assert.doesNotMatch(r.stdout, /first run/, state + ': the step does not rule');
+  }
 });
 test('the check: a Release state that cannot be read fails the step and leaves no state file, never a draft by default', { skip: !HAS_BASH && 'no bash' }, () => {
   const { r, state } = existingSums({ FAKE_ASSETS: 'a.zip', FAKE_STATE_FAIL: '1' });
@@ -2906,7 +2932,12 @@ test('the article template ignores CLAUDE.md, AGENTS.md and MEMORY.md and states
   const none = run(() => {});
   assert.equal(none.status, 0, none.out); assert.match(none.out, /no scripts\/tests\.txt/, 'a room with no list: a one-line notice, no failure');
   const gone = run((d) => list(d, 'ok.test.mjs\nnosuch.test.mjs\n'));
-  assert.equal(gone.status, 1); assert.match(gone.out, /nosuch\.test\.mjs is listed in scripts\/tests\.txt and does not exist/);
+  assert.equal(gone.status, 1); assert.match(gone.out, /'nosuch\.test\.mjs' is listed in scripts\/tests\.txt and does not exist/);
+  // the umbrella auditor's 01l 1.c: a line is taken WHOLE, so a stray blank turns the step red, and the message quotes the name so the blank is visible in the log
+  const lead = run((d) => list(d, ' ok.test.mjs\n'));
+  assert.equal(lead.status, 1); assert.match(lead.out, /' ok\.test\.mjs' is listed in scripts\/tests\.txt and does not exist/, 'a leading blank is shown inside the quotes');
+  const trail = run((d) => list(d, 'ok.test.mjs \n'));
+  assert.equal(trail.status, 1); assert.match(trail.out, /'ok\.test\.mjs ' is listed in scripts\/tests\.txt and does not exist/, 'a trailing blank is shown inside the quotes');
   const bad = run((d) => list(d, '# the room\'s tests\nbad.test.mjs\n'));
   assert.notEqual(bad.status, 0, 'a failing test fails the step');
   const good = run((d) => list(d, '# the room\'s tests\nok.test.mjs\n'));
@@ -2967,7 +2998,11 @@ test('private-working walks.yml runs the files scripts/walks.txt lists, and fail
   const empty = run((d) => list(d, '# only a comment\n\n'));
   assert.equal(empty.status, 1); assert.match(empty.out, /lists no file/);
   const gone = run((d) => list(d, 'ok.test.mjs\nnosuch.test.mjs\n'));
-  assert.equal(gone.status, 1); assert.match(gone.out, /nosuch\.test\.mjs is listed in scripts\/walks\.txt and does not exist/);
+  assert.equal(gone.status, 1); assert.match(gone.out, /'nosuch\.test\.mjs' is listed in scripts\/walks\.txt and does not exist/);
+  const lead = run((d) => list(d, ' ok.test.mjs\n'));
+  assert.equal(lead.status, 1); assert.match(lead.out, /' ok\.test\.mjs' is listed in scripts\/walks\.txt and does not exist/, 'a leading blank is shown inside the quotes');
+  const trail = run((d) => list(d, 'ok.test.mjs \n'));
+  assert.equal(trail.status, 1); assert.match(trail.out, /'ok\.test\.mjs ' is listed in scripts\/walks\.txt and does not exist/, 'a trailing blank is shown inside the quotes');
   const bad = run((d) => list(d, '# the room\'s walks\nbad.test.mjs\n'));
   assert.notEqual(bad.status, 0, 'a failing walk fails the step');
   const good = run((d) => list(d, '# the room\'s walks\nok.test.mjs\n'));
