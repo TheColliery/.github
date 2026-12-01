@@ -239,6 +239,19 @@ test('release-notes.mjs --check: a top heading label that is no version fails by
   assert.equal(run(dir, {}, ['--check', '--repo', 'CoalBoard']).status, 0, 'a real version still passes');
 });
 
+// A drafter who runs --check too early (the top entry is still [Unreleased]) is told what to do, as before the non-version guard: finalize the entry before the tag. The guard must not answer first (the auditor's finding on the
+// first version of it: five houses keep [Unreleased] on top), and the exit code stays 1.
+test('release-notes.mjs --check: an [Unreleased] top entry keeps its own answer, whatever the case of the word', () => {
+  const dir = scratchWithLib();
+  for (const label of ['Unreleased', 'unreleased', 'UNRELEASED']) {
+    fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `## [${label}]\n\nWord.\n\n### Added\n- x\n`);
+    const res = run(dir, {}, ['--check', '--repo', 'CoalBoard']);
+    assert.equal(res.status, 1, `${label}: ` + res.stdout + res.stderr);
+    assert.match(res.stderr, /top entry is still \[Unreleased\]/i, `${label}: the old sentence: ` + res.stderr);
+    assert.doesNotMatch(res.stderr, /is not a version/, `${label}: the guard did not answer first`);
+  }
+});
+
 test('release-notes.mjs --check: a summary whose announcement title fits passes (exit 0) and prints what it checked', () => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), checkEntry(60));
