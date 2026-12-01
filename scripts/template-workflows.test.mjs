@@ -2890,6 +2890,7 @@ test('the article template ignores CLAUDE.md, AGENTS.md and MEMORY.md and states
   const bash = spawnSync('bash', ['-c', 'exit 0'], { encoding: 'utf8', timeout: 20000 });
   if (bash.status !== 0) return; // the shell half needs bash; probed, never assumed from the platform
   const script = m[1].split('\n').map((l) => l.slice(10)).join('\n');
+  assert.doesNotMatch(script, /\b(mapfile|readarray)\b/, 'these steps are tested on macOS too, whose /bin/bash is 3.2 and has neither (CI at 23ce470 failed three macOS legs on mapfile)');
   const run = (setup) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'room-tests-'));
     try {
@@ -2948,6 +2949,7 @@ test('private-working walks.yml runs the files scripts/walks.txt lists, and fail
   const m = /- name: walks\n {8}shell: bash\n {8}run: \|\n((?: {10}[^\n]*\n)+)/.exec(y);
   assert.ok(m, 'the walks step has a bash run block');
   const script = m[1].split('\n').map((l) => l.slice(10)).join('\n');
+  assert.doesNotMatch(script, /\b(mapfile|readarray)\b/, 'these steps are tested on macOS too, whose /bin/bash is 3.2 and has neither (CI at 23ce470 failed three macOS legs on mapfile)');
   const run = (setup) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'walks-'));
     try {

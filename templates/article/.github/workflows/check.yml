@@ -55,7 +55,7 @@ jobs:
           files=$(grep -v -E '^[[:space:]]*(#|$)' scripts/tests.txt || true)
           test -n "$files" || { echo "scripts/tests.txt lists no file"; exit 1; }
           # one path per LINE, whole: never split on a space or read as a glob (an unquoted $files did both)
-          mapfile -t list <<< "$files"
+          list=(); while IFS= read -r f; do list+=("$f"); done <<< "$files"   # a read loop: the step is tested under macOS's bash 3.2 too
           for f in "${list[@]}"; do test -f "$f" || { echo "$f is listed in scripts/tests.txt and does not exist"; exit 1; }; done
           node --test --test-timeout=120000 "${list[@]}"
 
