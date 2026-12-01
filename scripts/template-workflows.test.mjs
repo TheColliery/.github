@@ -479,6 +479,19 @@ test('dependabot-auto-merge (template and this repo\'s copy): the PR URL reaches
 // UMB-256: the structure is byte-identical; each copy's action pins stay its own Dependabot's (dependabot.yml scans / only, so a bump
 // reaches the live file and never the template, and the byte-for-byte form turned `verify` red on every bump). The pin normaliser is
 // shared with skeleton-check and the overlay compare (scripts/lib/pin-normalize.mjs, held by pin-normalize.test.mjs).
+// The CoalBoard head's courier: a room's dependabot.yml said "Human still merges" while dependabot-auto-merge.yml merges patch and minor bumps once the checks pass. The canon's two texts say what the workflow does (the old text is what
+// the rooms still carry until their next re-copy); this pins them so the old sentence cannot come back.
+test('dependabot.yml (the template and this repo\'s own copy) says what dependabot-auto-merge.yml does: a patch or minor pull request merges itself once the checks pass, and a major one waits for a human -- the old "Human still merges" is refused', () => {
+  const OLD_TEXT = '# a "participating" event, delivered at any watch level). Human still merges.';
+  assert.match(OLD_TEXT, /human still merges/i, 'the pin is not vacuous: it refuses the old text');
+  for (const f of ['.github/dependabot.yml', 'templates/published-code/.github/dependabot.yml']) {
+    const t = fs.readFileSync(path.join(ROOT, f), 'utf8');
+    assert.doesNotMatch(t, /human still merges/i, f);
+    assert.match(t, /merges itself once the required checks pass \(dependabot-auto-merge\.yml\)/, f + ': says what the workflow does');
+    assert.match(t, /major bump[^\n]*waits for a human|waits for a human/, f + ': a major bump waits');
+  }
+});
+
 test('this repo carries the template scorecard.yml with every action pin normalised: same structure, each copy keeps its own pins (RED before UMB-216 (b), pin-normalised since UMB-256)', () => {
   const own = path.join(OWN_WF, 'scorecard.yml');
   assert.ok(fs.existsSync(own), '.github/workflows/scorecard.yml is missing');
@@ -507,7 +520,13 @@ test('markdownlint.yml is a gate: the org copy and the template are byte-equal, 
     const paths = /^ {4}paths:\n((?: {6}- .*\n)+)/m.exec(block[1]);
     assert.ok(paths, `${ev} has a paths list`);
     assert.ok(paths[1].split('\n').includes("      - '.github/workflows/markdownlint.yml'"), `${ev} lists the workflow file itself`);
+    // a nested configuration file (the template's own .markdownlint.json) applies to the markdown beside it, so a change to it starts the gate too (CodeRabbit on #287, answered 12-02a)
+    for (const cfg of ["'.markdownlint.json'", "'.markdownlint-cli2.jsonc'", "'**/.markdownlint.json'", "'**/.markdownlint-cli2.jsonc'"]) assert.ok(paths[1].split('\n').includes(`      - ${cfg}`), `${ev} lists ${cfg}`);
   }
+  // the pattern file says what the workflow does: it filters both triggers by path, so no ruleset may require it (the old sentence said it carried no filter "by design")
+  const pat = fs.readFileSync(path.join(ROOT, 'SKILL-REPO-PATTERN.md'), 'utf8');
+  assert.doesNotMatch(pat, /`markdownlint\.yml` carries none by design/, 'the pattern file no longer claims markdownlint.yml has no path filter');
+  assert.match(pat, /`markdownlint\.yml` filters both triggers by path[^.]*so no ruleset may require it/, 'it says the filter, and the consequence');
   assert.doesNotMatch(tpl.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n'), /continue-on-error/, 'the job blocks');
   assert.match(tpl, /# This job BLOCKS \(no continue-on-error since the canon of 2026-12-01\)/, 'the comment says so where the switch stood');
 });
@@ -600,6 +619,18 @@ test('.coderabbit.yaml, every kind: knowledge_base.code_guidelines.enabled is fa
     assert.equal(c[at + 1], '    enabled: false', p);
     assert.equal(c.filter((l) => /^\S/.test(l) && l.split(':')[0] !== 'inheritance' && l.split(':')[0] !== 'knowledge_base' && l.split(':')[0] !== 'reviews').length, 0, p + ': no stray top-level key');
     assert.equal(block(ls), canon, p + ': the block is the canon\'s');
+  }
+});
+
+// The comment above `enabled: false` says what the vendor's page says on the day it was read (read 2026-12-02): an Agent Skill is read by default only from the six agent skill folders at the root, and a plain skills/<name>/SKILL.md only when an
+// AGENTS.md links it or filePatterns names it. The comment once said a plain skills/<name>/ was read since 2026-10-05, which the page does not say (a head's courier).
+test('.coderabbit.yaml, every kind: the comment on code_guidelines states the vendor\'s reading of 2026-12-02 and no longer says a plain skills/<name>/SKILL.md is read by default -- RED before 12-02a (e)', () => {
+  for (const p of [CR_TEMPLATE, CR_OWN, CR_ARTICLE, CR_PRIVATE]) {
+    const text = crLines(p).join('\n');
+    assert.doesNotMatch(text, /since 2026-10-05 CodeRabbit reads a SKILL\.md at skills\/<name>\//, p + ': the claim the page does not make');
+    assert.match(text, /read 2026-12-02/, p + ': dated');
+    assert.match(text, /a plain skills\/<name>\/SKILL\.md is not, until an AGENTS\.md links[\s\S]{0,40}it or filePatterns names it/, p + ': the plain folder is not read by itself');
+    for (const dir of ['.agents', '.claude', '.codex', '.cursor', '.gemini', '.github']) assert.ok(text.includes(dir), p + ': names ' + dir);
   }
 });
 
@@ -1659,7 +1690,7 @@ function existingSums(env, stale = false) {
     fs.mkdirSync(path.join(dir, 'bin'));
     if (stale) { fs.writeFileSync(path.join(dir, 'existing-SHA256SUMS.txt'), 'leftover  old.zip\n'); fs.writeFileSync(path.join(dir, 'release-state.txt'), 'draft 9 9\n'); }
     fs.writeFileSync(path.join(dir, 'bin', 'gh'), FAKE_GH, { mode: 0o755 });
-    const r = spawnSync('bash', ['-c', 'PATH="$PWD/bin:$PATH"\n' + stepRun('Check for an already-published SHA256SUMS.txt')], { encoding: 'utf8', timeout: 30000, cwd: dir, env: { ...process.env, RELEASE_TAG: 'v1.0.0', ...env } });
+    const r = spawnSync('bash', ['-c', 'PATH="$PWD/bin:$PATH"\n' + stepRun('Check for an already-published SHA256SUMS.txt')], { encoding: 'utf8', timeout: 30000, cwd: dir, env: { ...process.env, HOME: dir, USERPROFILE: dir, TEMP: dir, TMP: dir, TMPDIR: dir, RELEASE_TAG: 'v1.0.0', ...env } });
     const stateFile = path.join(dir, 'release-state.txt');
     return { r, downloaded: fs.existsSync(path.join(dir, 'existing-SHA256SUMS.txt')), state: fs.existsSync(stateFile) ? fs.readFileSync(stateFile, 'utf8') : null };
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -1694,6 +1725,20 @@ test('the check writes the Release state beside the sums: a draft, and a publish
   assert.equal(existingSums({ FAKE_ASSETS: '', FAKE_STATE: 'published 0 0' }).state, 'published 0 0\n');
   assert.equal(existingSums({ FAKE_ASSETS: 'a.zip' }, true).state, 'draft 0 0\n', 'the state left by an earlier run is not read');
 });
+// CodeRabbit on #287 (RELEASE-PATTERN.md, the back-fill sentence): the quoted reason belongs to the Release with no asset at all, and the other two published cases have their own reasons in the decision's module.
+test('RELEASE-PATTERN.md gives each published-without-sums reason to its own case, and the reasons it names are the module\'s (RED before 12-02a)', async () => {
+  const doc = fs.readFileSync(path.join(ROOT, 'RELEASE-PATTERN.md'), 'utf8').replace(/\r\n/g, '\n');
+  const para = doc.split('\n').find((l) => l.startsWith('A back-fill meets one more case'));
+  assert.ok(para, 'the back-fill paragraph');
+  assert.match(para, /for one with no asset at all, "published without assets: this version ships without ZIPs"/);
+  assert.match(para, /for one that holds ZIPs, that it is published and holds ZIPs but no `SHA256SUMS\.txt` beside them/);
+  assert.match(para, /for one that holds other assets and no ZIP, that it holds assets but no ZIPs and no sums/);
+  const { decideUpload } = await import(pathToFileURL(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', 'asset-upload-mode.mjs')).href);
+  assert.match(decideUpload(null, 'x', { draft: false, assets: 0, zips: 0 }).reason, /^published without assets: this version ships without ZIPs/);
+  assert.match(decideUpload(null, 'x', { draft: false, assets: 2, zips: 1 }).reason, /published and holds ZIPs but no SHA256SUMS\.txt beside them/);
+  assert.match(decideUpload(null, 'x', { draft: false, assets: 1, zips: 0 }).reason, /holds assets but no ZIPs and no SHA256SUMS\.txt/);
+});
+
 // The umbrella auditor's 01l 1.e: the line printed for a Release with no sums states the fact and leaves the verdict to the decide step, so a published Release the decide step is about to fail is never called "a first run".
 test('the check line for a Release with no SHA256SUMS.txt states the fact and not the verdict: a published one is not called a first run', { skip: !HAS_BASH && 'no bash' }, () => {
   for (const state of ['draft 0 0', 'published 1 1', 'published 0 0']) {
@@ -2924,7 +2969,7 @@ test('the article template ignores CLAUDE.md, AGENTS.md and MEMORY.md and states
       fs.writeFileSync(path.join(dir, 'ok.test.mjs'), "import { test } from 'node:test';\ntest('ok', () => {});\n");
       fs.writeFileSync(path.join(dir, 'bad.test.mjs'), "import { test } from 'node:test';\nimport assert from 'node:assert';\ntest('bad', () => { assert.fail('x'); });\n");
       setup(dir);
-      const r = spawnSync('bash', ['-c', script], { cwd: dir, encoding: 'utf8', timeout: 120000, env: { PATH: process.env.PATH, Path: process.env.Path, SystemRoot: process.env.SystemRoot, SYSTEMROOT: process.env.SYSTEMROOT } });
+      const r = spawnSync('bash', ['-c', script], { cwd: dir, encoding: 'utf8', timeout: 120000, env: { PATH: process.env.PATH, Path: process.env.Path, SystemRoot: process.env.SystemRoot, SYSTEMROOT: process.env.SYSTEMROOT, HOME: dir, USERPROFILE: dir, TEMP: dir, TMP: dir, TMPDIR: dir } });
       return { status: r.status, out: String(r.stdout) + String(r.stderr) };
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   };
@@ -2988,7 +3033,7 @@ test('private-working walks.yml runs the files scripts/walks.txt lists, and fail
       fs.writeFileSync(path.join(dir, 'ok.test.mjs'), "import { test } from 'node:test';\ntest('ok', () => {});\n");
       fs.writeFileSync(path.join(dir, 'bad.test.mjs'), "import { test } from 'node:test';\nimport assert from 'node:assert';\ntest('bad', () => { assert.fail('walk failed'); });\n");
       setup(dir);
-      const r = spawnSync('bash', ['-c', script], { cwd: dir, encoding: 'utf8', timeout: 120000, env: { PATH: process.env.PATH, Path: process.env.Path, SystemRoot: process.env.SystemRoot, SYSTEMROOT: process.env.SYSTEMROOT, WALK_TEST_TIMEOUT_MS: '60000' } });
+      const r = spawnSync('bash', ['-c', script], { cwd: dir, encoding: 'utf8', timeout: 120000, env: { PATH: process.env.PATH, Path: process.env.Path, SystemRoot: process.env.SystemRoot, SYSTEMROOT: process.env.SYSTEMROOT, HOME: dir, USERPROFILE: dir, TEMP: dir, TMP: dir, TMPDIR: dir, WALK_TEST_TIMEOUT_MS: '60000' } });
       return { status: r.status, out: String(r.stdout) + String(r.stderr) };
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   };

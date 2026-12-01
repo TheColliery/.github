@@ -7,6 +7,8 @@ on:
       - '**.md'
       - '.markdownlint.json'
       - '.markdownlint-cli2.jsonc'
+      - '**/.markdownlint.json'
+      - '**/.markdownlint-cli2.jsonc'
       - '.github/workflows/markdownlint.yml'
   pull_request:
     branches: [main]
@@ -14,6 +16,8 @@ on:
       - '**.md'
       - '.markdownlint.json'
       - '.markdownlint-cli2.jsonc'
+      - '**/.markdownlint.json'
+      - '**/.markdownlint-cli2.jsonc'
       - '.github/workflows/markdownlint.yml'
 
 permissions:
@@ -37,6 +41,6 @@ jobs:
           persist-credentials: false
       # This job BLOCKS (no continue-on-error since the canon of 2026-12-01). Before copying this file, read the room's own lint count (the last run's annotations) and clear it in the same unit;
       # a fixture that is wrong on purpose goes in the room's lint ignore list, never an edit.
-      - uses: DavidAnson/markdownlint-cli2-action@696eb3f2509270d7b882d2aa68347bc676e7af34 # v25.0.0
+      - uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
         with:
           globs: '**/*.md'
