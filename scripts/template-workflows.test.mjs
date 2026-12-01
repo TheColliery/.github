@@ -2966,14 +2966,14 @@ test('no template carries a house-internal ticket id, the article .gitignore say
 // 12-01d and 12-01e (main's ruling 1 and the umbrella auditor's findings 1.1, 1.2 and 1.3 on #282): a carried file says nothing only this house can read, and the batch that took the review-round labels out of the carried
 // files ("21i", "t345 #4", "2026-11-02a") left each file at zero. This test holds that: a file's count of lines that carry such a label is its RECORD (absent = 0), and the count must EQUAL the record, so a rise fails and a fall fails until
 // the record is lowered: a record only falls.
-// THE SHAPE is keyed on the question "what labels does this house write", not on the ones seen: two digits and a letter (any letter), a thread or a chief's round ("t" or "c" and three digits), a dated letter, and an id of ONE capital
+// THE SHAPE is keyed on the question "what labels does this house write", not on the ones seen: two digits and a letter (any letter), a thread or a chief's round ("t" or "c" and two or three digits; "t1" and "c0" are git tag names and stay unread), a dated letter, and an id of ONE capital
 // ("T-43", "C-2"). It leaves out, on purpose: a label of one digit and a letter ("9a" is also what a hex range `[0-9a-f]` spells, 50 lines of noise), an uppercase finding letter and a number alone ("F39", "R1", "D8"), and a round with no
 // letter and no thread number. A duration, a size or a colour code that spells the shape ("24h", "90d", "64k", "32m", "10x") is a FALSE ALARM the shape cannot tell from a label (the ANSI code "31m" is the one the test names and skips).
 // The remedy depends on where it sits. In a comment, write it out ("24 hours"). In CODE, where a token must keep the shape ('90d' in a script), the file is recorded below with the REASON beside the count: `{ lines, why }`, and `why` must say it.
 // The walk reads EVERY text file under templates/ (a file with a NUL byte is binary and is not read), the extensionless ones too (.gitattributes, LICENSE, NOTICE), except the three held by name: the two scanner copies (Bankfire's
 // blob) and the vector file (its ids and "src" strings are provenance). The canon's own copies of the carried files are asserted at zero at the end.
 test('no carried file holds a review-round label beyond its record, and a record only falls -- RED on a planted label', () => {
-  const ROUND = /\b(?:(?!31m\b)[0-9]{2}[a-z]|[tc][0-9]{3}|[A-Z]-[0-9]+[a-z]?|2026-[0-9]{2}-[0-9]{2}[a-z])\b/;
+  const ROUND = /\b(?:(?!31m\b)[0-9]{2}[a-z]|[tc][0-9]{2,3}|[A-Z]-[0-9]+[a-z]?|2026-[0-9]{2}-[0-9]{2}[a-z])\b/;
   const roundLines = (text) => text.split(/\r?\n/).filter((l) => ROUND.test(l)).length;
   // the record: a file whose copies the canon does not own, or whose code must keep the shape, with the count and the reason
   const RECORD = {
@@ -2981,7 +2981,7 @@ test('no carried file holds a review-round label beyond its record, and a record
     'published-code/scripts/secret-scan.test.mjs': { lines: 12, why: "the same blob as the article copy: pinned to the scanner source (Bankfire)" },
   };
   assert.equal(roundLines('// 21i (21h D20): a held blob\ntest(\'x -- RED before 2026-11-02a\', () => {})\nvalue // t345 #4\nno label here\nthe ANSI code \x1b[31m and 24 hours and 10 ms and UTF-16'), 3, 'a planted label counts, an ANSI code and a spelled duration do not');
-  assert.equal(roundLines(['CoalLedger T-43', 'CoalGob t147', 'the c176 round', 'round 12p', 'thread t412'].join('\n')), 5, "the auditor's run R6: a one-capital id, a thread under three hundred, a chief's round, a letter past n and a thread past 399 are all seen");
+  assert.equal(roundLines(['CoalLedger T-43', 'CoalGob t147', 'the c176 round', 'round 12p', 'thread t412', 'patrol t24 #5'].join('\n')), 6, "the auditor's run R6: a one-capital id, a thread under three hundred, a chief's round, a letter past n and a thread past 399 are all seen");
   assert.equal(roundLines(['# runs every 24h', "export const WINDOW = '90d';"].join('\n')), 2, 'the false alarms are counted, and the remedy for each is in the comment above');
   const HELD = /(^|\/)lib\/(secret-scan|machine-reading|git-env-census\.vectors)\.mjs$/;
   const files = carriedTextFiles().filter((f) => !HELD.test(f.rel));
