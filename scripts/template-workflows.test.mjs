@@ -2926,6 +2926,18 @@ test('private-working walks.yml runs the files scripts/walks.txt lists, and fail
   const good = run((d) => list(d, '# the room\'s walks\nok.test.mjs\n'));
   assert.equal(good.status, 0, good.out);
 });
+// Every text file a template tree carries, as { rel, text } (rel with forward slashes, from templates/): the extensionless ones too (.gitattributes, LICENSE, NOTICE), a file holding a NUL byte is binary and is left out. The two rules
+// below that read the tree (the ticket-id rule and the review-round ratchet) take their files from here, so neither can miss a file by its name; each names its own held files.
+function carriedTextFiles() {
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((en) => (en.name === 'node_modules' ? [] : en.isDirectory() ? walk(path.join(d, en.name)) : [path.join(d, en.name)]));
+  const out = [];
+  for (const f of walk(TEMPLATES)) {
+    const buf = fs.readFileSync(f);
+    if (buf.includes(0)) continue;
+    out.push({ rel: path.relative(TEMPLATES, f).split(path.sep).join('/'), text: buf.toString('utf8') });
+  }
+  return out;
+}
 // 30c and 30d (the Articles head's P2 of 2026-11-30; main's ruling of option A): a file a public repository copies from the canon carries no house-internal ticket id, in ANY repo kind, and a template wording is for a stranger's repository ("The house's" is ours). Scope, stated: every text file under templates/, except the two copies of scripts/lib/secret-scan.mjs (held to Bankfire's source blob, so their five ids move there first; secret-scan-copies.test.mjs holds the two copies equal) and scripts/lib/machine-reading.mjs (CoalFace's file byte for byte, so its one id moves in CoalFace first). The id pattern is the house's queue prefixes, derived from the sheets under .claude/queues and the zone QUEUE.md files (UMB, UMB2 to UMB4; BB; the owner-sheet pairs A<letter> such as AR, AW, AT; CWK, CWK2, CWK3; CW, the CoalWorks chief's zone rows; LWK, LWK2 to LWK4; ARK; TG; SV; BA; LD, the LLM division rows; QT, the quota tickets; CLOUD, the cloud cards) and the review label F-R<n>-<n>; the files are read as text, so a test name or a message string counts like a comment.
 test('no template carries a house-internal ticket id, the article .gitignore says nothing is "the house\'s", and SECURITY.md names tools/ and .githooks/ -- RED before 30c', () => {
   // UMB4-137 (first run 2026-12-01): the class, not the families. Any token shaped like an id (two or more capitals, an optional run of digits, a hyphen, digits) fails, except a standard or a placeholder the allow-list names.
@@ -2933,12 +2945,11 @@ test('no template carries a house-internal ticket id, the article .gitignore say
   const idsOf = (text) => [...(text.match(/\b(?:[A-Z]{2,}[0-9]*-[0-9]+[a-z]?|F-R[0-9]+-[0-9]+)\b/g) ?? [])].filter((x) => !ALLOWED.test(x));
   assert.deepEqual(idsOf('see MOV-12, PD-3 and CG-7b; UTF-8, SHA-256, CWE-117, CVE-2024-1, RFC-9110, ISO-8601, ECMA-262, LICENSE-2, ISSUE-123 stay'), ['MOV-12', 'PD-3', 'CG-7b'], 'a family nobody listed is still an id; a standard is not');
   const art = path.join(TEMPLATES, 'article');
-  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((en) => (en.name === 'node_modules' ? [] : en.isDirectory() ? walk(path.join(d, en.name)) : [path.join(d, en.name)]));
-  const files = walk(TEMPLATES).filter((f) => /\.(mjs|js|cjs|yml|yaml|md|json|jsonc|txt|sh)$|[\\/](pre-push|pre-commit|\.gitignore)$/.test(f) && !/lib[\\/](secret-scan|machine-reading|git-env-census\.vectors)\.mjs$/.test(f));
+  const files = carriedTextFiles().filter((f) => !/(^|\/)lib\/(secret-scan|machine-reading|git-env-census\.vectors)\.mjs$/.test(f.rel));
   assert.ok(files.length > 100, 'the walk reads the whole templates tree');
   const hits = [];
-  for (const f of files) {
-    fs.readFileSync(f, 'utf8').split(/\r?\n/).forEach((l, i) => { if (idsOf(l).length) hits.push(`${path.relative(TEMPLATES, f)}:${i + 1}`); });
+  for (const { rel, text } of files) {
+    text.split(/\r?\n/).forEach((l, i) => { if (idsOf(l).length) hits.push(`${rel}:${i + 1}`); });
   }
   assert.deepEqual(hits, [], 'ticket ids left in a file a public repository copies');
   const gi = fs.readFileSync(path.join(art, '.gitignore'), 'utf8');
@@ -2952,25 +2963,38 @@ test('no template carries a house-internal ticket id, the article .gitignore say
     assert.equal(fs.readFileSync(path.join(art, rel), 'utf8').replace(/\r\n/g, '\n'), fs.readFileSync(path.join(TEMPLATES, 'overlay-coal-skill', rel), 'utf8').replace(/\r\n/g, '\n'), `${rel} stays byte-equal to the overlay copy`);
   }
 });
-// 12-01d (main's ruling 1, the count ratchet proposed in 12-01c): a carried file says nothing only this house can read, and the batch that took the review-round labels out of the carried files ("21i", "t345 #4", "2026-11-02a")
-// left each file at zero. This test holds that: a file's count of lines that carry such a label is its RECORD (absent = 0), the count must EQUAL the record, so a rise fails and a fall fails until the record is lowered:
-// a record only falls. The shape is a bare two-digit-and-a-letter token, "t" and three digits, or a dated letter, with one named false alarm, the ANSI colour code "31m". Held, as in the ticket-id test: the two scanner copies
-// (Bankfire's blob) and the vector file (its ids and "src" strings are provenance). A duration or size written as "24h" or "10m" is a false alarm the shape cannot tell from a label: write "24 hours" and "10 ms".
+// 12-01d and 12-01e (main's ruling 1 and the umbrella auditor's findings 1.1, 1.2 and 1.3 on #282): a carried file says nothing only this house can read, and the batch that took the review-round labels out of the carried
+// files ("21i", "t345 #4", "2026-11-02a") left each file at zero. This test holds that: a file's count of lines that carry such a label is its RECORD (absent = 0), and the count must EQUAL the record, so a rise fails and a fall fails until
+// the record is lowered: a record only falls.
+// THE SHAPE is keyed on the question "what labels does this house write", not on the ones seen: two digits and a letter (any letter), a thread or a chief's round ("t" or "c" and three digits), a dated letter, and an id of ONE capital
+// ("T-43", "C-2"). It leaves out, on purpose: a label of one digit and a letter ("9a" is also what a hex range `[0-9a-f]` spells, 50 lines of noise), an uppercase finding letter and a number alone ("F39", "R1", "D8"), and a round with no
+// letter and no thread number. A duration, a size or a colour code that spells the shape ("24h", "90d", "64k", "32m", "10x") is a FALSE ALARM the shape cannot tell from a label (the ANSI code "31m" is the one the test names and skips).
+// The remedy depends on where it sits. In a comment, write it out ("24 hours"). In CODE, where a token must keep the shape ('90d' in a script), the file is recorded below with the REASON beside the count: `{ lines, why }`, and `why` must say it.
+// The walk reads EVERY text file under templates/ (a file with a NUL byte is binary and is not read), the extensionless ones too (.gitattributes, LICENSE, NOTICE), except the three held by name: the two scanner copies (Bankfire's
+// blob) and the vector file (its ids and "src" strings are provenance). The canon's own copies of the carried files are asserted at zero at the end.
 test('no carried file holds a review-round label beyond its record, and a record only falls -- RED on a planted label', () => {
-  const ROUND = /\b(?:(?!31m\b)[0-9]{2}[a-n]|t3[0-9]{2}|2026-[0-9]{2}-[0-9]{2}[a-z])\b/;
+  const ROUND = /\b(?:(?!31m\b)[0-9]{2}[a-z]|[tc][0-9]{3}|[A-Z]-[0-9]+[a-z]?|2026-[0-9]{2}-[0-9]{2}[a-z])\b/;
   const roundLines = (text) => text.split(/\r?\n/).filter((l) => ROUND.test(l)).length;
-  const RECORD = {};
-  assert.equal(roundLines('// 21i (21h D20): a held blob\ntest(\'x -- RED before 2026-11-02a\', () => {})\nvalue // t345 #4\nno label here\nthe ANSI code \x1b[31m and 24 hours and 10 ms'), 3, 'a planted label counts, an ANSI code and a spelled duration do not');
-  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((en) => (en.name === 'node_modules' ? [] : en.isDirectory() ? walk(path.join(d, en.name)) : [path.join(d, en.name)]));
-  const files = walk(TEMPLATES).filter((f) => /\.(mjs|js|cjs|yml|yaml|md|json|jsonc|txt|sh)$|[\\/](pre-push|pre-commit|\.gitignore)$/.test(f) && !/lib[\\/](secret-scan|machine-reading|git-env-census\.vectors)\.mjs$/.test(f));
+  // the record: a file whose copies the canon does not own, or whose code must keep the shape, with the count and the reason
+  const RECORD = {
+    'article/scripts/secret-scan.test.mjs': { lines: 12, why: "pinned to the scanner source's blob (Bankfire): its \"10x\", \"16x\" and \"40x\" are factors and its B-1, G-1, T-2, U-2 and X-1 are its reviewers' labels; the source room rewords them and the copies take the new blob" },
+    'published-code/scripts/secret-scan.test.mjs': { lines: 12, why: "the same blob as the article copy: pinned to the scanner source (Bankfire)" },
+  };
+  assert.equal(roundLines('// 21i (21h D20): a held blob\ntest(\'x -- RED before 2026-11-02a\', () => {})\nvalue // t345 #4\nno label here\nthe ANSI code \x1b[31m and 24 hours and 10 ms and UTF-16'), 3, 'a planted label counts, an ANSI code and a spelled duration do not');
+  assert.equal(roundLines(['CoalLedger T-43', 'CoalGob t147', 'the c176 round', 'round 12p', 'thread t412'].join('\n')), 5, "the auditor's run R6: a one-capital id, a thread under three hundred, a chief's round, a letter past n and a thread past 399 are all seen");
+  assert.equal(roundLines(['# runs every 24h', "export const WINDOW = '90d';"].join('\n')), 2, 'the false alarms are counted, and the remedy for each is in the comment above');
+  const HELD = /(^|\/)lib\/(secret-scan|machine-reading|git-env-census\.vectors)\.mjs$/;
+  const files = carriedTextFiles().filter((f) => !HELD.test(f.rel));
   assert.ok(files.length > 100, 'the walk reads the whole templates tree');
+  for (const name of ['.gitattributes', 'LICENSE', 'NOTICE']) assert.ok(files.some((f) => f.rel.split('/').pop() === name), 'the walk reads the extensionless ' + name + ' files (the auditor found nine of them unread)');
   const off = [];
-  for (const f of files) {
-    const rel = path.relative(TEMPLATES, f).replace(/\\/g, '/');
-    const n = roundLines(fs.readFileSync(f, 'utf8'));
-    if (n !== (RECORD[rel] ?? 0)) off.push(`${rel}: ${n} lines, record ${RECORD[rel] ?? 0}`);
+  for (const { rel, text } of files) {
+    const n = roundLines(text);
+    const rec = RECORD[rel];
+    if (n !== (rec?.lines ?? 0)) off.push(`${rel}: ${n} lines, record ${rec?.lines ?? 0}`);
   }
   assert.deepEqual(off, [], 'a review-round label in a carried file (or a record that is now too high): reword the line, or lower the record');
+  for (const [rel, rec] of Object.entries(RECORD)) assert.ok(typeof rec.why === 'string' && rec.why.length >= 40, `${rel} is recorded with a reason beside its count`);
   for (const rel of ['scripts/secret-gate.mjs', 'scripts/secret-gate.test.mjs', 'scripts/front-door-links.mjs', 'scripts/front-door-links.test.mjs', 'scripts/lib/front-door-links.mjs']) {
     assert.equal(roundLines(fs.readFileSync(path.join(ROOT, rel), 'utf8')), 0, `${rel} (the canon's own copy of a carried file) holds no label either`);
   }
