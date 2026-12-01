@@ -63,6 +63,23 @@ test('control: a plain skill stages SKILL.md and its references, exit 0', () => 
   assert.deepEqual(files, ['alpha/SKILL.md', 'alpha/references/a.md']);
 });
 
+// The staging copy read each file whole with no bound: a file of any size in a skill folder was read into memory by the build. The bound is a named number of ours (far above any file a skill ships),
+// and a file past it is refused before it is read, the skill fails like a symlink does and the others still stage.
+test('a file past the byte bound is refused before it is read: that skill fails, the others still stage, exit 1; a file of exactly the bound stages', () => {
+  const MAX = Number((/^const MAX_SKILL_FILE_BYTES = ([0-9]+);/m.exec(fs.readFileSync(SCRIPT, 'utf8')) || [])[1]);
+  assert.ok(Number.isInteger(MAX) && MAX > 0, 'the bound is a named number');
+  const sized = (bytes) => (dir) => { if (!dir.endsWith('alpha')) return; const fd = fs.openSync(path.join(dir, 'references', 'big.bin'), 'w'); try { fs.ftruncateSync(fd, bytes); } finally { fs.closeSync(fd); } };
+  let root = repo(['alpha', 'beta'], sized(MAX + 1));
+  let r = stage(root);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /FAIL alpha: .*big\.bin is \d+ bytes, past the byte bound of \d+/);
+  assert.ok(fs.existsSync(path.join(root, 'dist-claude-ai', 'beta', 'SKILL.md')), 'the other skill still stages');
+  root = repo(['alpha'], sized(MAX));
+  r = stage(root);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(fs.statSync(path.join(root, 'dist-claude-ai', 'alpha', 'references', 'big.bin')).size, MAX, 'a file of exactly the bound is copied whole');
+});
+
 test('M1: with SOURCE_DATE_EPOCH every staged file and folder carries that mtime, whenever it was built', async () => {
   const a = repo(['alpha', 'beta']);
   const r1 = stage(a, { SOURCE_DATE_EPOCH: String(EPOCH) });

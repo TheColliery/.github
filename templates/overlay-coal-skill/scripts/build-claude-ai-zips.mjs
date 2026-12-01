@@ -61,6 +61,21 @@ function copyDirRecursive(src, dest) {
 const NOT_FILE_OR_FOLDER = 'is neither a regular file nor a folder (a symlink or special file is refused, not followed)';
 const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
 const LINK_OPEN_ERRORS = new Set(['ELOOP', 'EMLINK', 'EFTYPE']);
+// A file in a skill folder is read whole by the copy below, so it is read under a byte bound: ours, far above any file a skill ships, and not the platform's own limit. A file past it is refused before it is read, and a
+// file that grows past it between the size check and the read is refused too (the read stops one byte over the bound). The release-notes.mjs readChangelog shape.
+const MAX_SKILL_FILE_BYTES = 33554432;
+function readBounded(fd, from, size) {
+  if (size > BigInt(MAX_SKILL_FILE_BYTES)) throw new Error(`${from} is ${size} bytes, past the byte bound of ${MAX_SKILL_FILE_BYTES}: refused before it is read`);
+  const chunk = Buffer.allocUnsafe(65536);
+  const parts = [];
+  let total = 0;
+  for (let got; (got = fs.readSync(fd, chunk, 0, Math.min(chunk.length, MAX_SKILL_FILE_BYTES + 1 - total), null)) > 0;) {
+    total += got;
+    if (total > MAX_SKILL_FILE_BYTES) throw new Error(`${from} is more than ${MAX_SKILL_FILE_BYTES} bytes by the read (it grew after the size check), past the byte bound: refused`);
+    parts.push(Buffer.from(chunk.subarray(0, got)));
+  }
+  return Buffer.concat(parts, total);
+}
 function copyFileOnce(from, to) {
   let fd;
   try { fd = fs.openSync(from, OPEN_FLAGS); } catch (e) {
@@ -72,7 +87,7 @@ function copyFileOnce(from, to) {
     if (!open.isFile()) throw new Error(`${from} ${NOT_FILE_OR_FOLDER}`);
     const named = fs.lstatSync(from, { bigint: true });
     if (named.isSymbolicLink() || named.dev !== open.dev || named.ino !== open.ino) throw new Error(`${from} changed while it was staged: refused, not followed`);
-    fs.writeFileSync(to, fs.readFileSync(fd), { mode: Number(open.mode & 0o777n) });
+    fs.writeFileSync(to, readBounded(fd, from, open.size), { mode: Number(open.mode & 0o777n) });
   } finally {
     fs.closeSync(fd);
   }
