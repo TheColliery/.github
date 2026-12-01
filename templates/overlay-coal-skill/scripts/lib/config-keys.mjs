@@ -177,7 +177,8 @@ export function checkConfigKeys({
     }
   }
 
-  for (const [tok, files] of [...seen].sort((a, b) => a[0].localeCompare(b[0]))) {
+  // by code point: the order of the findings never depends on the machine's locale
+  for (const [tok, files] of [...seen].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
     if (known.has(tok)) continue;
     if (tableReported.has(tok)) continue;
     if (Object.hasOwn(notConfig, tok)) continue;

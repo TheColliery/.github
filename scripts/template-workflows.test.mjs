@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { normalizePins, pinsOf } from './lib/pin-normalize.mjs';
 import { scanGitSpawns, gitBlobId } from '../templates/overlay-coal-skill/scripts/lib/git-env-census.mjs';
+import { checkConfigKeys } from '../templates/overlay-coal-skill/scripts/lib/config-keys.mjs';
 
 // GitHub's own context-availability table (docs: contexts.md, "jobs.<job_id>.if") allows only
 // always/cancelled/success/failure at JOB level -- hashFiles is available at STEP level only.
@@ -2998,4 +2999,17 @@ test('no carried file holds a review-round label beyond its record, and a record
   for (const rel of ['scripts/secret-gate.mjs', 'scripts/secret-gate.test.mjs', 'scripts/front-door-links.mjs', 'scripts/front-door-links.test.mjs', 'scripts/lib/front-door-links.mjs']) {
     assert.equal(roundLines(fs.readFileSync(path.join(ROOT, rel), 'utf8')), 0, `${rel} (the canon's own copy of a carried file) holds no label either`);
   }
+});
+
+// A canon row from the CoalWorks zone, read at the file (templates/overlay-coal-skill/scripts/lib/config-keys.mjs): the undeclared-key findings were sorted with localeCompare, whose order depends on the machine's locale
+// (Czech reads "ch" as a letter after "h"; other locales fold case differently), so the same tree could list its findings in a different order on two machines, and a room's recorded output would differ by locale. The sort
+// is by code point now. The witness replaces localeCompare with one that orders the other way, which is what a locale can do: the findings must still come out in code point order.
+test('config-keys.mjs: the undeclared keys are listed in code point order whatever the locale compare says -- RED while it sorts with localeCompare', () => {
+  const original = String.prototype.localeCompare;
+  String.prototype.localeCompare = function reversed(other) { return this < other ? 1 : this > other ? -1 : 0; };
+  try {
+    const findings = checkConfigKeys({ schemaKeys: ['someKey'], mdFiles: ['a.md'], read: () => '`alphaKey` `betaKey` `gammaKey`' });
+    const order = findings.filter((f) => /^config key /.test(f.msg)).map((f) => f.msg.split(' ')[2]);
+    assert.deepEqual(order, ['alphaKey', 'betaKey', 'gammaKey']);
+  } finally { String.prototype.localeCompare = original; }
 });
