@@ -1073,7 +1073,9 @@ export function scanPushed(stdinText, git, opts = {}) {
   const bySha = new Map();
   for (const sha of shas) {
     // asked for as bytes, so wide text in it can be decoded; a caller whose git() returns a string still gets the UTF-8 reading
-    const patch = git(['-c', 'core.quotepath=off', 'show', '--format=%x00COMMIT %H', '--unified=0', '--text',
+    // The patch's shape is pinned by options, which beat the pusher's own git configuration: log.showRoot=false would hide a root commit's added lines (--root), and diff.srcPrefix, diff.dstPrefix,
+    // diff.noprefix and diff.mnemonicPrefix would change the path prefixes the parser strips (--src-prefix, --dst-prefix).
+    const patch = git(['-c', 'core.quotepath=off', 'show', '--root', '--src-prefix=a/', '--dst-prefix=b/', '--format=%x00COMMIT %H', '--unified=0', '--text',
       '--no-color', '--no-ext-diff', '--no-textconv', '--diff-merges=first-parent', sha], { buffer: true });
     const found = scanPatch(patch, { ...opts, bomOf }).map((h) => ({ ...h, kind: 'diff' }));
     for (const h of scanText(git(['show', '-s', '--format=%B', sha]), MESSAGE_LABEL.message)) {
