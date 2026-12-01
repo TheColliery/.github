@@ -896,6 +896,78 @@ test('gate behaviour: a dispatch for an existing stable tag from the default bra
   assert.equal(r.code, 0, r.err); assert.match(r.out, /post=true\ntag=v2\.6\.0\nlaunch=false/);
 });
 
+// The Kolwen head's finding (2026-12-02): SKILL-REPO-PATTERN.md said the gate ruleset is `required_status_checks` + no-force-push while SWEEP-MARKS.md said required status checks only. The text follows the machine: the gate carries
+// `required_status_checks` and nothing else (a ruleset made by hand, judged by skeleton-check, never applied by new-repo.mjs), and the force-push and deletion guard is `main-guard`, whose rules the settings spec holds.
+test('the standing branch-protection row says what the machine applies: the gate is required_status_checks only, main-guard is deletion + non_fast_forward with no bypass, and no release branch is claimed -- RED before 12-02b', () => {
+  const spec = JSON.parse(fs.readFileSync(path.join(TEMPLATES, 'repo-settings.published-code.json'), 'utf8'));
+  assert.deepStrictEqual(spec.ruleset.rules.map((r) => r.type).sort(), ['deletion', 'non_fast_forward'], 'the machine: main-guard');
+  assert.deepStrictEqual(spec.ruleset.bypass_actors, [], 'the machine: no bypass');
+  assert.match(spec.$gateRulesetNote, /NOT applied by new-repo\.mjs/, 'the machine: the gate is made by hand');
+  const row = fs.readFileSync(path.join(ROOT, 'SKILL-REPO-PATTERN.md'), 'utf8').replace(/\r\n/g, '\n').split('\n').find((l) => l.startsWith('- **Branch protection is a STANDING row'));
+  assert.ok(row, 'the standing row');
+  assert.doesNotMatch(row, /no-force-push/, 'the gate does not carry a force-push rule');
+  assert.doesNotMatch(row, /any release branch/, 'no ruleset covers a release branch');
+  for (const want of ['`required_status_checks` and nothing else', '`main-guard`', '`non_fast_forward` + `deletion`', 'an empty bypass list', 'never applied by `new-repo.mjs`']) assert.ok(row.includes(want), 'the row says: ' + want);
+  const gate = fs.readFileSync(path.join(ROOT, 'SWEEP-MARKS.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('| Ruleset `dependabot-auto-merge-gate`'));
+  assert.ok(gate && gate.includes('required_status_checks') && !/force-push|non_fast_forward/.test(gate), 'SWEEP-MARKS.md\'s gate row names the required checks and no force-push rule');
+});
+
+// The CoalMine reviewer's finding 1: the gate verifies the tag as an OBJECT (annotated, signed where the room requires it) and the checkout then fetched it by its NAME, which a holder of tag-write permission can move in between.
+// The gate hands the verified object id on (tagobj, its last output) and a step right after the checkout refuses a tag that names another object.
+test('gate behaviour: the verified tag object is handed on as tagobj, the last output, for a push and for a dispatch -- RED before 2026-12-02 (C1)', { skip: !HAS_BASH && 'no bash on this machine' }, () => {
+  let r = runGate({ EVENT: 'push', REF_TYPE: 'tag', REF_NAME: 'v1.2.3', FAKE_TAGS: 'v1.2.3' });
+  assert.equal(r.code, 0, r.err); assert.match(r.out, /\npkg=[^\n]*\ntagobj=0123456789abcdef0123456789abcdef01234567\n$/);
+  r = runGate({ INPUT_TAG: 'v2.6.0' });
+  assert.equal(r.code, 0, r.err); assert.match(r.out, /\ntagobj=0123456789abcdef0123456789abcdef01234567\n$/);
+});
+
+const MOVED_NAME = 'Check the tag still names the object that was verified';
+test('both canon workflows check, right after the tag checkout and before anything reads the tag\'s tree, that the tag still names the object the gate verified; the id reaches the shell through env -- RED before 2026-12-02 (C1)', () => {
+  for (const f of BOTH) {
+    const lines = wfLines(f);
+    const at = lines.findIndex((l) => l.includes('- name: ' + MOVED_NAME));
+    const checkout = lines.findIndex((l) => l.includes('- name: Check out the tag being posted'));
+    const node = lines.findIndex((l) => /uses: actions\/setup-node@/.test(l));
+    assert.ok(checkout > 0 && at > checkout && node > at, f + ': the step sits between the tag checkout and setup-node');
+    const step = stepBySubstr(lines, MOVED_NAME);
+    assert.ok(step, f);
+    const s = step.join('\n');
+    assert.match(s, /if: steps\.gate\.outputs\.post == 'true'/, f);
+    assert.match(s, /VERIFIED_OBJ: \$\{\{ steps\.gate\.outputs\.tagobj \}\}/, f + ': from the gate\'s output, by env');
+    assert.doesNotMatch(runBody(step), /\$\{\{/, f + ': nothing is interpolated into the script');
+  }
+});
+
+test('the moved-tag step: a tag that still names the verified object passes, a tag moved to another object fails and says so, and no verified object (a name outside the form) leaves the refusal to the derive step', { skip: !HAS_BASH && 'no bash on this machine' }, () => {
+  for (const f of BOTH) {
+    const body = runBody(stepBySubstr(wfLines(f), MOVED_NAME));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'moved-tag-'));
+    try {
+      const env = { PATH: process.env.PATH, Path: process.env.Path, SystemRoot: process.env.SystemRoot, SYSTEMROOT: process.env.SYSTEMROOT, HOME: dir, USERPROFILE: dir, XDG_CONFIG_HOME: dir, TEMP: dir, TMP: dir, TMPDIR: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(dir, 'gc') };
+      fs.writeFileSync(path.join(dir, 'gc'), '');
+      const repo = path.join(dir, 'tag-src'); fs.mkdirSync(repo);
+      const git = (...a) => spawnSync('git', ['-C', repo, '-c', 'user.email=t@e.invalid', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgSign=false', ...a], { encoding: 'utf8', timeout: 30000, env });
+      assert.equal(git('init', '-q').status, 0);
+      fs.writeFileSync(path.join(repo, 'a.txt'), 'one\n'); git('add', '--', 'a.txt'); assert.equal(git('commit', '-q', '-m', 'one').status, 0);
+      assert.equal(git('tag', '-a', 'v1.0.0', '-m', 'first').status, 0);
+      const verified = git('rev-parse', 'refs/tags/v1.0.0').stdout.trim();
+      assert.match(verified, /^[0-9a-f]{40,64}$/);
+      const script = path.join(dir, 'moved.sh'); fs.writeFileSync(script, body + '\n');
+      const run = (obj) => spawnSync('bash', [script], { encoding: 'utf8', timeout: 30000, cwd: dir, env: { ...env, POST_TAG: 'v1.0.0', VERIFIED_OBJ: obj } });
+      let r = run(verified);
+      assert.equal(r.status, 0, f + ': ' + r.stderr + r.stdout);
+      r = run('');
+      assert.equal(r.status, 0, f + ': an empty verified object is left to the derive step: ' + r.stderr + r.stdout);
+      // the tag moves: a second commit, the same name re-pointed to an unsigned annotated tag
+      fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n'); git('add', '--', 'a.txt'); assert.equal(git('commit', '-q', '-m', 'two').status, 0);
+      assert.equal(git('tag', '-a', '-f', 'v1.0.0', '-m', 'second').status, 0);
+      r = run(verified);
+      assert.equal(r.status, 1, f + ': a moved tag is refused: ' + r.stderr + r.stdout);
+      assert.match(r.stdout + r.stderr, /v1\.0\.0 named the object [0-9a-f]+ when it was verified and names [0-9a-f]+ now/, f);
+    } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 }); }
+  }
+});
+
 test('gate behaviour: a dispatch is refused off the default branch, for a malformed or shell-shaped tag, and for a tag that does not exist', { skip: !HAS_BASH && 'no bash on this machine' }, () => {
   let r = runGate({ INPUT_TAG: 'v2.6.0', REF_TYPE: 'tag', REF_NAME: 'v2.6.0' });
   assert.equal(r.code, 1); assert.match(r.err, /default branch/); assert.ok(!r.out.includes('post=true'));
