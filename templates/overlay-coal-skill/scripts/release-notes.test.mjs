@@ -741,3 +741,25 @@ test('release-notes.mjs: a bare launch-form tag in a repository whose current La
   assert.match(stable.stderr, /the current Latest release is tagged "core-v2.0.0", not a bare vX.Y.Z -- refusing to guess whether v1.2.0 should take Latest/, stable.stderr);
   assert.equal(fs.existsSync(path.join(stableDir, 'release-title.txt')), false);
 });
+
+// A temporary name that already stands is not this run's to remove (a canon row from the CoalWorks zone, read at the file: writeOutput's finally removed the temporary name even when its own exclusive create had failed because
+// something else already held the name). The test pins the process id the temporary name is built from, plants a file under that name, and the run must refuse and leave the planted file alone; and a name this run DID create is cleaned
+// up when the rename that follows fails (the destination is a folder), so the guard does not trade one leak for another.
+test('release-notes.mjs: a temporary name that already stands is left alone, and a temporary file this run made is removed when its rename fails', () => {
+  const dir = scratchWithLib();
+  fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), '## [1.2.0] - 2026-09-22\n\nA summary.\n\n### Added\n- x\n');
+  const pin = path.join(dir, 'pin-pid.mjs');
+  fs.writeFileSync(pin, "Object.defineProperty(process, 'pid', { value: 424242, configurable: true });\n");
+  const env = { GITHUB_REF_NAME: 'v1.2.0', NODE_OPTIONS: '--import=' + pathToFileURL(pin).href };
+  const foreign = path.join(dir, 'release-title.txt.tmp-424242');
+  fs.writeFileSync(foreign, 'not ours');
+  const refused = run(dir, env);
+  assert.notEqual(refused.status, 0, 'the write refuses a temporary name that stands');
+  assert.equal(fs.readFileSync(foreign, 'utf8'), 'not ours', 'a file this run did not create is not removed');
+  fs.rmSync(foreign);
+  fs.mkdirSync(path.join(dir, 'release-title.txt'));
+  fs.writeFileSync(path.join(dir, 'release-title.txt', 'keep'), 'x');
+  const failed = run(dir, env);
+  assert.notEqual(failed.status, 0, 'a destination that is a folder fails the rename');
+  assert.equal(fs.existsSync(path.join(dir, 'release-title.txt.tmp-424242')), false, 'the temporary file this run made is removed after the failed rename');
+});

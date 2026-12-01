@@ -67,10 +67,13 @@ function readChangelog(name = 'CHANGELOG.md') {
 // so a link or a second name already standing there is replaced, never written through.
 function writeOutput(name, text) {
   const tmp = `${name}.tmp-${process.pid}`;
+  let made = false; // the temporary name is removed only if THIS run created it: an exclusive create that fails because the name stands has made nothing
   try {
-    fs.writeFileSync(tmp, text, { flag: 'wx' });
+    const fd = fs.openSync(tmp, 'wx');
+    made = true;
+    try { fs.writeFileSync(fd, text); } finally { fs.closeSync(fd); }
     fs.renameSync(tmp, name);
-  } finally { fs.rmSync(tmp, { force: true }); }
+  } finally { if (made) fs.rmSync(tmp, { force: true }); }
 }
 
 function repoName(args) {
