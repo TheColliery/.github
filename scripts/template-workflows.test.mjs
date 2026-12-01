@@ -167,19 +167,33 @@ const lines = (f) => fs.readFileSync(f, 'utf8').split(/\r?\n/);
 // The one workflow that pushes: it checks out with a PAT on purpose and keeps it for its push step.
 const PUSHING = new Set(['.github/workflows/update-readme.yml']);
 
-test('every job in every template workflow, and in this repo\'s own, declares timeout-minutes (testing.md: a finite clock; RED before UMB-216)', () => {
+// The jobs of one workflow file that carry no timeout-minutes, as [line number, job name]. A job that CALLS a reusable workflow (`uses:` at the job's own level) is exempt: GitHub lists the keywords such a job may carry and
+// timeout-minutes is not among them (SKILL-REPO-PATTERN.md, the timeout-minutes bullet), so the limit lives in the called workflow, whose own jobs this rule reads.
+const jobsMissingTimeout = (ls) => {
+  const missing = [];
+  const jobsAt = ls.indexOf('jobs:');
+  for (let i = jobsAt + 1; i < ls.length; i++) {
+    if (!/^  [a-z][a-z0-9_-]*:$/.test(ls[i])) continue;
+    let j = i + 1;
+    let found = false;
+    let calls = false;
+    while (j < ls.length && !/^  [a-z][a-z0-9_-]*:$/.test(ls[j])) {
+      if (/^    timeout-minutes: \d+( #.*)?$/.test(ls[j])) found = true;
+      if (/^    uses: \S+/.test(ls[j])) calls = true;
+      j++;
+    }
+    if (!found && !calls) missing.push([i + 1, ls[i].trim()]);
+  }
+  return missing;
+};
+test('every job in every template workflow, and in this repo\'s own, declares timeout-minutes (testing.md: a finite clock; RED before UMB-216), a job that calls a reusable workflow excepted', () => {
+  const planted = ['name: x', 'jobs:', '  plain:', '    runs-on: ubuntu-latest', '  clocked:', '    timeout-minutes: 5', '  calls:', '    uses: ./.github/workflows/called.yml', '    with:', '      a: b'];
+  assert.deepEqual(jobsMissingTimeout(planted), [[3, 'plain:']], 'a plain job with no clock is missing one, a clocked job and a reusable-workflow call are not');
   const missing = [];
   for (const f of ALL_WORKFLOWS()) {
     const ls = lines(f);
-    const jobsAt = ls.indexOf('jobs:');
-    assert.ok(jobsAt >= 0, `${rel(f)} has a jobs: block`);
-    for (let i = jobsAt + 1; i < ls.length; i++) {
-      if (!/^  [a-z][a-z0-9_-]*:$/.test(ls[i])) continue;
-      let j = i + 1;
-      let found = false;
-      while (j < ls.length && !/^  [a-z][a-z0-9_-]*:$/.test(ls[j])) { if (/^    timeout-minutes: \d+( #.*)?$/.test(ls[j])) found = true; j++; }
-      if (!found) missing.push(`${rel(f)}:${i + 1} ${ls[i].trim()}`);
-    }
+    assert.ok(ls.indexOf('jobs:') >= 0, `${rel(f)} has a jobs: block`);
+    for (const [at, name] of jobsMissingTimeout(ls)) missing.push(`${rel(f)}:${at} ${name}`);
   }
   assert.deepEqual(missing, [], 'a job with no timeout-minutes can hold a runner for 360 minutes');
 });
