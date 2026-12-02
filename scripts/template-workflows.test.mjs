@@ -909,7 +909,31 @@ test('the standing branch-protection row says what the machine applies: the gate
   assert.doesNotMatch(row, /any release branch/, 'no ruleset covers a release branch');
   for (const want of ['`required_status_checks` and nothing else', '`main-guard`', '`non_fast_forward` + `deletion`', 'an empty bypass list', 'never applied by `new-repo.mjs`']) assert.ok(row.includes(want), 'the row says: ' + want);
   const gate = fs.readFileSync(path.join(ROOT, 'SWEEP-MARKS.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('| Ruleset `dependabot-auto-merge-gate`'));
-  assert.ok(gate && gate.includes('required_status_checks') && !/force-push|non_fast_forward/.test(gate), 'SWEEP-MARKS.md\'s gate row names the required checks and no force-push rule');
+  assert.ok(gate && gate.includes('required_status_checks'), 'SWEEP-MARKS.md\'s gate row names the required checks');
+  assert.ok(!/force-push|non_fast_forward/.test(gate.split('Kolwen')[0]), 'the canon part of the gate row (before Kolwen\'s named divergence) gives the gate no force-push rule');
+});
+
+// 2026-12-03 (main's order 03a): on the owner's signatures of the day every required check of every gate names its source, the GitHub Actions app (integration_id 15368): the org repo (card BB-713), the eight Coal* rooms (BB-721) and Kolwen
+// (BB-711), read back at the API; CoalGob has the gate (card BB-709, id 28600463). Kolwen's bypass list is EMPTY on purpose (BB-711 (1)). The canon says the dated fact, and the three comments that said "all nine gates carried null as read
+// on 2026-09-25" say it as history.
+test('the canon states the gates\' source as a dated fact, names CoalGob among the rooms that carry the gate, and writes Kolwen\'s empty bypass as a named divergence with its card -- RED before 2026-12-03', () => {
+  const marks = fs.readFileSync(path.join(ROOT, 'SWEEP-MARKS.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('| Ruleset `dependabot-auto-merge-gate`'));
+  const pat = fs.readFileSync(path.join(ROOT, 'SKILL-REPO-PATTERN.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('- **Branch protection is a STANDING row'));
+  assert.ok(marks && pat, 'both rows');
+  for (const [name, row] of [['SWEEP-MARKS.md', marks], ['SKILL-REPO-PATTERN.md', pat]]) {
+    assert.match(row, /Kolwen/, name + ': names Kolwen');
+    assert.match(row, /BB-711/, name + ': the divergence carries its card');
+    assert.match(row, /bypass list is EMPTY|EMPTY bypass list/i, name + ': says the bypass list is empty there');
+  }
+  assert.match(marks, /read at the API on 2026-12-03/i, 'SWEEP-MARKS: the source is a dated reading');
+  assert.match(marks, /BB-713/, 'SWEEP-MARKS: the org repo\'s card');
+  assert.match(marks, /BB-721/, 'SWEEP-MARKS: the rooms\' card');
+  assert.match(marks, /CoalGob[^.]*BB-709/, 'SWEEP-MARKS: CoalGob carries the gate, by its card');
+  for (const rel of ['scripts/gate-check-source.mjs', 'scripts/lib/ruleset-match.mjs', 'scripts/ruleset-match.test.mjs']) {
+    const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assert.doesNotMatch(text, /As read on 2026-09-25 all nine gates carried|Read live the same day: all nine gates carried|The live shape on all nine gates, read 2026-09-25/, rel + ': the stale present-tense reading is gone');
+    assert.match(text, /2026-12-03/, rel + ': the dated fact stands');
+  }
 });
 
 // The CoalMine reviewer's finding 1: the gate verifies the tag as an OBJECT (annotated, signed where the room requires it) and the checkout then fetched it by its NAME, which a holder of tag-write permission can move in between.
