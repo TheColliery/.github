@@ -46,8 +46,8 @@ function repo(skills, extra = () => {}) {
   }
   return root;
 }
-function stage(root, env = {}) {
-  const r = spawnSync(process.execPath, ['--max-old-space-size=256', path.join(root, 'scripts', 'build-claude-ai-zips.mjs')], {
+function stage(root, env = {}, nodeArgs = []) {
+  const r = spawnSync(process.execPath, ['--max-old-space-size=256', ...nodeArgs, path.join(root, 'scripts', 'build-claude-ai-zips.mjs')], {
     cwd: root, encoding: 'utf8', timeout: 60000, env: childEnv(env),
   });
   return r;
@@ -68,6 +68,7 @@ test('control: a plain skill stages SKILL.md and its references, exit 0', () => 
 test('a file past the byte bound is refused before it is read: that skill fails, the others still stage, exit 1; a file of exactly the bound stages', () => {
   const MAX = Number((/^const MAX_SKILL_FILE_BYTES = ([0-9]+);/m.exec(fs.readFileSync(SCRIPT, 'utf8')) || [])[1]);
   assert.ok(Number.isInteger(MAX) && MAX > 0, 'the bound is a named number');
+  assert.equal(MAX, 33554432, 'the bound is 32 MiB: a change of the number is a decision, so it moves this line in the same commit');
   const sized = (bytes) => (dir) => { if (!dir.endsWith('alpha')) return; const fd = fs.openSync(path.join(dir, 'references', 'big.bin'), 'w'); try { fs.ftruncateSync(fd, bytes); } finally { fs.closeSync(fd); } };
   let root = repo(['alpha', 'beta'], sized(MAX + 1));
   let r = stage(root);
@@ -78,6 +79,24 @@ test('a file past the byte bound is refused before it is read: that skill fails,
   r = stage(root);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(fs.statSync(path.join(root, 'dist-claude-ai', 'alpha', 'references', 'big.bin')).size, MAX, 'a file of exactly the bound is copied whole');
+});
+
+// The second refusal: the size the open descriptor reports is under the bound and the read then runs past it (a file that grew after the size check). The child runs with a preload that makes fstatSync report a small size for
+// every regular file, so the size check passes and only the bounded read can refuse; the real file is one byte past the bound.
+test('a file whose reported size is under the bound but whose read runs past it is refused by the read: that skill fails, the others still stage, exit 1', () => {
+  const MAX = Number((/^const MAX_SKILL_FILE_BYTES = ([0-9]+);/m.exec(fs.readFileSync(SCRIPT, 'utf8')) || [])[1]);
+  const preload = path.join(SANDBOX, 'fake-size.mjs');
+  fs.writeFileSync(preload, [
+    "import fs from 'node:fs';",
+    'const real = fs.fstatSync;',
+    "fs.fstatSync = (fd, opts) => { const s = real(fd, opts); return new Proxy(s, { get: (t, k) => (k === 'size' ? (typeof t.size === 'bigint' ? 1n : 1) : typeof t[k] === 'function' ? t[k].bind(t) : t[k]) }); };",
+    '',
+  ].join('\n'));
+  const root = repo(['alpha', 'beta'], (dir) => { if (!dir.endsWith('alpha')) return; const fd = fs.openSync(path.join(dir, 'references', 'big.bin'), 'w'); try { fs.ftruncateSync(fd, MAX + 1); } finally { fs.closeSync(fd); } });
+  const r = stage(root, {}, ['--import', pathToFileURL(preload).href]);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /FAIL alpha: .*big\.bin is more than \d+ bytes by the read \(it grew after the size check\)/);
+  assert.ok(fs.existsSync(path.join(root, 'dist-claude-ai', 'beta', 'SKILL.md')), 'the other skill still stages');
 });
 
 test('M1: with SOURCE_DATE_EPOCH every staged file and folder carries that mtime, whenever it was built', async () => {

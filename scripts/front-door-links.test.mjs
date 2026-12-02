@@ -173,10 +173,10 @@ const sameLinks = (mine, old) => mine.length === old.length && mine.every(([url,
 const readersAgree = (text) => sameLinks(simplify(extractLinks(text)), simplify(OLD_extractLinks(text)));
 
 // The files the tree-wide comparison reads: what git tracks, so the verdict is the same on every box. A walk of the disk reads every ignored scratch file too (CoalWash: 2,018 markdown files on disk, 19 tracked), and a clone
-// of the same commit then passes on one machine and fails on another. The stated fallback: where the root is no git tree, or git is absent or answers an error, walk the disk (no dot folder, no node_modules).
+// of the same commit then passes on one machine and fails on another. The stated fallback: where the root is no git tree, or git is absent or answers an error, walk the disk (no dot folder, no node_modules). Git's search upward stops at the root's parent (GIT_CEILING_DIRECTORIES), so a root with no .git of its own is not read from the tree around it.
 const walkMarkdown = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.name.startsWith('.') || e.name === 'node_modules' ? [] : e.isDirectory() ? walkMarkdown(path.join(dir, e.name)) : e.name.endsWith('.md') ? [path.join(dir, e.name)] : []));
 const markdownToRead = (root) => {
-  const r = spawnSync('git', ['-C', root, 'ls-files', '-z', '--', '*.md'], { encoding: 'utf8', timeout: 30000, env: childEnv() });
+  const r = spawnSync('git', ['-C', root, 'ls-files', '-z', '--', '*.md'], { encoding: 'utf8', timeout: 30000, env: childEnv({ GIT_CEILING_DIRECTORIES: path.dirname(root) }) });
   if (r.error || r.status !== 0) return { source: 'walk', files: walkMarkdown(root) };
   return { source: 'git', files: r.stdout.split('\0').filter(Boolean).map((f) => path.join(root, f)).filter((f) => fs.existsSync(f)) };
 };
@@ -270,6 +270,20 @@ test('the tree-wide leg reads the tracked markdown files only, and falls back to
     fs.rmSync(path.join(dir, 'tracked.md'));
     assert.deepEqual(markdownToRead(dir).files, [], 'a tracked file deleted from the disk is not read');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// A root that holds no .git of its own but sits INSIDE another git tree (a temp folder under a home folder kept in git; a copy of a room put untracked inside another checkout) is not a git tree for this leg: git's search upward
+// stops at the root's parent (GIT_CEILING_DIRECTORIES, as the gate's test does), so the leg walks the disk there and reads the root's own markdown, not the outer tree's tracked list.
+test('a root with no .git that sits inside another git tree is walked, not read from the outer tree (the ceiling stops git\'s search at the root\'s parent) -- RED before 2026-12-03', { skip: GIT_PROBE.status !== 0 && 'no git on this machine' }, () => {
+  const outer = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-outer-'));
+  try {
+    assert.equal(spawnSync('git', ['-C', outer, 'init', '-q'], { encoding: 'utf8', timeout: 30000, env: childEnv() }).status, 0);
+    const inner = path.join(outer, 'inner'); fs.mkdirSync(inner);
+    fs.writeFileSync(path.join(inner, 'a.md'), '[x](https://ex.test/a)\n');
+    const r = markdownToRead(inner);
+    assert.equal(r.source, 'walk', 'the outer tree is not this root\'s tree');
+    assert.deepEqual(r.files.map((f) => path.basename(f)), ['a.md'], 'the root\'s own markdown is read');
+  } finally { fs.rmSync(outer, { recursive: true, force: true }); }
 });
 
 // ---- the redirect chain honours the skip list, a control character never reaches a FAIL line raw, and a named file is read only as a
