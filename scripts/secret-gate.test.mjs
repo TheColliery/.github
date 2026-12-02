@@ -168,24 +168,49 @@ test('--pre-push --remote=<name>: a commit held only by another remote is scanne
   const toOrigin = run(dir, ['--pre-push', '--remote=origin'], stdin);
   assert.strictEqual(toOrigin.code, 1, toOrigin.out + toOrigin.err);
   assert.match(toOrigin.out, /pushed [0-9a-f]{12} "k\.txt":1 aws-access-key-id/);
-  for (const flags of [['--remote=other'], [], ['--remote=nosuchremote']]) {
+  for (const flags of [['--remote=other'], []]) {
     const r = run(dir, ['--pre-push', ...flags], stdin);
     assert.strictEqual(r.code, 0, `${flags.join(' ') || '(no --remote)'}: ${r.out}${r.err}`);
     assert.match(r.out, /pushed range: 1 ref\(s\), 0 commit\(s\)/);
   }
 });
 
-test('--pre-push --remote=<name> with a value that is not the name of a remote of this repository (a glob, a dash-led value, empty) is ignored and the scan falls back to every remote', () => {
+// A value that is not the name of a configured remote is a BARE URL (git hands the hook the remote's name, or the URL when the target has none). A bare URL names no remote and has no tracking refs of its own, so a new branch or
+// an unheld remote sha is read WHOLE: a commit another remote holds is not on the destination (the scanner's bareUrl option). An empty value is no value: every remote's refs count.
+test('--pre-push --remote=<value> where the value is no remote of this repository (a URL, a glob, a dash-led word) is a bare URL: a new branch is read whole, a commit another remote holds is scanned, and the note says so -- RED before 2026-12-03', () => {
   const dir = repo([{ 'a.txt': 'one\n' }, { 'k.txt': `${KEY}\n` }, { 'k.txt': null }]);
   git(dir, 'remote', 'add', 'other', 'https://example.invalid/p.git');
   const tip = git(dir, 'rev-parse', 'HEAD');
   git(dir, 'update-ref', 'refs/remotes/other/main', tip);
   const stdin = `refs/heads/main ${tip} refs/heads/main ${ZERO}\n`;
-  for (const bad of ['--remote=*', '--remote=--all', '--remote=ot*', '--remote=']) {
-    const r = run(dir, ['--pre-push', bad], stdin);
-    assert.strictEqual(r.code, 0, `${bad}: ${r.out}${r.err}`);
-    assert.match(r.out, /pushed range: 1 ref\(s\), 0 commit\(s\)/, bad);
+  for (const bare of ['--remote=https://example.invalid/new.git', '--remote=nosuchremote', '--remote=*', '--remote=--all', '--remote=ot*']) {
+    const r = run(dir, ['--pre-push', bare], stdin);
+    assert.strictEqual(r.code, 1, bare + ': ' + r.out + r.err);
+    assert.match(r.out, /pushed [0-9a-f]{12} "k\.txt":1 aws-access-key-id/, bare);
   }
+  const clean = repo([{ 'a.txt': 'one\n' }, { 'b.txt': 'two\n' }]);
+  const cleanTip = git(clean, 'rev-parse', 'HEAD');
+  const ok = run(clean, ['--pre-push', '--remote=https://example.invalid/new.git'], `refs/heads/main ${cleanTip} refs/heads/main ${ZERO}\n`);
+  assert.strictEqual(ok.code, 0, ok.out + ok.err);
+  assert.match(ok.out, /pushed range: 1 ref\(s\), 2 commit\(s\)/);
+  assert.match(ok.out, /a push to a bare URL names no remote: a new branch or an unheld remote sha is read whole/, 'the note says what the range was measured against');
+});
+
+test('--pre-push --remote=<bare URL> with a remote sha this clone holds still reads only remote..local; an empty value is no value (every remote counts); a named remote says so in the note', () => {
+  const dir = repo([{ 'a.txt': 'one\n' }, { 'k.txt': `${KEY}\n` }, { 'k.txt': null }]);
+  git(dir, 'remote', 'add', 'other', 'https://example.invalid/p.git');
+  const tip = git(dir, 'rev-parse', 'HEAD');
+  const keyCommit = git(dir, 'rev-parse', 'HEAD~1');
+  const held = run(dir, ['--pre-push', '--remote=https://example.invalid/new.git'], `refs/heads/main ${tip} refs/heads/main ${keyCommit}\n`);
+  assert.strictEqual(held.code, 0, 'a held remote sha: the range is the one commit after it, which holds no key: ' + held.out + held.err);
+  assert.match(held.out, /pushed range: 1 ref\(s\), 1 commit\(s\)/);
+  git(dir, 'update-ref', 'refs/remotes/other/main', tip);
+  const empty = run(dir, ['--pre-push', '--remote='], `refs/heads/main ${tip} refs/heads/main ${ZERO}\n`);
+  assert.strictEqual(empty.code, 0, empty.out + empty.err);
+  assert.match(empty.out, /pushed range: 1 ref\(s\), 0 commit\(s\)/);
+  assert.match(empty.out, /measured against every remote's tracking refs/);
+  const named = run(dir, ['--pre-push', '--remote=other'], `refs/heads/main ${tip} refs/heads/main ${ZERO}\n`);
+  assert.match(named.out, /measured against "other"'s tracking refs/);
 });
 
 test('a pushed tag whose target is not a commit is refused by name, never scanned unread', () => {

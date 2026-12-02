@@ -392,6 +392,14 @@ test('rangeArgs: deletion skips, new branch and unknown remote scan against all 
   assert.deepStrictEqual(rangeArgs(ref(a, z), () => true, 'origin'), [a, '--not', '--remotes=origin']);
   assert.deepStrictEqual(rangeArgs(ref(a, b2), () => true, 'origin'), [`${b2}..${a}`]);
 });
+test('rangeArgs with bareUrl: a new branch or an unknown remote sha scans the whole range, a known one stays remote..local', () => {
+  const a = 'a'.repeat(40), b2 = 'b'.repeat(40), z = '0'.repeat(40);
+  const ref = (l, r) => ({ localRef: 'x', localSha: l, remoteRef: 'x', remoteSha: r });
+  assert.deepStrictEqual(rangeArgs(ref(a, z), () => true, null, true), [a]);
+  assert.deepStrictEqual(rangeArgs(ref(a, b2), () => false, null, true), [a]);
+  assert.deepStrictEqual(rangeArgs(ref(a, b2), () => true, null, true), [`${b2}..${a}`]);
+  assert.strictEqual(rangeArgs(ref(z, b2), () => true, null, true), null);
+});
 
 // ------------------------------------------------------------ SCAN COST AND ESCAPED INPUT
 const BS = cc(92);
@@ -1144,6 +1152,106 @@ test('the pushed range scans a file git calls binary (a NUL byte, a -diff attrib
   });
 });
 
+// A global git setting planted for ONE test: written to the sandbox's own HOME file (the only global file a fixture call reads here, since
+// XDG_CONFIG_HOME holds none), then removed by its recorded path, so the sandbox is empty again when the next test runs.
+function withGlobalConfig(text, fn) {
+  const file = path.join(SANDBOX, '.gitconfig');
+  fs.writeFileSync(file, text);
+  try { return fn(); } finally { fs.rmSync(file, { force: true }); }
+}
+// Four global settings that would hide a key from a bare `git show`. Each test plants ONE and asserts the scan still finds the key, because
+// scanPushed pins the options that beat the pusher's configuration (--root, --src-prefix, --dst-prefix, diff.relative=false, --encoding).
+test('a root commit\'s added lines are scanned whatever log.showRoot says (the pinned --root)', () => {
+  inTemp((root) => {
+    const d = repoIn(root, 'root');
+    const top = commitIn(d, { 'a.txt': `aws = ${SAMPLES['aws-access-key-id']}\n` }, 'root');
+    withGlobalConfig('[log]\n\tshowRoot = false\n', () => {
+      assert.deepStrictEqual(where(scanPushed(refLine(top, ZERO40), gitAt(d)).hits), ['diff:a.txt:aws-access-key-id']);
+    });
+  });
+});
+test('a changed path keeps its a/ and b/ prefixes whatever diff.dstPrefix says (the pinned --dst-prefix)', () => {
+  inTemp((root) => {
+    const d = repoIn(root, 'dst');
+    const base = commitIn(d, { 'seed.txt': 'x\n' }, 'base');
+    const top = commitIn(d, { 'a.txt': `aws = ${SAMPLES['aws-access-key-id']}\n` }, 'add');
+    withGlobalConfig('[diff]\n\tdstPrefix = /dev/\n', () => {
+      assert.deepStrictEqual(where(scanPushed(refLine(top, base), gitAt(d)).hits), ['diff:a.txt:aws-access-key-id']);
+    });
+  });
+});
+test('a push scanned from a subfolder reads every changed path whatever diff.relative says (the pinned relative=false)', () => {
+  inTemp((root) => {
+    const d = repoIn(root, 'rel');
+    const base = commitIn(d, { 'sub/keep.txt': 'x\n' }, 'base');
+    const top = commitIn(d, { 'top.txt': `aws = ${SAMPLES['aws-access-key-id']}\n` }, 'top');
+    withGlobalConfig('[diff]\n\trelative = true\n', () => {
+      assert.deepStrictEqual(where(scanPushed(refLine(top, base), gitAt(path.join(d, 'sub'))).hits), ['diff:top.txt:aws-access-key-id']);
+    });
+  });
+});
+test('a commit message is read as UTF-8 whatever i18n.logOutputEncoding says (the pinned --encoding)', () => {
+  inTemp((root) => {
+    const d = repoIn(root, 'enc');
+    const base = commitIn(d, { 'a.txt': 'x\n' }, 'base');
+    const m = commitIn(d, { 'b.txt': 'y\n' }, `deploy with ${SAMPLES['aws-access-key-id']}`);
+    withGlobalConfig('[i18n]\n\tlogOutputEncoding = IBM037\n', () => {
+      assert.deepStrictEqual(where(scanPushed(refLine(m, base), gitAt(d)).hits), ['message:null:aws-access-key-id']);
+    });
+  });
+});
+
+// A repository's own replace ref, or a configured context width, must not reshape the patch or the message the two git show calls return.
+test('a replace ref in the repository cannot hide a pushed commit\'s added lines (the pinned core.useReplaceRefs=false)', () => {
+  inTemp((root) => {
+    const d = repoIn(root, 'rep');
+    const base = commitIn(d, { 'a.txt': 'hello\n' }, 'base');
+    const key = commitIn(d, { 'k.txt': `aws = ${SAMPLES['aws-access-key-id']}\n` }, 'key');
+    run(d, ['checkout', '-q', '-b', 'alt', base]);
+    const clean = commitIn(d, { 'k.txt': 'clean\n' }, 'clean');
+    run(d, ['checkout', '-q', 'main']);
+    run(d, ['replace', key, clean]);
+    assert.deepStrictEqual(where(scanPushed(refLine(key, base), gitAt(d)).hits), ['diff:k.txt:aws-access-key-id']);
+  });
+});
+test('a replace ref that changes a commit\'s parent cannot hide it from rev-list (the pinned core.useReplaceRefs=false)', () => {
+  inTemp((root) => {
+    const d = repoIn(root, 'par');
+    const base = commitIn(d, { 'a.txt': 'hello\n' }, 'base');
+    const key = commitIn(d, { 'k.txt': `aws = ${SAMPLES['aws-access-key-id']}\n` }, 'key');
+    const top = commitIn(d, { 'other.txt': 'y\n' }, 'clean on top');
+    const topTree = run(d, ['rev-parse', `${top}^{tree}`]).trim();
+    const skip = run(d, ['commit-tree', topTree, '-p', base, '-m', 'clean on top']).trim();
+    run(d, ['replace', top, skip]);
+    assert.deepStrictEqual(where(scanPushed(refLine(top, base), gitAt(d)).hits), ['diff:k.txt:aws-access-key-id']);
+  });
+});
+test('a replace ref that changes only a pushed commit\'s message cannot hide a key in it (the pinned message call)', () => {
+  inTemp((root) => {
+    const d = repoIn(root, 'msg');
+    const base = commitIn(d, { 'a.txt': 'hello\n' }, 'base');
+    const key = commitIn(d, { 'a.txt': 'hello again\n' }, `deploy with ${SAMPLES['aws-access-key-id']}`);
+    const tree = run(d, ['rev-parse', `${key}^{tree}`]).trim();
+    const clean = run(d, ['commit-tree', tree, '-p', base, '-m', 'deploy']).trim();
+    run(d, ['replace', key, clean]);
+    assert.deepStrictEqual(where(scanPushed(refLine(key, base), gitAt(d)).hits), ['message:null:aws-access-key-id']);
+  });
+});
+test('the reported line is the file\'s own line whatever diff.interHunkContext says (the pinned --inter-hunk-context=0)', () => {
+  inTemp((root) => {
+    const d = repoIn(root, 'ihc');
+    const lines = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`);
+    const base = commitIn(d, { 'b.txt': `${lines.join('\n')}\n` }, 'base');
+    const edited = lines.slice();
+    edited[1] = 'changed 2';
+    edited[8] = `aws = ${SAMPLES['aws-access-key-id']}`;
+    const top = commitIn(d, { 'b.txt': `${edited.join('\n')}\n` }, 'edit');
+    withGlobalConfig('[diff]\n\tinterHunkContext = 50\n', () => {
+      assert.deepStrictEqual(scanPushed(refLine(top, base), gitAt(d)).hits.map((h) => [h.file, h.line, h.pattern]), [['b.txt', 9, 'aws-access-key-id']]);
+    });
+  });
+});
+
 test('a key in a pushed commit message or annotated-tag message is a hit, never the value', () => {
   inTemp((root) => {
     const bare = repoIn(root, 'origin.git', { bare: true });
@@ -1180,9 +1288,25 @@ test('with the push remote named, only THAT remote\'s tracking refs count as alr
     run(d, ['push', '-q', 'mirror', 'mir']);
     const stdin = refLine(mk, ZERO40, 'refs/heads/mir');
     assert.deepStrictEqual(where(scanPushed(stdin, gitAt(d), { remote: 'origin' }).hits), ['diff:m.txt:github-token']);
-    // no remote name (the push target was a bare URL): every remote's tracking refs, as before
+    // no remote name and no bareUrl (a run by hand): every remote's tracking refs, as before. A bare URL is its own case, below.
     assert.deepStrictEqual(scanPushed(stdin, gitAt(d)).hits, []);
     for (const bad of ['-x', 'a*', 'a b', 'a[1]']) assert.throws(() => scanPushed(stdin, gitAt(d), { remote: bad }), TypeError, bad);
+  });
+});
+test('a push to a bare URL scans a commit only another remote holds, which the hand-run rule skips', () => {
+  inTemp((root) => {
+    const origin = repoIn(root, 'origin.git', { bare: true });
+    const mirror = repoIn(root, 'mirror.git', { bare: true });
+    const d = repoIn(root, 'w');
+    run(d, ['remote', 'add', 'origin', origin]);
+    run(d, ['remote', 'add', 'mirror', mirror]);
+    commitIn(d, { 'a.txt': 'hello\n' }, 'base');
+    run(d, ['checkout', '-q', '-b', 'mir']);
+    const mk = commitIn(d, { 'm.txt': `m = ${SAMPLES['github-token']}\n` }, 'mir');
+    run(d, ['push', '-q', 'mirror', 'mir']);
+    const stdin = refLine(mk, ZERO40, 'refs/heads/mir');
+    assert.deepStrictEqual(scanPushed(stdin, gitAt(d)).hits, [], 'the hand-run rule: the mirror tracking ref excludes the commit');
+    assert.deepStrictEqual(where(scanPushed(stdin, gitAt(d), { bareUrl: true }).hits), ['diff:m.txt:github-token'], 'a bare URL: the whole range is scanned');
   });
 });
 
@@ -1324,7 +1448,10 @@ test('a tag chain longer than the bound FAILS CLOSED instead of passing partly r
 
 // A stub git whose every tag object has the text `tagText`. `reads` counts the tag objects it was asked for.
 function tagStub(tagText) {
-  const stub = (args) => {
+  const stub = (given) => {
+    // every call must carry the replace-ref pin (NO_REPLACE) first; a call without it fails here, so a dropped pin is a red row
+    if (given[0] !== '-c' || given[1] !== 'core.useReplaceRefs=false') throw new Error(`unpinned git call: ${given.join(' ')}`);
+    const args = given.slice(2);
     if (args[0] === 'cat-file' && args[1] === '-t' && args[2].endsWith('^{}')) return 'commit\n';
     if (args[0] === 'cat-file' && args[1] === '-t') return 'tag\n';
     if (args[0] === 'cat-file' && args[1] === '-e') throw new Error('absent');
@@ -1399,3 +1526,87 @@ test('push path guard: a pushed wide hunk reports the key on the decoded line (l
   assert.deepStrictEqual(hits.map((h) => h.line), [3], 'the key was reported on the raw patch line');
   assert.strictEqual(hits[0].fp, scanLib.fingerprint('w.txt', 'github-token', KEY), 'the fingerprint changed');
 });
+// ---- The glued key patterns, and the bounds of the wide-text decode and the spelled search ----
+{
+  // A glued key pattern is one whose start guard ends with the previous key's lookbehind. The set is derived from PATTERNS, so a
+  // new glued pattern is seen here whether or not it is listed below.
+  const GLUE_JOIN = '))|(?<=';
+  const glued = PATTERNS.filter((p) => p.re.source.includes(GLUE_JOIN));
+  // The keys each glued pattern is checked with: one true positive per prefix its body can match.
+  const LISTED = {
+    'aws-access-key-id': ['AK' + 'IA' + 'ABCDEFGHIJKLMNOP', 'AS' + 'IA' + 'ABCDEFGHIJKLMNOP'],
+    'github-token': ['gh' + 'p_' + 'a'.repeat(36), 'gh' + 'o_' + 'a'.repeat(36), 'gh' + 'u_' + 'a'.repeat(36), 'gh' + 's_' + 'a'.repeat(36), 'gh' + 'r_' + 'a'.repeat(36), 'gh' + 's_' + 'a_.'.repeat(34)],
+    'sendgrid-api-key': ['S' + 'G.' + 'a'.repeat(22) + '.' + 'b'.repeat(43)],
+    'stripe-live-key': ['sk' + '_live_' + 'a'.repeat(24), 'rk' + '_live_' + 'a'.repeat(24)],
+    'google-api-key': ['AI' + 'za' + 'a'.repeat(35)],
+  };
+  // The body of the leading lookahead, read by balancing parentheses. Null when the source does not open with one.
+  const leadingLookaheadBody = (source) => {
+    if (!source.startsWith('(?=')) return null;
+    let depth = 1;
+    for (let i = 3; i < source.length; i++) {
+      const ch = source[i];
+      if (ch === '\\') { i++; continue; }
+      if (ch === '(') depth++;
+      else if (ch === ')' && --depth === 0) return source.slice(3, i);
+    }
+    return null;
+  };
+
+  test('each glued key pattern opens with a lookahead that admits the head of each listed key and refuses a plain run of letters', () => {
+    for (const p of glued) {
+      const body = leadingLookaheadBody(p.re.source);
+      assert.ok(body !== null, `${p.name}: the source does not open with a lookahead, so every position reaches the glue`);
+      const head = new RegExp('^' + body);
+      for (const key of LISTED[p.name] || []) {
+        assert.ok(p.re.test(key), `${p.name}: a listed key is not a true positive of its pattern`);
+        assert.ok(head.test(key), `${p.name}: the lookahead refuses the head of a listed key`);
+      }
+      assert.ok(!head.test('x'.repeat(40)), `${p.name}: the lookahead accepts a plain run of letters`);
+    }
+  });
+
+  test('the listed keys cover exactly the glued patterns the scanner derives, so a glued pattern without a listed key cannot pass', () => {
+    assert.deepStrictEqual(glued.map((p) => p.name).sort(), Object.keys(LISTED).sort());
+  });
+
+  // The bounds of the wide-text decode and of the spelled search. The fillers are spaces, so no test pays for a long run of letters.
+  const BOUND_KEY = 'AK' + 'IA' + 'ABCDEFGHIJKLMNOP';
+  const BOUND_AWS = 'aws-access-key-id';
+  const SPELL_WINDOW = 1 << 20;
+  const SPELL_EDGE = 8;
+  const BOM_LE = Buffer.from([0xff, 0xfe]);
+  const utf16le = (s) => Buffer.from(s, 'utf16le');
+
+  test('a wide-text file of exactly the decode limit is decoded, and its key on line 2 is found', () => {
+    const head = utf16le('a\n');
+    const line = utf16le('token ' + BOUND_KEY + '\n');
+    const fill = utf16le(' '.repeat((scanLib.WIDE_DECODE_MAX_BYTES - BOM_LE.length - head.length - line.length) / 2));
+    const bytes = Buffer.concat([BOM_LE, head, line, fill]);
+    assert.strictEqual(bytes.length, scanLib.WIDE_DECODE_MAX_BYTES, 'the fixture is not exactly the limit');
+    const hits = scanLib.scanBytes(bytes, 'at-limit.txt');
+    assert.ok(!hits.some((h) => h.pattern === scanLib.WIDE_TOO_LARGE), 'a file at the limit was refused as too large');
+    assert.ok(hits.some((h) => h.pattern === BOUND_AWS && h.line === 2), 'the key on line 2 was not found in the decoded text');
+  });
+
+  test('a wide-text file past the decode limit keeps the plain reading: a plain key is found, with the too-large hit', () => {
+    const plain = Buffer.from('token ' + BOUND_KEY + '\n', 'utf8');
+    const fill = Buffer.alloc(scanLib.WIDE_DECODE_MAX_BYTES + 1 - BOM_LE.length - plain.length, 0x20);
+    const hits = scanLib.scanBytes(Buffer.concat([BOM_LE, plain, fill]), 'past-limit.txt');
+    assert.ok(hits.some((h) => h.pattern === scanLib.WIDE_TOO_LARGE), 'no too-large hit past the limit');
+    assert.ok(hits.some((h) => h.pattern === BOUND_AWS && h.line === 1), 'the plain reading was dropped past the limit');
+  });
+
+  // The spelled window is 1 MiB. Its size bounds work, not results: the same hits come out with a 64 KiB window on twelve placements
+  // of keys across 64 KiB and 1 MiB edges (checked on a throwaway copy), so no test here pins the window size.
+  test('two spelled keys glued across a search window\'s first owned byte are both found', () => {
+    const at = SPELL_WINDOW + SPELL_EDGE;
+    // Filler past the keys: the first window is not the last one, so the window edge is real.
+    const bytes = Buffer.alloc(at + 40 + 32768, 0x20);
+    utf16le(BOUND_KEY).copy(bytes, at - 40);
+    utf16le(BOUND_KEY).copy(bytes, at);
+    const hits = scanLib.spelledHits(bytes, 'glued.bin').filter((h) => h.pattern === BOUND_AWS);
+    assert.strictEqual(hits.length, 2, `expected two keys, found ${hits.length}`);
+    assert.ok(hits.every((h) => h.line === 1), 'both keys sit on line 1');
+  });
+}

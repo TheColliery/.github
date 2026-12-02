@@ -106,6 +106,8 @@ const L = b`(?:(?<![A-Za-z0-9_])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))`;
 // by `_` reads one hit, a glued RUN of three or more back to back or by `_` reads ZERO (its body cap ends inside the run, never on a word
 // boundary), and joined by `-` it reads one hit per key. No provider finds a glued pair at zero; github fine-grained finds none for a run of three or more.
 const GLUE_START = (prev) => b`(?:${L}|(?<=${prev}))`;
+// Each glued pattern below opens with a zero-width lookahead that names its key's literal head, ahead of GLUE_START. A position that cannot
+// open the head is refused at once, so the glue's lookbehind is reached only where a key can begin.
 const AWS_PREFIX = b`(?:AK` + b`IA|AS` + b`IA)`;
 const AWS_KEY = AWS_PREFIX + b`[0-9A-Z]{16}`;
 const GH_KEY = b`gh[pousr]_[A-Za-z0-9]{36,255}`;
@@ -119,7 +121,7 @@ const STRIPE_HEAD = b`(?:sk|rk)` + b`_live_`;
 const STRIPE_KEY = STRIPE_HEAD + b`[A-Za-z0-9]{24,}`;
 
 export const PATTERNS = Object.freeze([
-  { name: 'aws-access-key-id', re: new RegExp(GLUE_START(b`${AWS_KEY}_?`) + AWS_PREFIX + b`[0-9A-Z]{16}(?:\b|(?=_?${AWS_KEY}))`) },
+  { name: 'aws-access-key-id', re: new RegExp(b`(?=${AWS_PREFIX})` + GLUE_START(b`${AWS_KEY}_?`) + AWS_PREFIX + b`[0-9A-Z]{16}(?:\b|(?=_?${AWS_KEY}))`) },
   // Two shapes. The classic token: a prefix and 36-255 base62 characters. The stateless App installation token: `ghs_APPID_JWT`,
   // about 520 characters (GitHub's changelogs of 2026-10-02 and 2026-05-15, its 2026-04-24 notice and its installation-token docs,
   // read 2026-10-04). None of those pages says what APPID is, and the vendor's own recommended pattern, `ghs_[A-Za-z0-9\.\-_]{36,}`,
@@ -127,10 +129,10 @@ export const PATTERNS = Object.freeze([
   // `-`) with a floor of 100, far above the 40-character legacy form; it never asks for an APPID alphabet. The cost: a snake_case
   // identifier of 100 or more characters right after `ghs_` also fires. The run is open-ended on purpose (no `\b`, no upper bound): a
   // bound would let a longer token through, and a match starts only at the prefix, so the cost stays linear.
-  { name: 'github-token', re: new RegExp(GLUE_START(b`${GH_KEY}_?`) + b`gh` + b`(?:[pousr]_[A-Za-z0-9]{36,255}(?:\b|(?=_?${GH_KEY}))|s_[A-Za-z0-9_.-]{100,})`) },
+  { name: 'github-token', re: new RegExp(b`(?=gh)` + GLUE_START(b`${GH_KEY}_?`) + b`gh` + b`(?:[pousr]_[A-Za-z0-9]{36,255}(?:\b|(?=_?${GH_KEY}))|s_[A-Za-z0-9_.-]{100,})`) },
   { name: 'github-fine-grained-pat', re: new RegExp(L + b`github` + b`_pat_[A-Za-z0-9_]{50,255}\b`) },
   { name: 'gitlab-pat', re: new RegExp(L + b`gl` + b`pat-[A-Za-z0-9_-]{20,}`) },
-  { name: 'sendgrid-api-key', re: new RegExp(GLUE_START(b`${SENDGRID_KEY}_?`) + SENDGRID_KEY + b`(?:\b|(?=_?${SENDGRID_KEY}))`) },
+  { name: 'sendgrid-api-key', re: new RegExp(b`(?=S` + b`G\.)` + GLUE_START(b`${SENDGRID_KEY}_?`) + SENDGRID_KEY + b`(?:\b|(?=_?${SENDGRID_KEY}))`) },
   { name: 'square-access-token', re: new RegExp(L + b`sq0` + b`atp-[A-Za-z0-9_-]{22,}`) },
   { name: 'square-oauth-secret', re: new RegExp(L + b`sq0` + b`csp-[A-Za-z0-9_-]{43,}`) },
   { name: 'anthropic-api-key', re: new RegExp(L + b`sk` + b`-ant-[A-Za-z0-9_-]{32,}`) },
@@ -139,8 +141,8 @@ export const PATTERNS = Object.freeze([
   // that miss is the price of not flagging every long hyphenated identifier.
   { name: 'openai-style-api-key', re: new RegExp(L + b`sk` + b`-(?!ant-)(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{32,}`), check: hasMix },
   { name: 'slack-token', re: new RegExp(L + b`xo` + b`x[abprs]-[A-Za-z0-9-]{10,}`) },
-  { name: 'stripe-live-key', re: new RegExp(GLUE_START(b`${STRIPE_HEAD}[A-Za-z0-9]{24,256}_?`) + STRIPE_KEY + b`(?:\b|(?=_?${STRIPE_KEY}))`) },
-  { name: 'google-api-key', re: new RegExp(GLUE_START(GOOGLE_KEY) + GOOGLE_PREFIX + b`[0-9A-Za-z_-]{35}(?:(?![0-9A-Za-z_-])|(?=[_-]?${GOOGLE_PREFIX}[0-9A-Za-z_-]{35}))`) },
+  { name: 'stripe-live-key', re: new RegExp(b`(?=${STRIPE_HEAD})` + GLUE_START(b`${STRIPE_HEAD}[A-Za-z0-9]{24,256}_?`) + STRIPE_KEY + b`(?:\b|(?=_?${STRIPE_KEY}))`) },
+  { name: 'google-api-key', re: new RegExp(b`(?=${GOOGLE_PREFIX})` + GLUE_START(GOOGLE_KEY) + GOOGLE_PREFIX + b`[0-9A-Za-z_-]{35}(?:(?![0-9A-Za-z_-])|(?=[_-]?${GOOGLE_PREFIX}[0-9A-Za-z_-]{35}))`) },
   { name: 'private-key-pem', re: new RegExp(DASH5 + b`BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?` + DASH5) },
 ]);
 
@@ -949,14 +951,29 @@ export function parsePushRefs(stdinText) {
   return refs;
 }
 
+// Every git call that reads a pushed object takes these first. A replace ref (git replace) changes a commit's parents, tree or message
+// for every reader that honours it, so the range, the objects and the text must all be read with replace refs off.
+export const NO_REPLACE = ['-c', 'core.useReplaceRefs=false'];
+
+// Whether this clone holds a commit (git cat-file -e). The scanner and the gate's name rule read one pushed range through this one test.
+export function holdsCommit(git) {
+  return (sha) => { try { git([...NO_REPLACE, 'cat-file', '-e', `${sha}^{commit}`]); return true; } catch { return false; } };
+}
+
 // The rev-list arguments for one pushed ref, or null for a deletion (nothing is pushed).
 // A brand-new remote branch (remote sha all zeros), or a remote sha this clone does not hold,
 // scans every commit not already on a remote-tracking ref: the PUSH remote's own tracking refs
-// when the caller names it, every remote's when it cannot (a push to a bare URL has no name).
-// A commit held only by some OTHER remote is not on the push remote, so naming it matters.
-export function rangeArgs(ref, hasCommit, remote = null) {
+// when the caller names it. A push to a bare URL names no remote and has no tracking refs of its
+// own, so bareUrl scans the WHOLE range instead: every commit the push sends. Its cost is the full
+// history of a new branch pushed to a new URL, a rare event. With neither a name nor bareUrl (a
+// run by hand), every remote's tracking refs count. A commit held only by some OTHER remote is not
+// on the push remote, so naming it matters.
+export function rangeArgs(ref, hasCommit, remote = null, bareUrl = false) {
   if (ZERO.test(ref.localSha)) return null;
-  if (ZERO.test(ref.remoteSha) || !hasCommit(ref.remoteSha)) return [ref.localSha, '--not', remote ? `--remotes=${remote}` : '--remotes'];
+  if (ZERO.test(ref.remoteSha) || !hasCommit(ref.remoteSha)) {
+    if (bareUrl) return [ref.localSha];
+    return [ref.localSha, '--not', remote ? `--remotes=${remote}` : '--remotes'];
+  }
   return [`${ref.remoteSha}..${ref.localSha}`];
 }
 
@@ -991,7 +1008,7 @@ function tagChain(sha, git) {
       throw e;
     }
     seen.add(cur);
-    const text = git(['cat-file', 'tag', cur]);
+    const text = git([...NO_REPLACE, 'cat-file', 'tag', cur]);
     chain.push({ sha: cur, text });
     const head = text.split(/\r?\n\r?\n/, 1)[0];
     const obj = /^object ([0-9a-f]{40,64})$/m.exec(head);
@@ -1007,7 +1024,7 @@ function tagChain(sha, git) {
 }
 
 // Scan everything being pushed. git(args) -> stdout is injected by the caller and must THROW when
-// git fails. opts: { remote, skipFile } (see rangeArgs and scanPatch).
+// git fails. opts: { remote, bareUrl, skipFile } (see rangeArgs and scanPatch).
 //
 // Per commit: the ADDED lines of its diff, with --text so a file git would call binary (a NUL
 // byte, a -diff attribute) is still read; and its full message (%B), fetched separately so a
@@ -1025,7 +1042,8 @@ function tagChain(sha, git) {
 export function scanPushed(stdinText, git, opts = {}) {
   const refs = parsePushRefs(stdinText);
   const remote = opts.remote === undefined || opts.remote === null || opts.remote === '' ? null : checkRemote(opts.remote);
-  const hasCommit = (sha) => { try { git(['cat-file', '-e', `${sha}^{commit}`]); return true; } catch { return false; } };
+  const bareUrl = opts.bareUrl === true;
+  const hasCommit = holdsCommit(git);
   // The committed file's mark (its byte-order mark): a patch's zero-context hunk does not carry a mark on an unchanged line 1. Read once per file, and
   // only for a run past line 1 that holds a NUL byte (see scanPatchWide): one git call, cat-file blob, which returns the whole blob (git has no head
   // read), so a blob past the caller's git buffer throws and the scan fails. A marked blob past WIDE_DECODE_MAX_BYTES is not decoded: it gets the
@@ -1033,7 +1051,7 @@ export function scanPushed(stdinText, git, opts = {}) {
   // for one file). An unmarked blob past the bound passes on its bytes, as the tree scan passes it.
   const bomOf = (commit, file) => {
     const spec = `${commit}:${file}`;
-    const head = git(['cat-file', 'blob', spec], { buffer: true });
+    const head = git([...NO_REPLACE, 'cat-file', 'blob', spec], { buffer: true });
     if (!Buffer.isBuffer(head)) { const e = new Error('the committed file could not be read as bytes'); e.code = 'EBOMREAD'; throw e; }
     const kinds = bomKinds(head);
     if (kinds.length && head.length > WIDE_DECODE_MAX_BYTES) return { tooLarge: createHash('sha256').update(head).digest('hex') }; // The tree scan's key for the same bytes
@@ -1052,7 +1070,7 @@ export function scanPushed(stdinText, git, opts = {}) {
   const notCommits = [];
   for (const ref of refs) {
     if (ZERO.test(ref.localSha)) continue;
-    const type = git(['cat-file', '-t', `${ref.localSha}^{}`]).trim();
+    const type = git([...NO_REPLACE, 'cat-file', '-t', `${ref.localSha}^{}`]).trim();
     if (type !== 'commit') notCommits.push({ ref: ref.localRef, sha: ref.localSha, type });
   }
   if (notCommits.length) {
@@ -1064,21 +1082,26 @@ export function scanPushed(stdinText, git, opts = {}) {
   const ranges = [];
   const shas = new Set();
   for (const ref of refs) {
-    const args = rangeArgs(ref, hasCommit, remote);
+    const args = rangeArgs(ref, hasCommit, remote, bareUrl);
     if (!args) continue;
-    const list = git(['rev-list', ...args]).split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const list = git([...NO_REPLACE, 'rev-list', ...args]).split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     for (const s of list) shas.add(s);
     ranges.push({ ref, list });
   }
   const bySha = new Map();
   for (const sha of shas) {
     // asked for as bytes, so wide text in it can be decoded; a caller whose git() returns a string still gets the UTF-8 reading
-    // The patch's shape is pinned by options, which beat the pusher's own git configuration: log.showRoot=false would hide a root commit's added lines (--root), and diff.srcPrefix, diff.dstPrefix,
-    // diff.noprefix and diff.mnemonicPrefix would change the path prefixes the parser strips (--src-prefix, --dst-prefix).
-    const patch = git(['-c', 'core.quotepath=off', 'show', '--root', '--src-prefix=a/', '--dst-prefix=b/', '--format=%x00COMMIT %H', '--unified=0', '--text',
-      '--no-color', '--no-ext-diff', '--no-textconv', '--diff-merges=first-parent', sha], { buffer: true });
+    // The patch's shape is pinned by options, which beat the pusher's own git configuration: log.showRoot=false would hide a root commit's
+    // added lines (--root); diff.srcPrefix, diff.dstPrefix, diff.noprefix and diff.mnemonicPrefix would change the prefixes the parser strips
+    // (--src-prefix, --dst-prefix); diff.relative would shorten the paths from a subfolder (-c diff.relative=false). The message is pinned to UTF-8
+    // (--encoding) against i18n.logOutputEncoding. A replace ref (git replace) would show another commit in place of the pushed one, so every git
+    // call on a pushed object pins it (NO_REPLACE); diff.interHunkContext would merge hunks and move a line number, so the patch pins --inter-hunk-context=0.
+    const patch = git(['-c', 'core.quotepath=off', '-c', 'diff.relative=false', '-c', 'core.useReplaceRefs=false', 'show', '--root', '--src-prefix=a/',
+      '--dst-prefix=b/', '--inter-hunk-context=0', '--format=%x00COMMIT %H', '--unified=0', '--text', '--no-color', '--no-ext-diff', '--no-textconv',
+      '--diff-merges=first-parent', sha],
+    { buffer: true });
     const found = scanPatch(patch, { ...opts, bomOf }).map((h) => ({ ...h, kind: 'diff' }));
-    for (const h of scanText(git(['show', '-s', '--format=%B', sha]), MESSAGE_LABEL.message)) {
+    for (const h of scanText(git(['-c', 'core.useReplaceRefs=false', 'show', '-s', '--encoding=UTF-8', '--format=%B', sha]), MESSAGE_LABEL.message)) {
       found.push({ commit: sha, file: null, line: h.line, pattern: h.pattern, fp: h.fp, kind: 'message' });
     }
     bySha.set(sha, found);
@@ -1087,7 +1110,7 @@ export function scanPushed(stdinText, git, opts = {}) {
   let tags = 0;
   for (const { ref, list } of ranges) {
     for (const sha of list) for (const h of bySha.get(sha)) hits.push({ refSha: ref.localSha, ...h });
-    if (ref.remoteSha !== ref.localSha && git(['cat-file', '-t', ref.localSha]).trim() === 'tag') {
+    if (ref.remoteSha !== ref.localSha && git([...NO_REPLACE, 'cat-file', '-t', ref.localSha]).trim() === 'tag') {
       for (const t of tagChain(ref.localSha, git)) {
         tags++;
         for (const h of scanText(t.text, MESSAGE_LABEL.tag)) {
