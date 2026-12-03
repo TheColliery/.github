@@ -1041,6 +1041,12 @@ test('skeleton-check.mjs --settings: a 2xx repository or workflow-token answer t
   assert.equal(lines(repo.stdout, /^    \S.*: UNREAD \(/), 0, 'no settings line is printed off it');
   const token = runSettingsWithRoutes({ [base + '/vulnerability-alerts']: { status: 204 }, [base + '/actions/permissions/workflow']: { status: 200, json: null } });
   assert.match(token.stdout, /actions\/permissions\/workflow -> an answer that is not an object/, token.stdout);
+  // an array is an object to `typeof`, and none of these two endpoints answers one
+  const list = runSettingsWithRoutes({ [base]: { status: 200, json: [] } });
+  assert.match(list.stdout, /\[settings\]: FAIL \(GET \/repos\/TheColliery\/Demo -> an answer that is not an object\)/, list.stdout);
+  assert.equal(lines(list.stdout, /^    \S.*: UNREAD \(/), 0, 'no settings line is printed off an array');
+  const tokenList = runSettingsWithRoutes({ [base + '/vulnerability-alerts']: { status: 204 }, [base + '/actions/permissions/workflow']: { status: 200, json: [] } });
+  assert.match(tokenList.stdout, /actions\/permissions\/workflow -> an answer that is not an object/, tokenList.stdout);
 });
 
 test('skeleton-check.mjs --settings: a ruleset answer with no bypass list shows neither an empty list nor a full one: UNREAD, where it used to read identical -- RED before UMB4-171', () => {

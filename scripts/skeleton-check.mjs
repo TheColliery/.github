@@ -215,7 +215,7 @@ function diffFields(counted, label, expected, actual) {
 async function readObject(token, urlPath) {
   const r = await ghGet(token, urlPath);
   if (!r.ok) throw new Error(`GET ${urlPath} -> HTTP ${r.status}`);
-  if (!r.json || typeof r.json !== 'object') throw new Error(`GET ${urlPath} -> an answer that is not an object`);
+  if (!r.json || typeof r.json !== 'object' || Array.isArray(r.json)) throw new Error(`GET ${urlPath} -> an answer that is not an object`);
   return r.json;
 }
 
