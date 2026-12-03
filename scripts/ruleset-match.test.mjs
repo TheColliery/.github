@@ -389,3 +389,84 @@ test('every shipped branch ruleset spec names only ~DEFAULT_BRANCH, the one ref 
     if (s.ruleset && s.ruleset.target === 'branch') assert.deepEqual(s.ruleset.conditions.ref_name.include, ['~DEFAULT_BRANCH'], f);
   }
 });
+
+// ---- a gate the canon states differently (2026-12-03): the instrument reads the pull_request rule and its parameters against the SWEEP-MARKS gate row, and prints the intended state as a named
+// divergence instead of drift. The fixture is the ruleset as read back at the API on 2026-12-03.
+const RM = await import('./lib/ruleset-match.mjs');
+const PULL = Object.freeze({
+  required_approving_review_count: 0, dismiss_stale_reviews_on_push: false, required_reviewers: [], require_code_owner_review: false, dismissal_restriction: { enabled: false, allowed_actors: [] },
+  require_last_push_approval: false, required_review_thread_resolution: false, require_extra_approval_for_unattributed_changes: true, allowed_merge_methods: ['merge', 'squash', 'rebase'],
+});
+const divergentGate = ({ pull = PULL, bypass = [], noPull = false } = {}) => ({
+  id: 22063548, name: 'dependabot-auto-merge-gate', target: 'branch', enforcement: 'active', conditions: { ref_name: { exclude: [], include: ['~DEFAULT_BRANCH'] } },
+  rules: [{ type: 'deletion' }, { type: 'non_fast_forward' }, { type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'all-green', integration_id: 15368 }, { context: 'analyze (javascript)', integration_id: 15368 }] } },
+    ...(noPull ? [] : [{ type: 'pull_request', parameters: pull }])],
+  ...(bypass === 'unlisted' ? {} : { bypass_actors: bypass }), // not undefined: a default parameter would put the empty list back
+});
+const verdicts = (rs) => RM.gateDivergenceVerdicts([rs], RM.gateDivergence('Kolwen-AI/Kolwen'), 'main');
+const notOk = (v) => v.filter((x) => !x.ok).map((x) => x.text);
+
+test('a named gate divergence: the gate as the canon row states it reads as expected, both lines saying NAMED DIVERGENCE -- RED before 03g', () => {
+  const v = verdicts(divergentGate());
+  assert.deepStrictEqual(notOk(v), []);
+  assert.equal(v.length, 2, 'the bypass list and the pull_request rule');
+  for (const x of v) assert.match(x.text, /NAMED DIVERGENCE/);
+  const reordered = verdicts(divergentGate({ pull: { ...PULL, allowed_merge_methods: ['rebase', 'merge', 'squash'] } }));
+  assert.deepStrictEqual(notOk(reordered), [], 'the merge methods are a set');
+});
+
+test('a named gate divergence turns red when the pull_request rule is removed, and when any one stated parameter changes -- RED before 03g', () => {
+  const gone = notOk(verdicts(divergentGate({ noPull: true })));
+  assert.equal(gone.length, 1);
+  assert.match(gone[0], /pull_request rule: DIFFERS \(no pull_request rule on the gate/);
+  const changed = {
+    required_approving_review_count: 1, dismiss_stale_reviews_on_push: true, required_reviewers: [{ reviewer: { id: 1 } }], require_code_owner_review: true,
+    dismissal_restriction: { enabled: true, allowed_actors: [] }, require_last_push_approval: true, required_review_thread_resolution: true,
+    require_extra_approval_for_unattributed_changes: false, allowed_merge_methods: ['squash'],
+  };
+  assert.deepStrictEqual(Object.keys(changed).sort(), Object.keys(RM.gateDivergence('Kolwen-AI/Kolwen').pull_request).sort(), 'every stated parameter has a witness');
+  for (const [key, value] of Object.entries(changed)) {
+    const red = notOk(verdicts(divergentGate({ pull: { ...PULL, [key]: value } })));
+    assert.equal(red.length, 1, key + ': ' + red.join(' | '));
+    assert.ok(red[0].includes(key), 'the line names the parameter: ' + red[0]);
+    const missing = { ...PULL }; delete missing[key];
+    assert.equal(notOk(verdicts(divergentGate({ pull: missing }))).length, 1, key + ' absent from the answer is not the stated value');
+  }
+});
+
+test('a named gate divergence turns red when a bypass actor is added, when the answer carries no bypass list at all, and when there is no gate -- RED before 03g', () => {
+  const added = notOk(verdicts(divergentGate({ bypass: [{ actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'always' }] })));
+  assert.equal(added.length, 1);
+  assert.match(added[0], /bypass_actors: DIFFERS \(want \[\]/);
+  const unread = notOk(verdicts(divergentGate({ bypass: 'unlisted' })));
+  assert.equal(unread.length, 1, 'a token that cannot read the list never reads as an empty one');
+  assert.match(unread[0], /bypass_actors: DIFFERS \(the answer carries no list/);
+  const none = RM.gateDivergenceVerdicts([], RM.gateDivergence('Kolwen-AI/Kolwen'), 'main');
+  assert.equal(none.length, 1);
+  assert.equal(none[0].ok, false);
+});
+
+test('only the named repository diverges: every other repository has no entry, so its gate is judged as before; the name is matched without its letter case -- RED before 03g', () => {
+  assert.ok(RM.gateDivergence('kolwen-ai/KOLWEN'));
+  for (const name of ['TheColliery/CoalMine', 'TheColliery/.github', 'TheColliery/Kolwen', 'Kolwen-AI/Other', 'constructor', '__proto__', undefined]) assert.equal(RM.gateDivergence(name), null, String(name));
+});
+
+test('SWEEP-MARKS.md\'s gate row states the values the instrument holds, and says the second main-guard fact with its dated read -- RED before 03g', () => {
+  const row = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'SWEEP-MARKS.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('| Ruleset `dependabot-auto-merge-gate`'));
+  const named = row.slice(row.indexOf("Named divergence, Kolwen"));
+  const want = RM.gateDivergence('Kolwen-AI/Kolwen');
+  const off = /;\s(`[a-z_]+`(?:,\s`[a-z_]+`)*\sand\s`[a-z_]+`)\soff;/.exec(named);
+  assert.ok(off, 'the row lists the switches that are off');
+  for (const [key, value] of Object.entries(want.pull_request)) {
+    assert.ok(named.includes('`' + key + '`'), 'the row names ' + key);
+    if (value === false || value?.enabled === false) assert.ok(off[1].includes('`' + key + '`'), key + ' is among the switches that are off');
+    else if (value === true) assert.ok(named.includes('`' + key + '` true'), key);
+    else if (typeof value === 'number') assert.ok(named.includes('`' + key + '` ' + value), key);
+    else if (value.length === 0) assert.ok(named.includes('`' + key + '` empty'), key);
+    else assert.ok(named.includes('`' + key + '` `merge`, `squash` and `rebase`'), key);
+  }
+  assert.deepStrictEqual(want.bypass_actors, []);
+  assert.match(named, /bypass list is EMPTY/);
+  assert.match(named, /`GATE_DIVERGENCES`/, 'the row names where the instrument holds them');
+  assert.match(named, /which `main-guard` there carries too \(read at the API on 2026-12-03/, 'a fact the gate\'s own file does not show carries its own read');
+});

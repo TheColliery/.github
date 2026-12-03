@@ -633,7 +633,7 @@ test('skeleton-check.mjs --details when the list call fails: exit 1 naming the H
 
 // UMB-112 row 22: diffSettings never looked at the repository GET's status, so a 403/404/5xx made every
 // repoPatch/secretScanning line read as ordinary DRIFT (exit 0) instead of a failed read.
-function scratchUmbrellaWithRoom() {
+function scratchUmbrellaWithRoom(origin = 'TheColliery/Demo') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skel-settings-'));
   const SRC = path.dirname(SKELETON_SCRIPT);
   const gh = path.join(root, '.github');
@@ -643,7 +643,7 @@ function scratchUmbrellaWithRoom() {
   fs.mkdirSync(path.join(gh, 'templates'), { recursive: true });
   fs.copyFileSync(path.join(SRC, '..', 'templates', 'repo-settings.published-code.json'), path.join(gh, 'templates', 'repo-settings.published-code.json'));
   const room = path.join(root, 'CoalWorks', 'Demo');
-  write(path.join(room, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/TheColliery/Demo.git\n');
+  write(path.join(room, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/' + origin + '.git\n');
   write(path.join(room, '.github', 'workflows', 'ci.yml'), 'x');
   write(path.join(room, '.github', 'workflows', 'codeql.yml'), 'x');
   return root;
@@ -677,8 +677,8 @@ test('skeleton-check.mjs --settings: a 200 repository GET still prints the per-f
 
 // ---- 14h, UMB3-006 (CodeRabbit on skeleton-check.mjs: the workflow-token read, the ruleset list and its details) ----
 // A stub that answers each path (query string dropped) from a table: { status, json } or { pages: [...] } for a list read page by page.
-function runSettingsWithRoutes(routes) {
-  const root = scratchUmbrellaWithRoom();
+function runSettingsWithRoutes(routes, origin) {
+  const root = scratchUmbrellaWithRoom(origin);
   const stub = path.join(root, 'stub.mjs');
   fs.writeFileSync(stub, [
     "import fs from 'node:fs';",
@@ -930,4 +930,19 @@ test('placeholderVerdict: a line with one slot filled and one left, or a slot fi
   assert.equal(placeholderVerdict(NOTICE_SOURCE, filled.replace('Apache-2.0.', 'the {{LICENSE_BADGE}} licence.')), 'unfilled', 'a fill that holds a token');
   assert.equal(placeholderVerdict(NOTICE_SOURCE, NOTICE_SOURCE.replace(/\n/g, '\r\n')), 'unfilled', 'a raw CRLF copy');
   assert.equal(placeholderVerdict(NOTICE_SOURCE, filled), 'filled', 'every slot filled stays filled');
+});
+
+// 2026-12-03: --settings judges a gate the canon states differently against what the row states, and every other repository's gate as before.
+test('skeleton-check.mjs --settings: the named repository\'s gate (pull_request rule, empty bypass) reads as a named divergence, a removed rule reads DIFFERS, and the same shape elsewhere still DIFFERS -- RED before 03g', () => {
+  const pull = { required_approving_review_count: 0, dismiss_stale_reviews_on_push: false, required_reviewers: [], require_code_owner_review: false, dismissal_restriction: { enabled: false, allowed_actors: [] }, require_last_push_approval: false, required_review_thread_resolution: false, require_extra_approval_for_unattributed_changes: true, allowed_merge_methods: ['merge', 'squash', 'rebase'] };
+  const gate = (rules) => ({ id: 9, name: 'dependabot-auto-merge-gate', target: 'branch', enforcement: 'active', conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } }, bypass_actors: [], rules: [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'all-green', integration_id: 15368 }] } }, ...rules] });
+  const run = (origin, rules) => runSettingsWithRoutes({ ['/repos/' + origin]: { status: 200, json: { default_branch: 'main' } }, ['/repos/' + origin + '/rulesets']: { status: 200, json: [{ id: 9 }] }, ['/repos/' + origin + '/rulesets/9']: { status: 200, json: gate(rules) } }, origin).stdout;
+  const named = run('Kolwen-AI/Kolwen', [{ type: 'pull_request', parameters: pull }]);
+  assert.match(named, /ruleset "dependabot-auto-merge-gate" bypass_actors: identical[^\n]*NAMED DIVERGENCE/);
+  assert.match(named, /ruleset "dependabot-auto-merge-gate" pull_request rule: identical[^\n]*NAMED DIVERGENCE/);
+  assert.doesNotMatch(named, /bypass_actors: DIFFERS/);
+  assert.match(run('Kolwen-AI/Kolwen', []), /pull_request rule: DIFFERS \(no pull_request rule on the gate/);
+  const other = run('TheColliery/Demo', [{ type: 'pull_request', parameters: pull }]);
+  assert.match(other, /bypass_actors: DIFFERS \(want \[\{"actor_id":5/, 'every other repository: as before');
+  assert.doesNotMatch(other, /NAMED DIVERGENCE|pull_request rule:/);
 });
