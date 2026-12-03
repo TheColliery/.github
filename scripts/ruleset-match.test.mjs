@@ -430,7 +430,11 @@ test('a named gate divergence turns red when the pull_request rule is removed, a
     assert.equal(red.length, 1, key + ': ' + red.join(' | '));
     assert.ok(red[0].includes(key), 'the line names the parameter: ' + red[0]);
     const missing = { ...PULL }; delete missing[key];
-    assert.equal(notOk(verdicts(divergentGate({ pull: missing }))).length, 1, key + ' absent from the answer is not the stated value');
+    const gap = verdicts(divergentGate({ pull: missing })).filter((x) => !x.ok);
+    assert.equal(gap.length, 1, key + ' absent from the answer is not the stated value');
+    assert.ok(gap[0].unread && /pull_request rule: UNREAD/.test(gap[0].text), key + ' absent reads UNREAD, never DIFFERS (UMB4-171): ' + gap[0].text);
+    const both = verdicts(divergentGate({ pull: { ...missing, ...(key === 'require_code_owner_review' ? { required_approving_review_count: 1 } : { require_code_owner_review: true }) } })).filter((x) => !x.ok);
+    assert.ok(!both[0].unread && /pull_request rule: DIFFERS/.test(both[0].text), key + ' absent beside a parameter that differs still reads DIFFERS: ' + both[0].text);
   }
 });
 
@@ -438,9 +442,11 @@ test('a named gate divergence turns red when a bypass actor is added, when the a
   const added = notOk(verdicts(divergentGate({ bypass: [{ actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'always' }] })));
   assert.equal(added.length, 1);
   assert.match(added[0], /bypass_actors: DIFFERS \(want \[\]/);
-  const unread = notOk(verdicts(divergentGate({ bypass: 'unlisted' })));
+  const unread = verdicts(divergentGate({ bypass: 'unlisted' })).filter((x) => !x.ok);
   assert.equal(unread.length, 1, 'a token that cannot read the list never reads as an empty one');
-  assert.match(unread[0], /bypass_actors: DIFFERS \(the answer carries no list/);
+  assert.equal(unread[0].unread, true);
+  assert.match(unread[0].text, /bypass_actors: UNREAD \(the answer carries no list/);
+  assert.ok(!added.some((x) => /UNREAD/.test(x)), 'a list that is read and wrong stays DIFFERS');
   const none = RM.gateDivergenceVerdicts([], RM.gateDivergence('Kolwen-AI/Kolwen'), 'main');
   assert.equal(none.length, 1);
   assert.equal(none[0].ok, false);
@@ -485,4 +491,32 @@ test('the doc-twin reading follows the table: a value the table would hold inste
     ['required_approving_review_count', 1], ['require_extra_approval_for_unattributed_changes', false], ['require_code_owner_review', true], ['required_reviewers', [{ id: 1 }]],
   ];
   for (const [key, value] of other) assert.equal(rowSays(named, key, value), false, key + ' ' + JSON.stringify(value));
+});
+
+// UMB4-171: a field the answer omits is not a difference. The canon judge of every other gate says so about the bypass list too.
+test('gateBypassVerdicts: a gate whose answer carries no bypass list reads UNREAD, never DIFFERS and never identical -- RED before UMB4-171', () => {
+  const { bypass_actors: dropped, ...unlisted } = gate();
+  const v = gateBypassVerdicts([unlisted]);
+  assert.equal(v.length, 1);
+  assert.equal(v[0].ok, false);
+  assert.equal(v[0].unread, true);
+  assert.match(v[0].text, /"dependabot-auto-merge-gate" bypass_actors: UNREAD \(the answer carries no list/);
+  assert.ok(!gateBypassVerdicts([gate({ bypass_actors: [] })])[0].unread, 'an empty list that is read is a difference');
+});
+
+// UMB4-183 1.A (the auditor's mutant: the rule is looked for in every ruleset of the answer)
+test('a named gate divergence: the pull_request rule must sit IN the gate; the same rule in another ruleset of the answer does not count', () => {
+  const beside = { id: 2, name: 'beside', target: 'branch', enforcement: 'active', conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } }, bypass_actors: [], rules: [{ type: 'pull_request', parameters: PULL }] };
+  const red = notOk(RM.gateDivergenceVerdicts([divergentGate({ noPull: true }), beside], RM.gateDivergence('Kolwen-AI/Kolwen'), 'main'));
+  assert.equal(red.length, 1, red.join(' | '));
+  assert.match(red[0], /pull_request rule: DIFFERS \(no pull_request rule on the gate/);
+});
+
+// UMB4-183 1.B (the auditor's mutant: lists are compared by length only)
+test('a named gate divergence: a list of the same length with other content is not the stated list', () => {
+  for (const methods of [['merge', 'squash', 'squash'], ['merge', 'squash', 'fast_forward']]) {
+    const red = notOk(verdicts(divergentGate({ pull: { ...PULL, allowed_merge_methods: methods } })));
+    assert.equal(red.length, 1, methods.join(',') + ': ' + red.join(' | '));
+    assert.match(red[0], /pull_request rule: DIFFERS \(allowed_merge_methods /);
+  }
 });
