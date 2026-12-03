@@ -1,27 +1,74 @@
 # Advisory Pattern (TheColliery)
 
-> The shared shape for every GitHub **repository security advisory** a series room drafts: whether a finding gets one at all, the fields GitHub needs before a CVE can be requested, the body, and who does what. Sibling of [RELEASE-PATTERN.md](./RELEASE-PATTERN.md) (the shape of a Release) and companion to [DOC-PATTERN.md](./DOC-PATTERN.md), whose SECURITY.md row 2 already says that a fixed vulnerability is announced as an advisory and what `SECURITY.md` keeps of it; this file does not restate that row.
-> Born from a measured miss (2026-11-16, owner order UMB4-033, card BB-489): the CoalWash draft `GHSA-mx8v-3554-mxjj` was about a program with the user's own rights overwriting a file in the user's own folder. It failed the gate below and was closed unpublished on 2026-11-16 (no CVE). It had also reached the owner with no severity, no CVSS vector and no CWE, so GitHub's form kept its Request CVE button disabled. The second miss is why the fields are listed below; the first is why the gate comes first.
+> The shared shape for every GitHub **repository security advisory** a series room drafts: whether a finding gets one at all, the fields GitHub needs before a CVE can be requested, the body, and who does what. Sibling of [RELEASE-PATTERN.md](./RELEASE-PATTERN.md) (the shape of a Release) and companion to [DOC-PATTERN.md](./DOC-PATTERN.md), whose CHANGELOG.md section says which fix is a `### Security` entry and whose SECURITY.md row 2 says how an advisory is announced and what `SECURITY.md` keeps of it; this file restates neither.
+> Born from a measured miss (2026-11-16, owner order UMB4-033, card BB-489): the CoalWash draft `GHSA-mx8v-3554-mxjj` was about a program with the user's own rights overwriting a file in the user's own folder. It failed gate one below and was closed unpublished on 2026-11-16 (no CVE). It had also reached the owner with no severity, no CVSS vector and no CWE, so GitHub's form kept its Request CVE button disabled. The second miss is why the fields are listed below; the first is why the gates come first.
 
 <!-- coalmine: verified 2026-11-16 · exemplar GitHub Docs, repository security advisories (the six pages in "What GitHub says", each read 2026-11-16) · revalidate 90d -->
-## The gate: does this finding get an advisory at all
+## The gates: is this finding a vulnerability, and does it also get an advisory
 
-**Ask and answer this BEFORE any draft is written.** A finding that fails it has no advisory and no `SECURITY.md` write-up; it goes to the room's triage file and to its `CHANGELOG.md` line, and nothing else. The owner's rule (card BB-316 (4), 2026-10-28) is an advisory only for a finding an outsider can really attack, at any severity. On 2026-11-06 he widened it to a screen of several criteria: use the one that fits the case, and name it in the triage file. The four are below, each cited to its own public page, read 2026-11-16.
+**Two questions, asked in this order and answered BEFORE any draft is written** (the owner, card BB-723, 2026-12-03, amending his own rule of card BB-316 (4)). Gate one decides the CHANGELOG heading. Gate two decides whether a repository security advisory is drafted as well. A finding that fails gate one has no advisory, no `SECURITY.md` write-up and no `### Security` entry: it goes to the room's triage file and to its `CHANGELOG.md` line under `### Fixed`, and nothing else.
+
+<!-- coalmine: verified 2026-12-03 · exemplar CVE Numbering Authority Operational Rules v4.2.1 (sections 4.1 and 4.2.2) + CVSS v3.1 Specification Document (section 2.3) + Keep a Changelog 1.1.0, each read 2026-12-03 · revalidate 90d -->
+### Gate one: is it a vulnerability
+
+**A finding that passes is a `### Security` entry in the room's CHANGELOG, always, at any severity.** [DOC-PATTERN.md](./DOC-PATTERN.md), CHANGELOG.md, says what that entry names. The owner's rule (card BB-316 (4), 2026-10-28) counts a finding an outsider can really attack. On 2026-11-06 he widened it to a screen of several criteria: use the one that fits the case, and name it in the triage file. The four are below, each cited to its own public page. Criterion 3 was read again on 2026-12-03; criteria 1, 2 and 4 stand as read on 2026-11-16.
 
 | # | Criterion | The question it asks | Source |
 |---|---|---|---|
 | 1 | The house's own: an outsider triggers it | Can an OUTSIDER make it happen, through data they control: a repository the user clones, a file the user is sent, a network answer? A path where only the user supplies the data (their own configuration, a command they type) does not count. | The house rule, card BB-316 (4). |
 | 2 | A security boundary is crossed | Does it violate the goal or intent of a security boundary: network to machine, one user to another? "By default, components are not considered boundaries unless explicitly named as such." | [Microsoft Security Servicing Criteria for Windows](https://www.microsoft.com/en-us/msrc/windows-security-servicing-criteria) |
-| 3 | It is a vulnerability by the CVE program's definition | "an instance of one or more weaknesses in a Product that can be exploited, causing a negative impact to confidentiality, integrity, or availability; a set of conditions or behaviors that allows the violation of an explicit or implicit security policy." Conditions that "do not lead to a security impact SHOULD NOT be determined to be Vulnerabilities" (4.1.2), and neither do "Well-documented or commonly-understood non-default configuration or runtime changes made by an authorized user" (4.1.3). | [CVE Numbering Authority Operational Rules, version 4.1.0, effective 2025-05-14, section 4.1](https://www.cve.org/Resources/Roles/Cnas/CNA_Rules_v4.1.0.pdf) (read 2026-11-16; section 4.1 reads the same in version 4.0; the current version is listed on [cve.org](https://www.cve.org/resourcessupport/allresources/cnarules)) |
+| 3 | It is a vulnerability by the CVE program's definition | "An instance of one or more weaknesses in a Product that can be exploited, causing a negative impact to confidentiality, integrity, or availability; a set of conditions or behaviors that allows the violation of an explicit or implicit security policy." Conditions that "do not lead to a security impact SHOULD NOT be determined to be Vulnerabilities" (4.1.2), and neither are "well-documented or commonly-understood non-default configuration or runtime changes made by an authorized user" (4.1.3.5). A brute-force cost in time or resources is not one by itself (4.1.5). | [CVE Numbering Authority Operational Rules, version 4.2.1](https://www.cve.org/resourcessupport/allresources/cnarules), approved by the CVE Board 2026-10-14, effective 2026-10-20 (read 2026-12-03 from the page's own source; the definition is the program Glossary's, and section 4.1 opens with it) |
 | 4 | The attacker already has what it would gain | An attacker who already controls the machine or already runs as the user gains nothing, so it does not count: "The attacker's code, when it runs as your user account on your machine, can do anything you can do." | [Chromium security FAQ, "Why aren't compromised/infected machines in Chrome's threat model?"](https://chromium.googlesource.com/chromium/src/+/main/docs/security/faq.md) |
 
 How the four are used:
 
-- **The reviewer names the criterion that decided each finding, and why, in the triage file, for every finding** (the attack route if it passes, the reason it fails if it does not). A draft with no such line behind it has not passed the gate. Criteria 1 to 3 say what makes a finding count; criterion 4 says what does not.
+- **The reviewer names the criterion that decided each finding, and why, in the triage file, for every finding** (the attack route if it passes, the reason it fails if it does not). A finding with no such line behind it has not passed. Criteria 1 to 3 say what makes a finding count; criterion 4 says what does not.
 - **An unclear case counts as attackable** and goes to CoalBoard to rule. It is never dropped on a guess.
-- **Severity does not decide it.** A LOW finding an outsider can trigger gets an advisory; a HIGH finding that only a program already running as the user can trigger does not.
+- **Severity decides neither gate.** A LOW finding an outsider can trigger is a `### Security` entry; a HIGH finding that only a program already running as the user can trigger is not. Gate two reads the promise and the impact, never the severity word or the score.
 
-The gate applies to every finding from a Deep Scan in every repo, and to any other fixed vulnerability a room would announce.
+### Gate two: does the entry also get an advisory
+
+**The question: does this vulnerability make untrue a security promise the product states or plainly implies, AND is its impact not limited?** Both yes: an advisory is drafted too. Either no: it stops at its `### Security` entry, which is then the whole disclosure. It also stops there when it reaches a niche configuration only.
+
+The line is the owner's (card BB-723). It follows a pattern he chose from one seller's policy, the Go project's, and is named as that, not as a standard: Go sorts a security issue by what it breaks and how far it reaches, not by a severity label ("violations of committed security properties" on one side; issues that "affect niche configurations, have very limited impact, or are already widely known" on the other; [Go Security Policy](https://go.dev/doc/security/policy), read 2026-12-03).
+
+**What a promise is read FROM: the product's own shipped words at the affected version, and nothing else.**
+
+- `README.md` (what the tool does, what it never does, its permissions row), `SECURITY.md` (its scope), the text a user or an agent reads to run it (`SKILL.md`, the command files, the documented config keys and what each may change), the product's row in [PERMISSION-MATRIX.md](./PERMISSION-MATRIX.md), and the CHANGELOG and Release lines that still stand.
+- **Plainly implied** means the product ships a control whose only job is security: a question before an action implies that nothing is done before it is answered; a guard on depth, size or path implies that no input passes it; a setting a project "may only lower" implies that a cloned repository cannot raise it. The definition gate one takes says the same in its own words: "an explicit or implicit security policy".
+- **Not a source:** the house's working files (a blueprint, a triage or memory file, a rule a user never sees), an intention that was never shipped, and another product's text.
+- The triage line QUOTES the promise and names the file and line it stands in, or names the control that implies it. A promise nobody can point to is not one.
+
+**What "limited" is read FROM: the worst outcome the triage line states, in the words the scoring standard already uses.** The house scores every advisory by CVSS 3.1, and that standard's impact metrics draw this line ([CVSS v3.1 Specification Document](https://www.first.org/cvss/v3-1/specification-document), section 2.3, read 2026-12-03):
+
+| | Limited (the standard's Low, or None) | Not limited (the standard's High) |
+|---|---|---|
+| Confidentiality | "the attacker does not have control over what information is obtained, or the amount or kind of loss is limited" | "a total loss of confidentiality", or what is disclosed "presents a direct, serious impact" |
+| Integrity | "the attacker does not have control over the consequence of a modification, or the amount of modification is limited" | "a total loss of integrity, or a complete loss of protection" |
+| Availability | "Performance is reduced or there are interruptions in resource availability" | "a total loss of availability", or a loss with "a direct, serious consequence" |
+
+- The impact is limited when all three read limited and the effect stays inside the product (the standard's Scope unchanged). One reading of not limited is enough for an advisory.
+- Only the impact half is read. How hard the attack is (the standard's exploitability metrics), the score and the severity word do not enter: gate one already found that an outsider can do it.
+- **A niche configuration** is one the product's own documents name as not the default, or a platform its support table does not list as validated. The CVE program draws the same line at the default (rules 4.1.3 to 4.1.3.5).
+- The triage line states the worst outcome, which of the three it touches, and the reading of each. An unclear reading counts as not limited and goes to CoalBoard, as at gate one.
+
+**What the multi-party rule nearest this question says, and where this gate is narrower.** The CVE program's rule 4.2.2.2: "CNAs SHOULD Publicly Disclose and assign a CVE ID if the Vulnerability: has the potential to cause significant harm, or requires action or risk assessment by parties other than the CNA or Supplier." It is addressed to a CNA, which for these repositories is GitHub, not the room. A `### Security` entry already makes a vulnerability Publicly Disclosed in that program's sense (its Glossary: "The publication of most vulnerability advisories, software updates, proof-of-concept exploit code, or other detailed information"). What gate two withholds for a limited finding is the advisory, and with it the route to a CVE number. That difference is the owner's choice and is named here, not hidden.
+
+**The five rulings under this gate** (labelled illustrations; the question above decides a new case, never a likeness to one of these):
+
+| Case | The promise, and where it stands | The worst outcome, as the card or the advisory states it | Ruling |
+|---|---|---|---|
+| CoalMine, card BB-708 (2026-12-03) | a cloned repository cannot force a full scan (`README.md`) | more tokens spent on the end-of-session scan; no other file read, nothing written, no network | promise untrue, impact limited: `### Security`, no advisory |
+| CoalWash, card BB-718 (2026-12-03), two config keys | the user's own `localOnly` setting; the size of a re-tier run | memory text shown to a helper agent of the user's own session; a wider run that still waits for the user's press, prints its scope and has a snapshot | impact limited: `### Security`, no advisory |
+| CoalBoard, card BB-717, re-opened by card BB-723 | the last question before an apply, the product's main promise | a staged fix applied with that question skipped; nothing read out or sent | promise untrue, impact not limited (the protection is lost whole): an advisory after the fact, written from what the re-measurement of the fixed text shows (run T-35a-10); no draft before that run ends |
+| CoalLedger, card BB-684 (signed 2026-12-01) | the `doc-too-nested` depth guard | a stranger's document passes the guard three ways and runs the quadratic parse | decided under the earlier one-gate rule: an advisory with the PATCH release, no CVE |
+| CoalLedger, `GHSA-gmqp-9mmj-9grj` (T-33, published 2026-11-03) | the nesting guard | "The only effect is CPU time on the victim's machine"; nothing disclosed or changed (Availability Low) | published under the earlier one-gate rule. By this gate it reads limited. It stays: a published advisory is not withdrawn |
+
+**The publish click is the owner's on every advisory**, by a card when a draft is ready (The seats, below). No room seat publishes one or requests a CVE.
+
+The gates apply to every finding from a Deep Scan in every repo, and to any other fixed vulnerability a room would announce.
+
+FORCE: MUST for both gates, in this order, and for what each triage line names; gate one's definition is the CVE program's and gate two's impact words are CVSS 3.1's, each conformed to and never re-derived. FOURTH TENSE: prose. Nothing reads a triage file for either line, nothing compares a `### Security` entry with the advisories a room holds, and nothing checks that a promise the triage line quotes still stands in the file it names.
 
 ## What GitHub says (read 2026-11-16)
 
@@ -79,9 +126,9 @@ The same roles the house gives a Release (a drafter, a checker, a signer, then t
 
 | Seat | Who | Does |
 |---|---|---|
-| Gate | the room's reviewer | Writes the triage line for each finding, naming the criterion that decided it and why (the gate above), before anyone drafts. |
+| Gate | the room's reviewer | Writes the triage line for each finding before anyone drafts: for gate one, the criterion that decided it and why; for a finding that passed, gate two's two answers (the promise quoted with the file it stands in, and the worst outcome with its reading as limited or not). |
 | Drafter | the room's doc-writer | Writes the body and fills every field above, from the CHANGELOG entry and the fix commit. |
-| Checker | the room's reviewer | Reads the draft against this pattern, not against its author's account: the gate's triage line present, every field set, the vector scored from the stated trigger, a CWE chosen, the range and patched version equal in the fields and the body, a credit named, a References section. A draft that fails one is bounced to the drafter with the failing row, never patched by the checker. |
+| Checker | the room's reviewer | Reads the draft against this pattern, not against its author's account: both gates answered in the triage file (gate two as yes on both halves), every field set, the vector scored from the stated trigger, a CWE chosen, the range and patched version equal in the fields and the body, a credit named, a References section. A draft that fails one is bounced to the drafter with the failing row, never patched by the checker. |
 | Signer | the room's department head | Creates the draft through REST (DOC-PATTERN SECURITY.md row 2) only after the checker passes, and states in its return which fields were set and who checked. |
 | Publisher | the owner | Publishing the advisory and requesting its CVE are the owner's. He presses them, or main does on the owner's go for the batch, through REST, reading each back; this is the practice DOC-PATTERN SECURITY.md row 2 states. No room seat publishes or requests a CVE on its own. The CVE is requested before the advisory is published: the request does not make the advisory public (concepts page above), and GitHub adds the number after publication. |
 
@@ -115,4 +162,4 @@ Published advisories are not rewritten to this pattern by this file. Editing one
 
 FOURTH TENSE: nothing mechanical. No script or gate refuses a draft without a severity, a vector, a CWE or a triage line; the only check that has fired is GitHub's own form, which disabled the Request CVE button on `GHSA-mx8v-3554-mxjj`, the latest and most public point to learn that a field is missing. The checker seat above is prose, applied by the room's reviewer. A later unit can read a draft through REST and print the missing fields; none is built.
 
-FORCE: MUST for the gate and its named criterion, for severity (a CVSS 3.1 vector) and the affected range (GitHub's requirements, above), for the patched version and at least one CWE (the house's own bar; GitHub's publishing page warns without a fix version but lets the advisory out), for a stated credit before a draft is signed, and for the seats; prefer for the body's heading order and wording.
+FORCE: MUST for the two gates and what each triage line names, for severity (a CVSS 3.1 vector) and the affected range (GitHub's requirements, above), for the patched version and at least one CWE (the house's own bar; GitHub's publishing page warns without a fix version but lets the advisory out), for a stated credit before a draft is signed, and for the seats; prefer for the body's heading order and wording.
