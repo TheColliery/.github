@@ -376,9 +376,10 @@ test('a WAIT that arrives after the last running file has ended starts the next 
 // runs the same fixture against the line turned to 0, so that a fixture which stops reaching the line fails here instead of passing for nothing.
 const NO_CODE_LINE = 'code = c === null ? 1 : c;';
 test('a test run that dies by a signal fails the gate: exit 1 -- venue-only: a death by signal is observable on POSIX, so it skips visibly where it is not', (t) => {
-  const probe = spawnSync(process.execPath, ['--max-old-space-size=64', '-e', "process.kill(process.pid, 'SIGKILL'); setTimeout(() => {}, 5000)"], { timeout: 30000 });
-  if (probe.signal !== 'SIGKILL') { t.skip(`a self-kill is not reported as a signal here (status ${probe.status}, signal ${probe.signal}): the ubuntu and macOS runners clear this`); return; }
   const w = laidOut(0);
+  const { dir } = w;
+  const probe = spawnSync(process.execPath, ['--max-old-space-size=64', '-e', "process.kill(process.pid, 'SIGKILL'); setTimeout(() => {}, 5000)"], { timeout: 30000, env: sandboxEnv(dir) });
+  if (probe.signal !== 'SIGKILL') { t.skip(`a self-kill is not reported as a signal here (status ${probe.status}, signal ${probe.signal}): the ubuntu and macOS runners clear this`); return; }
   fs.writeFileSync(path.join(w.dir, 'selfkill.test.mjs'), "process.kill(process.pid, 'SIGKILL');\n");
   fs.writeFileSync(path.join(w.dir, 'runkill.test.mjs'), "process.kill(process.ppid, 'SIGKILL');\nprocess.kill(process.pid, 'SIGKILL');\n");
   for (const f of ['selfkill.test.mjs', 'runkill.test.mjs']) {
