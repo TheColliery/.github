@@ -1023,6 +1023,9 @@ test('skeleton-check.mjs --settings: an alerts or private-reporting read that is
     const r = runSettingsWithRoutes(routes);
     assert.match(r.stdout, new RegExp(`\\[settings\\]: FAIL \\(GET ${base}${tail} -> HTTP 403\\)`), r.stdout);
     assert.match(r.stdout, /, 1 failed read\(s\), /);
+    const after = r.stdout.slice(r.stdout.indexOf('[settings]: FAIL'));
+    assert.match(after, /actionsWorkflowToken\.default_workflow_permissions: /, 'a refused read costs its own lines only: the reads after it are still judged');
+    assert.match(after, /ruleset \(rules: /);
     assert.equal(r.status, 1);
   }
   const off = runSettingsWithRoutes({ ...rules, [base + '/vulnerability-alerts']: { status: 404 } });

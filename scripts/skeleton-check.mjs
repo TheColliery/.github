@@ -261,27 +261,32 @@ async function diffSettings(counted, kind, ownerRepo, settingsPath) {
     else settle(counted, got === want ? 'ok' : 'differs', `secretScanning: ${got === want ? 'identical' : `DIFFERS (want ${want}, live ${got})`}`);
   }
 
-  if (settings.vulnerabilityAlerts?.enable) {
+  // One read of one setting that fails is counted and costs its own lines only: the reads after it are still judged.
+  const attempt = async (fn) => {
+    try { await fn(); } catch (e) { console.log(`  [settings]: FAIL (${e.message})`); counted.read++; }
+  };
+
+  if (settings.vulnerabilityAlerts?.enable) await attempt(async () => {
     const r = await ghGet(token, `${base}/vulnerability-alerts`);
     // 204 is on and 404 is off; any other refusal is a read that failed, not a setting that differs
     if (!r.ok && r.status !== 404) throw new Error(`GET ${base}/vulnerability-alerts -> HTTP ${r.status}`);
     settle(counted, r.status === 204 ? 'ok' : 'differs', `vulnerabilityAlerts: ${r.status === 204 ? 'identical (enabled)' : `DIFFERS (HTTP ${r.status}, expected 204 enabled)`}`);
-  }
+  });
 
   if (settings.privateVulnerabilityReporting?.status === 'n/a') {
     console.log(`    privateVulnerabilityReporting: N/A (${settings.privateVulnerabilityReporting.reason})`);
-  } else if (settings.privateVulnerabilityReporting?.enable) {
+  } else if (settings.privateVulnerabilityReporting?.enable) await attempt(async () => {
     // Unlike vulnerability-alerts (204/404), this endpoint returns 200 with a JSON body
     // {"enabled": bool} — confirmed live 2026-09-03 (a 200/enabled:false reply on a repo
     // where the feature was never turned on, not a 404).
     const answer = await readObject(token, `${base}/private-vulnerability-reporting`);
     if (answer.enabled === undefined) settle(counted, 'unread', 'privateVulnerabilityReporting: UNREAD (the answer omits enabled; want true)');
     else settle(counted, answer.enabled === true ? 'ok' : 'differs', `privateVulnerabilityReporting: ${answer.enabled === true ? 'identical (enabled)' : `DIFFERS (body ${JSON.stringify(answer)})`}`);
-  }
+  });
 
-  if (settings.actionsWorkflowToken) {
+  if (settings.actionsWorkflowToken) await attempt(async () => {
     diffFields(counted, 'actionsWorkflowToken', settings.actionsWorkflowToken, await readObject(token, `${base}/actions/permissions/workflow`));
-  }
+  });
 
   if (settings.ruleset?.status === 'n/a') {
     console.log(`    ruleset: N/A (${settings.ruleset.reason})`);
