@@ -7,11 +7,12 @@ import { scanChildEnv, censusChildEnv, SANDBOX_KEYS } from './child-env-census.m
 import { gitBlobId } from './git-env-census.mjs';
 
 // The fixtures spell the spawners in capitals: the repo's text-level spawn policing (a timeout, an env word) reads raw source and cannot tell a fixture string from a call.
-const PAIRS = [['SPAWNSYNC', 'spawnSync'], ['EXECFILESYNC', 'execFileSync'], ['EXECFILE', 'execFile'], ['FORK', 'fork']];
+const PAIRS = [['SPAWNSYNC', 'spawnSync'], ['EXECFILESYNC', 'execFileSync'], ['EXECFILE', 'execFile'], ['FORK', 'fork'], ['EXECSYNC', 'execSync'], ['EXEC', 'exec']];
 const RESTORE = (t) => PAIRS.reduce((s, [a, b]) => s.split(a + '(').join(b + '('), t);
 const scan = (text, pins = [], opts = {}) => scanChildEnv([{ rel: 'fixture.test.mjs', text: RESTORE(text) }], pins, opts);
 const IMPORT = "import { spawnSync, execFileSync, execFile, fork } from 'node:child_process';\n";
 const FIVE = 'HOME: d, USERPROFILE: d, TEMP: d, TMP: d, TMPDIR: d';
+const WAVES = "import { runWaves } from './lib/wave-run.mjs';\n";
 
 // [name, fixture, expected finding count, a regex the one finding matches]
 const REFUSED = [
@@ -25,7 +26,7 @@ const REFUSED = [
   ['a destructured dynamic import', "const { spawnSync } = await import('node:child_process');\nSPAWNSYNC('node', [], { env: process.env });", /passes process\.env whole/],
   ['an imported name under an alias', "import { spawnSync as run } from 'node:child_process';\nrun('node', [], { env: process.env });", /passes process\.env whole/],
   ['the canon helper runWaves, called as a member', "const wave = await import('./wave-run.mjs');\nawait wave.runWaves({ files: ['a'], cwd: d, env: process.env, heapMb: 512 });", /passes process\.env whole/],
-  ['the canon helper runSuite', "runSuite({ repo, tests, env: process.env });", /passes process\.env whole/],
+  ['the helper runSuite, a room helper, still counted', "runSuite({ repo, tests, env: process.env });", /passes process\.env whole/],
   ['env held in a const', `${IMPORT}const env = process.env;\nSPAWNSYNC('node', [], { env });`, /passes process\.env whole/],
   ['options held in a const', `${IMPORT}const opts = { cwd: d, env: process.env };\nSPAWNSYNC('node', [], opts);`, /passes process\.env whole/],
   ['a helper of the file that returns process.env', `${IMPORT}const childEnv = () => process.env;\nSPAWNSYNC('node', [], { env: childEnv() });`, /passes process\.env whole/],
@@ -222,7 +223,7 @@ const CLOSED = [
   ['options with other members around the env', `${IMPORT}const run = (o) => SPAWNSYNC('node', [], { ...o, cwd: d, env: { ${FIVE} }, encoding: 'utf8' });`],
   ['options as the second argument', `${IMPORT}EXECFILESYNC('git', { env: { ${FIVE} } });`],
   ['an inline callback after the options', `${IMPORT}EXECFILE('git', ['x'], { env: { ${FIVE} } }, (err) => done(err));`],
-  ['a canon helper whose options are a literal at the call', `runWaves({ files: [], env: { ${FIVE} } });`],
+  ['a canon helper whose options are a literal at the call', `${WAVES}runWaves({ files: [], env: { ${FIVE} } });`],
   ['the shared helper at the call', `${IMPORT}${SB}SPAWNSYNC('node', [], { env: sandboxEnv(d, { X: '1' }) });`],
   ['the shared helper under another name, from a folder outside scripts', `${IMPORT}import { sandboxEnv as box } from '../../scripts/lib/sandbox-env.mjs';\nSPAWNSYNC('node', [], { env: box(d) });`],
   ['the shared helper handed an extra it cannot read: its keys come after it', `${IMPORT}${SB}const run = (extra) => SPAWNSYNC('node', [], { env: sandboxEnv(d, extra) });`],
@@ -247,9 +248,9 @@ const OUTSIDE = [
   ['a literal that spreads the shared helper', `${IMPORT}${SB}SPAWNSYNC('node', [], { env: { ...sandboxEnv(d), X: '1' } });`],
   ['a choice between two sandboxes', `${IMPORT}SPAWNSYNC('node', [], { env: x ? { ${FIVE} } : { ${FIVE} } });`],
   ['options held in a name', `${IMPORT}const o = { env: { ${FIVE} } };\nSPAWNSYNC('node', [], o);`],
-  ['options spread from a name', `const base = { files: [], env: { ${FIVE} } };\nrunWaves({ ...base });`],
+  ['options spread from a name', `${WAVES}const base = { files: [], env: { ${FIVE} } };\nrunWaves({ ...base });`],
   ['a computed key after the env', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE} }, ['cwd']: d });`],
-  ['a spread of what a helper returns after the env', `const limits = () => ({ heapMb: 1 });\nrunWaves({ files: [], env: { ${FIVE} }, ...limits() });`],
+  ['a spread of what a helper returns after the env', `${WAVES}const limits = () => ({ heapMb: 1 });\nrunWaves({ files: [], env: { ${FIVE} }, ...limits() });`],
   ['a spread of an unknown name after the keys, held empty', `${IMPORT}const none = {};\nSPAWNSYNC('node', [], { env: { ${FIVE}, ...none } });`],
   ['a computed key of another name after the keys', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE}, ['X']: y } });`],
   ['a method after the keys', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE}, toString() { return ''; } } });`],
@@ -278,5 +279,53 @@ for (const [name, text] of OUTSIDE) {
     const r = asked(text);
     assert.deepEqual(r.findings, [], name);
     assert.ok(r.calls === 1 && r.ok === 0 && r.unread === 1, `${name}: ${JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unread, inherit: r.inherit, nohome: r.nohome })}`);
+  });
+}
+
+// ---- 2026-12-04: the signature a call is read by, the spelling of a key, the identity of a helper. [name, fixture, verdict, spawner calls, default findings]
+const CP_ALL = "import { spawn, spawnSync, execFile, execFileSync, fork, exec, execSync } from 'node:child_process';\n";
+const SIGNED = [
+  // exec and execSync take their options SECOND, read by the IMPORTED name: an array there is the options Node reads, and it names no env
+  ['execSync with an array where its options are', `${CP_ALL}EXECSYNC('x', [], { env: { ${FIVE} } });`, 'inherit', 1, 0],
+  ['execSync imported under the name of a spawner', `import { execSync as spawnSync } from 'node:child_process';\nSPAWNSYNC('x', [], { env: { ${FIVE} } });`, 'inherit', 1, 0],
+  ['exec destructured under another name', `const { exec: run } = require('node:child_process');\nrun('x', [], { env: { ${FIVE} } });`, 'inherit', 1, 0],
+  ['execSync as a member of the namespace', `import cp from 'node:child_process';\ncp.EXECSYNC('x', [], { env: { ${FIVE} } });`, 'inherit', 1, 0],
+  ['control: execSync with its options second', `${CP_ALL}EXECSYNC('x', { env: { ${FIVE} } });`, 'ok', 1, 0],
+  ['control: exec with its options second and a callback', `${CP_ALL}EXEC('x', { env: { ${FIVE} } }, (e) => done(e));`, 'ok', 1, 0],
+  // a string key written with an escape is a key the census does not read: it may be `env`, or one of the five
+  ['an escaped env key after the env', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE} }, 'e\\x6ev': process.env });`, 'unread', 1, 0],
+  ['an escaped temp key after the five', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE}, 'T\\x45MP': process.env.TEMP } });`, 'unread', 1, 0],
+  ['an escaped profile key after the five', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE}, 'USERPR\\x4fFILE': process.env.USERPROFILE } });`, 'unread', 1, 0],
+  ['control: an escaped key before the env, which the env then wins over', `${IMPORT}SPAWNSYNC('node', [], { 'e\\x6ev': process.env, env: { ${FIVE} } });`, 'ok', 1, 0],
+  // a helper reads sandboxed only as the canon's own: runWaves, imported by that name from a lib/wave-run.mjs
+  ['a function of the file under a helper name', `${IMPORT}function runSuite(o) { return SPAWNSYNC('node', ['-e', '']); }\nrunSuite({ env: { ${FIVE} } });`, 'unread', 2, 0],
+  ['the canon helper name from another module', `import { runWaves } from './my-runner.mjs';\nawait runWaves({ env: { ${FIVE} } });`, 'unread', 1, 0],
+  ['a helper name called as a member', `tool.runSuite({ env: { ${FIVE} } });`, 'unread', 1, 0],
+  ['the canon helper as a member of its module', `const wave = await import('./lib/wave-run.mjs');\nawait wave.runWaves({ env: { ${FIVE} } });`, 'unread', 1, 0],
+  ['runSuite, which the canon module does not export', `import { runSuite } from './lib/wave-run.mjs';\nrunSuite({ env: { ${FIVE} } });`, 'unread', 1, 0],
+  ['the canon helper name bound by a default import', `import runWaves from './lib/wave-run.mjs';\nrunWaves({ env: { ${FIVE} } });`, 'unread', 1, 0],
+  ['the canon helper name bound a second time', `${WAVES}function f(runWaves) { runWaves({ env: { ${FIVE} } }); }`, 'unread', 1, 0],
+  ['control: the canon helper imported by name', `${WAVES}runWaves({ files: [], env: { ${FIVE} } });`, 'ok', 1, 0],
+  // the shared helper is bound by a named import only
+  ['the shared helper name bound by a default import', `${IMPORT}import sandboxEnv from './lib/sandbox-env.mjs';\nSPAWNSYNC('node', [], { env: sandboxEnv(d) });`, 'unread', 1, 0],
+  ['the shared helper name bound to the whole module', `${IMPORT}import * as sandboxEnv from './lib/sandbox-env.mjs';\nSPAWNSYNC('node', [], { env: sandboxEnv(d) });`, 'unread', 1, 0],
+  ['control: the shared helper named beside a default import', `${IMPORT}import box, { sandboxEnv } from './lib/sandbox-env.mjs';\nSPAWNSYNC('node', [], { env: sandboxEnv(d) });`, 'ok', 1, 0],
+  // the word for a call Node refuses, for two option objects, and for spread arguments
+  ['two arrays before the options, which Node refuses', `${IMPORT}SPAWNSYNC('x', [], [], { env: { ${FIVE} } });`, 'unread', 1, 0],
+  ['two option objects, the first sandboxed: Node reads it, and the call is no closed shape', `${IMPORT}SPAWNSYNC('x', { env: { ${FIVE} } }, { env: process.env });`, 'unread', 1, 0],
+  ['two option objects, the first handing the environment over', `${IMPORT}SPAWNSYNC('x', { env: process.env }, { env: { ${FIVE} } });`, 'whole', 1, 1],
+  ['every argument spread', `${IMPORT}const run = (a) => SPAWNSYNC(...a);`, 'unread', 1, 0],
+  ['a spread before options that name no env', `${IMPORT}const run = (a) => EXECFILESYNC(...a, { cwd: d });`, 'unread', 1, 0],
+  ['control: options that hand the environment over after a spread stay a finding', `${IMPORT}const run = (a) => SPAWNSYNC(...a, { env: process.env });`, 'whole', 1, 1],
+  ['control: a spread after the options does not move them', `${IMPORT}const run = (a) => SPAWNSYNC('x', [], { cwd: d }, ...a);`, 'inherit', 1, 0],
+];
+for (const [name, text, verdict, calls, byDefault] of SIGNED) {
+  test(`child-env census, by signature, spelling and identity: ${name}`, () => {
+    const r = scan(text);
+    const said = JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, inherit: r.inherit, whole: r.whole, findings: r.findings });
+    assert.equal(r.calls, calls, said);
+    assert.equal(r.ok, verdict === 'ok' ? 1 : 0, said);
+    assert.equal(r[verdict], 1, said);
+    assert.equal(r.findings.length, byDefault, said);
   });
 }

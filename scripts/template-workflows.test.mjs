@@ -2624,7 +2624,9 @@ const { scanChildEnv } = await import(pathToFileURL(path.join(TEMPLATES, 'overla
 const { collectScriptsMjs } = await import(pathToFileURL(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', 'git-env-census.mjs')).href);
 const CHILD_ENV_PINS = [];
 // `unread` calls, file by file: the census reads `ok` only for the closed set of shapes it can prove (its header), and none of these calls is written in one. A RATCHET: a count moves only
-// with the edit that moves it. Why they stand, by file group:
+// with the edit that moves it. WHAT A COUNT IS: calls not yet written in a shape the census proves, never exposures (the whole-question read above finds nothing in these files, and each
+// group below names what sandboxes its children). BRINGING ONE DOWN means rewriting a call so that its environment is a literal at the call with the five keys last, or `sandboxEnv` there;
+// a count never falls because the census was made to read more as `ok`. Why they stand, by file group:
 //   the scanner family (secret-gate and secret-scan tests, here and in the two templates): carried from the scanner canon and not changed here; their environments are built by
 //   gitEnv(), gateEnv() and childEnv(), and the last two write the caller's object after the keys;
 //   decide-upload, prune-release-zips, release-notes and verify-release-shape: a childEnv that lets a case override a sandbox key it names in `allow`, refused at run time otherwise;
@@ -2632,7 +2634,7 @@ const CHILD_ENV_PINS = [];
 const CHILD_ENV_UNREAD = {
   'scripts/front-door-links.test.mjs': 9,
   'scripts/gate-check-source.test.mjs': 1,
-  'scripts/gate-test-run.test.mjs': 5,
+  'scripts/gate-test-run.test.mjs': 8,
   'scripts/overlay-entry-guards.test.mjs': 2,
   'scripts/secret-gate.test.mjs': 24,
   'scripts/secret-scan-copies.test.mjs': 1,
@@ -2735,7 +2737,7 @@ test('SKILL-REPO-PATTERN.md Layer 4 carries the child-env-census row: the rule, 
   const row = PATTERN.split('\n').find((l) => l.startsWith('| `scripts/lib/child-env-census.mjs`'));
   assert.ok(row, 'the row exists');
   for (const re of [/child-env-census\.test\.mjs/, /`HOME`, `USERPROFILE`, `TEMP`, `TMP` and `TMPDIR`/, /`process\.env` whole/, /spreadList/, /RATCHET/, /ships NO pin|NO pin/, /git-env-census\.mjs/, /unread/, /MUST for the rule/,
-    /names no `env`/, /`nohome`/, /`inherit`/, /`operator`/, /reach: 'finding'/, /`sandboxEnv` imported by that name from a `lib\/sandbox-env\.mjs`/, /what the child gets/, /AFTER everything it is handed/, /never `ok`/, /`APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and `HOMEPATH`[^|]*not judged/, /`partial`[^|]*`\{ HOME: process\.env\.HOME \}`/, /closed set/, /after every spread, computed key or method/, /keeps a `whole` or `partial` finding/]) assert.match(row, re);
+    /names no `env`/, /`nohome`/, /`inherit`/, /`operator`/, /reach: 'finding'/, /`sandboxEnv` imported by that name in braces from a `lib\/sandbox-env\.mjs`/, /second for `exec` and `execSync`, told by the imported name/, /`runWaves` imported by that name from a `lib\/wave-run\.mjs`, the one helper that can read sandboxed/, /a key written with an escape is not one/, /An `unread` count is the number of calls not yet written in a shape the census can prove, never a number of exposures/, /what the child gets/, /AFTER everything it is handed/, /never `ok`/, /`APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and `HOMEPATH`[^|]*not judged/, /`partial`[^|]*`\{ HOME: process\.env\.HOME \}`/, /closed set/, /after every spread, computed key or method/, /keeps a `whole` or `partial` finding/]) assert.match(row, re);
   // an unescaped pipe splits a table cell, inside a code span too (the markdownlint run is CI's, not the commit gate's)
   assert.equal(row.trim().split(/(?<!\\)\|/).length - 2, 3, 'the row keeps its three cells: write a pipe inside it with a backslash before it');
   for (const f of ['child-env-census.mjs', 'child-env-census.test.mjs']) assert.ok(fs.existsSync(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', f)), f + ' is in the overlay lib folder');
