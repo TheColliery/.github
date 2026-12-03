@@ -451,22 +451,38 @@ test('only the named repository diverges: every other repository has no entry, s
   for (const name of ['TheColliery/CoalMine', 'TheColliery/.github', 'TheColliery/Kolwen', 'Kolwen-AI/Other', 'constructor', '__proto__', undefined]) assert.equal(RM.gateDivergence(name), null, String(name));
 });
 
-test('SWEEP-MARKS.md\'s gate row states the values the instrument holds, and says the second main-guard fact with its dated read -- RED before 03g', () => {
+const gateRowNamed = () => {
   const row = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'SWEEP-MARKS.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('| Ruleset `dependabot-auto-merge-gate`'));
-  const named = row.slice(row.indexOf("Named divergence, Kolwen"));
-  const want = RM.gateDivergence('Kolwen-AI/Kolwen');
-  const off = /;\s(`[a-z_]+`(?:,\s`[a-z_]+`)*\sand\s`[a-z_]+`)\soff;/.exec(named);
-  assert.ok(off, 'the row lists the switches that are off');
-  for (const [key, value] of Object.entries(want.pull_request)) {
-    assert.ok(named.includes('`' + key + '`'), 'the row names ' + key);
-    if (value === false || value?.enabled === false) assert.ok(off[1].includes('`' + key + '`'), key + ' is among the switches that are off');
-    else if (value === true) assert.ok(named.includes('`' + key + '` true'), key);
-    else if (typeof value === 'number') assert.ok(named.includes('`' + key + '` ' + value), key);
-    else if (value.length === 0) assert.ok(named.includes('`' + key + '` empty'), key);
-    else assert.ok(named.includes('`' + key + '` `merge`, `squash` and `rebase`'), key);
+  return row.slice(row.indexOf("Named divergence, Kolwen"));
+};
+// true when the row's own item for the key says this value; an item ends at ';', and the switches that are off share one item
+const rowSays = (named, key, value) => {
+  if (value === false || value?.enabled === false) return Boolean(/;\s(`[a-z_]+`(?:,\s`[a-z_]+`)*\sand\s`[a-z_]+`)\soff;/.exec(named)?.[1].includes('`' + key + '`'));
+  const at = named.indexOf('`' + key + '` ');
+  if (at === -1) return false;
+  const item = named.slice(at + key.length + 3).split(/[;.]/)[0].trim();
+  if (Array.isArray(value)) {
+    if (value.length === 0) return item === 'empty';
+    return JSON.stringify([...item.matchAll(/`([a-z_]+)`/g)].map((m) => m[1]).sort()) === JSON.stringify([...value].sort());
   }
+  return item === String(value);
+};
+
+test('SWEEP-MARKS.md\'s gate row states the values the instrument holds, and says the second main-guard fact with its dated read -- RED before 03g', () => {
+  const named = gateRowNamed();
+  const want = RM.gateDivergence('Kolwen-AI/Kolwen');
+  for (const [key, value] of Object.entries(want.pull_request)) assert.ok(rowSays(named, key, value), 'the row says ' + key + ' as the table holds it');
   assert.deepStrictEqual(want.bypass_actors, []);
   assert.match(named, /bypass list is EMPTY/);
   assert.match(named, /`GATE_DIVERGENCES`/, 'the row names where the instrument holds them');
   assert.match(named, /which `main-guard` there carries too \(read at the API on 2026-12-03/, 'a fact the gate\'s own file does not show carries its own read');
+});
+
+test('the doc-twin reading follows the table: a value the table would hold instead is not read out of the row -- RED before 03h', () => {
+  const named = gateRowNamed();
+  const other = [
+    ['allowed_merge_methods', ['squash', 'rebase']], ['allowed_merge_methods', ['merge', 'squash']], ['allowed_merge_methods', ['merge']], ['allowed_merge_methods', ['merge', 'squash', 'rebase', 'ff']],
+    ['required_approving_review_count', 1], ['require_extra_approval_for_unattributed_changes', false], ['require_code_owner_review', true], ['required_reviewers', [{ id: 1 }]],
+  ];
+  for (const [key, value] of other) assert.equal(rowSays(named, key, value), false, key + ' ' + JSON.stringify(value));
 });
