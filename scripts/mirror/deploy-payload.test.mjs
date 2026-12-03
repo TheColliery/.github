@@ -10,6 +10,9 @@ import { sandboxEnv } from '../lib/sandbox-env.mjs';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+// the folder a child of these tests takes for its home and temp folder when a test has none of its own
+const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-box-'));
+test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
 import { buildPayload, loadFiles } from './deploy-payload.mjs';
 import { gitBlobId } from '../watcher/deploy-payload.mjs';
 
@@ -117,7 +120,7 @@ test('the shipped modules embed whole and verbatim, and the payload carries no c
 });
 
 test('the CLI prints help, refuses missing flags, and writes a payload file with one summary line', () => {
-  const run = (a) => spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, ...a], { encoding: 'utf8', timeout: 30000 });
+  const run = (a) => spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, ...a], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 30000 });
   assert.strictEqual(run(['--help']).status, 0);
   assert.strictEqual(run([]).status, 1);
   assert.strictEqual(run(['--bogus']).status, 1);
@@ -139,7 +142,7 @@ test('deploy-payload.mjs started through a link to its folder runs instead of ex
   try {
     const link = path.join(dir, 'via');
     try { fs.symlinkSync(path.dirname(fileURLToPath(import.meta.url)), link, 'junction'); } catch (e) { t.skip('no link can be made here: ' + e.code); return; }
-    const r = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(link, 'deploy-payload.mjs')], { cwd: dir, encoding: 'utf8', timeout: 60000 });
+    const r = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(link, 'deploy-payload.mjs')], { cwd: dir, encoding: 'utf8', env: sandboxEnv(dir), timeout: 60000 });
     assert.match(r.stdout + r.stderr, /deploy-payload: /, 'a run through a link did nothing and said nothing: exit ' + r.status);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

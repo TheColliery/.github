@@ -5,6 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { sandboxEnv } from './lib/sandbox-env.mjs';
+
+// the folder a child of these tests takes for its home and temp folder when a test has none of its own
+const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'lcov-box-'));
+test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
 
 // The converter ships INSIDE the published-code template (a born repo runs it from its own
 // .github/scripts/); this repo's gate tests it in place, from templates/.
@@ -90,7 +95,7 @@ test('toCobertura: sources point at the repo root and the document is well-forme
 });
 
 function runCli(args) {
-  return spawnSync(process.execPath, ['--max-old-space-size=512', CONVERTER, ...args], { encoding: 'utf8', timeout: 60000 });
+  return spawnSync(process.execPath, ['--max-old-space-size=512', CONVERTER, ...args], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 60000 });
 }
 
 test('CLI: a real lcov file in -> Cobertura file out, exit 0, one summary line', () => {

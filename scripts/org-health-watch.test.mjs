@@ -908,7 +908,7 @@ test('org-health-watch.mjs imported with an argv path that ends in its name and 
     fs.writeFileSync(stub, IMPORT_STUB);
     fs.writeFileSync(log, '');
     const r = spawnSync(process.execPath, ['--max-old-space-size=512', '--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(SCRIPT).href)})`, path.join(dir, 'nosuchfolder', 'org-health-watch.mjs')], {
-      encoding: 'utf8', timeout: 60000, cwd: dir, env: { PATH: process.env.PATH, Path: process.env.Path, SystemRoot: process.env.SystemRoot, SYSTEMROOT: process.env.SYSTEMROOT, NODE_OPTIONS: `--import=${pathToFileURL(stub).href}`, STUB_LOG: log, GH_TOKEN: '' },
+      encoding: 'utf8', timeout: 60000, cwd: dir, env: sandboxEnv(dir, { NODE_OPTIONS: `--import=${pathToFileURL(stub).href}`, STUB_LOG: log, GH_TOKEN: '' }, { PATH: process.env.PATH, Path: process.env.Path, SystemRoot: process.env.SystemRoot, SYSTEMROOT: process.env.SYSTEMROOT }),
     });
     assert.strictEqual(fs.readFileSync(log, 'utf8'), '', 'the import ran the watcher: it asked the API');
     assert.ok(!fs.existsSync(path.join(dir, 'org-health-report.md')), 'the import wrote a report');

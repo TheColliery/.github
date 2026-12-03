@@ -7,13 +7,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { sandboxEnv } from '../../scripts/lib/sandbox-env.mjs';
+
+// the folder a child of these tests takes for its home and temp folder when a test has none of its own
+const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-score-box-'));
+test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const F01 = path.join(here, 'fixtures', 'f01-dup-heavy');
 const F03 = path.join(here, 'fixtures', 'f03-lean');
 
 function run(...args) {
-  const r = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(here, 'score.mjs'), ...args, '--json'], { encoding: 'utf8', timeout: 60000 });
+  const r = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(here, 'score.mjs'), ...args, '--json'], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 60000 });
   assert.strictEqual(r.status, 0, r.stderr);
   return JSON.parse(r.stdout);
 }

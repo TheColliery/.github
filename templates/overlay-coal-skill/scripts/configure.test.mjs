@@ -13,7 +13,9 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const made = [];
 // A child's home, config and temp folders are the fixture's own folder, never the operator's.
-const sandbox = (dir, extra = {}) => ({ ...process.env, HOME: dir, USERPROFILE: dir, XDG_CONFIG_HOME: dir, TEMP: dir, TMP: dir, TMPDIR: dir, ...extra });
+const sandbox = (dir, extra = {}) => ({ ...process.env, ...extra, HOME: dir, USERPROFILE: dir, XDG_CONFIG_HOME: dir, TEMP: dir, TMP: dir, TMPDIR: dir });
+// a system tool takes the two variables it needs and the fixture's folder as its home and temp folder
+const bare = (dir) => ({ SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, HOME: dir, USERPROFILE: dir, TEMP: dir, TMP: dir, TMPDIR: dir });
 const tmp = (tag) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), `configure-${tag}-`)); made.push(d); return d; };
 process.on('exit', () => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} } });
 
@@ -116,11 +118,11 @@ test('the config is read bounded, and a folder at its path is refused with a rea
 // exit 0, with only the flag just set: every other key lost. Only "the file does not exist" means an empty config; any other read failure is refused. The witness takes
 // read access from the file's owner (icacls on Windows, mode 000 elsewhere) and skips visibly where the owner can still read it (root, or no icacls).
 const denyRead = (file) => {
-  if (process.platform === 'win32') spawnSync('icacls', [file, '/deny', `${os.userInfo().username}:(RD)`], { timeout: 30000, stdio: 'ignore', env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH } });
+  if (process.platform === 'win32') spawnSync('icacls', [file, '/deny', `${os.userInfo().username}:(RD)`], { timeout: 30000, stdio: 'ignore', env: bare(path.dirname(file)) });
   else fs.chmodSync(file, 0o000);
 };
 const allowRead = (file) => {
-  if (process.platform === 'win32') spawnSync('icacls', [file, '/remove:d', os.userInfo().username], { timeout: 30000, stdio: 'ignore', env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH } });
+  if (process.platform === 'win32') spawnSync('icacls', [file, '/remove:d', os.userInfo().username], { timeout: 30000, stdio: 'ignore', env: bare(path.dirname(file)) });
   else fs.chmodSync(file, 0o600);
 };
 test('a config that exists but cannot be read is refused by name, never replaced: exit 1, nothing written, no backup', (t) => {
@@ -161,7 +163,7 @@ test('an existing config whose owner is denied write by an ACL is refused like a
   const { dir, cfg } = project();
   const body = '{"keep":1,"mode":"off"}\n';
   fs.writeFileSync(cfg, body);
-  const icacls = (...a) => spawnSync('icacls', [cfg, ...a], { timeout: 30000, stdio: 'ignore', env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH } });
+  const icacls = (...a) => spawnSync('icacls', [cfg, ...a], { timeout: 30000, stdio: 'ignore', env: bare(path.dirname(cfg)) });
   const denied = icacls('/deny', `${os.userInfo().username}:(WD)`);
   if (denied.error || denied.status !== 0) { t.skip(`no ACL deny can be set here (icacls ${denied.error ? denied.error.code : 'exit ' + denied.status}); the read-only test covers this case`); return; }
   let binds = false;

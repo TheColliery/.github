@@ -9,13 +9,16 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { sandboxEnv } from './lib/sandbox-env.mjs';
+// the folder a child of these tests takes for its home and temp folder when a test has none of its own
+const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'new-repo-box-'));
+test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'new-repo.mjs');
 
 function run(args) {
-  return spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, ...args], { encoding: 'utf8', timeout: 60000 });
+  return spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, ...args], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 60000 });
 }
 
 function scratchDir() {

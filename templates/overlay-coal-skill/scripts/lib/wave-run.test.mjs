@@ -333,7 +333,7 @@ test('defaultRead hands the reader child the environment it is given, and inheri
   // The inherit leg runs inside a parent this test sandboxes (its own HOME), so the reader inherits that, never the operator's HOME and TEMP
   const parentHome = path.join(SANDBOX, 'inherit-home');
   const code = `const { defaultRead } = await import(${JSON.stringify(pathToFileURL(WAVE_RUN).href)}); const r = await defaultRead({ readerPath: ${JSON.stringify(probe)}, timeoutMs: ${LIMITS.fileTimeoutMs} })({ running: 1 }); console.log(JSON.stringify(r.raw));`;
-  const parent = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', code], { encoding: 'utf8', timeout: 60000, env: sandboxEnv({ HOME: parentHome }) });
+  const parent = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', code], { encoding: 'utf8', timeout: 60000, env: { ...sandboxEnv(), HOME: parentHome } });
   assert.equal(parent.status, 0, parent.stderr);
   assert.equal(JSON.parse(parent.stdout.trim()).home, parentHome, 'with no environment given, the reader inherits its parent\'s (here a sandboxed parent)');
 });
@@ -343,8 +343,10 @@ test('defaultRead hands the reader child the environment it is given, and inheri
 const BASE_ENV_KEYS = ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'PATHEXT', 'ComSpec'];
 const sandboxEnv = (extra = {}) => ({
   ...Object.fromEntries(BASE_ENV_KEYS.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])),
-  HOME: SANDBOX, USERPROFILE: SANDBOX, TEMP: SANDBOX, TMP: SANDBOX, TMPDIR: SANDBOX, GIT_CEILING_DIRECTORIES: path.dirname(SANDBOX), GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CEILING_DIRECTORIES: path.dirname(SANDBOX), GIT_CONFIG_NOSYSTEM: '1',
   ...extra,
+  // the home and temp keys come after the caller's object: a case that needs another folder writes it after the spread of this answer
+  HOME: SANDBOX, USERPROFILE: SANDBOX, TEMP: SANDBOX, TMP: SANDBOX, TMPDIR: SANDBOX,
 });
 const cli = (args, extra) => spawnSync(process.execPath, [WAVE_RUN, ...args], { cwd: SANDBOX, encoding: 'utf8', timeout: 90000, env: sandboxEnv(extra) });
 // Every runWaves child of this file gets the same sandbox: the runner hands `env` to each test child as it is, so a process.env there leaked the operator's own.
@@ -504,8 +506,8 @@ test('the stdout preload switches BOTH pipes, stdout and stderr, to blocking (a 
   // Under the canon runner every child inherits the preload through NODE_OPTIONS, and NODE_OPTIONS imports run BEFORE the command line's, so a recorder
   // started the old way sees nothing. This child therefore gets an EMPTY NODE_OPTIONS (its heap cap rides its own argv) and loads the preload only by the flag below: the test means the same
   // alone and under the runner, and the runner's claim that every node process of the run inherits the preload stays true (the preload is not moved onto a command line).
-  const probe = (extra, env) => spawnSync(process.execPath, ['--max-old-space-size=256', ...extra, '-e', 'console.log(JSON.stringify(globalThis.__calls))'], { encoding: 'utf8', timeout: 30000, env });
-  const r = probe(['--import', pathToFileURL(rec).href, '--import', STDOUT_SYNC_URL], sandboxEnv({ NODE_OPTIONS: '' }));
+  const probe = (extra, over = {}) => spawnSync(process.execPath, ['--max-old-space-size=256', ...extra, '-e', 'console.log(JSON.stringify(globalThis.__calls))'], { encoding: 'utf8', timeout: 30000, env: sandboxEnv({ NODE_OPTIONS: '', ...over }) });
+  const r = probe(['--import', pathToFileURL(rec).href, '--import', STDOUT_SYNC_URL]);
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(JSON.parse(r.stdout.trim()).sort(), ['stderr:true', 'stdout:true']);
   // the control: the shape the runner hands a child (the preload already in NODE_OPTIONS) runs the preload first, so a recorder behind it sees no call -- why the strip above is needed

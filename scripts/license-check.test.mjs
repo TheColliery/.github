@@ -3,6 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'node:url';
+import os from 'node:os';
+import { sandboxEnv } from './lib/sandbox-env.mjs';
+
+// the folder a child of these tests takes for its home and temp folder when a test has none of its own
+const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'license-box-'));
+test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
 import { createHash } from 'node:crypto';
 import { isLicenseStub, STUB_MAX_LINES, identifyLicense, normalizeLicenseId, licenseIdentityMismatches } from './lib/license-check-lib.mjs';
 
@@ -314,7 +320,7 @@ test('every templates/*/LICENSE has platform-independent bytes (text unset, or e
   assert.ok(licenses.length >= 3, 'templates with a LICENSE found: ' + licenses.join(','));
   const bad = [];
   for (const p of licenses) {
-    const r = spawnSync('git', ['check-attr', 'text', 'eol', '--', p], { cwd: repo, encoding: 'utf8', timeout: 30000 });
+    const r = spawnSync('git', ['check-attr', 'text', 'eol', '--', p], { cwd: repo, encoding: 'utf8', env: sandboxEnv(BOX), timeout: 30000 });
     assert.equal(r.status, 0, 'git check-attr failed for ' + p + ': ' + r.stderr);
     const text = (r.stdout.match(/: text: (\S+)/) || [])[1];
     const eol = (r.stdout.match(/: eol: (\S+)/) || [])[1];

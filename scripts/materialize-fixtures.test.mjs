@@ -10,6 +10,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { sandboxEnv } from './lib/sandbox-env.mjs';
+
+// the folder a child of these tests takes for its home and temp folder when a test has none of its own
+const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'materialize-box-'));
+test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BENCH = path.join(ROOT, 'benchmarks', 'CoalMine');
@@ -19,7 +24,7 @@ const made = [];
 test.after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });
 
 const files = (dir) => fs.readdirSync(dir, { withFileTypes: true, recursive: true }).filter((e) => e.isFile()).map((e) => path.relative(dir, path.join(e.parentPath ?? e.path, e.name)).split(path.sep).join('/'));
-const run = (args) => spawnSync(process.execPath, ['--max-old-space-size=512', TOOL, ...args], { encoding: 'utf8', timeout: 60000 });
+const run = (args) => spawnSync(process.execPath, ['--max-old-space-size=512', TOOL, ...args], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 60000 });
 const scratch = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'materialize-')); made.push(d); return d; };
 
 test('no file under benchmarks/ is named package.json (the dependency graph would read a planted pin as a dependency of this repository)', () => {
