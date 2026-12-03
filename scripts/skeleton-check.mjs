@@ -20,7 +20,8 @@
 //   --settings: also diff each live repo's GitHub settings against templates/repo-settings.*.json
 //               via REST GET calls (needs GITHUB_TOKEN in the environment; SKIPs, does not
 //               fail, when it is absent — an unset token is an expected local condition). A field the
-//               answer omits (the token cannot see it) reads UNREAD, never DIFFERS; the last line
+//               answer omits (the token cannot see it) reads UNREAD, never DIFFERS (a pull_request
+//               parameter a named divergence states is no such field: omitted, it DIFFERS); the last line
 //               counts DIFFERS, failed reads, UNREAD and skipped repositories (UMB4-171). For a
 //               published-code repo it also judges the gate ruleset's bypass_actors against the
 //               canon value (lib/ruleset-match.mjs GATE_RULESET_BYPASS, from SWEEP-MARKS.md -- UMB-131).

@@ -954,7 +954,7 @@ test('skeleton-check.mjs --settings: the named repository\'s gate (pull_request 
 const PUBLISHED_ROOMS = ['CoalBoard', 'CoalFace', 'CoalGob', 'CoalHearth', 'CoalLedger', 'CoalMine', 'CoalTipple', 'CoalWash', 'Kolwen'];
 const PRIVATE_ROOMS = ['Bankfire', 'Bankfire-gate', 'Chotmeter', 'ci-evidence', 'Pithead'];
 const settingsSpec = (kind) => JSON.parse(fs.readFileSync(path.join(path.dirname(SKELETON_SCRIPT), '..', 'templates', `repo-settings.${kind}.json`), 'utf8'));
-function runFleet({ realDifference }) {
+function runFleet({ realDifference, plant = '' }) {
   const root = scratchUmbrellaWithRoom();
   const SRC = path.dirname(SKELETON_SCRIPT);
   fs.rmSync(path.join(root, 'CoalWorks', 'Demo'), { recursive: true, force: true });
@@ -972,26 +972,38 @@ function runFleet({ realDifference }) {
     { id: 2, ...spec.tagRuleset },
     { id: 3, name: 'dependabot-auto-merge-gate', target: 'branch', enforcement: 'active', conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } }, bypass_actors: [{ actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'always' }], rules: [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'all-green', integration_id: 15368 }] } }] },
   ];
+  const leftover = { id: 9, name: 'Code Quality Copilot review for default branch', target: 'branch', enforcement: 'disabled', rules: [{ type: 'copilot_code_review' }] };
   const stub = path.join(root, 'stub.mjs');
   fs.writeFileSync(stub, [
     'const SETS = ' + JSON.stringify(rulesets) + ';',
+    'const LEFT = ' + JSON.stringify(leftover) + ';',
     'globalThis.fetch = async (url) => {',
     '  const u = new URL(String(url));',
     "  const [, , , name, ...rest] = u.pathname.split('/');",
     "  const tail = rest.join('/');",
     '  const say = (json) => new Response(JSON.stringify(json), { status: 200 });',
+    // one planted violation, in one room
+    "  const plant = name === 'CoalMine' ? process.env.PLANT : '';",
+    "  const refused = { repo403: '', alerts403: 'vulnerability-alerts', pvr403: 'private-vulnerability-reporting', token403: 'actions/permissions/workflow', rulesets403: 'rulesets' };",
+    "  if (refused[plant] === tail) return new Response('{}', { status: 403 });",
+    '  let sets = SETS;',
+    "  if (plant === 'guardMissing') sets = SETS.filter((s) => s.id !== 1);",
+    "  if (plant === 'tagMissing') sets = SETS.filter((s) => s.id !== 2);",
+    "  if (plant === 'gateBypass') sets = SETS.map((s) => (s.id === 3 ? { ...s, bypass_actors: [] } : s));",
+    "  if (plant === 'gateSource') sets = SETS.map((s) => (s.id === 3 ? { ...s, rules: [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'all-green' }] } }] } : s));",
+    "  if (plant === 'leftover') sets = [...SETS, LEFT];",
     // the repository answer carries every non-merge field, and no merge field: that is what the read token sees
-    "  if (tail === '') return say({ default_branch: 'main', security_and_analysis: { secret_scanning: { status: 'enabled' } }, is_template: false, has_issues: !(name === 'Bankfire-gate' && process.env.REAL === '1'), has_wiki: false, has_projects: false, has_discussions: false });",
-    "  if (tail === 'vulnerability-alerts') return new Response(null, { status: 204 });",
-    "  if (tail === 'private-vulnerability-reporting') return say({ enabled: true });",
+    "  if (tail === '') return say({ default_branch: 'main', security_and_analysis: { secret_scanning: { status: plant === 'secret' ? 'disabled' : 'enabled' } }, is_template: false, has_issues: !(name === 'Bankfire-gate' && process.env.REAL === '1'), has_wiki: false, has_projects: false, has_discussions: false });",
+    "  if (tail === 'vulnerability-alerts') return new Response(null, { status: plant === 'alerts404' ? 404 : 204 });",
+    "  if (tail === 'private-vulnerability-reporting') return say({ enabled: plant !== 'pvrOff' });",
     "  if (tail === 'actions/permissions/workflow') return say({ default_workflow_permissions: 'read', can_approve_pull_request_reviews: false });",
-    "  if (tail === 'rulesets') return say(Number(u.searchParams.get('page') || 1) === 1 ? SETS.map((s) => ({ id: s.id })) : []);",
-    "  return say(SETS.find((s) => 'rulesets/' + s.id === tail) ?? {});",
+    "  if (tail === 'rulesets') return say(Number(u.searchParams.get('page') || 1) === 1 ? sets.map((s) => ({ id: s.id })) : []);",
+    "  return say(sets.find((s) => 'rulesets/' + s.id === tail) ?? {});",
     '};',
     '',
   ].join('\n'));
   const res = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(root, '.github', 'scripts', 'skeleton-check.mjs'), '--settings'], {
-    encoding: 'utf8', timeout: 60000, env: sandboxEnv(root, { GITHUB_TOKEN: 'stub-token', REAL: realDifference ? '1' : '0', NODE_OPTIONS: '--import=' + pathToFileURL(stub).href }),
+    encoding: 'utf8', timeout: 60000, env: sandboxEnv(root, { GITHUB_TOKEN: 'stub-token', REAL: realDifference ? '1' : '0', PLANT: plant, NODE_OPTIONS: '--import=' + pathToFileURL(stub).href }),
   });
   fs.rmSync(root, { recursive: true, force: true });
   return res;
@@ -1007,6 +1019,31 @@ test('skeleton-check.mjs --settings on the fleet of record: 79 omitted fields re
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stderr, /^FAIL: 1 counted -- 0 read or compare error\(s\), 0 LICENSE finding\(s\), 0 workflow\(s\) with no concurrency group, 1 --settings DIFFERS, 0 failed --settings read\(s\)\./m);
 });
+
+// Every place that counts into the exit has its own planted violation: a count dropped at any one of them turns that row red.
+for (const [plant, differs, failedReads, named] of [
+  ['secret', 1, 0, /secretScanning: DIFFERS \(want enabled, live disabled\)/],
+  ['alerts404', 1, 0, /vulnerabilityAlerts: DIFFERS \(HTTP 404/],
+  ['pvrOff', 1, 0, /privateVulnerabilityReporting: DIFFERS/],
+  ['guardMissing', 1, 0, /ruleset \(rules: deletion\+non_fast_forward, empty bypass\): DIFFERS \(no active branch ruleset/],
+  ['tagMissing', 1, 0, /tagRuleset \([^\n]*\): DIFFERS \(no active tag ruleset/],
+  ['gateBypass', 1, 0, /"dependabot-auto-merge-gate" bypass_actors: DIFFERS/],
+  ['gateSource', 1, 0, /"dependabot-auto-merge-gate" check source: DIFFERS/],
+  ['leftover', 1, 0, /leftoverRuleset "Code Quality Copilot review for default branch" \(id 9\): DIFFERS/],
+  ['repo403', 0, 1, /\[settings\]: FAIL \(GET \/repos\/TheColliery\/CoalMine -> HTTP 403\)/],
+  ['alerts403', 0, 1, /\[settings\]: FAIL \(GET [^ ]*\/vulnerability-alerts -> HTTP 403\)/],
+  ['pvr403', 0, 1, /\[settings\]: FAIL \(GET [^ ]*\/private-vulnerability-reporting -> HTTP 403\)/],
+  ['token403', 0, 1, /\[settings\]: FAIL \(GET [^ ]*\/actions\/permissions\/workflow -> HTTP 403\)/],
+  ['rulesets403', 0, 1, /\[settings\]: FAIL \(GET [^ ]*\/rulesets[^ ]* -> HTTP 403\)/],
+]) {
+  test(`skeleton-check.mjs --settings counts the planted violation "${plant}" into the exit, alone`, () => {
+    const r = runFleet({ realDifference: false, plant });
+    assert.match(r.stdout, named, r.stdout.slice(-6000));
+    assert.match(r.stdout, new RegExp(`^--settings: ${differs} DIFFERS, ${failedReads} failed read\\(s\\), \\d+ UNREAD `, 'm'));
+    assert.match(r.stderr, /^FAIL: 1 counted -- /m);
+    assert.equal(r.status, 1, r.stdout.slice(-4000) + r.stderr);
+  });
+}
 
 test('skeleton-check.mjs --settings: the same fleet with nothing really different exits 0 and still names the 79 UNREAD -- RED before UMB4-171', () => {
   const r = runFleet({ realDifference: false });

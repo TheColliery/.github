@@ -432,7 +432,7 @@ test('a named gate divergence turns red when the pull_request rule is removed, a
     const missing = { ...PULL }; delete missing[key];
     const gap = verdicts(divergentGate({ pull: missing })).filter((x) => !x.ok);
     assert.equal(gap.length, 1, key + ' absent from the answer is not the stated value');
-    assert.ok(gap[0].unread && /pull_request rule: UNREAD/.test(gap[0].text), key + ' absent reads UNREAD, never DIFFERS (UMB4-171): ' + gap[0].text);
+    assert.ok(!gap[0].unread && /pull_request rule: DIFFERS/.test(gap[0].text) && gap[0].text.includes(key + ' want ') && gap[0].text.includes('live absent'), key + ' absent reads DIFFERS: a read with no credential shows every parameter, so this is no limit of the token: ' + gap[0].text);
     const both = verdicts(divergentGate({ pull: { ...missing, ...(key === 'require_code_owner_review' ? { required_approving_review_count: 1 } : { require_code_owner_review: true }) } })).filter((x) => !x.ok);
     assert.ok(!both[0].unread && /pull_request rule: DIFFERS/.test(both[0].text), key + ' absent beside a parameter that differs still reads DIFFERS: ' + both[0].text);
   }

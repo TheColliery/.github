@@ -161,7 +161,8 @@ function states(want, live) {
 
 /**
  * The verdicts for a repository with a named divergence: per gate (same selection as gateBypassVerdicts) one on its bypass list and one on its pull_request rule and that rule's stated
- * parameters. An answer with no bypass list, or without any of the parameters that are not as stated, reads UNREAD: never an empty list, and never a difference (UMB4-171).
+ * parameters. An answer with no bypass list reads UNREAD: never an empty list, and never a difference (UMB4-171). A stated parameter the answer omits reads DIFFERS: a
+ * read with no credential shows every parameter of a public repository's rule, so an omitted one is no limit of the token.
  */
 export function gateDivergenceVerdicts(details, divergence, defaultBranch) {
   const gates = (details || []).filter((rs) => rulesetCoversRules(rs, ['required_status_checks'], defaultBranch));
@@ -177,12 +178,9 @@ export function gateDivergenceVerdicts(details, divergence, defaultBranch) {
         : { ok: true, text: `${name} bypass_actors: identical (empty) -- NAMED DIVERGENCE: SWEEP-MARKS.md's gate row states it for this repository` };
     const rule = (rs.rules || []).find((r) => r.type === 'pull_request');
     const wrong = rule ? Object.entries(divergence.pull_request).filter(([k, v]) => !states(v, rule.parameters?.[k])) : [];
-    const omitted = wrong.length > 0 && wrong.every(([k]) => rule.parameters?.[k] === undefined);
     const pull = !rule
       ? { ok: false, text: `${name} pull_request rule: DIFFERS (no pull_request rule on the gate; SWEEP-MARKS.md's gate row names one for this repository)` }
-      : omitted
-        ? { ok: false, unread: true, text: `${name} pull_request rule: UNREAD (the answer omits ${wrong.map(([k]) => k).join(', ')})` }
-        : wrong.length
+      : wrong.length
         ? { ok: false, text: `${name} pull_request rule: DIFFERS (${wrong.map(([k, v]) => `${k} want ${JSON.stringify(v)} live ${JSON.stringify(rule.parameters?.[k]) ?? 'absent'}`).join('; ')})` }
         : { ok: true, text: `${name} pull_request rule: identical (every stated parameter) -- NAMED DIVERGENCE: SWEEP-MARKS.md's gate row states it for this repository` };
     return [bypass, pull];
