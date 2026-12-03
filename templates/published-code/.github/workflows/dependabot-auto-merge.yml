@@ -10,7 +10,7 @@ name: Dependabot auto-merge
 #
 # What the merge does NOT start (TheColliery/.github SKILL-REPO-PATTERN.md, the bullet after the
 # allowlist one): this step arms the merge on the workflow's own GITHUB_TOKEN, and GitHub starts no
-# new workflow run for an event that token triggers. So the merge commit gets NO `push` run on the
+# new workflow run for the push that token makes. So the merge commit gets NO `push` run on the
 # default branch. Until the next push, the record of the merged commit is the pull request's own
 # run: it tested the head merged with the default branch as that branch stood then, so if the branch
 # moved in between, the merged tree was not run. The flag this step sets outlives the run: the pull
