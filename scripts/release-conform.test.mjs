@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { sandboxEnv } from './lib/sandbox-env.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
@@ -280,7 +281,7 @@ function runCli(releasesByRepo) {
     const res = spawnSync(process.execPath, ['--max-old-space-size=512', fileURLToPath(new URL('./release-conform.mjs', import.meta.url))], {
       encoding: 'utf8',
       timeout: 60000,
-      env: { ...process.env, GITHUB_TOKEN: '', NODE_OPTIONS: '--import=' + pathToFileURL(stub).href, STUB_LOG: log, STUB_RELEASES: JSON.stringify(releasesByRepo) },
+      env: sandboxEnv(dir, { GITHUB_TOKEN: '', NODE_OPTIONS: '--import=' + pathToFileURL(stub).href, STUB_LOG: log, STUB_RELEASES: JSON.stringify(releasesByRepo) }),
     });
     return { ...res, calls: fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : [] };
   } finally {

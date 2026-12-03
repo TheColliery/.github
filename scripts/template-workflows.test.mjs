@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { sandboxEnv } from './lib/sandbox-env.mjs';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -124,7 +125,7 @@ test('private-working pre-push refuses (exit 1) and names scripts/gate.mjs when 
     assert.equal(spawnSync('git', ['init', '-q'], { cwd: repo, timeout: 30000 }).status, 0);
     // the hook looks for \`node\` on PATH: a runner has it there; a shell that started this node by its absolute path (a WSL clone, 2026-11-12) does not, and the hook then says "node not found" instead
     const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') ?? 'PATH';
-    const env = { ...process.env, [pathKey]: path.dirname(process.execPath) + path.delimiter + (process.env[pathKey] ?? '') };
+    const env = sandboxEnv(repo, { [pathKey]: path.dirname(process.execPath) + path.delimiter + (process.env[pathKey] ?? '') });
     const r = spawnSync('sh', [PW_PREPUSH], { cwd: repo, encoding: 'utf8', timeout: 30000, env });
     assert.equal(r.status, 1, 'exit ' + r.status + ' stderr=' + r.stderr);
     assert.match(r.stderr, /scripts\/gate\.mjs/);
@@ -874,7 +875,7 @@ function runGate(env, body = runBody(stepBySubstr(wfLines('create-release.yml'),
   const r = spawnSync('bash', [scriptFile], {
     encoding: 'utf8', timeout: 30000, cwd: dir,
     // the sandbox is here, once, so every call has it: the child's home, config and temp folders are its own scratch folder, never the developer's
-    env: { ...process.env, HOME: dir, USERPROFILE: dir, XDG_CONFIG_HOME: dir, TEMP: dir, TMP: dir, TMPDIR: dir, GITHUB_OUTPUT: outFile, GITHUB_REPOSITORY: 'TheColliery/Example', DEFAULT_BRANCH: 'main', EVENT: 'workflow_dispatch', REF_TYPE: 'branch', REF_NAME: 'main', INPUT_TAG: '', INPUT_LAUNCH: 'false', ...env },
+    env: sandboxEnv(dir, { GITHUB_OUTPUT: outFile, GITHUB_REPOSITORY: 'TheColliery/Example', DEFAULT_BRANCH: 'main', EVENT: 'workflow_dispatch', REF_TYPE: 'branch', REF_NAME: 'main', INPUT_TAG: '', INPUT_LAUNCH: 'false', ...env }),
   });
   const out = fs.readFileSync(outFile, 'utf8');
   fs.rmSync(dir, { recursive: true, force: true });
@@ -959,6 +960,14 @@ test('both rows say what holds Kolwen\'s main: the pull_request rule and the two
   for (const want of ['`required_approving_review_count` 0', '`allowed_merge_methods` `merge`, `squash` and `rebase`', '`require_extra_approval_for_unattributed_changes` true']) assert.ok(marks.includes(want), 'the parameters: ' + want);
   const pair = rows.find((l) => l.startsWith('- **Two more rulesets are MUST'));
   assert.match(pair, /Kolwen's gate carries a required pull request/, 'the not-adopted list names its one exception');
+  // the claim sweep of 03e: every sentence that gives the gate an admin bypass, or counts its required checks, says so truly beside Kolwen's gate
+  assert.match(pair, /KEEPS its admin always-bypass on every gate but Kolwen's/, 'the always-bypass sentence names its exception');
+  assert.match(pat, /admin bypass for the maintainer's own direct pushes \(one named divergence, below\)/, 'the standing row\'s first mention of the bypass');
+  assert.match(marks, /\(actor_id 5, `always`\)\*\* on every gate but the one named divergence below/, 'SWEEP-MARKS: the bypass the gate row gives');
+  const job = fs.readFileSync(path.join(ROOT, 'NEW-REPO-WIZARD.md'), 'utf8').split(/\r?\n/).find((l) => l.includes('`all-green` summary job**'));
+  assert.ok(job, 'the wizard\'s all-green step');
+  assert.doesNotMatch(job, /single required check/, 'a skill repo\'s gate requires more than one check');
+  assert.match(job, /one of the checks the branch ruleset/, 'it is one of them');
 });
 
 // The CoalMine reviewer's finding 1: the gate verifies the tag as an OBJECT (annotated, signed where the room requires it) and the checkout then fetched it by its NAME, which a holder of tag-write permission can move in between.
@@ -1101,7 +1110,7 @@ function runRepoint(wfName, env) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'repoint-run-'));
   const calls = path.join(dir, 'calls.txt');
   fs.writeFileSync(calls, '');
-  const r = spawnSync('bash', ['-c', `${REPOINT_GH}\n${body}`], { encoding: 'utf8', timeout: 30000, cwd: dir, env: { ...process.env, CALLS: calls, OLD_TAG: 'v0.1.0-beta.1', RELEASE_TAG: 'v0.1.0-beta.2', ...env } });
+  const r = spawnSync('bash', ['-c', `${REPOINT_GH}\n${body}`], { encoding: 'utf8', timeout: 30000, cwd: dir, env: sandboxEnv(dir, { CALLS: calls, OLD_TAG: 'v0.1.0-beta.1', RELEASE_TAG: 'v0.1.0-beta.2', ...env }) });
   const log = fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean);
   fs.rmSync(dir, { recursive: true, force: true });
   return { code: r.status, log, err: r.stderr + r.stdout };
@@ -1133,7 +1142,7 @@ function runEnsure(wfName, env) {
   fs.writeFileSync(calls, '');
   for (const [f, text] of [['release-title.txt', 'v0.1.0-beta.2 - summary'], ['release-body.md', 'body'], ['release-prerelease.txt', 'true'], ['release-latest.txt', 'false']]) fs.writeFileSync(path.join(dir, f), text);
   const gh = ['gh() {', '  echo "gh $*" >> "$CALLS"', '  [[ "$1 $2" == "release create" && "${FAKE_CREATE_FAIL:-no}" == "yes" ]] && return 1', '  return 0', '}'].join('\n');
-  const r = spawnSync('bash', ['-c', `${gh}\n${body}`], { encoding: 'utf8', timeout: 30000, cwd: dir, env: { ...process.env, CALLS: calls, RELEASE_TAG: 'v0.1.0-beta.2', REPOINTED: '', ...env } });
+  const r = spawnSync('bash', ['-c', `${gh}\n${body}`], { encoding: 'utf8', timeout: 30000, cwd: dir, env: sandboxEnv(dir, { CALLS: calls, RELEASE_TAG: 'v0.1.0-beta.2', REPOINTED: '', ...env }) });
   const log = fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean);
   fs.rmSync(dir, { recursive: true, force: true });
   return { code: r.status, log, err: r.stderr + r.stdout };
@@ -1326,7 +1335,7 @@ test('article check.yml carries the GitBook-commit guard: a default-branch push 
   assert.match(t, /cancel-in-progress: \$\{\{ github\.ref != format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\) \}\}/, 'a superseded run on the default branch must not be cancelled, or its commits escape the guard');
 });
 
-const gitIn = (dir, ...a) => spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', timeout: 30000, env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' } });
+const gitIn = (dir, ...a) => spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', timeout: 30000, env: sandboxEnv(dir, { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' }) });
 function guardRun(subjects, mode) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gitbook-guard-'));
   try {
@@ -1334,7 +1343,7 @@ function guardRun(subjects, mode) {
     const shas = subjects.map((s, i) => { fs.writeFileSync(path.join(dir, 'f.txt'), String(i)); gitIn(dir, 'add', '-A'); gitIn(dir, 'commit', '-q', '-m', s); return gitIn(dir, 'rev-parse', 'HEAD').stdout.trim(); });
     const before = mode === 'first' ? '0'.repeat(40) : shas[0];
     const body = runBody(stepBySubstr(artLines(), GUARD_NAME));
-    return spawnSync('bash', ['-c', body], { cwd: dir, encoding: 'utf8', timeout: 30000, env: { ...process.env, BEFORE: before, AFTER: shas[shas.length - 1] } });
+    return spawnSync('bash', ['-c', body], { cwd: dir, encoding: 'utf8', timeout: 30000, env: sandboxEnv(dir, { BEFORE: before, AFTER: shas[shas.length - 1] }) });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -1811,7 +1820,7 @@ function existingSums(env, stale = false) {
     fs.mkdirSync(path.join(dir, 'bin'));
     if (stale) { fs.writeFileSync(path.join(dir, 'existing-SHA256SUMS.txt'), 'leftover  old.zip\n'); fs.writeFileSync(path.join(dir, 'release-state.txt'), 'draft 9 9\n'); }
     fs.writeFileSync(path.join(dir, 'bin', 'gh'), FAKE_GH, { mode: 0o755 });
-    const r = spawnSync('bash', ['-c', 'PATH="$PWD/bin:$PATH"\n' + stepRun('Check for an already-published SHA256SUMS.txt')], { encoding: 'utf8', timeout: 30000, cwd: dir, env: { ...process.env, HOME: dir, USERPROFILE: dir, TEMP: dir, TMP: dir, TMPDIR: dir, RELEASE_TAG: 'v1.0.0', ...env } });
+    const r = spawnSync('bash', ['-c', 'PATH="$PWD/bin:$PATH"\n' + stepRun('Check for an already-published SHA256SUMS.txt')], { encoding: 'utf8', timeout: 30000, cwd: dir, env: sandboxEnv(dir, { RELEASE_TAG: 'v1.0.0', ...env }) });
     const stateFile = path.join(dir, 'release-state.txt');
     return { r, downloaded: fs.existsSync(path.join(dir, 'existing-SHA256SUMS.txt')), state: fs.existsSync(stateFile) ? fs.readFileSync(stateFile, 'utf8') : null };
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -2410,7 +2419,7 @@ function runPrevStable(dir, env) {
   const body = runBody(stepBySubstr(wfLines('create-release.yml'), PREV_NAME));
   const envFile = path.join(dir, 'github-env.txt');
   fs.writeFileSync(envFile, '');
-  const r = spawnSync('bash', ['-c', `${PREV_GH}\n${body}`], { encoding: 'utf8', timeout: 60000, cwd: dir, env: { ...process.env, GITHUB_ENV: envFile, GITHUB_REPOSITORY: 'TheColliery/Example', POST_LAUNCH: 'false', POST_PKG: '', ...env } });
+  const r = spawnSync('bash', ['-c', `${PREV_GH}\n${body}`], { encoding: 'utf8', timeout: 60000, cwd: dir, env: sandboxEnv(dir, { GITHUB_ENV: envFile, GITHUB_REPOSITORY: 'TheColliery/Example', POST_LAUNCH: 'false', POST_PKG: '', ...env }) });
   return { code: r.status, env: fs.readFileSync(envFile, 'utf8'), err: r.stderr + r.stdout };
 }
 
@@ -2431,7 +2440,7 @@ test('prev-stable step behaviour (UMB3-193 round 2): the nearest reachable tag i
 // UMB3-193 round 3 (2026-11-09), item 2: the previous-stable walk is topological, so the answer depends on the graph and never on committer dates (clock
 // skew, or a merged side branch whose commits are newer). Without --topo-order git log shows the newer date first, and the same graph reads two answers.
 function dated(dir, when, ...a) {
-  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid', GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when };
+  const env = sandboxEnv(dir, { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid', GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when });
   const r = spawnSync('git', ['-C', dir, '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...a], { encoding: 'utf8', timeout: 30000, env });
   assert.equal(r.status, 0, a.join(' ') + ': ' + r.stderr);
   return r.stdout.trim();
@@ -2606,7 +2615,7 @@ test('prev-stable step behaviour (UMB3-193): a stretch of tag-less commits betwe
 // The canon held instances, so it is a RATCHET: a file that cannot be fixed yet is pinned here by blob id with its reason ({ rel, blob, why }); an edit to it spends the
 // pin and the file is read again. The ratchet closed at 21i: the scanner gate test (scripts/ and its two template copies) writes TEMP, TMP and TMPDIR out in its gate
 // environment, so no pin is left. Everything in scripts/ and templates/ must be clean: a new test with `env: process.env`, or HOME and USERPROFILE without TEMP, TMP and
-// TMPDIR, fails here.
+// TMPDIR, fails here. Since 03e a COPY of process.env that leaves one of the five unset fails here too (the census counts it by default and finds it when asked).
 const { scanChildEnv } = await import(pathToFileURL(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', 'child-env-census.mjs')).href);
 const { collectScriptsMjs } = await import(pathToFileURL(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', 'git-env-census.mjs')).href);
 const CHILD_ENV_PINS = [];
@@ -2623,10 +2632,45 @@ function childEnvFiles() {
 test('the canon\'s own tests start no child with the real environment: the child-env census over scripts/ and templates/ finds nothing beyond its pins (none since 21i) -- RED before UMB3-193 round 5', () => {
   const files = childEnvFiles();
   assert.ok(files.length >= 40, 'the walk finds the tests it polices: ' + files.length);
-  const r = scanChildEnv(files, CHILD_ENV_PINS);
+  const r = scanChildEnv(files, CHILD_ENV_PINS, { spread: 'finding' });
   assert.deepEqual(r.findings, [], 'a test hands a child the real environment (give it a sandboxed env: HOME, USERPROFILE, TEMP, TMP, TMPDIR in the test\'s own folder)');
   assert.equal(r.exempted, CHILD_ENV_PINS.length, 'every pin is used');
   assert.ok(r.calls >= 80 && r.withEnv >= 60 && r.ok >= 40, 'the census reads the spawns it polices: ' + JSON.stringify({ calls: r.calls, withEnv: r.withEnv, ok: r.ok }));
+});
+
+// 03e: the census above reads the env a spawn is handed. An environment built in a variable first is "unread" there, so the org's own tests are held by their tokens too: a copy of
+// process.env is written in one place, scripts/lib/sandbox-env.mjs, which points the child's home, config and temp folders at the test's own scratch folder.
+test('no test of this repository outside the templates copies process.env by hand: the one copy is sandboxEnv -- RED before 03e', async () => {
+  const { lex } = await import(pathToFileURL(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', 'git-env-census.mjs')).href);
+  const own = childEnvFiles().filter((f) => f.rel.startsWith('scripts/'));
+  assert.ok(own.length >= 25, 'the walk finds the org tests: ' + own.length);
+  const copies = [];
+  for (const { rel, text } of own) {
+    const k = lex(text);
+    for (let i = 0; i + 3 < k.length; i++) if (k[i].v === '...' && k[i + 1].v === 'process' && k[i + 2].v === '.' && k[i + 3].v === 'env' && !['.', '['].includes(k[i + 4]?.v)) copies.push(rel + ':' + k[i].ln);
+  }
+  assert.deepEqual(copies, [], 'a test copies process.env by hand (take sandboxEnv from scripts/lib/sandbox-env.mjs)');
+});
+
+test('sandboxEnv hands a child the parent\'s environment with its home, config and temp folders inside the scratch folder, and refuses to build one without a folder -- RED before 03e', async () => {
+  const { sandboxEnv, SANDBOX_KEYS } = await import(pathToFileURL(path.join(ROOT, 'scripts', 'lib', 'sandbox-env.mjs')).href);
+  assert.deepStrictEqual(SANDBOX_KEYS, ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'TEMP', 'TMP', 'TMPDIR']);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-env-'));
+  try {
+    const env = sandboxEnv(dir, { SANDBOX_PROBE: 'extra' });
+    const code = "const os = require('node:os'); process.stdout.write(JSON.stringify({ home: os.homedir(), tmp: os.tmpdir(), keys: ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'TEMP', 'TMP', 'TMPDIR'].map((k) => process.env[k]), probe: process.env.SANDBOX_PROBE, path: Boolean(process.env.PATH || process.env.Path) }))";
+    const r = spawnSync(process.execPath, ['--max-old-space-size=256', '-e', code], { encoding: 'utf8', timeout: 30000, env });
+    assert.equal(r.status, 0, r.stderr);
+    const got = JSON.parse(r.stdout);
+    assert.deepStrictEqual(got.keys, SANDBOX_KEYS.map(() => dir), 'all six');
+    assert.equal(path.resolve(got.home), path.resolve(dir), 'the child\'s home');
+    assert.equal(path.resolve(got.tmp), path.resolve(dir), 'the child\'s temp folder');
+    assert.equal(got.probe, 'extra', 'the caller\'s own variable');
+    assert.equal(got.path, true, 'the rest of the environment is the parent\'s');
+    assert.deepStrictEqual(Object.keys(sandboxEnv(dir, {}, { ONLY: '1' })).sort(), [...SANDBOX_KEYS, 'ONLY'].sort(), 'a caller\'s own base replaces the parent\'s environment');
+    assert.throws(() => sandboxEnv(''), /scratch folder/);
+    assert.throws(() => sandboxEnv(undefined), /scratch folder/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('a child-env pin holds only while the file is the pinned blob, and one added byte spends it: proved on a built fixture now that no pin is left (21i) -- RED before UMB3-193 round 5', () => {

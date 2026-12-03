@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { sandboxEnv } from './lib/sandbox-env.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -19,16 +20,18 @@ test.after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: 
 
 // No inherited GIT_* (a hook sets them) and no NODE_TEST_CONTEXT (set by the outer runner: a child `node --test` would refuse to run, "called recursively").
 const gitEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k) && k !== 'NODE_TEST_CONTEXT'));
+// every child of these tests: the parent's environment without those, in the scratch repository's own sandbox
+const childEnv = (dir, extra = {}) => sandboxEnv(dir, extra, gitEnv());
 function scratchRepo({ git = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-test-run-'));
   made.push(dir);
-  if (git) spawnSync('git', ['init', '-q', dir], { env: gitEnv(), timeout: 30000 });
+  if (git) spawnSync('git', ['init', '-q', dir], { env: childEnv(dir), timeout: 30000 });
   fs.writeFileSync(path.join(dir, 'bad.test.mjs'), "import test from 'node:test';\ntest('boom', () => { process.stderr.write('CHILD-STDERR-MARKER\\n'); throw new Error('planted failure'); });\n");
   fs.writeFileSync(path.join(dir, 'crash.test.mjs'), "process.stderr.write('CRASH-STDERR-MARKER\\n');\nprocess.exit(3);\n");
   fs.writeFileSync(path.join(dir, 'good.test.mjs'), "import test from 'node:test';\ntest('ok', () => { process.stderr.write('GREEN-STDERR-MARKER\\n'); });\n");
   return dir;
 }
-const run = (dir, files, extraEnv = {}) => spawnSync(process.execPath, ['--max-old-space-size=512', RUNNER, ...files], { cwd: dir, encoding: 'utf8', timeout: 120000, env: { ...gitEnv(), ...extraEnv } });
+const run = (dir, files, extraEnv = {}) => spawnSync(process.execPath, ['--max-old-space-size=512', RUNNER, ...files], { cwd: dir, encoding: 'utf8', timeout: 120000, env: childEnv(dir, extraEnv) });
 const LOG = (dir) => path.join(dir, '.git', 'hook-test-last.log');
 
 test('a failing run keeps its whole output in the git directory: the child\'s stderr, the failure, and a note naming the path; the exit code is the runner\'s', () => {
@@ -121,7 +124,7 @@ async function interrupt(signal, timeoutLimitMs = '600000') {
   const dir = scratchRepo();
   const pidFile = path.join(dir, 'child.pid');
   fs.writeFileSync(path.join(dir, 'hang.test.mjs'), "import fs from 'node:fs';\nfs.writeFileSync(process.env.PID_FILE, String(process.pid));\nprocess.stderr.write('HANG-STARTED\\n');\nsetInterval(() => {}, 1000);\n");
-  const child = spawn(process.execPath, ['--max-old-space-size=512', RUNNER, 'hang.test.mjs'], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], env: { ...gitEnv(), PID_FILE: pidFile, GATE_TEST_RUN_TIMEOUT_MS: timeoutLimitMs } });
+  const child = spawn(process.execPath, ['--max-old-space-size=512', RUNNER, 'hang.test.mjs'], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], env: childEnv(dir, { PID_FILE: pidFile, GATE_TEST_RUN_TIMEOUT_MS: timeoutLimitMs }) });
   let err = ''; child.stderr.on('data', (d) => { err += d; });
   const closed = new Promise((resolve) => child.on('close', (code, sig) => resolve({ code, sig })));
   for (let i = 0; i < 400 && !fs.existsSync(pidFile); i++) await new Promise((r) => setTimeout(r, 50));
@@ -165,7 +168,7 @@ test('a failing run that is still going keeps its log when a green run starts an
   const dir = scratchRepo();
   fs.writeFileSync(path.join(dir, 'gated.test.mjs'), GATED_FAIL);
   const go = path.join(dir, 'go');
-  const failing = spawn(process.execPath, ['--max-old-space-size=512', RUNNER, 'gated.test.mjs'], { cwd: dir, env: { ...gitEnv(), GO_FILE: go }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
+  const failing = spawn(process.execPath, ['--max-old-space-size=512', RUNNER, 'gated.test.mjs'], { cwd: dir, env: childEnv(dir, { GO_FILE: go }), stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
   const exited = new Promise((resolve) => failing.on('close', resolve));
   failing.stdout.resume(); failing.stderr.resume();
   try {
@@ -218,7 +221,7 @@ test('gated ok', async () => {
 });
 `);
   const go = path.join(dir, 'go');
-  const green = spawn(process.execPath, ['--max-old-space-size=512', RUNNER, 'gated-good.test.mjs'], { cwd: dir, env: { ...gitEnv(), GO_FILE: go }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
+  const green = spawn(process.execPath, ['--max-old-space-size=512', RUNNER, 'gated-good.test.mjs'], { cwd: dir, env: childEnv(dir, { GO_FILE: go }), stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
   const exited = new Promise((resolve) => green.on('close', resolve));
   green.stdout.resume(); green.stderr.resume();
   try {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { sandboxEnv } from './lib/sandbox-env.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
@@ -584,7 +585,7 @@ function runDetails(pages, { token = 'stub-token', status } = {}) {
   const logFile = path.join(dir, 'calls.jsonl');
   fs.writeFileSync(stubFile, DETAILS_STUB);
   fs.writeFileSync(logFile, '');
-  const env = { ...process.env, NODE_OPTIONS: `--import=${pathToFileURL(stubFile).href}`, STUB_LOG: logFile, STUB_STATE: JSON.stringify({ pages, status }) };
+  const env = sandboxEnv(dir, { NODE_OPTIONS: `--import=${pathToFileURL(stubFile).href}`, STUB_LOG: logFile, STUB_STATE: JSON.stringify({ pages, status }) });
   if (token === null) delete env.GITHUB_TOKEN; else env.GITHUB_TOKEN = token;
   const res = spawnSync(process.execPath, ['--max-old-space-size=512', SKELETON_SCRIPT, '--details'], { encoding: 'utf8', timeout: 60000, env });
   const calls = fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
@@ -655,7 +656,7 @@ function runSettingsWithStubStatus(status) {
   const res = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(root, '.github', 'scripts', 'skeleton-check.mjs'), '--settings'], {
     encoding: 'utf8',
     timeout: 60000,
-    env: { ...process.env, GITHUB_TOKEN: 'stub-token', NODE_OPTIONS: '--import=' + pathToFileURL(stub).href },
+    env: sandboxEnv(root, { GITHUB_TOKEN: 'stub-token', NODE_OPTIONS: '--import=' + pathToFileURL(stub).href }),
   });
   fs.rmSync(root, { recursive: true, force: true });
   return res;
@@ -694,7 +695,7 @@ function runSettingsWithRoutes(routes) {
   ].join('\n'));
   const res = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(root, '.github', 'scripts', 'skeleton-check.mjs'), '--settings'], {
     encoding: 'utf8', timeout: 60000,
-    env: { ...process.env, GITHUB_TOKEN: 'stub-token', NODE_OPTIONS: '--import=' + pathToFileURL(stub).href, STUB_LOG: path.join(root, 'calls.txt'), STUB_ROUTES: JSON.stringify({ '/repos/TheColliery/Demo': { status: 200, json: { default_branch: 'main' } }, ...routes }) },
+    env: sandboxEnv(root, { GITHUB_TOKEN: 'stub-token', NODE_OPTIONS: '--import=' + pathToFileURL(stub).href, STUB_LOG: path.join(root, 'calls.txt'), STUB_ROUTES: JSON.stringify({ '/repos/TheColliery/Demo': { status: 200, json: { default_branch: 'main' } }, ...routes }) }),
   });
   res.calls = fs.existsSync(path.join(root, 'calls.txt')) ? fs.readFileSync(path.join(root, 'calls.txt'), 'utf8').split('\n').filter(Boolean) : [];
   fs.rmSync(root, { recursive: true, force: true });
