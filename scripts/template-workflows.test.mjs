@@ -3,15 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { sandboxEnv, SANDBOX_KEYS as BOX_KEYS } from './lib/sandbox-env.mjs';
-// the folder a child of these tests takes for its home and temp folder when a test has none of its own
-const PROBE_BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-probe-box-'));
-test.after(() => fs.rmSync(PROBE_BOX, { recursive: true, force: true }));
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { normalizePins, pinsOf } from './lib/pin-normalize.mjs';
 import { scanGitSpawns, gitBlobId } from '../templates/overlay-coal-skill/scripts/lib/git-env-census.mjs';
 import { checkConfigKeys } from '../templates/overlay-coal-skill/scripts/lib/config-keys.mjs';
+
+// the folder a child of these tests takes for its home and temp folder when a test has none of its own
+const PROBE_BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-probe-box-'));
+test.after(() => fs.rmSync(PROBE_BOX, { recursive: true, force: true }));
 
 // GitHub's own context-availability table (docs: contexts.md, "jobs.<job_id>.if") allows only
 // always/cancelled/success/failure at JOB level -- hashFiles is available at STEP level only.
@@ -2103,12 +2104,12 @@ test('the canon release-notes.mjs and its test (the list\'s P1 and P2) read clea
   }
 });
 
-test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob 30a2688f; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
+test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob c9307261; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
   for (const name of ['secret-scan.test.mjs', 'secret-gate.test.mjs', 'secret-gate.mjs']) {
     const blobs = CARRIER_DIRS.map((d) => gitBlobId(readText(`${d}/${name}`)));
     assert.equal(new Set(blobs).size, 1, `${name} differs between the three places: ${blobs.join(' ')}`);
   }
-  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('30a2688f'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
+  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('c9307261'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
 });
 
 test('the public hooks say what the secret scan does NOT catch, including a token header with a scheme word: the answer to CoalMine LOW-1 -- the scan-limit sentence', () => {
@@ -2622,6 +2623,9 @@ test('prev-stable step behaviour (UMB3-193): a stretch of tag-less commits betwe
 const { scanChildEnv } = await import(pathToFileURL(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', 'child-env-census.mjs')).href);
 const { collectScriptsMjs } = await import(pathToFileURL(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', 'git-env-census.mjs')).href);
 const CHILD_ENV_PINS = [];
+// The calls the census cannot read as sandboxed, by file, one each: these four carried tests share a childEnv that lets a case override a sandbox key it names in `allow`, so the keys
+// are not provably last. A run-time throw holds the rest (each file's own childEnv test); the census cannot see it, and the verdict stays unread.
+const CHILD_ENV_UNREAD = ['decide-upload', 'prune-release-zips', 'release-notes', 'verify-release-shape'].map((n) => `templates/overlay-coal-skill/scripts/${n}.test.mjs`);
 function childEnvFiles() {
   const files = [];
   for (const root of ['', 'templates/overlay-coal-skill', 'templates/article', 'templates/published-code', 'templates/private-working', 'templates/overlay-llm-deploy']) {
@@ -2634,13 +2638,14 @@ function childEnvFiles() {
   return files;
 }
 
-test('no test of this repository leaves a child able to resolve the operator\'s home or temp folder: the census, asked the whole question over every test file, finds nothing and reads every call -- RED before 03g', () => {
+test('no test of this repository leaves a child able to resolve the operator\'s home or temp folder: the census, asked the whole question over every test file, finds nothing, and reads every call as sandboxed but the four it names -- RED before 03g', () => {
   const files = childEnvFiles();
   assert.ok(files.length >= 56, 'the walk finds the tests it polices: ' + files.length);
   assert.ok(files.some((f) => f.rel.startsWith('benchmarks/')), 'the benchmark scorers\' tests too');
   const r = scanChildEnv(files, CHILD_ENV_PINS, { reach: 'finding' });
   assert.deepEqual(r.findings, [], 'a test leaves a child able to resolve the operator\'s home or temp folder (give it sandboxEnv, or HOME, USERPROFILE, TEMP, TMP and TMPDIR in the test\'s own folder)');
-  assert.deepEqual(r.unreadList, [], 'a call the census cannot read is no sandbox shown: write the environment where it can be read');
+  assert.deepEqual(r.unreadList.map((l) => l.slice(0, l.indexOf(':'))).sort(), CHILD_ENV_UNREAD, 'a call the census cannot read is no sandbox shown: write the environment where it can be read, or name it here with its reason');
+  for (const rel of CHILD_ENV_UNREAD) assert.match(files.find((f) => f.rel === rel).text, /childEnv: the caller overrides sandbox key/, rel + ' still refuses an override nobody named');
   assert.equal(r.exempted, CHILD_ENV_PINS.length, 'every pin is used');
   assert.ok(r.calls >= 80 && r.withEnv >= 60 && r.ok >= 40, 'the census reads the spawns it polices: ' + JSON.stringify({ calls: r.calls, withEnv: r.withEnv, ok: r.ok }));
 });
@@ -2665,7 +2670,16 @@ test('sandboxEnv hands a child the base environment with its home, config and te
     assert.deepStrictEqual(Object.keys(win).sort(), [...BOX_KEYS, 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'ONLY'].sort());
     assert.deepStrictEqual([win.APPDATA, win.LOCALAPPDATA, win.HOMEDRIVE, win.HOMEDRIVE + win.HOMEPATH], [folder, folder, 'C:', folder]);
     assert.deepStrictEqual(Object.keys(sandboxEnv(dir, {}, { ONLY: '1' }, 'linux')).sort(), [...BOX_KEYS, 'ONLY'].sort(), 'elsewhere, the six and the base');
-    assert.equal(sandboxEnv(dir, { APPDATA: 'mine' }, {}, 'win32').APPDATA, 'mine', 'the caller\'s extra is applied last');
+    // the helper's keys come after everything it is handed: neither the extra nor the base can name one of them (RED before 03h)
+    const keys = [...BOX_KEYS, 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH'];
+    const loud = Object.fromEntries(keys.map((k) => [k, 'mine']));
+    const { ONLY, ...mine } = win;
+    assert.equal(ONLY, '1');
+    assert.deepStrictEqual(sandboxEnv(folder, loud, loud, 'win32'), mine, 'every key is the scratch folder\'s');
+    const run = spawnSync(process.execPath, ['--max-old-space-size=256', '-e', code], { encoding: 'utf8', timeout: 30000, env: sandboxEnv(dir, { HOME: ROOT, USERPROFILE: ROOT, TEMP: ROOT, TMP: ROOT, TMPDIR: ROOT, SANDBOX_PROBE: 'extra' }) });
+    assert.equal(run.status, 0, run.stderr);
+    const seen = JSON.parse(run.stdout);
+    assert.deepStrictEqual([path.resolve(seen.home), path.resolve(seen.tmp), seen.probe], [path.resolve(dir), path.resolve(dir), 'extra'], 'a child handed an extra naming its home still has the scratch folder');
     assert.throws(() => sandboxEnv(''), /scratch folder/);
     assert.throws(() => sandboxEnv(undefined), /scratch folder/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -2692,7 +2706,7 @@ test('SKILL-REPO-PATTERN.md Layer 4 carries the child-env-census row: the rule, 
   const row = PATTERN.split('\n').find((l) => l.startsWith('| `scripts/lib/child-env-census.mjs`'));
   assert.ok(row, 'the row exists');
   for (const re of [/child-env-census\.test\.mjs/, /`HOME`, `USERPROFILE`, `TEMP`, `TMP` and `TMPDIR`/, /`process\.env` whole/, /spreadList/, /RATCHET/, /ships NO pin|NO pin/, /git-env-census\.mjs/, /unread/, /MUST for the rule/,
-    /names no `env`/, /`nohome`/, /`inherit`/, /`operator`/, /reach: 'finding'/, /`sandboxEnv` imported by that name from a `lib\/sandbox-env\.mjs`/, /what the child gets/]) assert.match(row, re);
+    /names no `env`/, /`nohome`/, /`inherit`/, /`operator`/, /reach: 'finding'/, /`sandboxEnv` imported by that name from a `lib\/sandbox-env\.mjs`/, /what the child gets/, /AFTER everything it is handed/, /never `ok`/, /`APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and `HOMEPATH`[^|]*not judged/, /`partial`[^|]*`\{ HOME: process\.env\.HOME \}`/]) assert.match(row, re);
   for (const f of ['child-env-census.mjs', 'child-env-census.test.mjs']) assert.ok(fs.existsSync(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', f)), f + ' is in the overlay lib folder');
 });
 

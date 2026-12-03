@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const made = [];
 // A child's home, config and temp folders are the fixture's own folder, never the operator's.
-const sandbox = (dir, extra = {}) => ({ ...process.env, HOME: dir, USERPROFILE: dir, XDG_CONFIG_HOME: dir, TEMP: dir, TMP: dir, TMPDIR: dir, ...extra });
+const sandbox = (dir, extra = {}) => ({ ...process.env, ...extra, HOME: dir, USERPROFILE: dir, XDG_CONFIG_HOME: dir, TEMP: dir, TMP: dir, TMPDIR: dir });
 // a system tool takes the two variables it needs and the fixture's folder as its home and temp folder
 const bare = (dir) => ({ SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, HOME: dir, USERPROFILE: dir, TEMP: dir, TMP: dir, TMPDIR: dir });
 const tmp = (tag) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), `configure-${tag}-`)); made.push(d); return d; };

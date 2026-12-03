@@ -22,7 +22,8 @@ const CHILD_HOME = path.join(SANDBOX, 'home');
 fs.mkdirSync(CHILD_HOME);
 const childEnv = (extra = {}) => ({
   ...Object.fromEntries(['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'PATHEXT', 'ComSpec'].filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])),
-  HOME: CHILD_HOME, USERPROFILE: CHILD_HOME, TEMP: CHILD_HOME, TMP: CHILD_HOME, TMPDIR: CHILD_HOME, ...extra,
+  ...extra,
+  HOME: CHILD_HOME, USERPROFILE: CHILD_HOME, TEMP: CHILD_HOME, TMP: CHILD_HOME, TMPDIR: CHILD_HOME,
 });
 
 // The two libs the staging script imports are the room's own; these stubs keep this test self-contained.

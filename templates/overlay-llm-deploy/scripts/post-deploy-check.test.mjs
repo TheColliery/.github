@@ -27,7 +27,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // A child's home, config and temp folders are the fixture's own folder, never the operator's.
-const sandbox = (dir, extra = {}) => ({ ...process.env, HOME: dir, USERPROFILE: dir, XDG_CONFIG_HOME: dir, TEMP: dir, TMP: dir, TMPDIR: dir, ...extra });
+const sandbox = (dir, extra = {}) => ({ ...process.env, ...extra, HOME: dir, USERPROFILE: dir, XDG_CONFIG_HOME: dir, TEMP: dir, TMP: dir, TMPDIR: dir });
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, 'post-deploy-check.mjs');

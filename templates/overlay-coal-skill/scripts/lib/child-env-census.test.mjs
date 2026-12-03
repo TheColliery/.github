@@ -116,7 +116,6 @@ const EXPOSED = [
   ['a sandbox key pointed back at the operator', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE}, HOME: process.env.HOME } });`, 'operator', /points HOME back/],
   ['TEMP pointed back at os.tmpdir()', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE}, TEMP: os.tmpdir() } });`, 'operator', /points TEMP back/],
   ['a copy written after the sandbox keys', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE}, ...process.env } });`, 'spread', /does not set HOME/],
-  ['the shared helper with an extra that points back', `${IMPORT}${SB}SPAWNSYNC('node', [], { env: sandboxEnv(d, { HOME: process.env.HOME }) });`, 'operator', /points HOME back/],
   ['an env reached through a spread of options the file holds', `const base = { env: { PATH: p } };\nrunWaves({ ...base, files: [] });`, 'nohome', /does not set HOME/],
   ['the innermost of two declarations the use can see', `${IMPORT}const env = { ${FIVE} };\nfunction b() { const env = { PATH: p }; SPAWNSYNC('node', [], { env }); }`, 'nohome', /does not set HOME/],
   ['the declaration the use can see, not another of the same name', `${IMPORT}function a() { const env = { ${FIVE} }; return env; }\nfunction b() { const env = { PATH: p }; SPAWNSYNC('node', [], { env }); }`, 'nohome', /does not set HOME/],
@@ -154,7 +153,6 @@ const SANDBOXED = [
   ['a variable that holds the helper\'s answer', `${IMPORT}${SB}const e = sandboxEnv(d);\nSPAWNSYNC('node', [], { env: e });`],
   ['an env reached through a spread of options the file holds', `const SANDBOX = { ${FIVE} };\nconst base = { files: [], env: SANDBOX };\nrunWaves({ ...base, deadlineMs: 0 });`],
   ['an env that spreads a sandbox the file holds', `${IMPORT}const sb = { ${FIVE} };\nSPAWNSYNC('node', [], { env: { ...sb, X: '1' } });`],
-  ['Object.assign over a sandbox helper of the file', `${IMPORT}const sb = (d) => ({ PATH: p, ${FIVE} });\nconst child = (d, extra) => Object.assign(sb(d), extra);\nSPAWNSYNC('node', [], { env: child(dir) });`],
   ['a module constant written after the callback that uses it', `${IMPORT}test('x', () => { SPAWNSYNC('node', [], { env: LATER }); });\nconst LATER = { ${FIVE} };`],
   ['options that spread what a helper of the file returns, after the env', `const SANDBOX = { ${FIVE} };\nconst limits = (ms) => ({ heapMb: 1, deadlineMs: ms });\nrunWaves({ files: [], env: SANDBOX, ...limits(5) });`],
   ['a copy that the sandbox keys come after', `${IMPORT}SPAWNSYNC('node', [], { env: { ...process.env, ${FIVE} } });`],
@@ -179,5 +177,66 @@ for (const [name, text] of CANNOT_TELL) {
     const r = asked(text);
     assert.deepEqual(r.findings, [], name);
     assert.ok(r.unread === 1 && r.ok === 0, `${name}: ${JSON.stringify({ unread: r.unread, ok: r.ok, inherit: r.inherit, nohome: r.nohome })}`);
+  });
+}
+
+// ---- every way the first rebuild still answered `ok` (or went silent) for a child that may hold the operator's folders. [name, fixture, verdict, a default finding?, why]
+const H = `${IMPORT}`;
+const F = `{ ${FIVE} }`;
+const TURNED = [
+  ['a held object that carries an unreadable part may replace the keys written before it', `${H}const run = (extra) => { const more = { PATH: p, ...extra }; SPAWNSYNC('node', [], { env: { ${FIVE}, ...more } }); };`, 'unread', false, /may replace HOME/],
+  ['a helper with a half sandbox on one return and a copy on the other keeps the default finding', `${H}function f(x) { if (x) return { HOME: d }; return { ...process.env, X: 1 }; }\nSPAWNSYNC('node', [], { env: f(1) });`, 'partial', true, /sets HOME but not TEMP/],
+  ['the shared helper handed the operator\'s own folder', `${H}${SB}SPAWNSYNC('node', [], { env: sandboxEnv(os.tmpdir()) });`, 'operator', false, /points HOME, USERPROFILE/],
+  ['a for-header declaration does not hide the outer one after its loop',`${H}let env = process.env;\nfor (let env = ${F}; false;) {}\nSPAWNSYNC('node', [], { env });`, 'whole', true, /passes process\.env whole/],
+  ['HOME pointed at the operator with no temp folder stays a default finding', `${H}SPAWNSYNC('node', [], { env: { HOME: process.env.HOME } });`, 'partial', true, /sets HOME but not TEMP/],
+  ['an options helper with two returns, one handing the environment', `${H}function o(x) { if (x) return { env: process.env }; return { env: ${F} }; }\nSPAWNSYNC('node', [], { ...o(1) });`, 'whole', true, /passes process\.env whole/],
+  ['a helper return without HOME is kept through the keys written after it', `${H}function childEnv(d, mode) { if (mode === 'home') return { HOME: d }; return { USERPROFILE: d, TEMP: d, TMP: d, TMPDIR: d }; }\nSPAWNSYNC('node', [], { env: { ...childEnv(d, m), USERPROFILE: d, TEMP: d, TMP: d, TMPDIR: d } });`, 'nohome', false, /does not set HOME/],
+  ['one branch of a condition is the environment', `${H}SPAWNSYNC('node', [], { env: use ? ${F} : process.env });`, 'whole', true, /passes process\.env whole/],
+  ['an unreadable spread after all five keys', `${H}const run = (extra) => SPAWNSYNC('node', [], { env: { ${FIVE}, ...extra } });`, 'unread', false, /may replace HOME/],
+  ['an unreadable spread after the shared helper', `${H}${SB}const run = (extra) => SPAWNSYNC('node', [], { env: { ...sandboxEnv(d), ...extra } });`, 'unread', false, /may replace HOME/],
+  ['Object.assign with an unreadable last writer', `${H}const sb = (d) => ({ PATH: p, ${FIVE} });\nconst child = (d, extra) => Object.assign(sb(d), extra);\nSPAWNSYNC('node', [], { env: child(dir) });`, 'unread', false, /may replace HOME/],
+  ['HOME: undefined after all five takes HOME away', `${H}SPAWNSYNC('node', [], { env: { ${FIVE}, HOME: undefined } });`, 'nohome', false, /does not set HOME/],
+  ['a temp folder that one branch leaves undefined', `${H}SPAWNSYNC('node', [], { env: { ${FIVE}, TEMP: x ? d : undefined } });`, 'partial', true, /but not TEMP/],
+  ['a key whose fallback is the operator\'s own', `${H}SPAWNSYNC('node', [], { env: { ${FIVE}, HOME: x || process.env.HOME } });`, 'operator', false, /points HOME back/],
+  ['a key held in a name that is the operator\'s home', `${H}const home = os.homedir();\nSPAWNSYNC('node', [], { env: { ${FIVE}, HOME: home } });`, 'operator', false, /points HOME back/],
+  ['a computed env key written after the env', `${H}SPAWNSYNC('node', [], { env: ${F}, ['env']: process.env });`, 'whole', true, /passes process\.env whole/],
+  ['a computed key of unknown name after all five', `${H}SPAWNSYNC('node', [], { env: { ${FIVE}, [k]: v } });`, 'unread', false, /may replace HOME/],
+  ['a helper that can end without returning', `${H}function box(x) { if (x) return ${F}; }\nSPAWNSYNC('node', [], { env: box(1) });`, 'unread', false, /may end without returning/],
+  ['a second declarator of one statement', `${H}const env = ${F};\nfunction f() { const a = 1, env = process.env; SPAWNSYNC('node', [], { env }); }`, 'whole', true, /passes process\.env whole/],
+  ['an array pattern that hides an outer sandbox', `${H}const env = ${F};\nfunction f(list) { const [env] = list; SPAWNSYNC('node', [], { env }); }`, 'unread', false, /env is not one declaration/],
+  ['a method parameter that hides an outer sandbox', `${H}const env = ${F};\nconst o = { run(env) { SPAWNSYNC('node', [], { env }); } };`, 'unread', false, /env is not one declaration/],
+  ['a catch name that hides an outer sandbox', `${H}const env = ${F};\ntry { go(); } catch (env) { SPAWNSYNC('node', [], { env }); }`, 'unread', false, /env is not one declaration/],
+  ['a sandbox key written on the name afterwards', `${H}const e = ${F};\ne.HOME = h;\nSPAWNSYNC('node', [], { env: e });`, 'unread', false, /may replace HOME/],
+  ['a sandbox key deleted from the name', `${H}const e = ${F};\ndelete e.HOME;\nSPAWNSYNC('node', [], { env: e });`, 'unread', false, /may replace HOME/],
+  ['the env of held options written afterwards', `${H}const o = { env: ${F} };\no.env = process.env;\nSPAWNSYNC('node', [], o);`, 'unread', false, /may replace/],
+  ['execFile with options it cannot read before the callback', `${H}const run = (opts) => EXECFILESYNC('f', [], opts, () => {});`, 'unread', false, /may be the options/],
+  ['the whole environment stays a default finding when an unreadable options part follows', `${H}const run = (opts) => SPAWNSYNC('node', [], { env: process.env, ...opts });`, 'whole', true, /passes process\.env whole/],
+  ['a copy with one key written later on the name stays a default finding', `${H}const e = { ...process.env };\ne.HOME = h;\nSPAWNSYNC('node', [], { env: e });`, 'whole', true, /copy of process\.env whole/],
+];
+for (const [name, text, kind, byDefault, re] of TURNED) {
+  test(`child-env census never reads as sandboxed: ${name}`, () => {
+    const plain = scan(text);
+    const full = asked(text);
+    assert.equal(full.ok, 0, name);
+    assert.equal(plain[kind], 1, `${kind}: ${JSON.stringify({ f: plain.findings, u: plain.unreadList, ok: plain.ok, nohome: plain.nohome, inherit: plain.inherit, operator: plain.operator, partial: plain.partial, whole: plain.whole, spread: plain.spread })}`);
+    assert.equal(plain.findings.length, byDefault ? 1 : 0, `default findings: ${JSON.stringify(plain.findings)}`);
+    assert.match([...full.findings, ...full.unreadList].join('\n'), re);
+  });
+}
+
+const PROVEN = [
+  ['the shared helper handed an extra it cannot read: the helper\'s keys come after it', `${IMPORT}${SB}const run = (extra) => SPAWNSYNC('node', [], { env: sandboxEnv(d, extra) });`],
+  ['the shared helper handed an extra that names a key: it cannot win', `${IMPORT}${SB}SPAWNSYNC('node', [], { env: sandboxEnv(d, { HOME: process.env.HOME }) });`],
+  ['all five written after a part it cannot read', `${IMPORT}const run = (extra) => SPAWNSYNC('node', [], { env: { ...extra, ${FIVE} } });`],
+  ['a nested function\'s return is not the helper\'s', `${IMPORT}function box(d) { function unused() { return process.env; } return { ${FIVE} }; }\nSPAWNSYNC('node', [], { env: box(d) });`],
+  ['both branches of a condition are sandboxes', `${IMPORT}SPAWNSYNC('node', [], { env: x ? { ${FIVE} } : { ${FIVE}, K: 1 } });`],
+  ['another member written on the name afterwards', `${IMPORT}const e = { ${FIVE} };\ne.PATH = p;\nSPAWNSYNC('node', [], { env: e });`],
+  ['a for-of name does not outlive its loop', `${IMPORT}const env = { ${FIVE} };\nfor (const env of list) {}\nSPAWNSYNC('node', [], { env });`],
+];
+for (const [name, text] of PROVEN) {
+  test(`child-env census reads as sandboxed only what it can prove: ${name}`, () => {
+    const r = asked(text);
+    assert.deepEqual(r.findings, [], name);
+    assert.ok(r.calls === 1 && r.withEnv === 1 && r.ok === 1, `${name}: ${JSON.stringify({ calls: r.calls, withEnv: r.withEnv, ok: r.ok, unread: r.unreadList })}`);
   });
 }

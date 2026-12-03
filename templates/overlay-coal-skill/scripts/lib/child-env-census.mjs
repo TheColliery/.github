@@ -4,19 +4,21 @@
 // home or temp folder. A child that holds the operator's HOME, USERPROFILE, TEMP, TMP or TMPDIR can read and write the operator's profile and temp folder, and a fixture that does so
 // is one typo from a real write. So the census judges what the child GETS, for every spawner call of a test file:
 //   whole    the operator's environment handed over: `env: process.env`, or a bare copy of it in any spelling (`{ ...process.env }`, `{ ...process['env'] }`, `const { env } = process`)
-//   spread   a copy of it with more members that does not point all five keys elsewhere
-//   partial  HOME or USERPROFILE is set and TEMP, TMP and TMPDIR are not all set
+//   partial  HOME or USERPROFILE is named and TEMP, TMP and TMPDIR are not all set (`{ HOME: process.env.HOME }` too)
+//   spread   a copy of the environment with more members that does not point all five keys elsewhere
+//   operator a sandbox key pointed back at the operator's own (`TEMP: os.tmpdir()`), where the env is not one of the above
 //   nohome   an env that copies nothing and does not set all five (`{ PATH }`): the child resolves the operator's own from the platform
 //   inherit  a spawn that names no env at all, so the child inherits everything
-//   operator a sandbox key pointed back at the operator's own (`HOME: process.env.HOME`, `TEMP: os.tmpdir()`)
-//   ok       all five keys point somewhere the file chose
-//   unread   the census cannot tell (a parameter, an import, a spread it cannot read): counted and listed, never silently a pass
-// `whole` and `partial` are findings. The rest of the exposures (spread, nohome, inherit, operator) are COUNTED and LISTED by default, and are findings when the caller asks
+//   ok       all five keys point somewhere the file chose, whatever the parts the census cannot read hold
+//   unread   the census cannot tell (a parameter, an import, a spread it cannot read, written where it may set or replace a key): counted and listed, never `ok`
+// An expression that chooses (`a ? b : c`, `a || b`, `a && b`, a helper with several returns) is judged on every value it can take, and the worst one is the verdict.
+// `whole` and `partial` are findings. The rest of the exposures (spread, operator, nohome, inherit) are COUNTED and LISTED by default, and are findings when the caller asks
 // (`{ reach: 'finding' }`, or `{ spread: 'finding' }` for the copies alone), because promoting them multiplies a room's sweep and that decision is the room's.
 //
 // WHAT IT FOLLOWS, within one file: an env reached through a variable (the nearest declaration in scope), through a spread of one (in the env, or in the options object), through a
-// helper the file defines (judged by what it returns), and through Object.assign. THE SHARED HELPER: a call of `sandboxEnv` imported by that name from a `lib/sandbox-env.mjs` sets
-// the five keys to its first argument; the census trusts it by name and path and never opens it, so a room that uses one keeps a behaviour test of it.
+// helper the file defines (judged by what it returns) and through Object.assign. THE SHARED HELPER: a call of `sandboxEnv` imported by that name from a `lib/sandbox-env.mjs` sets
+// the five keys to its first argument AFTER everything else it is handed; the census trusts that by name and path and never opens the file, so a room that uses one keeps a behaviour
+// test of it, one that shows an `extra` naming a key cannot win.
 //
 // It is a TOKEN census on the canon's own lexer (git-env-census.mjs, which it imports; a room that adopts this file adopts that one too): the files are passed in, the pins are the
 // ROOM's (scanChildEnv(files, pins)), a pin is { rel, blob, why } and holds only while the file's git blob id is the pinned one. SPAWNERS are spawn, spawnSync, execFile,
@@ -25,10 +27,13 @@
 //
 // THE NAMED CEILING:
 //   1. a value that comes from a parameter, from an import other than the shared helper, or from a name the file reassigns is `unread`;
-//   2. a member written or deleted after the declaration (`delete env.HOME`, `env.HOME = x`) is not followed;
-//   3. the five keys are the question here; a platform's other profile variables (APPDATA, LOCALAPPDATA, HOMEDRIVE, HOMEPATH on Windows) are not judged;
-//   4. a command that rebuilds its own environment (a shell string, `env -i`) is outside a reading of the spawn;
-//   5. the lexer is git-env-census.mjs's, with its own ceiling (regex against division, templates); this census reads the same tokens and inherits it.
+//   2. a member written or deleted on a name is followed on that name only (it makes the keys it can reach unreadable): not through a second name for the same object, and not
+//      through a function the object is handed to;
+//   3. a key's VALUE is judged only for `undefined` and the operator's own spellings (`process.env.<key>`, `os.homedir()`, `os.tmpdir()`); any other value, a parameter included,
+//      counts as a folder the file chose;
+//   4. the five keys are the question here; a platform's other profile variables (APPDATA, LOCALAPPDATA, HOMEDRIVE, HOMEPATH on Windows) are not judged;
+//   5. a command that rebuilds its own environment (a shell string, `env -i`) is outside a reading of the spawn;
+//   6. the lexer is git-env-census.mjs's, with its own ceiling (regex against division, templates); this census reads the same tokens and inherits it.
 import { lex, gitBlobId } from './git-env-census.mjs';
 
 export const SPAWNERS = new Set(['spawn', 'spawnSync', 'execFile', 'execFileSync', 'fork', 'exec', 'execSync']);
@@ -40,6 +45,9 @@ const PROCESS = new Set(['process', 'node:process']);
 const OPEN = new Set(['(', '[', '{']);
 const CLOSE = new Set([')', ']', '}']);
 const MAX_HOPS = 6;
+const MAX_ALTS = 24;
+const ASSIGN = new Set(['=', '+=', '||=', '&&=', '??=']);
+const NOT_A_METHOD = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'function']);
 const DECL = new Set(['const', 'let', 'var']);
 const STARTS = new Set(['const', 'let', 'var', 'function', 'export', 'test', 'import', 'return', 'if', 'for', 'assert', 'await']);
 
@@ -134,8 +142,19 @@ function cpBindings(toks) {
   return { named, ns };
 }
 
-// Every name the file binds: declarations, functions, parameters and imports, each with the token range it is visible in. kind: 'init' (init = [s, e)), 'fn' (a function: body = [s, e)),
-// 'env' (an alias of process.env), 'helper' (the shared sandbox helper), 'opaque' (a parameter, another import, a destructured member: nothing to read).
+// The index of the token that opens the closer at toks[i], or -1.
+function opening(toks, i) {
+  let d = 0;
+  for (let j = i; j >= 0; j--) {
+    if (closes(toks[j])) d++;
+    else if (opens(toks[j])) { d--; if (d === 0) return j; }
+  }
+  return -1;
+}
+
+// Every name the file binds: declarations, functions, parameters, catch names and imports, each with the token range it is visible in. kind: 'init' (init = [s, e)), 'fn' (a function:
+// body = [s, e)), 'env' (an alias of process.env), 'helper' (the shared sandbox helper), 'opaque' (anything with nothing to read). A binding also carries the members written or deleted
+// on its name later (`writes`: a key, or null for one the census cannot name).
 function bindings(toks) {
   const braces = []; // the '{' ... '}' ranges, to find the innermost block of a position
   const stack = [];
@@ -145,8 +164,10 @@ function bindings(toks) {
   });
   const blockOf = (i) => { let best = [-1, toks.length]; for (const [s, e] of braces) if (s < i && i < e && s > best[0]) best = [s, e]; return best; };
   const names = new Map();
-  const add = (name, b) => { if (!names.has(name)) names.set(name, []); names.get(name).push(b); };
+  const add = (name, b) => { if (!names.has(name)) names.set(name, []); names.get(name).push({ ...b, writes: [] }); };
   const assigned = new Set();
+  const writes = [];
+  const bodies = new Map(); // the '{' of a function's block -> the index after its '}'
   const initEnd = (from) => {
     let d = 0;
     const ln0 = toks[from] ? toks[from].ln : 0;
@@ -159,25 +180,37 @@ function bindings(toks) {
     }
     return toks.length;
   };
-  const params = (s, e, body) => { for (let j = s; j < e; j++) if (isId(toks[j]) && !isP(toks[j - 1], '.') && !isP(toks[j + 1], ':') && !isP(toks[j - 1], '=')) add(toks[j].v, { kind: 'opaque', scope: body, at: body[0] }); };
-  const arrowBody = (a) => { const b = a + 1; if (isP(toks[b], '{')) return [b - 1, matching(toks, b) + 1]; return [b - 1, initEnd(b)]; };
+  // the names a parameter list or a destructuring pattern binds
+  const patternNames = (s, e) => { const out = []; for (let j = s; j < e; j++) if (isId(toks[j]) && !isP(toks[j - 1], '.') && !isP(toks[j + 1], ':') && !isP(toks[j - 1], '=')) out.push(toks[j].v); return out; };
+  const params = (s, e, body) => { for (const n of patternNames(s, e)) add(n, { kind: 'opaque', scope: body, at: body[0] }); };
+  const block = (b) => { const e = matching(toks, b) + 1; bodies.set(b, e); return e; };
+  const arrowBody = (a) => { const b = a + 1; if (isP(toks[b], '{')) return [b - 1, block(b)]; return [b - 1, initEnd(b)]; };
+  // a declaration in a `for` header is visible in that statement only
+  const forScope = (i) => {
+    if (!isP(toks[i - 1], '(') || !(isId(toks[i - 2], 'for') || (isId(toks[i - 2], 'await') && isId(toks[i - 3], 'for')))) return null;
+    const c = matching(toks, i - 1);
+    return [i - 1, isP(toks[c + 1], '{') ? matching(toks, c + 1) + 1 : initEnd(c + 1) + 1];
+  };
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i];
     if (isId(t) && DECL.has(t.v)) {
-      const scope = blockOf(i);
-      if (isId(toks[i + 1]) && isP(toks[i + 2], '=')) {
-        const s = i + 3; const e = initEnd(s);
-        add(toks[i + 1].v, { kind: 'init', init: [s, e], scope, at: i, mutable: t.v !== 'const' });
-      } else if (isP(toks[i + 1], '{')) {
-        const c = matching(toks, i + 1);
-        const fromProcess = isP(toks[c + 1], '=') && isId(toks[c + 2], 'process') && !isP(toks[c + 3], '.');
-        for (const [s, e] of parts(toks, i + 2, c)) {
-          if (!isId(toks[s])) continue;
-          const local = isP(toks[s + 1], ':') && isId(toks[s + 2]) ? toks[s + 2].v : toks[s].v;
-          add(local, { kind: fromProcess && toks[s].v === 'env' ? 'env' : 'opaque', scope, at: i });
-          void e;
-        }
-      } else if (isId(toks[i + 1])) add(toks[i + 1].v, { kind: 'opaque', scope, at: i });
+      const scope = forScope(i) ?? blockOf(i);
+      for (let j = i + 1; j < toks.length;) {
+        if (isId(toks[j])) {
+          if (isP(toks[j + 1], '=')) { const e = initEnd(j + 2); add(toks[j].v, { kind: 'init', init: [j + 2, e], scope, at: i, mutable: t.v !== 'const' }); j = e; }
+          else { add(toks[j].v, { kind: 'opaque', scope, at: i }); j++; }
+        } else if (isP(toks[j], '{') || isP(toks[j], '[')) {
+          const c = matching(toks, j);
+          const fromProcess = isP(toks[j], '{') && isP(toks[c + 1], '=') && isId(toks[c + 2], 'process') && !isP(toks[c + 3], '.');
+          for (const [s, e] of parts(toks, j + 1, c)) {
+            if (fromProcess && isId(toks[s], 'env') && (e === s + 1 || (isP(toks[s + 1], ':') && isId(toks[s + 2]) && e === s + 3))) add(toks[e - 1].v, { kind: 'env', scope, at: i });
+            else for (const n of patternNames(s, e)) add(n, { kind: 'opaque', scope, at: i });
+          }
+          j = isP(toks[c + 1], '=') ? initEnd(c + 2) : c + 1;
+        } else break;
+        if (!isP(toks[j], ',')) break;
+        j++;
+      }
       continue;
     }
     if (isId(t, 'import') && !isP(toks[i + 1], '(') && !isP(toks[i + 1], '.')) {
@@ -203,18 +236,42 @@ function bindings(toks) {
       if (!isP(toks[o], '(')) continue;
       const c = matching(toks, o);
       if (c < 0 || !isP(toks[c + 1], '{')) continue;
-      const e = matching(toks, c + 1);
-      if (named) add(named, { kind: 'fn', body: [c + 1, e + 1], arrow: false, scope: blockOf(i), at: i });
-      params(o + 1, c, [c, e + 1]);
+      const e = block(c + 1);
+      if (named) add(named, { kind: 'fn', body: [c + 1, e], arrow: false, scope: blockOf(i), at: i });
+      params(o + 1, c, [c, e]);
+      continue;
+    }
+    if (isId(t, 'catch') && isP(toks[i + 1], '(')) {
+      const c = matching(toks, i + 1);
+      if (c > 0 && isP(toks[c + 1], '{')) params(i + 2, c, [c, matching(toks, c + 1) + 1]);
       continue;
     }
     if (isP(t, '=>')) {
       const body = arrowBody(i);
-      if (isP(toks[i - 1], ')')) { let d = 0; let o = i - 1; for (; o >= 0; o--) { if (closes(toks[o])) d++; else if (opens(toks[o])) { d--; if (d === 0) break; } } params(o + 1, i - 1, body); }
+      if (isP(toks[i - 1], ')')) params(opening(toks, i - 1) + 1, i - 1, body);
       else if (isId(toks[i - 1])) add(toks[i - 1].v, { kind: 'opaque', scope: body, at: body[0] });
       continue;
     }
-    if (isId(t) && isP(toks[i + 1], '=') && !isP(toks[i - 1], '.') && !(isId(toks[i - 1]) && DECL.has(toks[i - 1].v))) assigned.add(t.v);
+    // a method of a literal or a class: `name(a) {`
+    if (isId(t) && !NOT_A_METHOD.has(t.v) && isP(toks[i + 1], '(') && (['{', ',', '}', ';', '*'].some((v) => isP(toks[i - 1], v)) || ['async', 'static', 'get', 'set'].some((v) => isId(toks[i - 1], v)))) {
+      const c = matching(toks, i + 1);
+      if (c > 0 && isP(toks[c + 1], '{')) params(i + 2, c, [c, block(c + 1)]);
+    }
+    // later writes: `x = …`, `({ x } = …)`, `for (x of …)`, `x.k = …`, `delete x.k`, `Object.assign(x, …)`
+    if (isP(t, '=') && (isP(toks[i - 1], '}') || isP(toks[i - 1], ']'))) {
+      const o = opening(toks, i - 1);
+      if (o > 0 && ['(', ';', '{', '}'].some((v) => isP(toks[o - 1], v))) for (const n of patternNames(o + 1, i - 1)) assigned.add(n);
+    }
+    if (!isId(t) || isP(toks[i - 1], '.')) continue;
+    if (toks[i + 1]?.k === 'p' && ASSIGN.has(toks[i + 1].v) && !(isId(toks[i - 1]) && DECL.has(toks[i - 1].v))) assigned.add(t.v);
+    if (isP(toks[i - 1], '(') && isId(toks[i - 2], 'for') && (isId(toks[i + 1], 'of') || isId(toks[i + 1], 'in'))) assigned.add(t.v);
+    const dot = isP(toks[i + 1], '.') && isId(toks[i + 2]);
+    if (dot || isP(toks[i + 1], '[')) {
+      const after = dot ? i + 3 : matching(toks, i + 1) + 1;
+      const key = dot ? toks[i + 2].v : after === i + 4 && toks[i + 2].k === 'str' ? toks[i + 2].v : null;
+      if (after > 0 && ((toks[after]?.k === 'p' && ASSIGN.has(toks[after].v)) || isId(toks[i - 1], 'delete'))) writes.push({ name: t.v, key, at: i });
+    }
+    if (t.v === 'Object' && isP(toks[i + 1], '.') && isId(toks[i + 2], 'assign') && isP(toks[i + 3], '(') && isId(toks[i + 4]) && isP(toks[i + 5], ',')) writes.push({ name: toks[i + 4].v, key: null, at: i + 4 });
   }
   // an arrow held in a const is also a function: `const f = (a) => <expr or block>`
   for (const list of names.values()) {
@@ -228,19 +285,24 @@ function bindings(toks) {
       }
     }
   }
-  return { names, assigned };
+  const ctx = { names, assigned, bodies };
+  for (const w of writes) { const b = find(ctx, w.name, w.at); if (b) b.writes.push(w.key); }
+  return ctx;
 }
 
 // The binding a name has at position `at`: the innermost visible one, preferring one written before the use (a module-level const used inside a later-run callback may be written after it).
-function resolve(ctx, name, at) {
+function find(ctx, name, at) {
   const seen = (ctx.names.get(name) || []).filter((b) => b.scope[0] < at && at < b.scope[1]);
   if (seen.length === 0) return null;
   const depth = Math.max(...seen.map((b) => b.scope[0]));
   const here = seen.filter((b) => b.scope[0] === depth);
   const before = here.filter((b) => b.at < at);
-  const pick = before.length ? before[before.length - 1] : here[0];
-  if (pick.kind === 'init' && pick.mutable && ctx.assigned.has(name)) return { kind: 'opaque' };
-  return pick;
+  return before.length ? before[before.length - 1] : here[0];
+}
+// the same, with a name the file reassigns reading as nothing
+function resolve(ctx, name, at) {
+  const b = find(ctx, name, at);
+  return b && b.kind === 'init' && b.mutable && ctx.assigned.has(name) ? { kind: 'opaque', writes: [] } : b;
 }
 
 const isProcessEnv = (toks, s, e) => e - s === 3 && isId(toks[s], 'process') && isP(toks[s + 1], '.') && isId(toks[s + 2], 'env');
@@ -251,207 +313,301 @@ function usesEnvWhole(toks, s, e) {
   }
   return false;
 }
-// true when a sandbox key's value is the operator's own: `process.env.<home or temp key>`, `os.homedir()`, `os.tmpdir()`
-function operatorValue(toks, s, e) {
-  if (isId(toks[s], 'process') && isP(toks[s + 1], '.') && isId(toks[s + 2], 'env')) {
-    const member = isP(toks[s + 3], '.') ? toks[s + 4]?.v : isP(toks[s + 3], '[') ? toks[s + 4]?.v : null;
-    return SANDBOX_KEYS.includes(member);
+// [s, e) without its outer parentheses and a leading `await`
+function bare(toks, s, e) {
+  for (;;) {
+    if (isP(toks[s], '(') && matching(toks, s) === e - 1) { s++; e--; }
+    else if (isId(toks[s], 'await')) s++;
+    else return [s, e];
+  }
+}
+// The values an expression can take when it chooses: [[s, e) | null (adds nothing: the falsy left of `&&`)], or null when it does not choose.
+function choices(toks, s, e) {
+  const at = (...ops) => {
+    let d = 0;
+    for (let j = s; j < e; j++) {
+      if (opens(toks[j])) d++;
+      else if (closes(toks[j])) d--;
+      else if (d === 0 && toks[j].k === 'p' && ops.includes(toks[j].v)) return j;
+    }
+    return -1;
+  };
+  if (at('=>') >= 0) return null;
+  const q = at('?');
+  if (q >= 0) {
+    let d = 0; let nest = 0;
+    for (let j = q + 1; j < e; j++) {
+      if (opens(toks[j])) d++;
+      else if (closes(toks[j])) d--;
+      else if (d === 0 && isP(toks[j], '?')) nest++;
+      else if (d === 0 && isP(toks[j], ':')) { if (nest === 0) return [[q + 1, j], [j + 1, e]]; nest--; }
+    }
+    return null;
+  }
+  const or = at('||', '??');
+  if (or >= 0) return [[s, or], [or + 1, e]];
+  const and = at('&&');
+  return and >= 0 ? [null, [and + 1, e]] : null;
+}
+// a member of a literal: { key, value: [s, e) | null (a method or accessor) }, or null when the census cannot name it
+function member(toks, a, z) {
+  let n = a;
+  const word = (t) => Boolean(t) && (t.k === 'id' || t.k === 'str' || t.k === 'num');
+  const accessor = (isP(toks[a], '*') || ['async', 'get', 'set'].some((v) => isId(toks[a], v))) && a + 1 < z && (word(toks[a + 1]) || isP(toks[a + 1], '['));
+  if (accessor) n++;
+  let key; let after;
+  if (isP(toks[n], '[')) { if (matching(toks, n) !== n + 2 || toks[n + 1].k !== 'str') return null; key = toks[n + 1].v; after = n + 3; }
+  else if (word(toks[n])) { key = toks[n].v; after = n + 1; }
+  else return null;
+  if (accessor || isP(toks[after], '(')) return { key, value: null };
+  if (isP(toks[after], ':')) return { key, value: [after + 1, z] };
+  return after === z && n === a && isId(toks[a]) ? { key, value: [a, z] } : null;
+}
+
+// true when an expression is the operator's own folder: `process.env.<home or temp key>` (or through an alias of process.env), `os.homedir()`, `os.tmpdir()`
+function operatorSpelling(ctx, s, e) {
+  const { toks } = ctx;
+  const envAt = isId(toks[s], 'process') && isP(toks[s + 1], '.') && isId(toks[s + 2], 'env') ? s + 3 : isId(toks[s]) && resolve(ctx, toks[s].v, s)?.kind === 'env' ? s + 1 : -1;
+  if (envAt >= 0) {
+    if ((isP(toks[envAt], '.') || isP(toks[envAt], '?.')) && envAt + 2 === e) return SANDBOX_KEYS.includes(toks[envAt + 1]?.v);
+    const open = isP(toks[envAt], '?.') ? envAt + 1 : envAt;
+    return isP(toks[open], '[') && open + 3 === e && SANDBOX_KEYS.includes(toks[open + 1]?.v);
   }
   const call = isId(toks[s], 'os') && isP(toks[s + 1], '.') ? s + 2 : s;
   return (isId(toks[call], 'homedir') || isId(toks[call], 'tmpdir')) && isP(toks[call + 1], '(') && isP(toks[call + 2], ')') && call + 3 === e;
 }
-
-// THE SHAPE of an environment expression: { exact, copy, bare, set: Map key -> 'sandbox' | 'operator', open } or { unread: why }.
-// copy: it carries the operator's environment · bare: nothing but that copy · open: a part the census cannot read may add members.
-const shapeOf = (more = {}) => ({ exact: false, copy: false, bare: false, set: new Map(), open: false, ...more });
-const theirs = (more) => { const s = shapeOf({ copy: true, ...more }); for (const k of SANDBOX_KEYS) s.set.set(k, 'operator'); return s; };
-function merge(into, from) {
-  into.copy ||= from.copy;
-  into.open ||= from.open;
-  for (const [k, v] of from.set) into.set.set(k, v);
+const WORSE = { sandbox: 0, absent: 1, operator: 2 };
+// what a sandbox key's value is, over every value it can take: 'operator' (the operator's own folder), 'absent' (undefined: the key is not handed over) or 'sandbox' (anything else)
+function keyValue(ctx, s, e, hops = 0) {
+  const { toks } = ctx;
+  [s, e] = bare(toks, s, e);
+  const many = choices(toks, s, e);
+  if (many) return many.reduce((worst, c) => { const v = c ? keyValue(ctx, c[0], c[1], hops + 1) : 'sandbox'; return WORSE[v] > WORSE[worst] ? v : worst; }, 'sandbox');
+  if (isId(toks[s], 'void')) return 'absent';
+  if (operatorSpelling(ctx, s, e)) return 'operator';
+  if (e - s === 1 && isId(toks[s]) && hops <= MAX_HOPS) {
+    const b = resolve(ctx, toks[s].v, s);
+    if (b?.kind === 'init') return keyValue(ctx, b.init[0], b.init[1], hops + 1);
+    if (!b && toks[s].v === 'undefined') return 'absent';
+  }
+  return 'sandbox';
 }
 
-function shape(ctx, s, e, hops = 0) {
+// THE SHAPE of one environment an expression can be: { exact, copy, bare, set: Map key -> 'sandbox' | 'operator' | 'absent', maybe: keys a later part the census cannot read may have
+// replaced, open: such a part may add members } or { unread: why }.
+// copy: it carries the operator's environment · bare: nothing but that copy.
+const shapeOf = (more = {}) => ({ exact: false, copy: false, bare: false, set: new Map(), maybe: new Set(), open: false, ...more });
+const theirs = (more) => { const s = shapeOf({ copy: true, ...more }); for (const k of SANDBOX_KEYS) s.set.set(k, 'operator'); return s; };
+// a writer the census cannot read lands on a shape
+const overwritten = (s) => (s.unread ? s : { ...s, open: true, maybe: new Set([...s.maybe, ...s.set.keys()]) });
+// the shape `t` written over the shape `s`
+function over(s, t) {
+  if (t.unread) return overwritten(s);
+  const set = new Map(s.set);
+  const maybe = new Set(s.maybe);
+  if (t.open) for (const k of set.keys()) if (!t.set.has(k)) maybe.add(k);
+  for (const [k, v] of t.set) { set.set(k, v); if (t.maybe.has(k)) maybe.add(k); else maybe.delete(k); }
+  return { ...s, exact: false, copy: s.copy || t.copy, open: s.open || t.open, set, maybe };
+}
+const cross = (as, bs, join) => (as.length * bs.length > MAX_ALTS ? null : as.flatMap((a) => bs.map((b) => join(a, b))));
+const TOO_MANY = 'more alternatives than the census follows';
+const touches = (b, keys) => b.writes.some((k) => k === null || keys.includes(k));
+
+// every shape the expression [s, e) can be: one per branch of a choice and per return of a helper of the file
+function shapes(ctx, s, e, hops = 0) {
   const { toks } = ctx;
-  while (isP(toks[s], '(') && matching(toks, s) === e - 1) { s++; e--; }
-  if (s >= e) return { unread: 'empty' };
-  if (hops > MAX_HOPS) return { unread: 'too many hops' };
-  if (isProcessEnv(toks, s, e)) return theirs({ exact: true, bare: true });
-  if (isP(toks[s], '{') && matching(toks, s) === e - 1) return literal(ctx, parts(toks, s + 1, e - 1), hops);
+  const unread = (why) => [{ unread: why }];
+  [s, e] = bare(toks, s, e);
+  if (s >= e) return unread('empty');
+  if (hops > MAX_HOPS) return unread('too many hops');
+  const many = choices(toks, s, e);
+  if (many) { const all = many.flatMap((c) => (c ? shapes(ctx, c[0], c[1], hops + 1) : [shapeOf()])); return all.length > MAX_ALTS ? unread(TOO_MANY) : all; }
+  if (isProcessEnv(toks, s, e)) return [theirs({ exact: true, bare: true })];
+  if (isP(toks[s], '{') && matching(toks, s) === e - 1) return literal(ctx, parts(toks, s + 1, e - 1).map(([a, b]) => (isP(toks[a], '...') ? { spread: [a + 1, b] } : { own: [a, b] })), hops);
   if (e - s === 1 && isId(toks[s])) {
     const b = resolve(ctx, toks[s].v, s);
-    if (b?.kind === 'env') return theirs({ exact: true, bare: true });
-    if (b?.kind === 'init') return shape(ctx, b.init[0], b.init[1], hops + 1);
-    return { unread: `${toks[s].v} is not one declaration of this file` };
+    if (b?.kind === 'env') return [theirs({ exact: true, bare: true })];
+    if (b?.kind !== 'init') return unread(`${toks[s].v} is not one declaration of this file`);
+    const held = shapes(ctx, b.init[0], b.init[1], hops + 1);
+    return touches(b, SANDBOX_KEYS) ? held.map(overwritten) : held;
   }
   // Object.assign(a, b, ...) is `{ ...a, ...b }`
   if (isId(toks[s], 'Object') && isP(toks[s + 1], '.') && isId(toks[s + 2], 'assign') && isP(toks[s + 3], '(') && matching(toks, s + 3) === e - 1) {
-    return literal(ctx, parts(toks, s + 4, e - 1).map(([a, b]) => ({ spread: [a, b] })), hops);
+    return literal(ctx, parts(toks, s + 4, e - 1).map((r) => (isP(toks[r[0]], '...') ? { own: r } : { spread: r })), hops);
   }
-  // a call: the shared helper, or a helper of the file judged by what it returns
+  // a call: the shared helper, whose keys come after everything it is handed, or a helper of the file judged by every value it returns
   if (isId(toks[s]) && isP(toks[s + 1], '(') && matching(toks, s + 1) === e - 1) {
     const name = toks[s].v;
     const b = resolve(ctx, name, s);
     if (b?.kind === 'helper') {
-      const args = parts(toks, s + 2, e - 1);
-      const out = shapeOf();
-      const from = args[0] && operatorValue(toks, args[0][0], args[0][1]) ? 'operator' : 'sandbox';
-      for (const k of SANDBOX_KEYS) out.set.set(k, from);
-      if (args[1]) { const extra = shape(ctx, args[1][0], args[1][1], hops + 1); if (!extra.unread) merge(out, extra); }
-      return out;
+      const first = parts(toks, s + 2, e - 1)[0];
+      const from = first && keyValue(ctx, first[0], first[1]) === 'operator' ? 'operator' : 'sandbox';
+      return [shapeOf({ set: new Map(SANDBOX_KEYS.map((k) => [k, from])) })];
     }
     const fn = b?.kind === 'fn' ? b : b?.kind === 'init' ? b.fn : null;
-    if (!fn) return { unread: `${name}() is not defined in this file` };
-    const returns = returnsOf(ctx, fn);
-    if (returns.length === 0) return { unread: `${name}() returns nothing the census reads` };
-    let worst = null;
-    for (const [a, z] of returns) { const r = shape(ctx, a, z, hops + 1); if (!worst || RANK[verdict(r).v] > RANK[verdict(worst).v]) worst = r; }
-    return worst;
+    if (!fn) return unread(`${name}() is not defined in this file`);
+    const { returns, open } = returnsOf(ctx, fn);
+    if (returns.length === 0) return unread(`${name}() returns nothing the census reads`);
+    const all = returns.flatMap(([a, z]) => shapes(ctx, a, z, hops + 1));
+    if (open) all.push({ unread: `${name}() may end without returning` });
+    return all.length > MAX_ALTS ? unread(TOO_MANY) : all;
   }
-  // any other expression: judged by whether it carries the whole process.env, and by the keys of the literals inside it
-  if (usesEnvWhole(toks, s, e)) {
-    const out = theirs();
-    for (let i = s; i < e; i++) if (isP(toks[i], '{')) { const c = matching(toks, i); if (c > 0) for (const [k, v] of literal(ctx, parts(toks, i + 1, c), hops + 1).set) out.set.set(k, v); }
-    return out;
-  }
-  return { unread: 'an expression the census does not read' };
+  // any other expression: one that carries the whole process.env is a copy of it; nothing else about it is read
+  if (usesEnvWhole(toks, s, e)) return [theirs()];
+  return unread('an expression the census does not read');
 }
 
-// The expressions a helper of the file returns: [[s, e), ...].
+// What a helper of the file returns: { returns: [[s, e), ...], open: it may also end without one }. A function nested in it returns for itself, not for the helper.
 function returnsOf(ctx, fn) {
   const { toks } = ctx;
   const [bs, be] = fn.body;
-  if (fn.arrow && !isP(toks[bs], '{')) return [[bs, be]];
-  const out = [];
+  if (fn.arrow && !isP(toks[bs], '{')) return { returns: [[bs, be]], open: false };
+  const returns = [];
+  let d = 0; let closing = -1; // the end of the last return or throw that stands as a statement of the block itself
   for (let i = bs; i < be; i++) {
-    if (!isId(toks[i], 'return')) continue;
-    let d = 0; let end = i + 1;
-    for (; end < be; end++) { if (opens(toks[end])) d++; else if (closes(toks[end])) { if (d === 0) break; d--; } else if (d === 0 && isP(toks[end], ';')) break; }
-    out.push([i + 1, end]);
+    if (i !== bs && ctx.bodies.has(i)) { i = ctx.bodies.get(i) - 1; continue; }
+    if (opens(toks[i])) d++;
+    else if (closes(toks[i])) d--;
+    if (!isId(toks[i], 'return') && !isId(toks[i], 'throw')) continue;
+    let n = 0; let end = i + 1;
+    for (; end < be; end++) { if (opens(toks[end])) n++; else if (closes(toks[end])) { if (n === 0) break; n--; } else if (n === 0 && isP(toks[end], ';')) break; }
+    if (toks[i].v === 'return') returns.push([i + 1, end]);
+    if (d === 1 && (i - 1 === bs || isP(toks[i - 1], ';') || isP(toks[i - 1], '}'))) closing = end;
   }
-  return out;
+  let rest = closing;
+  while (rest >= 0 && isP(toks[rest], ';')) rest++;
+  return { returns, open: closing < 0 || rest < be - 1 };
 }
 
-// A literal's members in the order written: a later one wins over an earlier one.
+// A literal's members in the order written: a later one wins over an earlier one, and one the census cannot read may replace every key written before it.
 function literal(ctx, members, hops) {
   const { toks } = ctx;
-  const out = shapeOf();
-  let own = 0; let spreads = 0; let bareSpread = false;
+  let outs = [shapeOf()];
+  let own = 0; let spreads = 0;
   for (const m of members) {
-    const [a, z] = Array.isArray(m) ? m : m.spread;
-    const spread = !Array.isArray(m) || isP(toks[a], '...');
-    if (spread) {
-      const from = Array.isArray(m) ? a + 1 : a;
-      if (isP(toks[from], '{') && matching(toks, from) === from + 1) continue; // `{}` adds nothing
+    if (m.spread) {
+      const [a, z] = m.spread;
+      if (isP(toks[a], '{') && matching(toks, a) === a + 1 && z === a + 2) continue; // `{}` adds nothing
       spreads++;
-      const sh = shape(ctx, from, z, hops + 1);
-      if (sh.unread) out.open = true;
-      else { merge(out, sh); bareSpread = sh.bare; }
+      outs = cross(outs, shapes(ctx, a, z, hops + 1), (o, t) => ({ ...over(o, t), lastBare: !t.unread && t.bare }));
+      if (!outs) return [{ unread: TOO_MANY }];
       continue;
     }
     own++;
-    if ((isId(toks[a]) || toks[a].k === 'str') && (isP(toks[a + 1], ':') || z === a + 1)) {
-      const key = toks[a].v;
-      const [vs, ve] = z === a + 1 ? [a, z] : [a + 2, z];
-      if (SANDBOX_KEYS.includes(key)) out.set.set(key, operatorValue(toks, vs, ve) ? 'operator' : 'sandbox');
-    } else if (!isP(toks[a + 1], '(')) out.open = true; // a computed key
+    const one = member(toks, m.own[0], m.own[1]);
+    if (!one || (one.value === null && SANDBOX_KEYS.includes(one.key))) { outs = outs.map(overwritten); continue; }
+    if (!SANDBOX_KEYS.includes(one.key)) continue;
+    const value = keyValue(ctx, one.value[0], one.value[1]);
+    outs = outs.map((o) => ({ ...o, set: new Map(o.set).set(one.key, value), maybe: new Set([...o.maybe].filter((k) => k !== one.key)) }));
   }
-  out.bare = out.copy && own === 0 && spreads === 1 && bareSpread;
-  return out;
+  return outs.map((o) => ({ ...o, bare: o.copy && own === 0 && spreads === 1 && Boolean(o.lastBare) }));
 }
 
-const RANK = { ok: 0, unread: 1, nohome: 2, inherit: 2, operator: 3, partial: 4, spread: 5, whole: 6 };
+const RANK = { ok: 0, unread: 1, nohome: 2, inherit: 2, operator: 3, spread: 4, partial: 5, whole: 6 };
 
-// The verdict on a shape: { v, why }.
+// The verdict on one shape: { v, why }. `ok` is only what is sandboxed whatever the parts the census cannot read hold.
 function verdict(sh) {
   if (sh.unread) return { v: 'unread', why: sh.unread };
   const missing = SANDBOX_KEYS.filter((k) => sh.set.get(k) !== 'sandbox');
-  if (missing.length === 0) return { v: 'ok' };
+  if (missing.length === 0) {
+    const maybe = SANDBOX_KEYS.filter((k) => sh.maybe.has(k));
+    return maybe.length ? { v: 'unread', why: `a part the census cannot read is written after and may replace ${maybe.join(', ')}` } : { v: 'ok' };
+  }
   if (sh.copy) {
     if (sh.exact) return { v: 'whole', why: 'passes process.env whole' };
     if (sh.bare) return { v: 'whole', why: 'passes a copy of process.env whole' };
     return { v: 'spread', why: `copies process.env and does not set ${missing.join(', ')}` };
   }
+  const homes = ['HOME', 'USERPROFILE'].filter((k) => sh.set.has(k));
+  const temps = ['TEMP', 'TMP', 'TMPDIR'].filter((k) => !sh.set.has(k) || sh.set.get(k) === 'absent');
+  if (homes.length && temps.length) return { v: 'partial', why: `sets ${homes.join(' and ')} but not ${temps.join(', ')}` };
   const back = SANDBOX_KEYS.filter((k) => sh.set.get(k) === 'operator');
   if (back.length) return { v: 'operator', why: `points ${back.join(', ')} back at the operator's own` };
-  const homes = ['HOME', 'USERPROFILE'].filter((k) => sh.set.has(k));
-  const temps = ['TEMP', 'TMP', 'TMPDIR'].filter((k) => !sh.set.has(k));
-  if (homes.length && temps.length) return { v: 'partial', why: `sets ${homes.join(' and ')} but not ${temps.join(', ')}` };
   if (sh.open) return { v: 'unread', why: 'a part of the environment the census cannot read may set the keys' };
   return { v: 'nohome', why: `copies nothing and does not set ${missing.join(', ')}: the child resolves the operator's own` };
 }
 
-// The `env` an options object hands over: { env: [s, e] | null, open } -- the last writer wins, through spreads of objects the file holds.
-function envMember(ctx, s, e, hops = 0) {
+// ONE OPTIONS OBJECT an argument can be: { env: shape | null, replaceable: a later part the census cannot read may replace the env, open: such a part may add one }.
+const NO_ENV = Object.freeze({ env: null, replaceable: false, open: false });
+const unseen = (st) => ({ ...st, replaceable: st.replaceable || Boolean(st.env), open: true });
+// the options `t` written over the options `st`; `t` null = a part the census cannot read
+const overOptions = (st, t) => {
+  if (!t) return unseen(st);
+  if (t.env) return { ...t, open: st.open || t.open };
+  return t.open ? unseen(st) : st;
+};
+// every options object the expression [s, e) can be: [options | null (unreadable), ...]
+function options(ctx, s, e, hops = 0) {
   const { toks } = ctx;
-  let env = null; let open = false; let after = false; // after: a part that cannot be read is written after the env, so it may replace it
-  for (const [a, z] of parts(toks, s + 1, e - 1)) {
-    if (isP(toks[a], '...')) {
-      const inner = spreadObjects(ctx, a + 1, z, hops + 1);
-      if (!inner) { open = true; after ||= Boolean(env); continue; }
-      for (const [s2, e2] of inner) {
-        const sub = envMember(ctx, s2, e2, hops + 1);
-        if (sub.env) { env = sub.env; after = sub.after; } else after ||= Boolean(env) && sub.open;
-        open ||= sub.open;
+  [s, e] = bare(toks, s, e);
+  if (s >= e || hops > MAX_HOPS) return [null];
+  const many = choices(toks, s, e);
+  if (many) { const all = many.flatMap((c) => (c ? options(ctx, c[0], c[1], hops + 1) : [NO_ENV])); return all.length > MAX_ALTS ? [null] : all; }
+  if (isP(toks[s], '{') && matching(toks, s) === e - 1) {
+    let outs = [NO_ENV];
+    for (const [a, z] of parts(toks, s + 1, e - 1)) {
+      if (isP(toks[a], '...')) outs = cross(outs, options(ctx, a + 1, z, hops + 1), overOptions);
+      else {
+        const one = member(toks, a, z);
+        if (!one) outs = outs.map(unseen);
+        else if (one.key === 'env') {
+          const held = one.value ? shapes(ctx, one.value[0], one.value[1]) : [{ unread: 'env is a method or an accessor' }];
+          outs = cross(outs, held, (st, env) => ({ env, replaceable: false, open: st.open }));
+        }
       }
-    } else if ((isId(toks[a], 'env') || (toks[a].k === 'str' && toks[a].v === 'env')) && (isP(toks[a + 1], ':') || z === a + 1)) {
-      env = z === a + 1 ? [a, z] : [a + 2, z]; after = false;
+      if (!outs) return [null];
     }
+    return outs;
   }
-  return { env, open, after };
-}
-// The object literal an expression is, directly or through names of the file: [s, e) or null.
-function objectAt(ctx, s, e, hops = 0) {
-  const { toks } = ctx;
-  while (isP(toks[s], '(') && matching(toks, s) === e - 1) { s++; e--; }
-  if (hops > MAX_HOPS) return null;
-  if (isP(toks[s], '{') && matching(toks, s) === e - 1) return [s, e];
-  if (e - s === 1 && isId(toks[s])) { const b = resolve(ctx, toks[s].v, s); if (b?.kind === 'init') return objectAt(ctx, b.init[0], b.init[1], hops + 1); }
-  return null;
-}
-// The object literals a spread can be: the one it is, or every one a helper of the file returns; null when any of them cannot be read.
-function spreadObjects(ctx, s, e, hops = 0) {
-  const { toks } = ctx;
-  const one = objectAt(ctx, s, e, hops);
-  if (one) return [one];
-  if (hops > MAX_HOPS || !(isId(toks[s]) && isP(toks[s + 1], '(') && matching(toks, s + 1) === e - 1)) return null;
-  const b = resolve(ctx, toks[s].v, s);
-  const fn = b?.kind === 'fn' ? b : b?.kind === 'init' ? b.fn : null;
-  if (!fn) return null;
-  const all = returnsOf(ctx, fn).map(([a, z]) => objectAt(ctx, a, z, hops + 1));
-  return all.length && all.every(Boolean) ? all : null;
+  if (e - s === 1 && isId(toks[s])) {
+    const b = resolve(ctx, toks[s].v, s);
+    if (b?.kind !== 'init') return [null];
+    const held = options(ctx, b.init[0], b.init[1], hops + 1);
+    return touches(b, ['env']) ? held.map((st) => (st ? unseen(st) : st)) : held;
+  }
+  if (isId(toks[s]) && isP(toks[s + 1], '(') && matching(toks, s + 1) === e - 1) {
+    const b = resolve(ctx, toks[s].v, s);
+    const fn = b?.kind === 'fn' ? b : b?.kind === 'init' ? b.fn : null;
+    if (!fn) return [null];
+    const { returns, open } = returnsOf(ctx, fn);
+    const all = returns.flatMap(([a, z]) => options(ctx, a, z, hops + 1));
+    return open || all.length === 0 || all.length > MAX_ALTS ? [...all.slice(0, MAX_ALTS), null] : all;
+  }
+  return [null];
 }
 // true when the expression is certainly not an options object: an array, a string, a function, or a name the file holds as one
 function notOptions(ctx, s, e, hops = 0) {
   const { toks } = ctx;
+  if (isP(toks[s], '{')) return false;
   if (isP(toks[s], '[') || toks[s].k === 'str' || toks[s].k === 'tplopen' || toks[s].k === 'tpl') return true;
-  for (let j = s; j < e; j++) if (isP(toks[j], '=>')) return true;
+  let d = 0;
+  for (let j = s; j < e; j++) { if (opens(toks[j])) d++; else if (closes(toks[j])) d--; else if (d === 0 && isP(toks[j], '=>')) return true; }
   if (isId(toks[s], 'function') || (isId(toks[s], 'async') && isId(toks[s + 1], 'function'))) return true;
   if (e - s === 1 && isId(toks[s]) && hops < MAX_HOPS) { const b = resolve(ctx, toks[s].v, s); if (b?.kind === 'fn') return true; if (b?.kind === 'init') return notOptions(ctx, b.init[0], b.init[1], hops + 1); }
   return false;
 }
 
-// What one spawner call hands its child: { v, why, named } (named: the call names an env).
+// What one spawner call hands its child, the worst over everything its arguments can be: { v, why, named } (named: the call names an env).
 function judgeCall(ctx, name, open, close) {
   const args = parts(ctx.toks, open + 1, close);
-  const helper = HELPERS.has(name);
-  let env = null; let unknown = false; let literals = 0; let after = false;
-  for (const [s, e] of args) {
-    const o = objectAt(ctx, s, e);
-    if (!o) continue;
-    literals++;
-    const m = envMember(ctx, o[0], o[1]);
-    if (m.env) { env = m.env; after = m.after; }
-    unknown ||= m.open;
+  let states = [NO_ENV]; let read = false; let unsure = false;
+  // a canon helper takes its options first; a spawner takes a command first
+  for (const [s, e] of args.slice(HELPERS.has(name) ? 0 : 1)) {
+    if (notOptions(ctx, s, e)) continue;
+    const can = options(ctx, s, e);
+    if (can.every((o) => o === null)) { unsure = true; continue; }
+    read = true;
+    states = cross(states, can, overOptions);
+    if (!states) return { v: 'unread', why: TOO_MANY, named: false };
   }
-  if (env && after) return { v: 'unread', why: 'a part of the options the census cannot read is written after the env and may replace it', named: true };
-  if (env) return { ...verdict(shape(ctx, env[0], env[1])), named: true };
-  if (unknown) return { v: 'unread', why: 'the options carry a part the census cannot read', named: false };
-  if (literals === 0 && args.length > (helper ? 0 : 1)) {
-    const [s, e] = args[args.length - 1];
-    if (!notOptions(ctx, s, e)) return { v: 'unread', why: 'the last argument may be the options and the census cannot read it', named: false };
-  }
-  return { v: 'inherit', why: 'names no env: the child inherits the operator\'s', named: false };
+  if (!read && unsure) return { v: 'unread', why: 'an argument may be the options and the census cannot read it', named: false };
+  const judged = states.map((st) => {
+    if (!st.env) return st.open ? { v: 'unread', why: 'the options carry a part the census cannot read' } : { v: 'inherit', why: 'names no env: the child inherits the operator\'s' };
+    const r = verdict(st.env);
+    // a whole or half-sandboxed env stays a finding: the part after it may replace it, and may not
+    return st.replaceable && r.v !== 'whole' && r.v !== 'partial' ? { v: 'unread', why: 'a part of the options the census cannot read is written after the env and may replace it' } : r;
+  });
+  return { ...judged.reduce((worst, r) => (RANK[r.v] > RANK[worst.v] ? r : worst)), named: states.some((st) => st.env) };
 }
 
 export function scanChildEnv(files, pins = [], { spread = 'count', reach = 'count' } = {}) {

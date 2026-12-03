@@ -155,7 +155,7 @@ test('sweep: only published Releases inside the window, of public non-archived n
 });
 
 const CLI = path.join(SCRIPTS, 'announce-release.mjs');
-const cli = (args, env) => spawnSync(process.execPath, ['--max-old-space-size=512', CLI, ...args], { encoding: 'utf8', timeout: 60000, env: { ...sandboxEnv(BOX, {}, { PATH: process.env.PATH }), ...env } });
+const cli = (args, env) => spawnSync(process.execPath, ['--max-old-space-size=512', CLI, ...args], { encoding: 'utf8', timeout: 60000, env: sandboxEnv(BOX, env, { PATH: process.env.PATH }) });
 
 test('CLI: -h exits 0 with the usage; an argument is exit 64; a missing token and a bad window exit 1 with a named message and no network call', () => {
   let r = cli(['-h'], {}); assert.equal(r.status, 0); assert.match(r.stdout, /usage:/);
