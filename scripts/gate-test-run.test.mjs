@@ -235,3 +235,78 @@ test('gated ok', async () => {
   assert.ok(fs.existsSync(LOG(dir)), 'the green run\'s cleanup left the newer failing log alone');
   assert.match(fs.readFileSync(LOG(dir), 'utf8'), /CRASH-STDERR-MARKER/);
 });
+
+// UMB4-181 (1): the gate released the whole suite at once after one reading. It now starts each further file only on a fresh reading of this machine (the carried
+// wave-run.mjs / machine-reading.mjs reading), so these legs lay the runner out in a scratch tree beside a FAKE reader that answers what the test says: the machine
+// of the day decides nothing here. Every expected test is looked for by NAME.
+function laidOut(verdictExit) {
+  const dir = scratchRepo();
+  const lib = path.join(dir, 'gate', 'templates', 'overlay-coal-skill', 'scripts', 'lib');
+  fs.mkdirSync(lib, { recursive: true });
+  fs.mkdirSync(path.join(dir, 'gate', 'scripts'));
+  const runner = path.join(dir, 'gate', 'scripts', 'gate-test-run.mjs');
+  fs.copyFileSync(RUNNER, runner);
+  fs.copyFileSync(path.join(ROOT, 'templates', 'overlay-coal-skill', 'scripts', 'lib', 'wave-run.mjs'), path.join(lib, 'wave-run.mjs'));
+  fs.writeFileSync(path.join(lib, 'machine-reading.mjs'), ["process.stdout.write('{}');", `process.exitCode = ${verdictExit};`, ''].join('\n'));
+  // each file marks its start and its end in one trace file and stays up long enough for a second one to start beside it
+  for (const n of WAVE_NAMES) fs.writeFileSync(path.join(dir, `${n}.test.mjs`), [
+    "import test from 'node:test';",
+    "import fs from 'node:fs';",
+    `test('wave leg ${n}', async () => {`,
+    "  fs.appendFileSync(process.env.TRACE, 'start;');",
+    '  await new Promise((r) => setTimeout(r, 1500));',
+    "  fs.appendFileSync(process.env.TRACE, 'end;');",
+    '});',
+    '',
+  ].join('\n'));
+  return { dir, runner, trace: path.join(dir, 'trace') };
+}
+const WAVE_NAMES = ['one', 'two', 'three'];
+const WAVE_FILES = WAVE_NAMES.map((n) => `${n}.test.mjs`);
+const runLaid = (w, files = WAVE_FILES, extra = {}) => spawnSync(process.execPath, ['--max-old-space-size=512', w.runner, ...files], { cwd: w.dir, encoding: 'utf8', timeout: 120000, env: childEnv(w.dir, { TRACE: w.trace, ...extra }) });
+// the most files that were up at one moment
+const peak = (trace) => fs.readFileSync(trace, 'utf8').split(';').filter(Boolean).reduce((a, mark) => { const now = a.now + (mark === 'start' ? 1 : -1); return { now, max: Math.max(a.max, now) }; }, { now: 0, max: 0 }).max;
+// a line of the summary block, in either reporter's spelling (spec on Node 23 and later, TAP on Node 22 when piped)
+const summaryLines = (stdout, line) => (stdout.match(new RegExp(`^(?:ℹ|#) ${line}$`, 'gm')) ?? []).length;
+
+test('while the machine reads WAIT the files run one at a time, every one of them runs, and the output ends in ONE summary of the whole run -- RED before UMB4-181 (1)', () => {
+  const w = laidOut(1);
+  const r = runLaid(w);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(peak(w.trace), 1, 'a WAIT holds the next file until a running one ends');
+  for (const n of WAVE_NAMES) assert.match(r.stdout, new RegExp(`wave leg ${n}`));
+  for (const line of ['tests 3', 'pass 3', 'fail 0']) assert.equal(summaryLines(r.stdout, line), 1, `${line}: ${r.stdout}`);
+  assert.equal(summaryLines(r.stdout, 'tests 1'), 0, 'no per-file summary beside the total');
+});
+
+for (const [name, verdictExit] of [['BREATHE', 0], ['a reading it cannot take (unmeasured never blocks)', 2]]) {
+  test(`on ${name} files start beside each other, never more than Node's own default at once`, (t) => {
+    if (os.availableParallelism() < 3) { t.skip('this machine gives the runner one file at a time by the Node default'); return; }
+    const w = laidOut(verdictExit);
+    const r = runLaid(w);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.ok(peak(w.trace) >= 2, `peak ${peak(w.trace)}`);
+    assert.ok(peak(w.trace) <= os.availableParallelism() - 1);
+  });
+}
+
+test('a failure in a held run is the failure of the run: exit 1, the later files still run, the total counts them all, and the log keeps it', () => {
+  const w = laidOut(1);
+  const r = runLaid(w, ['bad.test.mjs', 'one.test.mjs']);
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stdout, /wave leg one/);
+  assert.match(r.stdout, /planted failure/);
+  assert.equal(summaryLines(r.stdout, 'tests 2'), 1, r.stdout);
+  assert.equal(summaryLines(r.stdout, 'fail 1'), 1, r.stdout);
+  assert.match(fs.readFileSync(LOG(w.dir), 'utf8'), /planted failure/);
+});
+
+test('the time limit ends a held run too: the running file is killed with its output kept, and the held file never starts', () => {
+  const w = laidOut(1);
+  fs.writeFileSync(path.join(w.dir, 'hang.test.mjs'), ["process.stderr.write('HANG-STARTED' + String.fromCharCode(10));", 'setInterval(() => {}, 1000);', ''].join('\n'));
+  const r = runLaid(w, ['hang.test.mjs', 'one.test.mjs'], { GATE_TEST_RUN_TIMEOUT_MS: '4000' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /killed after 4 seconds \(the time limit\)/);
+  assert.match(fs.readFileSync(LOG(w.dir), 'utf8'), /HANG-STARTED/);
+  assert.ok(!fs.existsSync(w.trace), 'the held file never started');
+});
