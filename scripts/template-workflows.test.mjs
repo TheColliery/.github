@@ -2164,7 +2164,7 @@ test('the response-time sentence (AR-71 (b) VM-01.01) is word for word in the or
 
 // 2026-12-03h (UMB4-168): the two-gate advisory rule. Gate one decides the CHANGELOG heading, gate two whether an advisory is drafted too; the two SECURITY.md files say it to a reporter.
 const TWO_GATE_PROMISE = 'disclosed once a fix ships: every fixed vulnerability is named under Security in the changelog, and one that breaks a security promise the project makes is also published as a GitHub security advisory, unless its impact is limited or it reaches a niche configuration only.';
-const TWO_GATE_SCOPE = 'A flaw with a security impact that an outsider can reach is always named under Security in the changelog; it gets an advisory as well when it breaks a security promise the project states or plainly implies, its impact is not limited, and it reaches more than a niche configuration.';
+const TWO_GATE_SCOPE = 'A vulnerability an outsider can reach is always named under Security in the changelog; it gets an advisory as well when it breaks a security promise the project states or plainly implies, its impact is not limited, and it reaches more than a niche configuration.';
 
 test('ADVISORY-PATTERN.md holds two gates, cites the CVE program\'s rules 4.2.1 and names the five rulings -- RED before UMB4-168', () => {
   const text = fs.readFileSync(path.join(ROOT, 'ADVISORY-PATTERN.md'), 'utf8').replace(/\r\n/g, '\n');
