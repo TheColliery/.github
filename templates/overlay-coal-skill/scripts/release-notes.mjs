@@ -104,7 +104,7 @@ function check(args) {
   const [, pkg = '', version = ''] = parts;
   // the tag this label would post must be one the derive step accepts, or the check passes a heading no tag can carry ("[banana]" posts vbanana)
   // an [Unreleased] top entry keeps its own answer (finalize the entry before the tag), which extractChangelogEntry gives below: the guard answers for every other label
-  if (version.toLowerCase() !== 'unreleased' && !parseReleaseTag(tagOf(pkg, version))) { console.error('release-notes --check: the top CHANGELOG heading label "' + label.replace(/\s+/g, ' ') + '" is not a version (X.Y.Z, or "<pkg> X.Y.Z" in a multi-package repository), so the tag it would post, "' + tagOf(pkg, version) + '", is not a release tag'); process.exitCode = 1; return; }
+  if (version.trim().toLowerCase() !== 'unreleased' && !parseReleaseTag(tagOf(pkg, version))) { console.error('release-notes --check: the top CHANGELOG heading label "' + label.replace(/\s+/g, ' ') + '" is not a version (X.Y.Z, or "<pkg> X.Y.Z" in a multi-package repository), so the tag it would post, "' + tagOf(pkg, version) + '", is not a release tag'); process.exitCode = 1; return; }
   try {
     const { summary } = extractChangelogEntry(changelog, version, { pkg });
     const title = buildReleaseTitle(version, summary, pkg);

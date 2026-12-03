@@ -166,10 +166,11 @@ const OLD_extractLinks = (text) => {
   return out;
 };
 const simplify = (links) => links.map((l) => [l.url, l.line]);
-// The two readers agree on every address with no '(' inside it. Where an address holds balanced parentheses (a shields.io badge whose label is "validated_(plugin_folder_...)") the old alternation stops at the first ')', so its
-// url is a PREFIX of the one-pass reader's, which balances them (tested by name elsewhere). A file in a room's own tree can hold such an address, so the tree-wide comparison allows exactly that difference and nothing else:
-// same count, same line, and an unequal url only when the one-pass url holds a '(' and starts with the old one.
-const sameLinks = (mine, old) => mine.length === old.length && mine.every(([url, line], i) => line === old[i][1] && (url === old[i][0] || (url.includes('(') && url.startsWith(old[i][0]))));
+// The two readers agree on every address with no ')' inside it. Where an address holds balanced parentheses (a shields.io badge whose label is "validated_(plugin_folder_...)") the old alternation stops at the first ')', while the
+// one-pass reader balances them (tested by name elsewhere). A file in a room's own tree can hold such an address, so the tree-wide comparison allows exactly that difference and nothing else: same count, same line, and an unequal
+// url only when the old one holds a '(' and is the one-pass url cut at its first ')'. A url with no ')' has no cut.
+const cutAsOld = (url) => { const close = url.indexOf(')'); return close === -1 ? null : url.slice(0, close); };
+const sameLinks = (mine, old) => mine.length === old.length && mine.every(([url, line], i) => line === old[i][1] && (url === old[i][0] || (old[i][0].includes('(') && old[i][0] === cutAsOld(url))));
 const readersAgree = (text) => sameLinks(simplify(extractLinks(text)), simplify(OLD_extractLinks(text)));
 
 // The files the tree-wide comparison reads: what git tracks, so the verdict is the same on every box. A walk of the disk reads every ignored scratch file too (CoalWash: 2,018 markdown files on disk, 19 tracked), and a clone
@@ -246,7 +247,11 @@ test('the allowance of the tree-wide comparison refuses a real disagreement: a l
   assert.equal(sameLinks([[a, 1]], [[a, 2]]), false, 'equal urls on different lines');
   assert.equal(sameLinks([['https://ex.test/b(c)d', 1]], [[a, 1]]), false, 'an unequal url that is not a prefix');
   assert.equal(sameLinks([[a + 'x', 1]], [[a, 1]]), false, 'a prefix whose longer url holds no parenthesis');
-  assert.equal(sameLinks([[a + '(b)c', 1]], [[a, 1]]), true, 'the one allowed difference');
+  assert.equal(sameLinks([[a + '(b)c', 1]], [[a + '(b', 1]]), true, 'the one allowed difference: the old reader stops at the first closing parenthesis');
+  assert.equal(sameLinks([[a + '(b(c))d', 1]], [[a + '(b(c', 1]]), true, 'the same with nested parentheses');
+  assert.equal(sameLinks([[a + '(b)c', 1]], [[a, 1]]), false, 'a prefix shorter than that cut');
+  assert.equal(sameLinks([[a + '(bc', 1]], [[a + '(b', 1]]), false, 'a url with an opening parenthesis and no closing one has no cut');
+  assert.equal(sameLinks([[a + ')b', 1]], [[a, 1]]), false, 'a cut with no opening parenthesis before it');
 });
 
 // The tree-wide leg reads what git tracks (so a box's ignored scratch files do not change the verdict) and walks the disk only where the root is no git tree.

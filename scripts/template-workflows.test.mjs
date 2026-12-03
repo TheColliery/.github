@@ -863,8 +863,7 @@ const GH_STUB = [
   '  esac',
   '}',
 ].join('\n');
-function runGate(env) {
-  const body = runBody(stepBySubstr(wfLines('create-release.yml'), GATE_NAME));
+function runGate(env, body = runBody(stepBySubstr(wfLines('create-release.yml'), GATE_NAME))) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-run-'));
   const outFile = path.join(dir, 'output.txt');
   fs.writeFileSync(outFile, '');
@@ -874,12 +873,22 @@ function runGate(env) {
   fs.writeFileSync(scriptFile, `${GH_STUB}\n${body}\n`);
   const r = spawnSync('bash', [scriptFile], {
     encoding: 'utf8', timeout: 30000, cwd: dir,
-    env: { ...process.env, GITHUB_OUTPUT: outFile, GITHUB_REPOSITORY: 'TheColliery/Example', DEFAULT_BRANCH: 'main', EVENT: 'workflow_dispatch', REF_TYPE: 'branch', REF_NAME: 'main', INPUT_TAG: '', INPUT_LAUNCH: 'false', ...env },
+    // the sandbox is here, once, so every call has it: the child's home, config and temp folders are its own scratch folder, never the developer's
+    env: { ...process.env, HOME: dir, USERPROFILE: dir, XDG_CONFIG_HOME: dir, TEMP: dir, TMP: dir, TMPDIR: dir, GITHUB_OUTPUT: outFile, GITHUB_REPOSITORY: 'TheColliery/Example', DEFAULT_BRANCH: 'main', EVENT: 'workflow_dispatch', REF_TYPE: 'branch', REF_NAME: 'main', INPUT_TAG: '', INPUT_LAUNCH: 'false', ...env },
   });
   const out = fs.readFileSync(outFile, 'utf8');
   fs.rmSync(dir, { recursive: true, force: true });
   return { code: r.status, out, err: r.stderr + r.stdout };
 }
+
+// CodeRabbit on #288: runGate handed the gate's bash the developer's own home and temp folders (it spread process.env and set neither). The sandbox is in the helper, so every call has it.
+test('the gate step runs in a sandbox: HOME, USERPROFILE, XDG_CONFIG_HOME, TEMP, TMP and TMPDIR are its own scratch folder, whatever the parent holds -- RED before 03d', { skip: !HAS_BASH && 'no bash on this machine' }, () => {
+  const names = ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'TEMP', 'TMP', 'TMPDIR'];
+  const probe = 'for v in ' + names.join(' ') + '; do if [[ -n "${!v-}" && "${!v}" -ef "$PWD" ]]; then echo "inside $v"; else echo "outside $v"; fi; done';
+  const r = runGate({}, probe);
+  assert.equal(r.code, 0, r.err);
+  assert.deepStrictEqual(r.err.split('\n').filter((l) => /^(inside|outside) /.test(l)), names.map((v) => 'inside ' + v));
+});
 
 test('gate behaviour: a stable tag push posts; a pre-release tag push and a branch push do not; nothing is written to the repository', { skip: !HAS_BASH && 'no bash on this machine' }, () => {
   // a pushed tag exists in the repository, and the gate reads its kind from the API (UMB3-193 round 4), so the fake repository holds it
@@ -934,6 +943,22 @@ test('the canon states the gates\' source as a dated fact, names CoalGob among t
     assert.doesNotMatch(text, /As read on 2026-09-25 all nine gates carried|Read live the same day: all nine gates carried|The live shape on all nine gates, read 2026-09-25/, rel + ': the stale present-tense reading is gone');
     assert.match(text, /2026-12-03/, rel + ': the dated fact stands');
   }
+});
+
+// Card BB-722 (1), 2026-12-03: Kolwen's gate gained a pull_request rule. An empty bypass list alone requires no pull request (CodeRabbit on #288); it only makes the gate's rules bind the owner too.
+test('both rows say what holds Kolwen\'s main: the pull_request rule and the two required checks, and name an empty bypass list for what it is -- RED before 03d', () => {
+  const marks = fs.readFileSync(path.join(ROOT, 'SWEEP-MARKS.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('| Ruleset `dependabot-auto-merge-gate`'));
+  const rows = fs.readFileSync(path.join(ROOT, 'SKILL-REPO-PATTERN.md'), 'utf8').split(/\r?\n/);
+  const pat = rows.find((l) => l.startsWith('- **Branch protection is a STANDING row'));
+  assert.ok(marks && pat, 'both rows');
+  for (const [name, row] of [['SWEEP-MARKS.md', marks], ['SKILL-REPO-PATTERN.md', pat]]) {
+    for (const want of ['`pull_request` rule', 'BB-722', '`all-green`', '`analyze (javascript)`', 'by itself']) assert.ok(row.includes(want), name + ': ' + want);
+    assert.match(row, /by itself[^.]*requires no pull request/, name + ': the empty list alone requires none');
+    assert.doesNotMatch(row, /so every change to `main` goes through a pull request and its checks|\(card BB-711 \(1\)\): no direct push/, name + ': the old claim is gone');
+  }
+  for (const want of ['`required_approving_review_count` 0', '`allowed_merge_methods` `merge`, `squash` and `rebase`', '`require_extra_approval_for_unattributed_changes` true']) assert.ok(marks.includes(want), 'the parameters: ' + want);
+  const pair = rows.find((l) => l.startsWith('- **Two more rulesets are MUST'));
+  assert.match(pair, /Kolwen's gate carries a required pull request/, 'the not-adopted list names its one exception');
 });
 
 // The CoalMine reviewer's finding 1: the gate verifies the tag as an OBJECT (annotated, signed where the room requires it) and the checkout then fetched it by its NAME, which a holder of tag-write permission can move in between.
@@ -1833,6 +1858,30 @@ test('RELEASE-PATTERN.md gives each published-without-sums reason to its own cas
   assert.match(decideUpload(null, 'x', { draft: false, assets: 0, zips: 0 }).reason, /^published without assets: this version ships without ZIPs/);
   assert.match(decideUpload(null, 'x', { draft: false, assets: 2, zips: 1 }).reason, /published and holds ZIPs but no SHA256SUMS\.txt beside them/);
   assert.match(decideUpload(null, 'x', { draft: false, assets: 1, zips: 0 }).reason, /holds assets but no ZIPs and no SHA256SUMS\.txt/);
+});
+
+// CodeRabbit on #288: the back-fill paragraph listed a tag that predates the packaging scripts among the cases the ZIP workflow answers "fail". Neither path reaches the decide step.
+test('RELEASE-PATTERN.md says what a tag that predates the packaging scripts gets, on both paths, and the packaging step behaves so -- RED before 03d', { skip: !HAS_BASH && 'no bash' }, () => {
+  const lines = fs.readFileSync(path.join(ROOT, 'RELEASE-PATTERN.md'), 'utf8').split(/\r?\n/);
+  const backFill = lines.find((l) => l.startsWith('A back-fill meets one more case'));
+  assert.ok(backFill, 'the back-fill paragraph');
+  assert.doesNotMatch(backFill, /predates the packaging scripts, or/, 'that tag is not listed among the cases answered "fail"');
+  assert.match(backFill, /Where the tag carries its own packaging scripts/);
+  const older = lines.find((l) => l.startsWith('A tag that PREDATES the packaging scripts'));
+  assert.ok(older, 'its own paragraph');
+  for (const want of [/`package=false`/, /notice/, /not a tag push/, /title and body/, /`exit 1` at the packaging check/, /`scripts\/verify\.mjs`/, /`scripts\/build-claude-ai-zips\.mjs`/, /before any Release is written/]) assert.match(older, want);
+  const body = stepRun('Check the tag carries its own packaging scripts');
+  for (const [event, scripts, status, output] of [['push', false, 1, ''], ['workflow_dispatch', false, 0, 'package=false\n'], ['push', true, 0, 'package=true\n']]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pkg-step-'));
+    try {
+      if (scripts) { fs.mkdirSync(path.join(dir, 'scripts')); for (const f of ['verify.mjs', 'build-claude-ai-zips.mjs']) fs.writeFileSync(path.join(dir, 'scripts', f), ''); }
+      const out = path.join(dir, 'output.txt'); fs.writeFileSync(out, '');
+      const env = { PATH: process.env.PATH, Path: process.env.Path, SystemRoot: process.env.SystemRoot, SYSTEMROOT: process.env.SYSTEMROOT, HOME: dir, USERPROFILE: dir, TEMP: dir, TMP: dir, TMPDIR: dir, EVENT: event, RELEASE_TAG: 'v0.0.1', GITHUB_OUTPUT: out };
+      const r = spawnSync('bash', ['-c', body], { encoding: 'utf8', timeout: 30000, cwd: dir, env });
+      assert.equal(r.status, status, event + ': ' + r.stdout + r.stderr);
+      assert.equal(fs.readFileSync(out, 'utf8'), output, event);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
 });
 
 // The umbrella auditor's 01l 1.e: the line printed for a Release with no sums states the fact and leaves the verdict to the decide step, so a published Release the decide step is about to fail is never called "a first run".
