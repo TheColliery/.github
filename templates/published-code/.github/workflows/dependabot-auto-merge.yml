@@ -7,6 +7,15 @@ name: Dependabot auto-merge
 # PR open (the dependabot.yml `assignees` then notifies the maintainer). MAJOR bumps
 # are never auto-merged (a human reviews the breaking change). Only `dependabot[bot]`
 # reaches the merge step, so a human-opened PR never auto-merges.
+#
+# What the merge does NOT start (TheColliery/.github SKILL-REPO-PATTERN.md, the bullet after the
+# allowlist one): this step arms the merge on the workflow's own GITHUB_TOKEN, and GitHub starts no
+# new workflow run for an event that token triggers. So the merge commit gets NO `push` run on the
+# default branch. Until the next push, the record of the merged commit is the pull request's own
+# run: it tested the head merged with the default branch as that branch stood then, so if the branch
+# moved in between, the merged tree was not run. The flag this step sets outlives the run: the pull
+# request stays armed until it merges or someone clears it by hand (`gh pr merge --disable-auto`).
+# A tag or a Release created on this token is the same case: no workflow that listens for it starts.
 on: pull_request
 
 # Minimal top-level token (Scorecard Token-Permissions best practice); only the
