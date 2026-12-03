@@ -9,6 +9,11 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { sandboxEnv } from './lib/sandbox-env.mjs';
+
+// the folder a child of these tests takes for its home and temp folder when a test has none of its own
+const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'copies-box-'));
+test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
 import { SKELETON_FILES } from './lib/skeleton-check-lib.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -100,7 +105,7 @@ test('the secret gate\'s wide-text constants equal the scanner\'s, in the org re
 // The pusher's own git configuration changes what `git show` prints, and the scan parses what it prints. A reviewer's run (the CoalMine room, finding 8) showed log.showRoot=false hides a root commit's added lines, and a diff.dstPrefix of /dev/
 // makes a file called null read as /dev/null. The scan pins the shape with options, which beat the configuration. Each plant below is written AFTER the commits into the global file git reads, so a scan that trusts the configuration is blind.
 // The message half: i18n.logOutputEncoding re-encodes a commit message on its way out. No real secret: the key is the scanner test's own fixture, built from char codes.
-const GIT_OK = (() => { try { execFileSync('git', ['--version'], { stdio: 'ignore', timeout: 20000 }); return true; } catch { return false; } })();
+const GIT_OK = (() => { try { execFileSync('git', ['--version'], { stdio: 'ignore', env: sandboxEnv(BOX), timeout: 20000 }); return true; } catch { return false; } })();
 test('the pushed range scan reads git\'s patch and messages in one shape whatever the pusher\'s own configuration says: a root commit, a file named null and a message are still found -- RED before 2026-12-02 (C4)', { skip: !GIT_OK && 'no git on this machine' }, async () => {
   const { scanPushed } = await import(new URL('./lib/secret-scan.mjs', import.meta.url).href);
   const key = String.fromCharCode(65, 75, 73, 65) + 'TESTFAKEKEY00000';

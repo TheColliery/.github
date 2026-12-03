@@ -9,11 +9,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sandboxEnv } from './lib/sandbox-env.mjs';
+
+// the folder a child of these tests takes for its home and temp folder when a test has none of its own
+const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'doc-refs-box-'));
+test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'doc-refs.mjs');
 
 function run(rootDir) {
-  return spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, rootDir], { encoding: 'utf8', timeout: 60000 });
+  return spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, rootDir], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 60000 });
 }
 
 function scratchRoot() {

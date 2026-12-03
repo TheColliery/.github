@@ -787,7 +787,7 @@ function runWalkOnChangeRequestRoom(gitConfig) {
   const room = path.join(root, 'Articles', 'Demo');
   write(path.join(room, ARTICLE_CHANGEREQUEST_MARKER), '');
   if (gitConfig !== null) write(path.join(room, '.git', 'config'), gitConfig);
-  const res = spawnSync(process.execPath, ['--max-old-space-size=2048', path.join(gh, 'scripts', 'skeleton-check.mjs')], { encoding: 'utf8', timeout: 60000 });
+  const res = spawnSync(process.execPath, ['--max-old-space-size=2048', path.join(gh, 'scripts', 'skeleton-check.mjs')], { encoding: 'utf8', env: sandboxEnv(root), timeout: 60000 });
   fs.rmSync(root, { recursive: true, force: true });
   return res;
 }

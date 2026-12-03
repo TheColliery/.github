@@ -504,8 +504,8 @@ test('the stdout preload switches BOTH pipes, stdout and stderr, to blocking (a 
   // Under the canon runner every child inherits the preload through NODE_OPTIONS, and NODE_OPTIONS imports run BEFORE the command line's, so a recorder
   // started the old way sees nothing. This child therefore gets an EMPTY NODE_OPTIONS (its heap cap rides its own argv) and loads the preload only by the flag below: the test means the same
   // alone and under the runner, and the runner's claim that every node process of the run inherits the preload stays true (the preload is not moved onto a command line).
-  const probe = (extra, env) => spawnSync(process.execPath, ['--max-old-space-size=256', ...extra, '-e', 'console.log(JSON.stringify(globalThis.__calls))'], { encoding: 'utf8', timeout: 30000, env });
-  const r = probe(['--import', pathToFileURL(rec).href, '--import', STDOUT_SYNC_URL], sandboxEnv({ NODE_OPTIONS: '' }));
+  const probe = (extra, over = {}) => spawnSync(process.execPath, ['--max-old-space-size=256', ...extra, '-e', 'console.log(JSON.stringify(globalThis.__calls))'], { encoding: 'utf8', timeout: 30000, env: { ...sandboxEnv({ NODE_OPTIONS: '' }), ...over } });
+  const r = probe(['--import', pathToFileURL(rec).href, '--import', STDOUT_SYNC_URL]);
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(JSON.parse(r.stdout.trim()).sort(), ['stderr:true', 'stdout:true']);
   // the control: the shape the runner hands a child (the preload already in NODE_OPTIONS) runs the preload first, so a recorder behind it sees no call -- why the strip above is needed

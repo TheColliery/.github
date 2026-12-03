@@ -50,11 +50,9 @@ for (const [name, text, re] of REFUSED) {
 const CLEAN = [
   ['a literal that sets all five', `${IMPORT}SPAWNSYNC('node', [], { env: { PATH: p, ${FIVE} } });`],
   ['a copy of the environment that sets all five', `${IMPORT}SPAWNSYNC('node', [], { env: { ...process.env, ${FIVE} } });`],
-  ['a named pick of one variable', `${IMPORT}SPAWNSYNC('node', [], { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot } });`],
-  ['a literal that sets none of the five and copies nothing', `${IMPORT}SPAWNSYNC('node', [], { env: { PATH: '/bin', FOO: '1' } });`],
   ['a helper of the file that returns all five', `${IMPORT}const sandboxEnv = (d) => ({ PATH: p, ${FIVE} });\nSPAWNSYNC('node', [], { env: sandboxEnv(dir) });`],
   ['a function of the file that builds on a copy and sets all five', `${IMPORT}function childEnv(d) { return { ...process.env, ${FIVE} }; }\nSPAWNSYNC('node', [], { env: childEnv(dir) });`],
-  ['no env option at all (the ceiling: not counted)', `${IMPORT}SPAWNSYNC('node', ['x'], { cwd: d });`],
+  ['no env option at all (counted apart; a finding only when asked)', `${IMPORT}SPAWNSYNC('node', ['x'], { cwd: d });`],
   ['a string and a comment that name the bad form', `${IMPORT}// SPAWNSYNC('node', [], { env: process.env })\nconst s = "SPAWNSYNC('node', [], { env: process.env })";\nSPAWNSYNC('node', [], { env: { ${FIVE} } });`],
   ['a regex exec, not a spawner', "const m = /a/.exec('a');\nfoo.exec('x', { env: process.env });"],
   ['a local function named spawnSync that is not child_process', "function SPAWNSYNC(a, b, c) { return c; }\nSPAWNSYNC('x', [], { env: process.env });"],
@@ -71,14 +69,13 @@ for (const [name, text] of CLEAN) {
   });
 }
 
-test('child-env census: an env it cannot read (an import, a parameter, a name declared twice) is UNREAD: counted and listed, never a finding', () => {
+test('child-env census: an env it cannot read (an import, a parameter, a reassigned name) is UNREAD: counted and listed, never a finding', () => {
   const imported = scan(`${IMPORT}import { gitEnv } from './git-env.mjs';\nSPAWNSYNC('git', [], { env: gitEnv() });`);
   assert.deepEqual(imported.findings, []); assert.equal(imported.unread, 1); assert.match(imported.unreadList[0], /gitEnv\(\) is not defined in this file/);
   const param = scan(`${IMPORT}export function run(env) { return SPAWNSYNC('node', [], { env }); }`);
   assert.deepEqual(param.findings, []); assert.equal(param.unread, 1);
-  const twice = scan(`${IMPORT}let env = process.env;\nfunction f() { const env = { ${FIVE} }; }\nSPAWNSYNC('node', [], { env });`);
-  assert.deepEqual(twice.findings, []); assert.equal(twice.unread, 1);
-});
+  const moved = scan(`${IMPORT}let env = { ${FIVE} };\nenv = process.env;\nSPAWNSYNC('node', [], { env });`);
+  assert.deepEqual(moved.findings, []); assert.equal(moved.unread, 1, 'a name the file reassigns');});
 
 test('child-env census: a spread of process.env that sets fewer than all five is COUNTED and listed (spreadList), a finding only when asked -- the rule as ruled names whole and partial', () => {
   const text = `${IMPORT}SPAWNSYNC('node', [], { env: { ...process.env, X: '1' } });`;
@@ -101,3 +98,86 @@ test('child-env census: a pin { rel, blob, why } exempts a file only while its g
 test('child-env census: the sandbox keys are the five the rule names', () => {
   assert.deepEqual(SANDBOX_KEYS, ['HOME', 'USERPROFILE', 'TEMP', 'TMP', 'TMPDIR']);
 });
+
+// ---- 2026-12-03: the census judges what the child GETS. Every way a child can still resolve the operator's home or temp folder is counted, and is a finding when asked ({ reach: 'finding' }).
+const asked = (text) => scan(text, [], { reach: 'finding' });
+const SB = "import { sandboxEnv } from './lib/sandbox-env.mjs';\n";
+const EXPOSED = [
+  // the next two were read as clean until 2026-12-03: such a child still resolves the operator's own home and temp folder
+  ['a named pick of one variable', `${IMPORT}SPAWNSYNC('node', [], { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot } });`, 'nohome', /copies nothing and does not set HOME/],
+  ['a literal that sets none of the five and copies nothing', `${IMPORT}SPAWNSYNC('node', [], { env: { PATH: '/bin', FOO: '1' } });`, 'nohome', /copies nothing and does not set HOME/],
+  ['a spawn that names no env', `${IMPORT}SPAWNSYNC('node', ['x'], { cwd: d });`, 'inherit', /names no env/],
+  ['a spawn with no options at all', `${IMPORT}EXECFILESYNC('git');`, 'inherit', /names no env/],
+  ['a spawn with an argument array and no options', `${IMPORT}SPAWNSYNC('git', ['--version']);`, 'inherit', /names no env/],
+  ['the canon helper runWaves with no env', "runWaves({ files: ['a'], cwd: d, heapMb: 1 });", 'inherit', /names no env/],
+  ['an env literal that sets no home', `${IMPORT}SPAWNSYNC('node', [], { env: { PATH: p, SystemRoot: s } });`, 'nohome', /copies nothing and does not set HOME, USERPROFILE, TEMP, TMP, TMPDIR/],
+  ['an env literal that sets the temp folders and no home', `${IMPORT}SPAWNSYNC('node', [], { env: { TEMP: d, TMP: d, TMPDIR: d } });`, 'nohome', /does not set HOME, USERPROFILE/],
+  ['an env literal with every key but USERPROFILE', `${IMPORT}SPAWNSYNC('node', [], { env: { HOME: d, TEMP: d, TMP: d, TMPDIR: d } });`, 'nohome', /does not set USERPROFILE/],
+  ['a sandbox key pointed back at the operator', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE}, HOME: process.env.HOME } });`, 'operator', /points HOME back/],
+  ['TEMP pointed back at os.tmpdir()', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE}, TEMP: os.tmpdir() } });`, 'operator', /points TEMP back/],
+  ['a copy written after the sandbox keys', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE}, ...process.env } });`, 'spread', /does not set HOME/],
+  ['the shared helper with an extra that points back', `${IMPORT}${SB}SPAWNSYNC('node', [], { env: sandboxEnv(d, { HOME: process.env.HOME }) });`, 'operator', /points HOME back/],
+  ['an env reached through a spread of options the file holds', `const base = { env: { PATH: p } };\nrunWaves({ ...base, files: [] });`, 'nohome', /does not set HOME/],
+  ['the innermost of two declarations the use can see', `${IMPORT}const env = { ${FIVE} };\nfunction b() { const env = { PATH: p }; SPAWNSYNC('node', [], { env }); }`, 'nohome', /does not set HOME/],
+  ['the declaration the use can see, not another of the same name', `${IMPORT}function a() { const env = { ${FIVE} }; return env; }\nfunction b() { const env = { PATH: p }; SPAWNSYNC('node', [], { env }); }`, 'nohome', /does not set HOME/],
+];
+for (const [name, text, kind, re] of EXPOSED) {
+  test(`child-env census counts, and finds when asked: ${name}`, () => {
+    const counted = scan(text);
+    assert.deepEqual(counted.findings, [], 'counted by default');
+    assert.equal(counted[kind], 1, `${kind}: ${JSON.stringify({ ok: counted.ok, unread: counted.unread, calls: counted.calls })}`);
+    const found = asked(text);
+    assert.equal(found.findings.length, 1, JSON.stringify(found.findings));
+    assert.match(found.findings[0], re);
+    assert.match(found.findings[0], /^fixture\.test\.mjs:\d+ /);
+  });
+}
+
+const WHOLE_SPELLINGS = [
+  ['process.env destructured and copied', `${IMPORT}const { env } = process;\nSPAWNSYNC('node', [], { env: { ...env } });`],
+  ['process.env destructured under another name', `${IMPORT}const { env: mine } = process;\nSPAWNSYNC('node', [], { env: mine });`],
+  ['env imported from node:process', `${IMPORT}import { env } from 'node:process';\nSPAWNSYNC('node', [], { env: { ...env } });`],
+  ['process["env"] copied', `${IMPORT}SPAWNSYNC('node', [], { env: { ...process['env'] } });`],
+  ['a variable that holds it, declared beside a sandbox of the same name', `${IMPORT}let env = process.env;\nfunction f() { const env = { ${FIVE} }; }\nSPAWNSYNC('node', [], { env });`],
+];
+for (const [name, text] of WHOLE_SPELLINGS) {
+  test(`child-env census refuses every spelling of the whole environment: ${name}`, () => {
+    const r = scan(text);
+    assert.equal(r.findings.length, 1, `${name}: ${JSON.stringify({ f: r.findings, ok: r.ok, unread: r.unreadList })}`);
+    assert.match(r.findings[0], /passes (a copy of )?process\.env whole/);
+  });
+}
+
+const SANDBOXED = [
+  ['the shared helper, from the folder beside', `${IMPORT}${SB}SPAWNSYNC('node', [], { env: sandboxEnv(d, { X: '1' }) });`],
+  ['the shared helper, from a folder outside scripts, under another name', `${IMPORT}import { sandboxEnv as box } from '../../scripts/lib/sandbox-env.mjs';\nSPAWNSYNC('node', [], { env: box(d) });`],
+  ['a variable that holds the helper\'s answer', `${IMPORT}${SB}const e = sandboxEnv(d);\nSPAWNSYNC('node', [], { env: e });`],
+  ['an env reached through a spread of options the file holds', `const SANDBOX = { ${FIVE} };\nconst base = { files: [], env: SANDBOX };\nrunWaves({ ...base, deadlineMs: 0 });`],
+  ['an env that spreads a sandbox the file holds', `${IMPORT}const sb = { ${FIVE} };\nSPAWNSYNC('node', [], { env: { ...sb, X: '1' } });`],
+  ['Object.assign over a sandbox helper of the file', `${IMPORT}const sb = (d) => ({ PATH: p, ${FIVE} });\nconst child = (d, extra) => Object.assign(sb(d), extra);\nSPAWNSYNC('node', [], { env: child(dir) });`],
+  ['a module constant written after the callback that uses it', `${IMPORT}test('x', () => { SPAWNSYNC('node', [], { env: LATER }); });\nconst LATER = { ${FIVE} };`],
+  ['options that spread what a helper of the file returns, after the env', `const SANDBOX = { ${FIVE} };\nconst limits = (ms) => ({ heapMb: 1, deadlineMs: ms });\nrunWaves({ files: [], env: SANDBOX, ...limits(5) });`],
+  ['a copy that the sandbox keys come after', `${IMPORT}SPAWNSYNC('node', [], { env: { ...process.env, ${FIVE} } });`],
+];
+for (const [name, text] of SANDBOXED) {
+  test(`child-env census reads as sandboxed, asked or not: ${name}`, () => {
+    const r = asked(text);
+    assert.deepEqual(r.findings, [], name);
+    assert.ok(r.calls === 1 && r.withEnv === 1 && r.ok === 1, `${name}: ${JSON.stringify({ calls: r.calls, withEnv: r.withEnv, ok: r.ok, unread: r.unreadList })}`);
+  });
+}
+
+const CANNOT_TELL = [
+  ['a helper of the same name from another file', `${IMPORT}import { sandboxEnv } from './other.mjs';\nSPAWNSYNC('node', [], { env: sandboxEnv(d) });`],
+  ['a part of the options it cannot read, written after the env', `${IMPORT}const run = (opts) => SPAWNSYNC('node', [], { env: { ${FIVE} }, ...opts });`],
+  ['a parameter that hides a sandbox of the same name', `${IMPORT}const env = { ${FIVE} };\nconst run = (env) => SPAWNSYNC('node', [], { env });`],
+  ['a last argument that may be the options', `${IMPORT}const run = (o) => SPAWNSYNC('git', ['x'], o);`],
+  ['an env that copies nothing and spreads something it cannot read', `${IMPORT}const run = (extra) => SPAWNSYNC('node', [], { env: { PATH: p, ...extra } });`],
+];
+for (const [name, text] of CANNOT_TELL) {
+  test(`child-env census says unread, never ok: ${name}`, () => {
+    const r = asked(text);
+    assert.deepEqual(r.findings, [], name);
+    assert.ok(r.unread === 1 && r.ok === 0, `${name}: ${JSON.stringify({ unread: r.unread, ok: r.ok, inherit: r.inherit, nohome: r.nohome })}`);
+  });
+}

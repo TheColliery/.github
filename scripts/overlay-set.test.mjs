@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { sandboxEnv } from './lib/sandbox-env.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { WORKFLOWS, ROOM_OWNED, blobId, overlaySet, compareOverlaySet } from './lib/overlay-set.mjs';
@@ -14,9 +15,12 @@ const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(SCRIPTS, '..');
 const OVERLAY = path.join(ROOT, 'templates', 'overlay-coal-skill');
 const made = [];
+// the folder a child of these tests takes for its home and temp folder when a test has none of its own
+const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'overlay-set-box-'));
+test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
 test.after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });
 const scratch = (p) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), p)); made.push(d); return d; };
-const node = (args, opts = {}) => spawnSync(process.execPath, ['--max-old-space-size=512', ...args], { encoding: 'utf8', timeout: 60000, ...opts });
+const node = (args, opts = {}) => spawnSync(process.execPath, ['--max-old-space-size=512', ...args], { encoding: 'utf8', timeout: 60000, ...opts, env: sandboxEnv(BOX) });
 
 function put(dir, rel, content) { const p = path.join(dir, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, content); }
 function adopt(roomDir, workflow) {

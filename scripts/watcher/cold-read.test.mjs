@@ -6,6 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { sandboxEnv } from '../lib/sandbox-env.mjs';
+
+// the folder a child of these tests takes for its home and temp folder when a test has none of its own
+const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'cold-read-box-'));
+test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
 import { coldRead } from './cold-read.mjs';
 import { pickRun } from './watcher.mjs';
 
@@ -63,7 +68,7 @@ test('the registries\' cold sources never ride the cron and each is read here: n
 });
 
 test('CLI: -h prints the usage and exits 0; an unknown flag, no instance or an unknown instance is exit 64; a state file that is not ours is exit 1 and nothing is fetched', () => {
-  const run = (args) => spawnSync(process.execPath, ['--max-old-space-size=512', path.join(HERE, 'cold-read.mjs'), ...args], { encoding: 'utf8', timeout: 60000, env: { PATH: process.env.PATH } });
+  const run = (args) => spawnSync(process.execPath, ['--max-old-space-size=512', path.join(HERE, 'cold-read.mjs'), ...args], { encoding: 'utf8', timeout: 60000, env: sandboxEnv(BOX, {}, { PATH: process.env.PATH }) });
   const h = run(['-h']);
   assert.strictEqual(h.status, 0); assert.match(h.stdout, /usage: node scripts\/watcher\/cold-read\.mjs <instance>/);
   assert.strictEqual(run(['--nope', 'thecolliery']).status, 64);
@@ -83,7 +88,7 @@ test('CLI: -h prints the usage and exits 0; an unknown flag, no instance or an u
 test('cold-read.mjs imported with an argv path that names no file does not run: the entry guard fails closed -- RED before 29b', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cold-import-'));
   try {
-    const r = spawnSync(process.execPath, ['--max-old-space-size=512', '--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(path.join(HERE, 'cold-read.mjs')).href)})`, path.join(dir, 'nosuchfolder', 'cold-read.mjs')], { encoding: 'utf8', timeout: 60000, cwd: dir, env: { PATH: process.env.PATH, Path: process.env.Path, SystemRoot: process.env.SystemRoot, SYSTEMROOT: process.env.SYSTEMROOT } });
+    const r = spawnSync(process.execPath, ['--max-old-space-size=512', '--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(path.join(HERE, 'cold-read.mjs')).href)})`, path.join(dir, 'nosuchfolder', 'cold-read.mjs')], { encoding: 'utf8', timeout: 60000, cwd: dir, env: sandboxEnv(dir, {}, { PATH: process.env.PATH, Path: process.env.Path, SystemRoot: process.env.SystemRoot, SYSTEMROOT: process.env.SYSTEMROOT }) });
     assert.strictEqual(r.stdout + r.stderr, '', 'the import ran the command: ' + (r.stdout + r.stderr).slice(0, 120));
     assert.strictEqual(r.status, 0);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }

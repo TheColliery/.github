@@ -2,7 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { sandboxEnv } from './lib/sandbox-env.mjs';
+import { sandboxEnv, SANDBOX_KEYS as BOX_KEYS } from './lib/sandbox-env.mjs';
+// the folder a child of these tests takes for its home and temp folder when a test has none of its own
+const PROBE_BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-probe-box-'));
+test.after(() => fs.rmSync(PROBE_BOX, { recursive: true, force: true }));
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -91,18 +94,18 @@ test('overlay-llm-deploy publish-pypi.yml carries the signed-annotated-tag gate 
 // is no fence (hooks-safety.md 1.0: a git pre-* hook MUST be able to abort).
 
 const ROOT = path.join(here, '..');
-const hasTool = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 30000 }); return !r.error && r.status === 0; };
+const hasTool = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: 'utf8', env: sandboxEnv(PROBE_BOX), timeout: 30000 }); return !r.error && r.status === 0; };
 const PW_PREPUSH = path.join(TEMPLATES, 'private-working', '.githooks', 'pre-push');
 
 test('every template git hook is committed executable (100755) and pinned eol=lf', () => {
-  const ls = spawnSync('git', ['ls-files', '-s', '--', 'templates/*/.githooks/*'], { cwd: ROOT, encoding: 'utf8', timeout: 30000 });
+  const ls = spawnSync('git', ['ls-files', '-s', '--', 'templates/*/.githooks/*'], { cwd: ROOT, encoding: 'utf8', env: sandboxEnv(PROBE_BOX), timeout: 30000 });
   assert.equal(ls.status, 0, ls.stderr);
   const rows = ls.stdout.split('\n').filter(Boolean).map((l) => ({ mode: l.split(/\s+/)[0], file: l.split('\t')[1] }));
   assert.ok(rows.length >= 3, 'template hooks found: ' + rows.map((r) => r.file).join(', '));
   const notExec = rows.filter((r) => r.mode !== '100755').map((r) => r.file + ' (' + r.mode + ')');
   assert.deepEqual(notExec, [], 'git skips a non-executable hook on POSIX: the fence would be silently absent');
   const notLf = rows.filter((r) => {
-    const a = spawnSync('git', ['check-attr', 'eol', '--', r.file], { cwd: ROOT, encoding: 'utf8', timeout: 30000 });
+    const a = spawnSync('git', ['check-attr', 'eol', '--', r.file], { cwd: ROOT, encoding: 'utf8', env: sandboxEnv(PROBE_BOX), timeout: 30000 });
     return !/: eol: lf\s*$/.test(a.stdout.trim());
   }).map((r) => r.file);
   assert.deepEqual(notLf, [], 'a CRLF working copy of a /bin/sh hook is "bad interpreter" on POSIX');
@@ -112,7 +115,7 @@ test('private-working pre-push fails CLOSED when node is missing (exit 1, says s
   if (!hasTool('sh', ['-c', 'exit 0'])) { t.skip('no sh on PATH'); return; }
   // A PATH that holds no node, set INSIDE the shell (so the shell itself is found the normal way and no
   // shell-specific trick is needed: dash on a Linux runner and bash on Windows both honour it).
-  const r = spawnSync('sh', ['-c', 'PATH=/nonexistent-dir; . "$1"', 'sh', PW_PREPUSH], { encoding: 'utf8', timeout: 30000 });
+  const r = spawnSync('sh', ['-c', 'PATH=/nonexistent-dir; . "$1"', 'sh', PW_PREPUSH], { encoding: 'utf8', env: sandboxEnv(PROBE_BOX), timeout: 30000 });
   assert.equal(r.status, 1, 'exit ' + r.status + ' stderr=' + r.stderr);
   assert.match(r.stderr, /node not found/);
   assert.doesNotMatch(r.stderr, /SKIPPED/);
@@ -122,7 +125,7 @@ test('private-working pre-push refuses (exit 1) and names scripts/gate.mjs when 
   if (!hasTool('sh', ['-c', 'exit 0']) || !hasTool('git', ['--version'])) { t.skip('no sh or git on PATH'); return; }
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'pw-prepush-'));
   try {
-    assert.equal(spawnSync('git', ['init', '-q'], { cwd: repo, timeout: 30000 }).status, 0);
+    assert.equal(spawnSync('git', ['init', '-q'], { cwd: repo, env: sandboxEnv(repo), timeout: 30000 }).status, 0);
     // the hook looks for \`node\` on PATH: a runner has it there; a shell that started this node by its absolute path (a WSL clone, 2026-11-12) does not, and the hook then says "node not found" instead
     const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') ?? 'PATH';
     const env = sandboxEnv(repo, { [pathKey]: path.dirname(process.execPath) + path.delimiter + (process.env[pathKey] ?? '') });
@@ -848,7 +851,7 @@ test('claude-ai-zips.yml: a back-filled tag older than the packaging scripts get
 });
 
 // Behaviour, not text: the gate step's own bash, run against a stub `gh`, for every case the path must get right.
-const bashProbe = spawnSync('bash', ['-c', 'echo ok'], { encoding: 'utf8', timeout: 20000 });
+const bashProbe = spawnSync('bash', ['-c', 'echo ok'], { encoding: 'utf8', env: sandboxEnv(PROBE_BOX), timeout: 20000 });
 const HAS_BASH = bashProbe.status === 0 && bashProbe.stdout.trim() === 'ok';
 const GH_STUB = [
   'gh() {',
@@ -1214,7 +1217,7 @@ function makeZip(entries) {
   const eocd = Buffer.alloc(22); eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(entries.length, 8); eocd.writeUInt16LE(entries.length, 10); eocd.writeUInt32LE(cd.length, 12); eocd.writeUInt32LE(offset, 16);
   return Buffer.concat([...local, cd, eocd]);
 }
-const haveTool = (cmd) => HAS_BASH && spawnSync('bash', ['-c', `command -v ${cmd}`], { encoding: 'utf8', timeout: 20000 }).status === 0;
+const haveTool = (cmd) => HAS_BASH && spawnSync('bash', ['-c', `command -v ${cmd}`], { encoding: 'utf8', env: sandboxEnv(PROBE_BOX), timeout: 20000 }).status === 0;
 const HAS_UNZIP = haveTool('unzip');
 const HAS_ZIP = haveTool('zip');
 const stepRun = (name) => runBody(stepBySubstr(wfLines('claude-ai-zips.yml'), name));
@@ -1223,7 +1226,7 @@ function inTemp(prefix, setup, body) {
   try {
     fs.mkdirSync(path.join(dir, 'dist-claude-ai'));
     setup(path.join(dir, 'dist-claude-ai'));
-    return spawnSync('bash', ['-c', body], { encoding: 'utf8', timeout: 30000, cwd: dir });
+    return spawnSync('bash', ['-c', body], { encoding: 'utf8', env: sandboxEnv(dir), timeout: 30000, cwd: dir });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -1539,7 +1542,7 @@ test('derive check behaviour: all four files present passes; any one missing or 
   const probe = (omit, emptyOne) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'derive-check-'));
     for (const f of FOUR) if (f !== omit) fs.writeFileSync(path.join(dir, f), f === emptyOne ? '' : 'x\n');
-    const r = spawnSync('bash', ['-c', body], { encoding: 'utf8', timeout: 30000, cwd: dir });
+    const r = spawnSync('bash', ['-c', body], { encoding: 'utf8', env: sandboxEnv(dir), timeout: 30000, cwd: dir });
     fs.rmSync(dir, { recursive: true, force: true });
     return { code: r.status, err: r.stderr + r.stdout };
   };
@@ -2626,48 +2629,43 @@ function childEnvFiles() {
     if (!fs.existsSync(path.join(dir, 'scripts'))) continue;
     for (const f of collectScriptsMjs(dir)) if (f.rel.endsWith('.test.mjs')) files.push({ rel: (root ? root + '/' : '') + f.rel, text: f.text });
   }
+  const records = path.join(ROOT, 'benchmarks');
+  for (const name of fs.readdirSync(records, { recursive: true }).map(String).sort()) if (name.endsWith('.test.mjs')) files.push({ rel: 'benchmarks/' + name.replace(/\\/g, '/'), text: fs.readFileSync(path.join(records, name), 'utf8') });
   return files;
 }
 
-test('the canon\'s own tests start no child with the real environment: the child-env census over scripts/ and templates/ finds nothing beyond its pins (none since 21i) -- RED before UMB3-193 round 5', () => {
+test('no test of this repository leaves a child able to resolve the operator\'s home or temp folder: the census, asked the whole question over every test file, finds nothing and reads every call -- RED before 03g', () => {
   const files = childEnvFiles();
-  assert.ok(files.length >= 40, 'the walk finds the tests it polices: ' + files.length);
-  const r = scanChildEnv(files, CHILD_ENV_PINS, { spread: 'finding' });
-  assert.deepEqual(r.findings, [], 'a test hands a child the real environment (give it a sandboxed env: HOME, USERPROFILE, TEMP, TMP, TMPDIR in the test\'s own folder)');
+  assert.ok(files.length >= 56, 'the walk finds the tests it polices: ' + files.length);
+  assert.ok(files.some((f) => f.rel.startsWith('benchmarks/')), 'the benchmark scorers\' tests too');
+  const r = scanChildEnv(files, CHILD_ENV_PINS, { reach: 'finding' });
+  assert.deepEqual(r.findings, [], 'a test leaves a child able to resolve the operator\'s home or temp folder (give it sandboxEnv, or HOME, USERPROFILE, TEMP, TMP and TMPDIR in the test\'s own folder)');
+  assert.deepEqual(r.unreadList, [], 'a call the census cannot read is no sandbox shown: write the environment where it can be read');
   assert.equal(r.exempted, CHILD_ENV_PINS.length, 'every pin is used');
   assert.ok(r.calls >= 80 && r.withEnv >= 60 && r.ok >= 40, 'the census reads the spawns it polices: ' + JSON.stringify({ calls: r.calls, withEnv: r.withEnv, ok: r.ok }));
 });
 
-// 03e: the census above reads the env a spawn is handed. An environment built in a variable first is "unread" there, so the org's own tests are held by their tokens too: a copy of
-// process.env is written in one place, scripts/lib/sandbox-env.mjs, which points the child's home, config and temp folders at the test's own scratch folder.
-test('no test of this repository outside the templates copies process.env by hand: the one copy is sandboxEnv -- RED before 03e', async () => {
-  const { lex } = await import(pathToFileURL(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', 'git-env-census.mjs')).href);
-  const own = childEnvFiles().filter((f) => f.rel.startsWith('scripts/'));
-  assert.ok(own.length >= 25, 'the walk finds the org tests: ' + own.length);
-  const copies = [];
-  for (const { rel, text } of own) {
-    const k = lex(text);
-    for (let i = 0; i + 3 < k.length; i++) if (k[i].v === '...' && k[i + 1].v === 'process' && k[i + 2].v === '.' && k[i + 3].v === 'env' && !['.', '['].includes(k[i + 4]?.v)) copies.push(rel + ':' + k[i].ln);
-  }
-  assert.deepEqual(copies, [], 'a test copies process.env by hand (take sandboxEnv from scripts/lib/sandbox-env.mjs)');
-});
-
-test('sandboxEnv hands a child the parent\'s environment with its home, config and temp folders inside the scratch folder, and refuses to build one without a folder -- RED before 03e', async () => {
-  const { sandboxEnv, SANDBOX_KEYS } = await import(pathToFileURL(path.join(ROOT, 'scripts', 'lib', 'sandbox-env.mjs')).href);
-  assert.deepStrictEqual(SANDBOX_KEYS, ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'TEMP', 'TMP', 'TMPDIR']);
+test('sandboxEnv hands a child the base environment with its home, config and temp folders, and on Windows its profile variables, in the scratch folder -- RED before 03g', () => {
+  assert.deepStrictEqual(BOX_KEYS, ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'TEMP', 'TMP', 'TMPDIR']);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-env-'));
   try {
-    const env = sandboxEnv(dir, { SANDBOX_PROBE: 'extra' });
-    const code = "const os = require('node:os'); process.stdout.write(JSON.stringify({ home: os.homedir(), tmp: os.tmpdir(), keys: ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'TEMP', 'TMP', 'TMPDIR'].map((k) => process.env[k]), probe: process.env.SANDBOX_PROBE, path: Boolean(process.env.PATH || process.env.Path) }))";
-    const r = spawnSync(process.execPath, ['--max-old-space-size=256', '-e', code], { encoding: 'utf8', timeout: 30000, env });
+    const code = "const os = require('node:os'); const e = process.env; process.stdout.write(JSON.stringify({ home: os.homedir(), tmp: os.tmpdir(), keys: ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'TEMP', 'TMP', 'TMPDIR'].map((k) => e[k]), win: [e.APPDATA, e.LOCALAPPDATA, String(e.HOMEDRIVE) + String(e.HOMEPATH)], probe: e.SANDBOX_PROBE, path: Boolean(e.PATH || e.Path) }))";
+    const r = spawnSync(process.execPath, ['--max-old-space-size=256', '-e', code], { encoding: 'utf8', timeout: 30000, env: sandboxEnv(dir, { SANDBOX_PROBE: 'extra' }) });
     assert.equal(r.status, 0, r.stderr);
     const got = JSON.parse(r.stdout);
-    assert.deepStrictEqual(got.keys, SANDBOX_KEYS.map(() => dir), 'all six');
+    assert.deepStrictEqual(got.keys, BOX_KEYS.map(() => dir), 'all six');
     assert.equal(path.resolve(got.home), path.resolve(dir), 'the child\'s home');
     assert.equal(path.resolve(got.tmp), path.resolve(dir), 'the child\'s temp folder');
+    if (process.platform === 'win32') assert.deepStrictEqual(got.win, [dir, dir, dir], 'a Windows child reads its profile variables inside the folder too');
     assert.equal(got.probe, 'extra', 'the caller\'s own variable');
-    assert.equal(got.path, true, 'the rest of the environment is the parent\'s');
-    assert.deepStrictEqual(Object.keys(sandboxEnv(dir, {}, { ONLY: '1' })).sort(), [...SANDBOX_KEYS, 'ONLY'].sort(), 'a caller\'s own base replaces the parent\'s environment');
+    assert.equal(got.path, true, 'the rest of the environment is the base\'s');
+    // the platform is a parameter, so both answers are read on every runner
+    const folder = 'C:' + path.win32.sep + 'scratch' + path.win32.sep + 'x';
+    const win = sandboxEnv(folder, {}, { ONLY: '1' }, 'win32');
+    assert.deepStrictEqual(Object.keys(win).sort(), [...BOX_KEYS, 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'ONLY'].sort());
+    assert.deepStrictEqual([win.APPDATA, win.LOCALAPPDATA, win.HOMEDRIVE, win.HOMEDRIVE + win.HOMEPATH], [folder, folder, 'C:', folder]);
+    assert.deepStrictEqual(Object.keys(sandboxEnv(dir, {}, { ONLY: '1' }, 'linux')).sort(), [...BOX_KEYS, 'ONLY'].sort(), 'elsewhere, the six and the base');
+    assert.equal(sandboxEnv(dir, { APPDATA: 'mine' }, {}, 'win32').APPDATA, 'mine', 'the caller\'s extra is applied last');
     assert.throws(() => sandboxEnv(''), /scratch folder/);
     assert.throws(() => sandboxEnv(undefined), /scratch folder/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -2693,7 +2691,8 @@ test('a child-env pin holds only while the file is the pinned blob, and one adde
 test('SKILL-REPO-PATTERN.md Layer 4 carries the child-env-census row: the rule, the two findings, the spread, the sandbox keys, the ratchet and the ceiling -- RED before UMB3-193 round 5', () => {
   const row = PATTERN.split('\n').find((l) => l.startsWith('| `scripts/lib/child-env-census.mjs`'));
   assert.ok(row, 'the row exists');
-  for (const re of [/child-env-census\.test\.mjs/, /`HOME`, `USERPROFILE`, `TEMP`, `TMP` and `TMPDIR`/, /`process\.env` whole/, /spreadList/, /RATCHET/, /ships NO pin|NO pin/, /git-env-census\.mjs/, /unread/, /MUST for the rule/]) assert.match(row, re);
+  for (const re of [/child-env-census\.test\.mjs/, /`HOME`, `USERPROFILE`, `TEMP`, `TMP` and `TMPDIR`/, /`process\.env` whole/, /spreadList/, /RATCHET/, /ships NO pin|NO pin/, /git-env-census\.mjs/, /unread/, /MUST for the rule/,
+    /names no `env`/, /`nohome`/, /`inherit`/, /`operator`/, /reach: 'finding'/, /`sandboxEnv` imported by that name from a `lib\/sandbox-env\.mjs`/, /what the child gets/]) assert.match(row, re);
   for (const f of ['child-env-census.mjs', 'child-env-census.test.mjs']) assert.ok(fs.existsSync(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', f)), f + ' is in the overlay lib folder');
 });
 
@@ -2934,7 +2933,7 @@ const YAML_PARSERS = [
   { name: 'ruby Psych safe_load', cmd: 'ruby', probe: ['-rdate', '-ryaml', '-e', 'exit'], run: ['-rdate', '-ryaml', '-e', 'ARGV.each { |f| YAML.safe_load(File.read(f), aliases: true, permitted_classes: [Date, Time, Symbol]) }'] },
   { name: 'python PyYAML CSafeLoader', cmd: 'python3', probe: ['-c', 'import yaml; yaml.CSafeLoader'], run: ['-c', PY_SAFE_WALK] },
 ];
-const spawnQuiet = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 60000, cwd: ROOT });
+const spawnQuiet = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', env: sandboxEnv(PROBE_BOX), timeout: 60000, cwd: ROOT });
 const yamlParser = () => YAML_PARSERS.find((p) => { const r = spawnQuiet(p.cmd, p.probe); return !r.error && r.status === 0; });
 test('a real YAML parser reads every workflow file in every folder dependabot.yml lists (12l)', (t) => {
   const parser = yamlParser();
@@ -3147,7 +3146,7 @@ test('the article template ignores CLAUDE.md, AGENTS.md and MEMORY.md and states
   const m = /- name: Run the room's own tests\n {8}shell: bash\n {8}run: \|\n((?: {10}[^\n]*\n)+)/.exec(y);
   assert.ok(m, 'check.yml has the room-tests step with a bash run block');
   assert.match(y, /^ {4}timeout-minutes: 15 /m, 'the job clock stays');
-  const bash = spawnSync('bash', ['-c', 'exit 0'], { encoding: 'utf8', timeout: 20000 });
+  const bash = spawnSync('bash', ['-c', 'exit 0'], { encoding: 'utf8', env: sandboxEnv(PROBE_BOX), timeout: 20000 });
   if (bash.status !== 0) return; // the shell half needs bash; probed, never assumed from the platform
   const script = m[1].split('\n').map((l) => l.slice(10)).join('\n');
   assert.doesNotMatch(script, /\b(mapfile|readarray)\b/, 'these steps are tested on macOS too, whose /bin/bash is 3.2 and has neither (CI at 23ce470 failed three macOS legs on mapfile)');
@@ -3208,7 +3207,7 @@ test('private-working walks.yml is the OPTIONAL weekly walks job: schedule and w
 });
 // The step's own shell, run for real (bash is probed, never assumed from the platform): no list, an empty list, a listed file that is missing and a failing walk all FAIL loud; a list of one passing file passes.
 test('private-working walks.yml runs the files scripts/walks.txt lists, and fails loud on a missing list, an empty one, a missing file and a failing walk -- RED before 29d', (t) => {
-  const bash = spawnSync('bash', ['-c', 'exit 0'], { encoding: 'utf8', timeout: 20000 });
+  const bash = spawnSync('bash', ['-c', 'exit 0'], { encoding: 'utf8', env: sandboxEnv(PROBE_BOX), timeout: 20000 });
   if (bash.status !== 0) { t.skip('bash is not available here'); return; }
   const y = fs.readFileSync(path.join(TEMPLATES, 'private-working', '.github', 'workflows', 'walks.yml'), 'utf8').replace(/\r\n/g, '\n');
   const m = /- name: walks\n {8}shell: bash\n {8}run: \|\n((?: {10}[^\n]*\n)+)/.exec(y);

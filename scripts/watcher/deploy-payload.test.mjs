@@ -10,6 +10,9 @@ import { sandboxEnv } from '../lib/sandbox-env.mjs';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+// the folder a child of these tests takes for its home and temp folder when a test has none of its own
+const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'watcher-deploy-box-'));
+test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
 import { buildPayload, gitBlobId, loadInstance, INSTANCES } from './deploy-payload.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -41,13 +44,13 @@ function fakeCloudflare({ existing = [], addresses = [{ email: ADDRESS, verified
 const runPayload = async (code, fake) => new Function('cloudflare', 'accountId', 'crypto', 'TextEncoder', `return (${code})();`)(fake.cloudflare, 'acct', crypto.webcrypto, TextEncoder);
 
 test('gitBlobId equals git hash-object for the same bytes (probed: skipped visibly where git is absent)', (t) => {
-  const git = spawnSync('git', ['--version'], { encoding: 'utf8', timeout: 30000 });
+  const git = spawnSync('git', ['--version'], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 30000 });
   if (git.status !== 0) return t.skip('git not available');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'blobid-'));
   try {
     const f = path.join(tmp, 'x.txt'); const text = 'line one\nline two กข\n';
     fs.writeFileSync(f, text, 'utf8');
-    const r = spawnSync('git', ['hash-object', '--no-filters', f], { encoding: 'utf8', timeout: 30000 });
+    const r = spawnSync('git', ['hash-object', '--no-filters', f], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 30000 });
     assert.strictEqual(gitBlobId(text), r.stdout.trim());
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
@@ -162,7 +165,7 @@ test('loadInstance normalises CRLF to LF, so the blob ids match what git stores 
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
-const cli = (args) => spawnSync(process.execPath, ['--max-old-space-size=256', SCRIPT, ...args], { encoding: 'utf8', timeout: 60000, env: { PATH: process.env.PATH || '', SystemRoot: process.env.SystemRoot || '' } });
+const cli = (args) => spawnSync(process.execPath, ['--max-old-space-size=256', SCRIPT, ...args], { encoding: 'utf8', timeout: 60000, env: sandboxEnv(BOX, {}, { PATH: process.env.PATH || '', SystemRoot: process.env.SystemRoot || '' }) });
 
 test('CLI: -h exits 0 with usage and an example; an unknown flag and a missing required flag are exit 1 naming the flag, never a stack trace', () => {
   const h = cli(['-h']);
@@ -202,7 +205,7 @@ test('the README and the generator\'s own usage name the antenna senders, never 
   assert.ok(!readme.split('\n').some((l) => l.includes('watcher@')), 'no line of the README names a watcher@ sender');
   const rows = readme.split('\n').filter((l) => l.startsWith('| `thecolliery` | `node scripts/watcher/deploy-payload.mjs') || l.startsWith('| `kolwen` | `node scripts/watcher/deploy-payload.mjs'));
   assert.deepStrictEqual(rows.map(senderOf), ['antenna-coal@thecolliery.org', 'antenna-llm@kolwen.com']);
-  const help = spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, '--help'], { encoding: 'utf8', timeout: 30000 });
+  const help = spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, '--help'], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 30000 });
   assert.ok(!help.stdout.includes('watcher@'));
   const example = help.stdout.split('\n').find((l) => l.trim().startsWith('example:'));
   assert.strictEqual(senderOf(example), 'antenna-llm@kolwen.com');
@@ -214,7 +217,7 @@ test('deploy-payload.mjs started through a link to its folder runs instead of ex
   try {
     const link = path.join(dir, 'via');
     try { fs.symlinkSync(path.dirname(fileURLToPath(import.meta.url)), link, 'junction'); } catch (e) { t.skip('no link can be made here: ' + e.code); return; }
-    const r = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(link, 'deploy-payload.mjs')], { cwd: dir, encoding: 'utf8', timeout: 60000 });
+    const r = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(link, 'deploy-payload.mjs')], { cwd: dir, encoding: 'utf8', env: sandboxEnv(dir), timeout: 60000 });
     assert.match(r.stdout + r.stderr, /deploy-payload: /, 'a run through a link did nothing and said nothing: exit ' + r.status);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
@@ -261,7 +264,7 @@ test('a KV namespace is created only when asked: by default a missing one answer
 });
 
 test('CLI: --server takes claude-ai or cloudflare-api and --create-kv asks for the create; any other server is exit 1 naming the flag -- RED before 20a', () => {
-  const cliRun = (...a) => spawnSync(process.execPath, ['--max-old-space-size=256', SCRIPT, 'thecolliery', '--from', 'antenna-coal@thecolliery.org', ...a], { encoding: 'utf8', timeout: 30000, env: { PATH: process.env.PATH } });
+  const cliRun = (...a) => spawnSync(process.execPath, ['--max-old-space-size=256', SCRIPT, 'thecolliery', '--from', 'antenna-coal@thecolliery.org', ...a], { encoding: 'utf8', timeout: 30000, env: sandboxEnv(BOX, {}, { PATH: process.env.PATH }) });
   const api = cliRun('--server', 'cloudflare-api', '--create-kv');
   assert.strictEqual(api.status, 0, api.stderr);
   assert.match(api.stdout, /const SERVER = "cloudflare-api";/);

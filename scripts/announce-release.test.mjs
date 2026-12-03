@@ -7,11 +7,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { sandboxEnv } from './lib/sandbox-env.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { run, neutralizeMentions, buildAnnouncement, checkRepo, checkTag, marker, BODY_CAP, HeldPost, exitCodeFor, SCHEDULE_PERIOD_HOURS, SCHEDULE_DROPPED_SLOTS, MEASURED_MAX_DELAY_HOURS, SCHEDULE_HEADROOM_HOURS, SCHEDULE_WINDOW_HOURS } from './lib/announce-release.mjs';
 
 const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
+// the folder a child of these tests takes for its home and temp folder when a test has none of its own
+const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'announce-box-'));
+test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
 const ROOT = path.resolve(SCRIPTS, '..');
 const TOKEN = 'fake-token-' + 'z'.repeat(12); // a fake, built at run time so it matches no secret shape
 // A-4 (pass 15): a fixed clock far in the past. No window (the longest is 744 hours) reaches it from the real clock on any day after it, so a
@@ -151,7 +155,7 @@ test('sweep: only published Releases inside the window, of public non-archived n
 });
 
 const CLI = path.join(SCRIPTS, 'announce-release.mjs');
-const cli = (args, env) => spawnSync(process.execPath, ['--max-old-space-size=512', CLI, ...args], { encoding: 'utf8', timeout: 60000, env: { PATH: process.env.PATH, ...env } });
+const cli = (args, env) => spawnSync(process.execPath, ['--max-old-space-size=512', CLI, ...args], { encoding: 'utf8', timeout: 60000, env: { ...sandboxEnv(BOX, {}, { PATH: process.env.PATH }), ...env } });
 
 test('CLI: -h exits 0 with the usage; an argument is exit 64; a missing token and a bad window exit 1 with a named message and no network call', () => {
   let r = cli(['-h'], {}); assert.equal(r.status, 0); assert.match(r.stdout, /usage:/);

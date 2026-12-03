@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { sandboxEnv } from '../lib/sandbox-env.mjs';
 import {
   USER_AGENT, BODY_CAP, CHANGE_LIST_MARK, parseFeed, headingsKey, rawKey, incidentsKey, keyFor, isDue, pickRun, fetchSource, buildDigest, runOnce, validateConfig,
 } from './watcher.mjs';
@@ -472,7 +473,7 @@ test('worker.mjs: the scheduled handler runs the watcher with the env bindings, 
       console.log(JSON.stringify({ puts: puts.sort(), sent, waited: waits.length }));
     `;
     fs.writeFileSync(path.join(dir, 'probe.mjs'), probe);
-    const r = spawnSync(process.execPath, ['--max-old-space-size=256', path.join(dir, 'probe.mjs')], { cwd: dir, encoding: 'utf8', timeout: 60000, env: { PATH: process.env.PATH || '', SystemRoot: process.env.SystemRoot || '' } });
+    const r = spawnSync(process.execPath, ['--max-old-space-size=256', path.join(dir, 'probe.mjs')], { cwd: dir, encoding: 'utf8', timeout: 60000, env: sandboxEnv(dir, {}, { PATH: process.env.PATH || '', SystemRoot: process.env.SystemRoot || '' }) });
     assert.strictEqual(r.status, 0, r.stderr);
     const out = JSON.parse(r.stdout.trim().split('\n').pop());
     assert.deepStrictEqual(out.puts, ['digest:last', 'state']);
@@ -741,7 +742,7 @@ test('worker.mjs writes one small console line per run: a day of runs, with a 4 
       console.info(JSON.stringify({ runs: 24, lines: lines.length, bytes: lines.reduce((n, l) => n + Buffer.byteLength(l), 0), widest: Math.max(...lines.map((l) => Buffer.byteLength(l))) }));
     `;
     fs.writeFileSync(path.join(dir, 'probe.mjs'), probe);
-    const r = spawnSync(process.execPath, ['--max-old-space-size=256', path.join(dir, 'probe.mjs')], { cwd: dir, encoding: 'utf8', timeout: 60000, env: { PATH: process.env.PATH || '', SystemRoot: process.env.SystemRoot || '' } });
+    const r = spawnSync(process.execPath, ['--max-old-space-size=256', path.join(dir, 'probe.mjs')], { cwd: dir, encoding: 'utf8', timeout: 60000, env: sandboxEnv(dir, {}, { PATH: process.env.PATH || '', SystemRoot: process.env.SystemRoot || '' }) });
     assert.strictEqual(r.status, 0, r.stderr);
     const m = JSON.parse(r.stdout.trim().split('\n').pop());
     assert.strictEqual(m.lines, m.runs, 'exactly one console line per run');
