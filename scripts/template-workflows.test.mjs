@@ -2166,6 +2166,42 @@ test('the response-time sentence (AR-71 (b) VM-01.01) is word for word in the or
   }
 });
 
+// 2026-12-03h (UMB4-168): the two-gate advisory rule. Gate one decides the CHANGELOG heading, gate two whether an advisory is drafted too; the two SECURITY.md files say it to a reporter.
+const TWO_GATE_PROMISE = 'disclosed once a fix ships: every fixed vulnerability is named under Security in the changelog, and one that breaks a security promise the project makes is also published as a GitHub security advisory, unless its impact is limited or it reaches a niche configuration only.';
+const TWO_GATE_SCOPE = 'A flaw with a security impact that an outsider can reach is always named under Security in the changelog; it gets an advisory as well when it breaks a security promise the project states or plainly implies, its impact is not limited, and it reaches more than a niche configuration.';
+
+test('ADVISORY-PATTERN.md holds two gates, cites the CVE program\'s rules 4.2.1 and names the five rulings -- RED before UMB4-168', () => {
+  const text = fs.readFileSync(path.join(ROOT, 'ADVISORY-PATTERN.md'), 'utf8').replace(/\r\n/g, '\n');
+  const lines = text.split('\n');
+  for (const h of ['## The gates: is this finding a vulnerability, and does it also get an advisory', '### Gate one: is it a vulnerability', '### Gate two: does the entry also get an advisory']) assert.ok(lines.includes(h), 'the heading: ' + h);
+  const gates = text.slice(text.indexOf('\n## The gates:'), text.indexOf('\n## What GitHub says'));
+  assert.match(gates, /CVE Numbering Authority Operational Rules, version 4\.2\.1\]/);
+  assert.doesNotMatch(text, /(?:v|version )4\.1\.0\b/, 'the superseded edition is cited nowhere');
+  const rulings = gates.slice(gates.indexOf('**The five rulings under this gate**'));
+  assert.deepStrictEqual(rulings.split('\n').filter((l) => l.startsWith('| Co')).map((l) => /(BB-\d+|GHSA-[0-9a-z-]{14})/.exec(l)?.[1]), ['BB-708', 'BB-718', 'BB-717', 'BB-684', 'GHSA-gmqp-9mmj-9grj']);
+});
+
+test('the CHANGELOG rule, the release body row and the index line carry the two gates -- RED before UMB4-168', () => {
+  const doc = fs.readFileSync(path.join(ROOT, 'DOC-PATTERN.md'), 'utf8');
+  assert.match(doc, /\*\*Which heading a fix goes under is one question: is the defect a vulnerability \(MUST\)\.\*\*/);
+  assert.match(doc, /\*\*A fixed vulnerability is always named under `### Security` in the CHANGELOG/);
+  assert.match(fs.readFileSync(path.join(ROOT, 'RELEASE-PATTERN.md'), 'utf8'), /names it under its own `### Security` heading, with the advisory or the assigned CVE where one exists/);
+  assert.ok(doc.includes('or by crossing a security boundary (network to machine, one user to another)'), 'the CHANGELOG rule names both routes of gate one');
+  assert.ok(doc.includes('A fix that fails the first gate (the defect is not a vulnerability') && doc.includes('it makes no security promise of the product untrue, its impact is limited, or it reaches a niche configuration only'), 'row 2 states both gates as the advisory pattern does');
+  assert.match(fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8'), /the two gates that say whether a finding is a vulnerability and whether it also gets one/);
+});
+
+test('both public SECURITY.md files tell a reporter the two gates, with no card id -- RED before UMB4-168', () => {
+  for (const rel of ['.github/SECURITY.md', 'templates/published-code/SECURITY.md']) {
+    const text = fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8');
+    assert.ok(text.includes(TWO_GATE_PROMISE), rel + ': what a reporter can expect');
+    assert.ok(text.includes(TWO_GATE_SCOPE), rel + ': the scope paragraph');
+    assert.doesNotMatch(text, /\b(?:BB|UMB)\d?-\d+/, rel + ' carries no card id');
+  }
+  const tpl = fs.readFileSync(path.join(ROOT, 'templates', 'published-code', 'SECURITY.md'), 'utf8');
+  assert.ok(tpl.includes('its Security entry in the CHANGELOG is its disclosure') && tpl.includes('it stopped at the second gate: no security promise broken, a limited impact, or a niche configuration only'), 'the template comment: a vulnerability with no advisory, and the three ways gate two stops one');
+});
+
 // 14h3, UMB3-020 (card BB-162 (ก), the owner 2026-10-14: "ต่อจากนี้ให้โพสต์ช่อง GHSA"): where a fixed vulnerability is announced. One rule, stated where a room reads it (the SECURITY.md row of DOC-PATTERN.md),
 // carried into the template a new repo is stamped from and the org default file, so the pattern and what ships say the same thing.
 // 2026-11-06a (UMB3-175, the owner the same day: SECURITY.md had grown past reading in every room, and the Advisories tab already shows each advisory): the file links the tab
@@ -2181,11 +2217,11 @@ test('a fixed vulnerability is announced as a GitHub security advisory: DOC-PATT
   assert.ok(row.includes('never one line per advisory and never an advisory\'s write-up'), 'row 2: no per-advisory line, no write-up');
   assert.ok(!/ONE LINE per published advisory/i.test(row), 'row 2 keeps no per-advisory line');
   const tpl = fs.readFileSync(path.join(ROOT, 'templates', 'published-code', 'SECURITY.md'), 'utf8').replace(/\r\n/g, '\n');
-  assert.match(tpl, /disclosed once a fix ships as a GitHub security advisory/, 'the stamped template');
+  assert.ok(tpl.includes(TWO_GATE_PROMISE), 'the stamped template');
   assert.ok(tpl.includes('(https://github.com/{{ORG}}/{{REPO_NAME}}/security/advisories)'), 'the template links the Advisories tab');
   assert.ok(!/one line per published advisory/i.test(tpl), 'the template keeps no per-advisory line');
   const org = fs.readFileSync(path.join(ROOT, '.github', 'SECURITY.md'), 'utf8').replace(/\r\n/g, '\n');
-  assert.match(org, /disclosed once a fix ships as a GitHub security advisory/, 'the org default file');
+  assert.ok(org.includes(TWO_GATE_PROMISE), 'the org default file');
   assert.ok(org.includes('under Advisories'), 'the org default says where published advisories are listed');
   // the scan section: the latest scan only, in the pattern, at the re-scan event and in the stamped template
   const row5 = doc.split('\n').find((l) => l.startsWith('| 5 | Independent Scanning'));
@@ -2238,7 +2274,7 @@ test('the published-code SECURITY.md template carries "What counts as a vulnerab
   assert.match(body, /The shipped code is in scope/);
   assert.match(body, /maintainer's checkout/);
   assert.match(body, /fixed as hardening/);
-  assert.match(body, /published advisory only when an outsider can reach the flaw through input they control/);
+  assert.match(body, /published advisory only when an outsider can reach the flaw, through input they control/);
   assert.match(body, /a pull request from a fork/);
   assert.match(body, /only the maintainer or the user feeds does not get one/);
   assert.match(body, /counts as reachable until the maintainers have decided/);
