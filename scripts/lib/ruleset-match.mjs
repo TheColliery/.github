@@ -122,6 +122,65 @@ export function gateCheckSourceVerdicts(details, defaultBranch, expected = GATE_
   });
 }
 
+// A gate the canon states differently, held as data, so --settings judges what the row says instead of printing the intended state as drift (2026-12-03). The values are SWEEP-MARKS.md's
+// gate row (a test holds the row and this table together): a pull_request rule in the gate beside the required checks, and an EMPTY bypass list, which makes both bind the owner too.
+// Keyed by "owner/repo" in lower case; a repository with no entry is judged by the canon values above.
+export const GATE_DIVERGENCES = Object.freeze({
+  'kolwen-ai/kolwen': Object.freeze({
+    bypass_actors: Object.freeze([]),
+    pull_request: Object.freeze({
+      required_approving_review_count: 0,
+      allowed_merge_methods: Object.freeze(['merge', 'squash', 'rebase']),
+      require_extra_approval_for_unattributed_changes: true,
+      dismiss_stale_reviews_on_push: false,
+      require_code_owner_review: false,
+      require_last_push_approval: false,
+      required_review_thread_resolution: false,
+      dismissal_restriction: Object.freeze({ enabled: false }),
+      required_reviewers: Object.freeze([]),
+    }),
+  }),
+});
+
+export function gateDivergence(fullName) {
+  const key = String(fullName).toLowerCase();
+  return Object.hasOwn(GATE_DIVERGENCES, key) ? GATE_DIVERGENCES[key] : null;
+}
+
+// true when the live value says what the row states: a list is compared as a set, an object by the members the row states, anything else exactly. An absent value states nothing.
+function states(want, live) {
+  if (Array.isArray(want)) return Array.isArray(live) && JSON.stringify(live.map((x) => JSON.stringify(x)).sort()) === JSON.stringify(want.map((x) => JSON.stringify(x)).sort());
+  if (want && typeof want === 'object') return Boolean(live) && typeof live === 'object' && Object.entries(want).every(([k, v]) => states(v, live[k]));
+  return live === want;
+}
+
+/**
+ * The verdicts for a repository with a named divergence: per gate (same selection as gateBypassVerdicts) one on its bypass list and one on its pull_request rule and that rule's stated
+ * parameters. An answer with no bypass list is DIFFERS, never an empty list (GitHub returns the list only to a caller who may see it).
+ */
+export function gateDivergenceVerdicts(details, divergence, defaultBranch) {
+  const gates = (details || []).filter((rs) => rulesetCoversRules(rs, ['required_status_checks'], defaultBranch));
+  if (gates.length === 0) return [{ ok: false, text: 'ruleset gate: DIFFERS (no active required_status_checks ruleset on the default branch -- SWEEP-MARKS names one for this repository)' }];
+  return gates.flatMap((rs) => {
+    const name = `ruleset "${rs.name}"`;
+    const listed = Array.isArray(rs.bypass_actors);
+    const d = listed ? bypassActorsDiffer(rs.bypass_actors, divergence.bypass_actors) : null;
+    const bypass = !listed
+      ? { ok: false, text: `${name} bypass_actors: DIFFERS (the answer carries no list: this token cannot read it, so an empty list is not shown)` }
+      : d
+        ? { ok: false, text: `${name} bypass_actors: DIFFERS (want ${JSON.stringify(d.want)}, the named divergence; live ${JSON.stringify(d.live)})` }
+        : { ok: true, text: `${name} bypass_actors: identical (empty) -- NAMED DIVERGENCE: SWEEP-MARKS.md's gate row states it for this repository` };
+    const rule = (rs.rules || []).find((r) => r.type === 'pull_request');
+    const wrong = rule ? Object.entries(divergence.pull_request).filter(([k, v]) => !states(v, rule.parameters?.[k])) : [];
+    const pull = !rule
+      ? { ok: false, text: `${name} pull_request rule: DIFFERS (no pull_request rule on the gate; SWEEP-MARKS.md's gate row names one for this repository)` }
+      : wrong.length
+        ? { ok: false, text: `${name} pull_request rule: DIFFERS (${wrong.map(([k, v]) => `${k} want ${JSON.stringify(v)} live ${JSON.stringify(rule.parameters?.[k]) ?? 'absent'}`).join('; ')})` }
+        : { ok: true, text: `${name} pull_request rule: identical (every stated parameter) -- NAMED DIVERGENCE: SWEEP-MARKS.md's gate row states it for this repository` };
+    return [bypass, pull];
+  });
+}
+
 /** The full PUT body for a gate: the ruleset as read, with ONLY the integration_id set on each required
  *  check -- never a partial PUT (the store lesson: PUT the whole body as read plus the one changed field). */
 export function gateCheckSourceBody(ruleset, expected = GATE_CHECK_SOURCE) {
