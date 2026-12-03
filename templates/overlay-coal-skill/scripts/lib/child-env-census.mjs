@@ -1,19 +1,25 @@
 // child-env-census.mjs -- zero-dependency, node builtins only (it imports the canon lexer beside it).
 //
+// ponytail: 826 lines at declaration -- one census in one file: a room adopts it by blob id beside its lexer, and a split would be one more file for every room to carry and pin.
+//
 // THE CANON CHILD-ENV CENSUS (2026-11-09; rebuilt 2026-12-03 around its question). The rule: a TEST that starts a child process must not leave that child able to resolve the OPERATOR'S
 // home or temp folder. A child that holds the operator's HOME, USERPROFILE, TEMP, TMP or TMPDIR can read and write the operator's profile and temp folder, and a fixture that does so
 // is one typo from a real write. Every spawner call of a test file gets one verdict.
 //
 // `ok` IS READ FROM A CLOSED SET, NEVER REASONED OUT. JavaScript can spell an environment in more ways than a token reading can follow, so the census enumerates the bounded side:
 // a call reads sandboxed only when the call itself shows all of this --
+//   the name it is called by, and for a member call the name of the child_process namespace (itself no property of something else), is bound ONCE in the file, by the import or
+//   the whole `require` (or `await import`) of child_process that binds it and by nothing else: the file writes that name nowhere else but as a property or key of that spelling,
+//   as the imported half of an alias, and to call it (a namespace: to call one of its members);
 //   the options are an object literal written at the call, where Node reads them, last or followed only by inline functions: second for exec and execSync (told by the name
 //   child_process exports, whatever the file calls it); second for every other spawner, or third behind one array literal; first for the canon helper `runWaves`, imported by that
-//   name in braces from a `lib/wave-run.mjs` and used for nothing but calling it (no other helper reads sandboxed). No argument is a spread. The last `env` member is written out
+//   name in braces from a `lib/wave-run.mjs` and used for nothing but calling it (no other helper reads sandboxed). A helper's module is named by a relative path that ends in that
+//   file name, with no query, no fragment, no scheme and no escape. No argument is a spread. The last `env` member is written out
 //   with a value, only plain `key: value` or shorthand members follow it (a string key written with an escape is not one), and that value is
 //     either an object literal in which each of the five keys is written as a plain member after every member that is not one (a spread, a computed key, a method), its value one
 //     name or one non-empty string (not `undefined`, `null`, `true`, `false`, `NaN`),
 //     or a call of the shared helper: `sandboxEnv` imported by that name in braces from a `lib/sandbox-env.mjs`, a name the file uses for nothing but calling it, handed first
-//     one name or one non-empty string.
+//     one name or one non-empty string (a test that sits inside a `lib/` folder writes that path as `../lib/sandbox-env.mjs`).
 // Everything else that is not an exposure is `unread`, counted and listed, never a pass.
 //
 // THE EXPOSURES. The census still follows variables in scope, spreads, helpers of the file, Object.assign and choices (`a ? b : c`, `||`, `&&`), to FIND, never to clear:
@@ -24,9 +30,12 @@
 //   nohome   an env that copies nothing and does not set all five (`{ PATH }`): the child resolves the operator's own from the platform
 //   inherit  a spawn that names no env at all, so the child inherits everything
 // `whole` and `partial` are findings. The rest are COUNTED and LISTED by default, and are findings when the caller asks (`{ reach: 'finding' }`, or `{ spread: 'finding' }` for
-// the copies alone), because promoting them multiplies a room's sweep and that decision is the room's. A whole or half-sandboxed env stays that finding when an options part the
-// census cannot read follows it, or a spread argument stands before it; behind such a spread every other reading is `unread`. Of two option objects written at a call only the
-// first is read, as Node reads it. Following is a token reading: an exposure it does not see ends `unread`, or in a counted class that is not a finding, never `ok`.
+// the copies alone), because promoting them multiplies a room's sweep and that decision is the room's. A `whole` or `partial` read in an argument Node may take as the options is
+// never turned into another word: not by an options part the census cannot read written after it, nor by a spread argument before it, nor by an argument after it; behind such a
+// spread every other reading is `unread`. The census reads the options Node reads: for exec and execSync the second argument Node receives (behind a spread that may have moved
+// that place, every later argument is searched), and of two arguments that can be the options only the first, whether it is written at the call or held in a name. The operator's
+// environment itself standing in that place reads `whole`: it names no env, so the child inherits it. Following is a token reading: an exposure it does not see ends `unread`, or
+// in a counted class that is not a finding, never `ok`.
 //
 // It is a TOKEN census on the canon's own lexer (git-env-census.mjs, which it imports; a room that adopts this file adopts that one too): the files are passed in, the pins are the
 // ROOM's (scanChildEnv(files, pins)), a pin is { rel, blob, why } and holds only while the file's git blob id is the pinned one. SPAWNERS are spawn, spawnSync, execFile,
@@ -43,14 +52,18 @@
 //   4. the five keys are the question here; a platform's other profile variables (APPDATA, LOCALAPPDATA, HOMEDRIVE, HOMEPATH on Windows) are not judged;
 //   5. a command that rebuilds its own environment (a shell string, `env -i`) is outside a reading of the spawn, and a spawner reached under a name the file did not import it by
 //      is not seen, nor a helper reached under another name than its own;
-//   6. the lexer is git-env-census.mjs's, with its own ceiling (regex against division, templates); this census reads the same tokens and inherits it.
+//   6. the lexer is git-env-census.mjs's, with its own ceiling (regex against division, templates); this census reads the same tokens and inherits it;
+//   7. a call whose arguments take more alternatives than the census follows reads `unread`, an exposure among them included;
+//   8. `require` and `import` are taken as Node's own, and the module they return as unchanged: a rewrite of it through a second handle (`require('child_process').spawnSync = x`,
+//      a mock set up in another file) is outside the reading.
 import { lex, gitBlobId } from './git-env-census.mjs';
 
 export const SPAWNERS = new Set(['spawn', 'spawnSync', 'execFile', 'execFileSync', 'fork', 'exec', 'execSync']);
 export const HELPERS = new Set(['runWaves', 'runSuite']);
 export const SANDBOX_KEYS = ['HOME', 'USERPROFILE', 'TEMP', 'TMP', 'TMPDIR'];
-export const SANDBOX_HELPER = Object.freeze({ name: 'sandboxEnv', from: /(^|\/)lib\/sandbox-env\.mjs$/ });
-export const WAVE_HELPER = Object.freeze({ name: 'runWaves', from: /(^|\/)lib\/wave-run\.mjs$/ });
+// A helper's module: a relative path (so it has no scheme) that ends in the file name, with no query, no fragment and no escape, which could write either.
+export const SANDBOX_HELPER = Object.freeze({ name: 'sandboxEnv', from: /^\.\.?\/(?:[^?#\\]*\/)?lib\/sandbox-env\.mjs$/ });
+export const WAVE_HELPER = Object.freeze({ name: 'runWaves', from: /^\.\.?\/(?:[^?#\\]*\/)?lib\/wave-run\.mjs$/ });
 const OPTIONS_SECOND = new Set(['exec', 'execSync']); // (command, options): an array there is the options Node reads
 const CP = new Set(['child_process', 'node:child_process']);
 const PROCESS = new Set(['process', 'node:process']);
@@ -104,10 +117,23 @@ function normalize(toks) {
   return out;
 }
 
-// Names bound to child_process in this file: { named: local name -> the spawner it was bound from, ns: local names of the module itself }.
+// true when `require(...)` or `await import(...)`, its string at toks[i], is the whole value written after a `=` at the index returned: nothing wraps it and nothing follows it.
+function wholeRequire(toks, i) {
+  const call = toks[i - 2];
+  if (!isP(toks[i - 1], '(') || !isP(toks[i + 1], ')')) return -1;
+  const eq = isId(call, 'require') ? i - 3 : isId(call, 'import') && isId(toks[i - 3], 'await') ? i - 4 : -1;
+  const after = toks[i + 2];
+  const ends = !after || [';', ',', '}'].some((v) => isP(after, v)) || (isId(after) && after.ln > toks[i + 1].ln);
+  return eq > 0 && isP(toks[eq], '=') && ends ? eq : -1;
+}
+
+// Names bound to child_process in this file: { named: local name -> the spawner it was bound from, ns: local names of the module itself, sites: local name -> the places it is bound by
+// a statement that is certainly child_process's own (an import of it, or its require as a whole declared value) }.
 function cpBindings(toks) {
   const named = new Map();
   const ns = new Set();
+  const sites = new Map();
+  const site = (at) => sites.set(toks[at].v, [...(sites.get(toks[at].v) ?? []), at]);
   toks.forEach((t, i) => {
     if (t.k !== 'str' || !CP.has(t.v)) return;
     // import ... from 'child_process'
@@ -115,6 +141,8 @@ function cpBindings(toks) {
       let s = i - 2;
       while (s >= 0 && !isId(toks[s], 'import')) s--;
       if (s < 0) return;
+      // a string or an `export` between the two words means the `import` found is another statement's
+      const own = toks.slice(s + 1, i - 1).every((x) => x.k !== 'str' && !isId(x, 'export'));
       let k = s + 1;
       while (k < i - 1) {
         if (isP(toks[k], '{')) {
@@ -122,13 +150,13 @@ function cpBindings(toks) {
           for (let m = k + 1; m < e; m++) {
             if (!isId(toks[m])) continue;
             const imported = toks[m].v;
-            const local = isId(toks[m + 1], 'as') && isId(toks[m + 2]) ? toks[m + 2].v : imported;
-            if (SPAWNERS.has(imported)) named.set(local, imported);
-            if (isId(toks[m + 1], 'as')) m += 2;
+            const at = isId(toks[m + 1], 'as') && isId(toks[m + 2]) ? m + 2 : m;
+            if (SPAWNERS.has(imported)) { named.set(toks[at].v, imported); if (own) site(at); }
+            m = at;
           }
           k = e + 1;
-        } else if (isP(toks[k], '*') && isId(toks[k + 1], 'as') && isId(toks[k + 2])) { ns.add(toks[k + 2].v); k += 3; }
-        else if (isId(toks[k]) && !isP(toks[k + 1], ',')) { ns.add(toks[k].v); k++; }
+        } else if (isP(toks[k], '*') && isId(toks[k + 1], 'as') && isId(toks[k + 2])) { ns.add(toks[k + 2].v); if (own) site(k + 2); k += 3; }
+        else if (isId(toks[k]) && !isP(toks[k + 1], ',')) { ns.add(toks[k].v); if (own) site(k); k++; }
         else k++;
       }
       return;
@@ -139,19 +167,37 @@ function cpBindings(toks) {
       let s = i - 3;
       while (s >= 0 && i - s < 12 && !(isId(toks[s]) && DECL.has(toks[s].v))) s--;
       if (s < 0 || i - s >= 12) return;
+      const eq = wholeRequire(toks, i);
       if (isP(toks[s + 1], '{')) {
         const e = matching(toks, s + 1);
         for (let m = s + 2; m < e; m++) {
           if (!isId(toks[m])) continue;
           const imported = toks[m].v;
-          const local = isP(toks[m + 1], ':') && isId(toks[m + 2]) ? toks[m + 2].v : imported;
-          if (SPAWNERS.has(imported)) named.set(local, imported);
+          const at = isP(toks[m + 1], ':') && isId(toks[m + 2]) ? m + 2 : m;
+          if (SPAWNERS.has(imported)) { named.set(toks[at].v, imported); if (eq === e + 1) site(at); }
           if (isP(toks[m + 1], ':')) m += 2;
         }
-      } else if (isId(toks[s + 1])) ns.add(toks[s + 1].v);
+      } else if (isId(toks[s + 1])) { ns.add(toks[s + 1].v); if (eq === s + 2) site(s + 1); }
     }
   });
-  return { named, ns };
+  return { named, ns, sites };
+}
+
+// true when the name is bound once, at a child_process statement, and every other place the file writes it is one that cannot bind it again or change what it holds: a property or a key
+// of that spelling, the imported half of an alias, and a call (of the name for a spawner, of a member for a namespace). Read from the bounded side: any other use answers false.
+function boundOnce(ctx, name, isNamespace) {
+  const { toks } = ctx;
+  const at = ctx.sites.get(name) ?? [];
+  if (at.length !== 1) return false;
+  const called = (open) => { if (!isP(toks[open], '(')) return false; const c = matching(toks, open); return c > 0 && !isP(toks[c + 1], '{'); };
+  return toks.every((t, i) => {
+    if (i === at[0] || !isId(t, name)) return true;
+    const prev = toks[i - 1];
+    if (isP(prev, '.') || isP(prev, '?.')) return true;
+    if ((isP(prev, '{') || isP(prev, ',')) && (isP(toks[i + 1], ':') || isId(toks[i + 1], 'as'))) return true;
+    if (isNamespace) return (isP(toks[i + 1], '.') || isP(toks[i + 1], '?.')) && isId(toks[i + 2]) && (called(i + 3) || (isP(toks[i + 3], '?.') && called(i + 4)));
+    return called(i + 1); // a declaration or a method of that spelling is followed by a block, so `called` refuses it
+  });
 }
 
 // The index of the token that opens the closer at toks[i], or -1.
@@ -648,6 +694,12 @@ function closedEnv(ctx, s, e) {
 }
 function closedCall(ctx, name, open, close) {
   const { toks } = ctx;
+  if (!HELPERS.has(name)) {
+    // the name this call is made by: the spawner's own, or the namespace it is a member of (itself no property of something else)
+    const member = isP(toks[open - 2], '.') || isP(toks[open - 2], '?.');
+    if (member && (isP(toks[open - 4], '.') || isP(toks[open - 4], '?.'))) return false;
+    if (!boundOnce(ctx, toks[member ? open - 3 : open - 1].v, member)) return false;
+  }
   const args = parts(toks, open + 1, close);
   if (args.some(([a]) => isP(toks[a], '...'))) return false;
   let k = args.length - 1;
@@ -666,22 +718,56 @@ function closedCall(ctx, name, open, close) {
   return at >= 0 && members.slice(at + 1).every(Boolean) && closedEnv(ctx, ...members[at].value);
 }
 
+// true when the expression is the operator's environment itself: `process.env`, an alias of it, or a name that holds one of them
+function isEnvironment(ctx, s, e, hops = 0) {
+  const { toks } = ctx;
+  [s, e] = bare(toks, s, e);
+  if (isProcessEnv(toks, s, e)) return true;
+  if (e - s !== 1 || !isId(toks[s]) || hops > MAX_HOPS) return false;
+  const b = resolve(ctx, toks[s].v, s);
+  return b?.kind === 'env' || (b?.kind === 'init' && isEnvironment(ctx, b.init[0], b.init[1], hops + 1));
+}
+// true when the argument is an object on every path the census follows: Node takes it as the options and reads no later argument as them
+function surelyOptions(ctx, s, e, hops = 0) {
+  const { toks } = ctx;
+  [s, e] = bare(toks, s, e);
+  if (hops > MAX_HOPS) return false;
+  const many = choices(toks, s, e);
+  if (many) return many.every((c) => c && surelyOptions(ctx, c[0], c[1], hops + 1));
+  if (literalAt(toks, s, e)) return true;
+  if (e - s === 1 && isId(toks[s])) { const b = resolve(ctx, toks[s].v, s); return b?.kind === 'init' && surelyOptions(ctx, b.init[0], b.init[1], hops + 1); }
+  if (!(isId(toks[s]) && isP(toks[s + 1], '(') && matching(toks, s + 1) === e - 1)) return false;
+  const b = resolve(ctx, toks[s].v, s);
+  const fn = b?.kind === 'fn' ? b : b?.kind === 'init' ? b.fn : null;
+  if (!fn) return false;
+  const { returns, open } = returnsOf(ctx, fn);
+  return !open && returns.every(([a, z]) => surelyOptions(ctx, a, z, hops + 1));
+}
+
 // What one spawner call hands its child, the worst over everything its arguments can be: { v, why, named } (named: the call names an env).
 function judgeCall(ctx, name, open, close) {
   const args = parts(ctx.toks, open + 1, close);
   let states = [NO_ENV]; let read = false; let unsure = false; let shifted = false;
-  // where Node can read the options: a helper takes them first, exec and execSync second, every other spawner somewhere after its command
+  let found = null; // the worst `whole` or `partial` read in an argument Node may take as the options: nothing after it takes it back
+  // where Node can read the options: a helper takes them first, every spawner somewhere after its command, and exec and execSync second unless a spread may have moved that place
   const first = HELPERS.has(name) ? 0 : 1;
-  const last = OPTIONS_SECOND.has(name) ? 1 : args.length - 1;
+  const spreadAt = args.findIndex(([s]) => isP(ctx.toks[s], '...'));
+  const last = OPTIONS_SECOND.has(name) && !(spreadAt >= 0 && spreadAt <= 1) ? 1 : args.length - 1;
   for (const [i, [s, e]] of args.entries()) {
     if (isP(ctx.toks[s], '...')) { shifted = true; continue; }
     if (i < first || i > last || notOptions(ctx, s, e)) continue;
-    const can = options(ctx, s, e);
+    // the environment itself where the options may stand: they then name no env, so the child inherits it whole
+    const can = isEnvironment(ctx, s, e) ? [{ env: theirs({ exact: true, bare: true }), replaceable: false, open: false }] : options(ctx, s, e);
     if (can.every((o) => o === null)) { unsure = true; continue; }
     read = true;
+    for (const o of can) {
+      if (!o?.env) continue;
+      const r = verdict(o.env);
+      if ((r.v === 'whole' || r.v === 'partial') && (!found || RANK[r.v] > RANK[found.v])) found = r;
+    }
     states = cross(states, can, overOptions);
     if (!states) return { v: 'unread', why: TOO_MANY, named: false };
-    if (literalAt(ctx.toks, s, e)) break; // Node reads the first options object it is handed and no other
+    if (surelyOptions(ctx, s, e)) break; // Node reads the first options object it is handed and no other
   }
   if (!read && unsure) return { v: 'unread', why: 'an argument may be the options and the census cannot read it', named: false };
   const judged = states.map((st) => {
@@ -690,7 +776,7 @@ function judgeCall(ctx, name, open, close) {
     // a whole or half-sandboxed env stays a finding: the part after it may replace it, and may not
     return st.replaceable && r.v !== 'whole' && r.v !== 'partial' ? { v: 'unread', why: 'a part of the options the census cannot read is written after the env and may replace it' } : r;
   });
-  const worst = judged.reduce((w, r) => (RANK[r.v] > RANK[w.v] ? r : w));
+  const worst = [...judged, ...(found ? [found] : [])].reduce((w, r) => (RANK[r.v] > RANK[w.v] ? r : w));
   const named = states.some((st) => st.env);
   // a spread moves the arguments, so what was read may not be what Node reads: only a hand-over of the operator's folders is still said
   if (shifted && worst.v !== 'whole' && worst.v !== 'partial') return { v: 'unread', why: 'a spread argument stands before the options: the census cannot tell what Node reads', named };
@@ -706,8 +792,8 @@ export function scanChildEnv(files, pins = [], { spread = 'count', reach = 'coun
   for (const { rel, text } of files) {
     if (pins.some((e) => e.rel === rel && e.blob === gitBlobId(text))) { counts.exempted++; continue; }
     const toks = normalize(lex(text));
-    const { named, ns } = cpBindings(toks);
-    const ctx = { toks, ...bindings(toks) };
+    const { named, ns, sites } = cpBindings(toks);
+    const ctx = { toks, sites, ...bindings(toks) };
     for (let i = 0; i < toks.length; i++) {
       const t = toks[i];
       if (!isId(t) || !isP(toks[i + 1], '(')) continue;

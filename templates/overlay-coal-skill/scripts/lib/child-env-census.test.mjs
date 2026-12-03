@@ -319,6 +319,69 @@ const SIGNED = [
   ['control: options that hand the environment over after a spread stay a finding', `${IMPORT}const run = (a) => SPAWNSYNC(...a, { env: process.env });`, 'whole', 1, 1],
   ['control: a spread after the options does not move them', `${IMPORT}const run = (a) => SPAWNSYNC('x', [], { cwd: d }, ...a);`, 'inherit', 1, 0],
 ];
+// ---- 2026-12-04, the last round: every name the closed set rests on is proven where the file binds it, and a finding in hand is never given up.
+const CALL = `SPAWNSYNC('x', [], { env: { ${FIVE} } });`;
+const MEMBER = `cp.${CALL}`;
+const REQ = "const cp = require('node:child_process');\n";
+const NSP = "import * as cp from 'node:child_process';\n";
+const box = (spec) => `${IMPORT}import { sandboxEnv } from '${spec}';\nSPAWNSYNC('node', [], { env: sandboxEnv(d) });`;
+const wave = (spec) => `import { runWaves } from '${spec}';\nrunWaves({ files: [], env: { ${FIVE} } });`;
+const HELD = `const o = { env: process.env };\n`;
+SIGNED.push(
+  // the spawner's name, and the namespace's, is bound once, by the import or require of child_process, and nothing else can bind it
+  ['a parameter under the spawner name', `${IMPORT}function go(spawnSync) { return ${CALL} }`, 'unread', 1, 0],
+  ['a local const under the spawner name holding execSync', `${CP_ALL}function go() { const spawnSync = execSync; return ${CALL} }`, 'unread', 1, 0],
+  ['one name bound to two spawners, execSync first', "import { execSync as run } from 'node:child_process';\nfunction go() { const { spawnSync: run } = require('node:child_process'); }\nrun('x', [], { env: { " + FIVE + ' } });', 'unread', 1, 0],
+  ['one name bound to two spawners, spawnSync first', "import { spawnSync as run } from 'node:child_process';\nfunction go() { const { execSync: run } = require('node:child_process'); }\nrun('x', { env: { " + FIVE + ' } });', 'unread', 1, 0],
+  ['a parameter under the namespace name', `${REQ}function go(cp) { ${MEMBER} }`, 'unread', 1, 0],
+  ['a catch name under the spawner name', `${IMPORT}try { go(); } catch (spawnSync) { ${CALL} }`, 'unread', 1, 0],
+  ['a function of the file under the spawner name', `const { spawnSync } = require('node:child_process');\nfunction go() { function SPAWNSYNC(a) { return a; } return ${CALL} }`, 'unread', 1, 0],
+  ['the spawner name written again', `let { spawnSync, execSync } = require('node:child_process');\nspawnSync = execSync;\n${CALL}`, 'unread', 1, 0],
+  ['the spawner name written by a destructuring', `let { spawnSync, execSync } = require('node:child_process');\n[spawnSync] = [execSync];\n${CALL}`, 'unread', 1, 0],
+  ['a member of the namespace written', `${REQ}cp.spawnSync = cp.execSync;\n${MEMBER}`, 'unread', 1, 0],
+  ['a member of the namespace written by a destructuring', `${REQ}[cp.spawnSync] = [cp.execSync];\n${MEMBER}`, 'unread', 1, 0],
+  ['the namespace handed to something that may rewrite it', `${REQ}Object.defineProperty(cp, 'spawnSync', d);\n${MEMBER}`, 'unread', 1, 0],
+  ['a class under the namespace name', `${NSP}{ class cp {}\n${MEMBER} }`, 'unread', 1, 0],
+  ['a parameter of a computed method under the spawner name', `${IMPORT}const o = { [k](spawnSync) { return ${CALL} } };`, 'unread', 1, 0],
+  ['a require handed through another function', `const cp = wrap(require('node:child_process'));\n${MEMBER}`, 'unread', 1, 0],
+  ['a member of what require returns, bound as the namespace', `const cp = require('node:child_process').promises;\n${MEMBER}`, 'unread', 1, 0],
+  ['a name a re-export left beside an import of another module', `import cp from './x.mjs';\nexport { spawnSync } from 'node:child_process';\n${MEMBER}`, 'unread', 1, 0],
+  ['the namespace name as a property of another object', `${REQ}const a = { cp: other };\na.${MEMBER}`, 'unread', 1, 0],
+  ['control: a namespace required, with another of its members called', `${REQ}cp.on?.(1);\n${MEMBER}`, 'ok', 1, 0],
+  ['control: a namespace imported dynamically', `const cp = await import('node:child_process');\n${MEMBER}`, 'ok', 1, 0],
+  ['control: a namespace imported whole', `${NSP}${MEMBER}`, 'ok', 1, 0],
+  ['control: a spawner required under another name', "const { spawnSync: run } = require('node:child_process');\nrun('x', [], { env: { " + FIVE + ' } });', 'ok', 1, 0],
+  ['control: the spawner name as a key and as a property of other objects', `${IMPORT}const labels = { spawnSync: 1 };\nuse(labels.spawnSync);\n${CALL}`, 'ok', 1, 0],
+  // a helper's module is named by a relative path that ends in the file name, with no query, no fragment and no scheme
+  ['the shared helper from a specifier with a query', box('./evil.mjs?/lib/sandbox-env.mjs'), 'unread', 1, 0],
+  ['the shared helper from a specifier with a fragment', box('./evil.mjs#/lib/sandbox-env.mjs'), 'unread', 1, 0],
+  ['the shared helper from a data URL that ends in the path', box('data:text/javascript,export const sandboxEnv = () => process.env;///lib/sandbox-env.mjs'), 'unread', 1, 0],
+  ['the shared helper from a specifier that writes the query as an escape', box('./evil.mjs\\x3f/lib/sandbox-env.mjs'), 'unread', 1, 0],
+  ['the shared helper from a bare specifier', box('lib/sandbox-env.mjs'), 'unread', 1, 0],
+  ['the canon helper runWaves from a specifier with a query', wave('./evil.mjs?/lib/wave-run.mjs'), 'unread', 1, 0],
+  ['control: the shared helper from a parent folder', box('../lib/sandbox-env.mjs'), 'ok', 1, 0],
+  ['control: the canon helper from a path two folders up', wave('../../scripts/lib/wave-run.mjs'), 'ok', 1, 0],
+  // behind a spread the options of exec and execSync are read wherever they stand, to find
+  ['execSync, a spread where its options would stand, then options that hand the environment over', `${CP_ALL}EXECSYNC('x', ...[], { env: process.env });`, 'whole', 1, 1],
+  ['control: execSync, a spread then options with the five', `${CP_ALL}const run = (a) => EXECSYNC('x', ...a, { env: { ${FIVE} } });`, 'unread', 1, 0],
+  // of two arguments that can be the options only the first is read, held in a name too
+  ['options held in a name, then another object Node ignores', `${IMPORT}${HELD}SPAWNSYNC('x', o, { env: { ${FIVE} } });`, 'whole', 1, 1],
+  ['the mirror: sandboxed options held in a name, then an ignored object that hands the environment over', `${IMPORT}const o = { env: { ${FIVE} } };\nSPAWNSYNC('x', o, { env: process.env });`, 'unread', 1, 0],
+  ['a name holding the environment where the array goes: Node takes it as the options', `${IMPORT}const held = process.env;\nSPAWNSYNC('x', held, { env: { ${FIVE} } });`, 'whole', 1, 1],
+  ['the environment itself where the array goes', `${IMPORT}SPAWNSYNC('x', process.env, { env: { ${FIVE} } });`, 'whole', 1, 1],
+  ['options that may hand the environment over, then another object', `${IMPORT}const o = c ? { env: process.env } : null;\nSPAWNSYNC('x', o, { env: { ${FIVE} } });`, 'whole', 1, 1],
+  ['options behind &&: a falsy left leaves the later argument to be read', `${IMPORT}const o = c && { env: { ${FIVE} } };\nSPAWNSYNC('x', o, { env: process.env });`, 'whole', 1, 1],
+  ['sandboxed options a helper of the file returns, then an ignored object', `${IMPORT}const o = () => ({ env: { ${FIVE} } });\nSPAWNSYNC('x', o(), { env: process.env });`, 'unread', 1, 0],
+  ['options a helper may end without returning: the later argument is read', `${IMPORT}function o() { if (c) return { env: { ${FIVE} } }; }\nSPAWNSYNC('x', o(), { env: process.env });`, 'whole', 1, 1],
+  ['options named by a choice with their own name: the walk ends', `${IMPORT}const o = c ? o : { env: { ${FIVE} } };\nSPAWNSYNC('x', o, { env: process.env });`, 'whole', 1, 1],
+  ['a namespace member read without calling it', `${REQ}const keep = cp.spawnSync;\n${MEMBER}`, 'unread', 1, 0],
+  ['a destructured require handed through another function', `const { spawnSync } = wrap(require('node:child_process'));\n${CALL}`, 'unread', 1, 0],
+  ['control: the spawner imported under an alias and under its own name', `import { spawnSync as other, spawnSync } from 'node:child_process';\n${CALL}`, 'ok', 1, 0],
+  ['control: execSync, a spread after its options place moves nothing', `${CP_ALL}const run = (o, a) => EXECSYNC('x', o, ...a, { env: process.env });`, 'unread', 1, 0],
+  ['an alias of the environment where the array goes', `${IMPORT}const { env: held } = process;\nSPAWNSYNC('x', held, { env: { ${FIVE} } });`, 'whole', 1, 1],
+  ['options that may name only a home, then another object', `${IMPORT}const o = c ? { env: { HOME: d } } : null;\nSPAWNSYNC('x', o, { env: { ${FIVE} } });`, 'partial', 1, 1],
+  ['control: a name holding an array, then the options', `${IMPORT}const a = ['-v'];\nSPAWNSYNC('x', a, { env: { ${FIVE} } });`, 'unread', 1, 0],
+);
 for (const [name, text, verdict, calls, byDefault] of SIGNED) {
   test(`child-env census, by signature, spelling and identity: ${name}`, () => {
     const r = scan(text);

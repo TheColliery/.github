@@ -2703,15 +2703,27 @@ function childEnvFiles() {
   return files;
 }
 
+// the ratchet's one comparison: the unread calls of a reading, file by file, against a map
+function holdsUnread(reading, map) {
+  const unread = {};
+  for (const l of reading.unreadList) { const rel = l.slice(0, l.indexOf(':')); unread[rel] = (unread[rel] || 0) + 1; }
+  assert.deepEqual(unread, map, 'a call the census cannot prove sandboxed: write the environment in a shape of the closed set, or move this count with the reason');
+}
+
+test('the child-env ratchet turns red when one count of its map is one lower than the reading (2026-12-04)', () => {
+  const reading = scanChildEnv(childEnvFiles(), CHILD_ENV_PINS, { reach: 'finding' });
+  holdsUnread(reading, CHILD_ENV_UNREAD);
+  const [rel, count] = Object.entries(CHILD_ENV_UNREAD)[0];
+  assert.throws(() => holdsUnread(reading, { ...CHILD_ENV_UNREAD, [rel]: count - 1 }), /cannot prove sandboxed/);
+});
+
 test('the child-env census, asked the whole question over every test file of this repository, finds nothing, and the calls it cannot prove sandboxed are counted file by file -- RED before 03g', () => {
   const files = childEnvFiles();
   assert.ok(files.length >= 56, 'the walk finds the tests it polices: ' + files.length);
   assert.ok(files.some((f) => f.rel.startsWith('benchmarks/')), 'the benchmark scorers\' tests too');
   const r = scanChildEnv(files, CHILD_ENV_PINS, { reach: 'finding' });
   assert.deepEqual(r.findings, [], 'a test leaves a child able to resolve the operator\'s home or temp folder (give it sandboxEnv, or HOME, USERPROFILE, TEMP, TMP and TMPDIR in the test\'s own folder)');
-  const unread = {};
-  for (const l of r.unreadList) { const rel = l.slice(0, l.indexOf(':')); unread[rel] = (unread[rel] || 0) + 1; }
-  assert.deepEqual(unread, CHILD_ENV_UNREAD, 'a call the census cannot prove sandboxed: write the environment in a shape of the closed set, or move this count with the reason');
+  holdsUnread(r, CHILD_ENV_UNREAD);
   for (const n of ['decide-upload', 'prune-release-zips', 'release-notes', 'verify-release-shape']) assert.match(files.find((f) => f.rel === `templates/overlay-coal-skill/scripts/${n}.test.mjs`).text, /childEnv: the caller overrides sandbox key/, n + ' still refuses an override nobody named');
   assert.equal(r.exempted, CHILD_ENV_PINS.length, 'every pin is used');
   assert.ok(r.calls >= 80 && r.withEnv >= 60 && r.ok >= 40, 'the census reads the spawns it polices: ' + JSON.stringify({ calls: r.calls, withEnv: r.withEnv, ok: r.ok }));
@@ -2772,7 +2784,7 @@ test('a child-env pin holds only while the file is the pinned blob, and one adde
 test('SKILL-REPO-PATTERN.md Layer 4 carries the child-env-census row: the rule, the two findings, the spread, the sandbox keys, the ratchet and the ceiling -- RED before UMB3-193 round 5', () => {
   const row = PATTERN.split('\n').find((l) => l.startsWith('| `scripts/lib/child-env-census.mjs`'));
   assert.ok(row, 'the row exists');
-  for (const re of [/child-env-census\.test\.mjs/, /`HOME`, `USERPROFILE`, `TEMP`, `TMP` and `TMPDIR`/, /`process\.env` whole/, /spreadList/, /RATCHET/, /ships NO pin|NO pin/, /git-env-census\.mjs/, /unread/, /MUST for the rule/,
+  for (const re of [/is bound once in the file/, /a relative path that ends in that file name, with no query, no fragment and no scheme/, /is never turned into `unread`/, /whether it is written at the call or held in a name/, /writes its path as `\.\.\/lib\/sandbox-env\.mjs`/, /child-env-census\.test\.mjs/, /`HOME`, `USERPROFILE`, `TEMP`, `TMP` and `TMPDIR`/, /`process\.env` whole/, /spreadList/, /RATCHET/, /ships NO pin|NO pin/, /git-env-census\.mjs/, /unread/, /MUST for the rule/,
     /names no `env`/, /`nohome`/, /`inherit`/, /`operator`/, /reach: 'finding'/, /`sandboxEnv` imported by that name in braces from a `lib\/sandbox-env\.mjs`/, /second for `exec` and `execSync`, told by the imported name/, /`runWaves` imported by that name from a `lib\/wave-run\.mjs`, the one helper that can read sandboxed/, /a key written with an escape is not one/, /An `unread` count is the number of calls not yet written in a shape the census can prove, never a number of exposures/, /what the child gets/, /AFTER everything it is handed/, /never `ok`/, /`APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and `HOMEPATH`[^|]*not judged/, /`partial`[^|]*`\{ HOME: process\.env\.HOME \}`/, /closed set/, /after every spread, computed key or method/, /keeps a `whole` or `partial` finding/]) assert.match(row, re);
   // an unescaped pipe splits a table cell, inside a code span too (the markdownlint run is CI's, not the commit gate's)
   assert.equal(row.trim().split(/(?<!\\)\|/).length - 2, 3, 'the row keeps its three cells: write a pipe inside it with a backslash before it');
