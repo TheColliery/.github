@@ -20,6 +20,8 @@
 //               fail, when it is absent — an unset token is an expected local condition). For a
 //               published-code repo it also judges the gate ruleset's bypass_actors against the
 //               canon value (lib/ruleset-match.mjs GATE_RULESET_BYPASS, from SWEEP-MARKS.md -- UMB-131).
+//               A repository the canon states differently (GATE_DIVERGENCES there) has its gate's
+//               pull_request rule, that rule's parameters and its bypass list judged against the row.
 //               It also judges main-guard and tag-immutable against the spec's rules AND its EMPTY
 //               bypass list, and lists a disabled GitHub-created Copilot-review leftover (rulesets
 //               canon, 2026-09-24).
@@ -48,7 +50,7 @@ import { findRepos as findReposLib, SKELETON_FILES, TEMPLATE_DIR_FOR_KIND, parse
 import { isLicenseStub, licenseIdentityMismatches } from './lib/license-check-lib.mjs';
 import { compareOverlaySet } from './lib/overlay-set.mjs';
 import { pinOnlyDifference, pinLine } from './lib/pin-normalize.mjs';
-import { rulesetMatchesSpec, gateBypassVerdicts, gateCheckSourceVerdicts, leftoverRulesets } from './lib/ruleset-match.mjs';
+import { rulesetMatchesSpec, gateBypassVerdicts, gateCheckSourceVerdicts, leftoverRulesets, gateDivergence, gateDivergenceVerdicts } from './lib/ruleset-match.mjs';
 import { readRulesetDetails } from './lib/ruleset-read.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -286,7 +288,9 @@ async function diffSettings(kind, ownerRepo, settingsPath) {
     // lost its admin bypass (CoalMine, 2026-09-17 org transfer); judged against the canon value.
     // Only published-code: the gate exists for dependabot-auto-merge.yml, which article repos do not ship
     // (a "no gate" line there would be a false positive -- measured on SpriteDesignDatum).
-    if (kind === 'published-code') for (const v of gateBypassVerdicts(details, undefined, repoRes.json?.default_branch)) console.log(`    ${v.text}`);
+    // a repository the canon states differently (GATE_DIVERGENCES) is judged against what its row states: the pull_request rule, its parameters and the bypass list
+    const divergence = kind === 'published-code' ? gateDivergence(`${owner}/${repo}`) : null;
+    if (kind === 'published-code') for (const v of divergence ? gateDivergenceVerdicts(details, divergence, repoRes.json?.default_branch) : gateBypassVerdicts(details, undefined, repoRes.json?.default_branch)) console.log(`    ${v.text}`);
     // UMB-216 (c): the gate's required checks name their source (GitHub Actions), never "any source".
     if (kind === 'published-code') for (const v of gateCheckSourceVerdicts(details, repoRes.json?.default_branch)) console.log(`    ${v.text}`);
   }
