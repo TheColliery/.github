@@ -2104,12 +2104,12 @@ test('the canon release-notes.mjs and its test (the list\'s P1 and P2) read clea
   }
 });
 
-test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob c9307261; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
+test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob 30a2688f; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
   for (const name of ['secret-scan.test.mjs', 'secret-gate.test.mjs', 'secret-gate.mjs']) {
     const blobs = CARRIER_DIRS.map((d) => gitBlobId(readText(`${d}/${name}`)));
     assert.equal(new Set(blobs).size, 1, `${name} differs between the three places: ${blobs.join(' ')}`);
   }
-  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('c9307261'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
+  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('30a2688f'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
 });
 
 test('the public hooks say what the secret scan does NOT catch, including a token header with a scheme word: the answer to CoalMine LOW-1 -- the scan-limit sentence', () => {
@@ -2623,9 +2623,36 @@ test('prev-stable step behaviour (UMB3-193): a stretch of tag-less commits betwe
 const { scanChildEnv } = await import(pathToFileURL(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', 'child-env-census.mjs')).href);
 const { collectScriptsMjs } = await import(pathToFileURL(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', 'git-env-census.mjs')).href);
 const CHILD_ENV_PINS = [];
-// The calls the census cannot read as sandboxed, by file, one each: these four carried tests share a childEnv that lets a case override a sandbox key it names in `allow`, so the keys
-// are not provably last. A run-time throw holds the rest (each file's own childEnv test); the census cannot see it, and the verdict stays unread.
-const CHILD_ENV_UNREAD = ['decide-upload', 'prune-release-zips', 'release-notes', 'verify-release-shape'].map((n) => `templates/overlay-coal-skill/scripts/${n}.test.mjs`);
+// `unread` calls, file by file: the census reads `ok` only for the closed set of shapes it can prove (its header), and none of these calls is written in one. A RATCHET: a count moves only
+// with the edit that moves it. Why they stand, by file group:
+//   the scanner family (secret-gate and secret-scan tests, here and in the two templates): carried from the scanner canon and not changed here; their environments are built by
+//   gitEnv(), gateEnv() and childEnv(), and the last two write the caller's object after the keys;
+//   decide-upload, prune-release-zips, release-notes and verify-release-shape: a childEnv that lets a case override a sandbox key it names in `allow`, refused at run time otherwise;
+//   every other file: an environment held in a name, built by a helper of the file, or spread, which is sandboxed by its own test and not by a shape the census proves.
+const CHILD_ENV_UNREAD = {
+  'scripts/front-door-links.test.mjs': 9,
+  'scripts/gate-check-source.test.mjs': 1,
+  'scripts/gate-test-run.test.mjs': 5,
+  'scripts/overlay-entry-guards.test.mjs': 2,
+  'scripts/secret-gate.test.mjs': 24,
+  'scripts/secret-scan-copies.test.mjs': 1,
+  'scripts/secret-scan.test.mjs': 9,
+  'scripts/skeleton-check.test.mjs': 1,
+  'scripts/template-workflows.test.mjs': 7,
+  'templates/article/scripts/secret-gate.test.mjs': 24,
+  'templates/article/scripts/secret-scan.test.mjs': 9,
+  'templates/overlay-coal-skill/scripts/build-claude-ai-zips.test.mjs': 14,
+  'templates/overlay-coal-skill/scripts/configure.test.mjs': 5,
+  'templates/overlay-coal-skill/scripts/decide-upload.test.mjs': 1,
+  'templates/overlay-coal-skill/scripts/lib/wave-run.test.mjs': 39,
+  'templates/overlay-coal-skill/scripts/prune-release-zips.test.mjs': 1,
+  'templates/overlay-coal-skill/scripts/release-notes.test.mjs': 3,
+  'templates/overlay-coal-skill/scripts/verify-release-shape.test.mjs': 1,
+  'templates/overlay-llm-deploy/scripts/post-deploy-check.test.mjs': 2,
+  'templates/published-code/scripts/front-door-links.test.mjs': 9,
+  'templates/published-code/scripts/secret-gate.test.mjs': 24,
+  'templates/published-code/scripts/secret-scan.test.mjs': 9,
+};
 function childEnvFiles() {
   const files = [];
   for (const root of ['', 'templates/overlay-coal-skill', 'templates/article', 'templates/published-code', 'templates/private-working', 'templates/overlay-llm-deploy']) {
@@ -2638,14 +2665,16 @@ function childEnvFiles() {
   return files;
 }
 
-test('no test of this repository leaves a child able to resolve the operator\'s home or temp folder: the census, asked the whole question over every test file, finds nothing, and reads every call as sandboxed but the four it names -- RED before 03g', () => {
+test('the child-env census, asked the whole question over every test file of this repository, finds nothing, and the calls it cannot prove sandboxed are counted file by file -- RED before 03g', () => {
   const files = childEnvFiles();
   assert.ok(files.length >= 56, 'the walk finds the tests it polices: ' + files.length);
   assert.ok(files.some((f) => f.rel.startsWith('benchmarks/')), 'the benchmark scorers\' tests too');
   const r = scanChildEnv(files, CHILD_ENV_PINS, { reach: 'finding' });
   assert.deepEqual(r.findings, [], 'a test leaves a child able to resolve the operator\'s home or temp folder (give it sandboxEnv, or HOME, USERPROFILE, TEMP, TMP and TMPDIR in the test\'s own folder)');
-  assert.deepEqual(r.unreadList.map((l) => l.slice(0, l.indexOf(':'))).sort(), CHILD_ENV_UNREAD, 'a call the census cannot read is no sandbox shown: write the environment where it can be read, or name it here with its reason');
-  for (const rel of CHILD_ENV_UNREAD) assert.match(files.find((f) => f.rel === rel).text, /childEnv: the caller overrides sandbox key/, rel + ' still refuses an override nobody named');
+  const unread = {};
+  for (const l of r.unreadList) { const rel = l.slice(0, l.indexOf(':')); unread[rel] = (unread[rel] || 0) + 1; }
+  assert.deepEqual(unread, CHILD_ENV_UNREAD, 'a call the census cannot prove sandboxed: write the environment in a shape of the closed set, or move this count with the reason');
+  for (const n of ['decide-upload', 'prune-release-zips', 'release-notes', 'verify-release-shape']) assert.match(files.find((f) => f.rel === `templates/overlay-coal-skill/scripts/${n}.test.mjs`).text, /childEnv: the caller overrides sandbox key/, n + ' still refuses an override nobody named');
   assert.equal(r.exempted, CHILD_ENV_PINS.length, 'every pin is used');
   assert.ok(r.calls >= 80 && r.withEnv >= 60 && r.ok >= 40, 'the census reads the spawns it polices: ' + JSON.stringify({ calls: r.calls, withEnv: r.withEnv, ok: r.ok }));
 });
@@ -2706,7 +2735,9 @@ test('SKILL-REPO-PATTERN.md Layer 4 carries the child-env-census row: the rule, 
   const row = PATTERN.split('\n').find((l) => l.startsWith('| `scripts/lib/child-env-census.mjs`'));
   assert.ok(row, 'the row exists');
   for (const re of [/child-env-census\.test\.mjs/, /`HOME`, `USERPROFILE`, `TEMP`, `TMP` and `TMPDIR`/, /`process\.env` whole/, /spreadList/, /RATCHET/, /ships NO pin|NO pin/, /git-env-census\.mjs/, /unread/, /MUST for the rule/,
-    /names no `env`/, /`nohome`/, /`inherit`/, /`operator`/, /reach: 'finding'/, /`sandboxEnv` imported by that name from a `lib\/sandbox-env\.mjs`/, /what the child gets/, /AFTER everything it is handed/, /never `ok`/, /`APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and `HOMEPATH`[^|]*not judged/, /`partial`[^|]*`\{ HOME: process\.env\.HOME \}`/]) assert.match(row, re);
+    /names no `env`/, /`nohome`/, /`inherit`/, /`operator`/, /reach: 'finding'/, /`sandboxEnv` imported by that name from a `lib\/sandbox-env\.mjs`/, /what the child gets/, /AFTER everything it is handed/, /never `ok`/, /`APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and `HOMEPATH`[^|]*not judged/, /`partial`[^|]*`\{ HOME: process\.env\.HOME \}`/, /closed set/, /after every spread, computed key or method/, /keeps a `whole` or `partial` finding/]) assert.match(row, re);
+  // an unescaped pipe splits a table cell, inside a code span too (the markdownlint run is CI's, not the commit gate's)
+  assert.equal(row.trim().split(/(?<!\\)\|/).length - 2, 3, 'the row keeps its three cells: write a pipe inside it with a backslash before it');
   for (const f of ['child-env-census.mjs', 'child-env-census.test.mjs']) assert.ok(fs.existsSync(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', f)), f + ' is in the overlay lib folder');
 });
 

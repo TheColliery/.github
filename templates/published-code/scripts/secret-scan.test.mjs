@@ -881,8 +881,8 @@ const gitEnv = () => ({
 // Extra keys are named by the caller.
 const childEnv = (extra = {}) => ({
   PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, windir: process.env.windir,
-  ...extra,
   HOME: SANDBOX, USERPROFILE: SANDBOX, XDG_CONFIG_HOME: SANDBOX, TEMP: SANDBOX, TMP: SANDBOX, TMPDIR: SANDBOX,
+  ...extra,
 });
 // The same sandbox environment for a call whose exit status is the answer (execFileSync throws on a non-zero exit, so gitAt cannot give it).
 const gitStatus = (cwd, args) => spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 30000, env: gitEnv() });
@@ -913,7 +913,7 @@ function shortForm(p, cmd = CMD) {
     // NODE_OPTIONS is for the seam: the test of a failed call hands in process.execPath, a node child this fixed argv cannot cap.
     const r = spawnSync(cmd, ['/d', '/c', script], {
       encoding: 'utf8', timeout: 30000, windowsHide: true,
-      env: childEnv({ ComSpec: process.env.ComSpec, PATHEXT: process.env.PATHEXT, NODE_OPTIONS: '--max-old-space-size=64' }),
+      env: childEnv({ ComSpec: process.env.ComSpec, PATHEXT: process.env.PATHEXT, TEMP: SANDBOX, TMP: SANDBOX, NODE_OPTIONS: '--max-old-space-size=64' }),
     });
     if (r.error) throw new Error(`shortForm: the cmd call did not run (${r.error.code || r.error.message})`, { cause: r.error });
     if (r.status !== 0) throw new Error(`shortForm: the cmd call exited ${r.status}`);

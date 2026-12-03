@@ -7,10 +7,10 @@ import { scanChildEnv, censusChildEnv, SANDBOX_KEYS } from './child-env-census.m
 import { gitBlobId } from './git-env-census.mjs';
 
 // The fixtures spell the spawners in capitals: the repo's text-level spawn policing (a timeout, an env word) reads raw source and cannot tell a fixture string from a call.
-const PAIRS = [['SPAWNSYNC', 'spawnSync'], ['EXECFILESYNC', 'execFileSync'], ['FORK', 'fork']];
+const PAIRS = [['SPAWNSYNC', 'spawnSync'], ['EXECFILESYNC', 'execFileSync'], ['EXECFILE', 'execFile'], ['FORK', 'fork']];
 const RESTORE = (t) => PAIRS.reduce((s, [a, b]) => s.split(a + '(').join(b + '('), t);
 const scan = (text, pins = [], opts = {}) => scanChildEnv([{ rel: 'fixture.test.mjs', text: RESTORE(text) }], pins, opts);
-const IMPORT = "import { spawnSync, execFileSync, fork } from 'node:child_process';\n";
+const IMPORT = "import { spawnSync, execFileSync, execFile, fork } from 'node:child_process';\n";
 const FIVE = 'HOME: d, USERPROFILE: d, TEMP: d, TMP: d, TMPDIR: d';
 
 // [name, fixture, expected finding count, a regex the one finding matches]
@@ -50,8 +50,6 @@ for (const [name, text, re] of REFUSED) {
 const CLEAN = [
   ['a literal that sets all five', `${IMPORT}SPAWNSYNC('node', [], { env: { PATH: p, ${FIVE} } });`],
   ['a copy of the environment that sets all five', `${IMPORT}SPAWNSYNC('node', [], { env: { ...process.env, ${FIVE} } });`],
-  ['a helper of the file that returns all five', `${IMPORT}const sandboxEnv = (d) => ({ PATH: p, ${FIVE} });\nSPAWNSYNC('node', [], { env: sandboxEnv(dir) });`],
-  ['a function of the file that builds on a copy and sets all five', `${IMPORT}function childEnv(d) { return { ...process.env, ${FIVE} }; }\nSPAWNSYNC('node', [], { env: childEnv(dir) });`],
   ['no env option at all (counted apart; a finding only when asked)', `${IMPORT}SPAWNSYNC('node', ['x'], { cwd: d });`],
   ['a string and a comment that name the bad form', `${IMPORT}// SPAWNSYNC('node', [], { env: process.env })\nconst s = "SPAWNSYNC('node', [], { env: process.env })";\nSPAWNSYNC('node', [], { env: { ${FIVE} } });`],
   ['a regex exec, not a spawner', "const m = /a/.exec('a');\nfoo.exec('x', { env: process.env });"],
@@ -147,24 +145,6 @@ for (const [name, text] of WHOLE_SPELLINGS) {
   });
 }
 
-const SANDBOXED = [
-  ['the shared helper, from the folder beside', `${IMPORT}${SB}SPAWNSYNC('node', [], { env: sandboxEnv(d, { X: '1' }) });`],
-  ['the shared helper, from a folder outside scripts, under another name', `${IMPORT}import { sandboxEnv as box } from '../../scripts/lib/sandbox-env.mjs';\nSPAWNSYNC('node', [], { env: box(d) });`],
-  ['a variable that holds the helper\'s answer', `${IMPORT}${SB}const e = sandboxEnv(d);\nSPAWNSYNC('node', [], { env: e });`],
-  ['an env reached through a spread of options the file holds', `const SANDBOX = { ${FIVE} };\nconst base = { files: [], env: SANDBOX };\nrunWaves({ ...base, deadlineMs: 0 });`],
-  ['an env that spreads a sandbox the file holds', `${IMPORT}const sb = { ${FIVE} };\nSPAWNSYNC('node', [], { env: { ...sb, X: '1' } });`],
-  ['a module constant written after the callback that uses it', `${IMPORT}test('x', () => { SPAWNSYNC('node', [], { env: LATER }); });\nconst LATER = { ${FIVE} };`],
-  ['options that spread what a helper of the file returns, after the env', `const SANDBOX = { ${FIVE} };\nconst limits = (ms) => ({ heapMb: 1, deadlineMs: ms });\nrunWaves({ files: [], env: SANDBOX, ...limits(5) });`],
-  ['a copy that the sandbox keys come after', `${IMPORT}SPAWNSYNC('node', [], { env: { ...process.env, ${FIVE} } });`],
-];
-for (const [name, text] of SANDBOXED) {
-  test(`child-env census reads as sandboxed, asked or not: ${name}`, () => {
-    const r = asked(text);
-    assert.deepEqual(r.findings, [], name);
-    assert.ok(r.calls === 1 && r.withEnv === 1 && r.ok === 1, `${name}: ${JSON.stringify({ calls: r.calls, withEnv: r.withEnv, ok: r.ok, unread: r.unreadList })}`);
-  });
-}
-
 const CANNOT_TELL = [
   ['a helper of the same name from another file', `${IMPORT}import { sandboxEnv } from './other.mjs';\nSPAWNSYNC('node', [], { env: sandboxEnv(d) });`],
   ['a part of the options it cannot read, written after the env', `${IMPORT}const run = (opts) => SPAWNSYNC('node', [], { env: { ${FIVE} }, ...opts });`],
@@ -209,7 +189,9 @@ const TURNED = [
   ['a sandbox key written on the name afterwards', `${H}const e = ${F};\ne.HOME = h;\nSPAWNSYNC('node', [], { env: e });`, 'unread', false, /may replace HOME/],
   ['a sandbox key deleted from the name', `${H}const e = ${F};\ndelete e.HOME;\nSPAWNSYNC('node', [], { env: e });`, 'unread', false, /may replace HOME/],
   ['the env of held options written afterwards', `${H}const o = { env: ${F} };\no.env = process.env;\nSPAWNSYNC('node', [], o);`, 'unread', false, /may replace/],
-  ['execFile with options it cannot read before the callback', `${H}const run = (opts) => EXECFILESYNC('f', [], opts, () => {});`, 'unread', false, /may be the options/],
+  ['execFile with options it cannot read before the callback', `${H}const run = (opts) => EXECFILE('f', [], opts, () => {});`, 'unread', false, /may be the options/],
+  ['an argument that is the options or a callback', `${H}EXECFILE('n', [], flag ? { env: process.env } : () => {});`, 'whole', true, /passes process\.env whole/],
+  ['a temp folder one branch leaves undefined and the other points at the operator', `${H}SPAWNSYNC('node', [], { env: { ${FIVE}, TEMP: flag ? undefined : os.tmpdir() } });`, 'partial', true, /but not TEMP/],
   ['the whole environment stays a default finding when an unreadable options part follows', `${H}const run = (opts) => SPAWNSYNC('node', [], { env: process.env, ...opts });`, 'whole', true, /passes process\.env whole/],
   ['a copy with one key written later on the name stays a default finding', `${H}const e = { ...process.env };\ne.HOME = h;\nSPAWNSYNC('node', [], { env: e });`, 'whole', true, /copy of process\.env whole/],
 ];
@@ -220,23 +202,81 @@ for (const [name, text, kind, byDefault, re] of TURNED) {
     assert.equal(full.ok, 0, name);
     assert.equal(plain[kind], 1, `${kind}: ${JSON.stringify({ f: plain.findings, u: plain.unreadList, ok: plain.ok, nohome: plain.nohome, inherit: plain.inherit, operator: plain.operator, partial: plain.partial, whole: plain.whole, spread: plain.spread })}`);
     assert.equal(plain.findings.length, byDefault ? 1 : 0, `default findings: ${JSON.stringify(plain.findings)}`);
-    assert.match([...full.findings, ...full.unreadList].join('\n'), re);
+    // the message lands in the list its verdict names, and the other list stays empty
+    const [said, quiet] = kind === 'unread' ? [full.unreadList, full.findings] : [full.findings, full.unreadList];
+    assert.match(said.join('\n'), re);
+    assert.deepEqual(quiet, [], name);
   });
 }
 
-const PROVEN = [
-  ['the shared helper handed an extra it cannot read: the helper\'s keys come after it', `${IMPORT}${SB}const run = (extra) => SPAWNSYNC('node', [], { env: sandboxEnv(d, extra) });`],
+// THE CLOSED SET: the only shapes that read `ok`, one row each. Anything else is `unread` at best (the table under it).
+const FIVE_S = "HOME: '/s', USERPROFILE: '/s', TEMP: '/s', TMP: '/s', TMPDIR: '/s'";
+const SHORT = 'HOME, USERPROFILE, TEMP, TMP, TMPDIR';
+const CLOSED = [
+  ['the keys in a literal at the call', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE} } });`],
+  ['the keys after a copy of the environment', `${IMPORT}SPAWNSYNC('node', [], { env: { ...process.env, ${FIVE} } });`],
+  ['the keys after a spread nothing can read, with other members before and after them', `${IMPORT}const run = (extra) => SPAWNSYNC('node', [], { env: { ...extra, PATH: p, ${FIVE}, CI: '1' } });`],
+  ['the keys written twice, the last write after the spread', `${IMPORT}const run = (extra) => SPAWNSYNC('node', [], { env: { ${FIVE}, ...extra, ${FIVE} } });`],
+  ['string folders', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE_S} } });`],
+  ['shorthand keys', `${IMPORT}SPAWNSYNC('node', [], { env: { ${SHORT} } });`],
+  ['options with other members around the env', `${IMPORT}const run = (o) => SPAWNSYNC('node', [], { ...o, cwd: d, env: { ${FIVE} }, encoding: 'utf8' });`],
+  ['options as the second argument', `${IMPORT}EXECFILESYNC('git', { env: { ${FIVE} } });`],
+  ['an inline callback after the options', `${IMPORT}EXECFILE('git', ['x'], { env: { ${FIVE} } }, (err) => done(err));`],
+  ['a canon helper whose options are a literal at the call', `runWaves({ files: [], env: { ${FIVE} } });`],
+  ['the shared helper at the call', `${IMPORT}${SB}SPAWNSYNC('node', [], { env: sandboxEnv(d, { X: '1' }) });`],
+  ['the shared helper under another name, from a folder outside scripts', `${IMPORT}import { sandboxEnv as box } from '../../scripts/lib/sandbox-env.mjs';\nSPAWNSYNC('node', [], { env: box(d) });`],
+  ['the shared helper handed an extra it cannot read: its keys come after it', `${IMPORT}${SB}const run = (extra) => SPAWNSYNC('node', [], { env: sandboxEnv(d, extra) });`],
   ['the shared helper handed an extra that names a key: it cannot win', `${IMPORT}${SB}SPAWNSYNC('node', [], { env: sandboxEnv(d, { HOME: process.env.HOME }) });`],
-  ['all five written after a part it cannot read', `${IMPORT}const run = (extra) => SPAWNSYNC('node', [], { env: { ...extra, ${FIVE} } });`],
-  ['a nested function\'s return is not the helper\'s', `${IMPORT}function box(d) { function unused() { return process.env; } return { ${FIVE} }; }\nSPAWNSYNC('node', [], { env: box(d) });`],
-  ['both branches of a condition are sandboxes', `${IMPORT}SPAWNSYNC('node', [], { env: x ? { ${FIVE} } : { ${FIVE}, K: 1 } });`],
-  ['another member written on the name afterwards', `${IMPORT}const e = { ${FIVE} };\ne.PATH = p;\nSPAWNSYNC('node', [], { env: e });`],
-  ['a for-of name does not outlive its loop', `${IMPORT}const env = { ${FIVE} };\nfor (const env of list) {}\nSPAWNSYNC('node', [], { env });`],
 ];
-for (const [name, text] of PROVEN) {
-  test(`child-env census reads as sandboxed only what it can prove: ${name}`, () => {
+for (const [name, text] of CLOSED) {
+  test(`child-env census reads as sandboxed, a shape of the closed set: ${name}`, () => {
     const r = asked(text);
     assert.deepEqual(r.findings, [], name);
     assert.ok(r.calls === 1 && r.withEnv === 1 && r.ok === 1, `${name}: ${JSON.stringify({ calls: r.calls, withEnv: r.withEnv, ok: r.ok, unread: r.unreadList })}`);
+  });
+}
+
+// One step outside the closed set: `unread`, whatever it would do at run time. A census that widens the set by any one of these turns the row red.
+const OUTSIDE = [
+  ['a function of the file that builds on a copy and sets all five', `${IMPORT}function childEnv(d) { return { ...process.env, ${FIVE} }; }\nSPAWNSYNC('node', [], { env: childEnv(dir) });`],
+  ['the keys in a literal held in a name', `${IMPORT}const e = { ${FIVE} };\nSPAWNSYNC('node', [], { env: e });`],
+  ['a shorthand env', `${IMPORT}const env = { ${FIVE} };\nSPAWNSYNC('node', [], { env });`],
+  ['the shared helper\'s answer held in a name', `${IMPORT}${SB}const e = sandboxEnv(d);\nSPAWNSYNC('node', [], { env: e });`],
+  ['a helper of the file', `${IMPORT}const box = (d) => ({ ${FIVE} });\nSPAWNSYNC('node', [], { env: box(d) });`],
+  ['a literal that takes the keys from a spread', `${IMPORT}const sb = { ${FIVE} };\nSPAWNSYNC('node', [], { env: { ...sb, X: '1' } });`],
+  ['a literal that spreads the shared helper', `${IMPORT}${SB}SPAWNSYNC('node', [], { env: { ...sandboxEnv(d), X: '1' } });`],
+  ['a choice between two sandboxes', `${IMPORT}SPAWNSYNC('node', [], { env: x ? { ${FIVE} } : { ${FIVE} } });`],
+  ['options held in a name', `${IMPORT}const o = { env: { ${FIVE} } };\nSPAWNSYNC('node', [], o);`],
+  ['options spread from a name', `const base = { files: [], env: { ${FIVE} } };\nrunWaves({ ...base });`],
+  ['a computed key after the env', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE} }, ['cwd']: d });`],
+  ['a spread of what a helper returns after the env', `const limits = () => ({ heapMb: 1 });\nrunWaves({ files: [], env: { ${FIVE} }, ...limits() });`],
+  ['a spread of an unknown name after the keys, held empty', `${IMPORT}const none = {};\nSPAWNSYNC('node', [], { env: { ${FIVE}, ...none } });`],
+  ['a computed key of another name after the keys', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE}, ['X']: y } });`],
+  ['a method after the keys', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE}, toString() { return ''; } } });`],
+  ['Object.assign over a literal', `${IMPORT}SPAWNSYNC('node', [], { env: Object.assign({}, { ${FIVE} }) });`],
+  ['a key whose value is a member', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE}, HOME: box.dir } });`],
+  ['a key whose value is a call', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE}, HOME: path.join(d, 'h') } });`],
+  ['a key whose value is an empty string', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE}, HOME: '' } });`],
+  ['a key whose value is null', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE}, HOME: null } });`],
+  ['an argument array held in a name before the options', `${IMPORT}const run = (args) => SPAWNSYNC('node', args, { env: { ${FIVE} } });`],
+  ['a spread among the arguments', `${IMPORT}const run = (c) => SPAWNSYNC(...c, { env: { ${FIVE} } });`],
+  ['a callback held in a name after the options', `${IMPORT}const run = (cb) => EXECFILE('git', [], { env: { ${FIVE} } }, cb);`],
+  ['the shared helper handed a folder that is an expression', `${IMPORT}${SB}SPAWNSYNC('node', [], { env: sandboxEnv(box.dir) });`],
+  ['the shared helper handed nothing but a spread', `${IMPORT}${SB}const run = (a) => SPAWNSYNC('node', [], { env: sandboxEnv(...a) });`],
+  ['the shared helper\'s name bound a second time', `${IMPORT}${SB}function run(sandboxEnv) { SPAWNSYNC('node', [], { env: sandboxEnv(d) }); }`],
+  ['the shared helper\'s name written again', `${IMPORT}import { sandboxEnv as box } from './lib/sandbox-env.mjs';\nif (x) { var box = other; }\nSPAWNSYNC('node', [], { env: box(d) });`],
+  ['a helper of the same name from another file', `${IMPORT}import { sandboxEnv } from './other.mjs';\nSPAWNSYNC('node', [], { env: sandboxEnv(d) });`],
+  // the spellings the patrol found reading `ok`
+  ['a var inside a block of a function hides the outer sandbox', `${IMPORT}const env = { ${FIVE} };\nfunction f() { if (go) { var env = process.env; } SPAWNSYNC('node', [], { env }); }`],
+  ['a falsy operand as a key\'s value', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE}, TEMP: dir && dir.temp } });`],
+  ['a return followed by a line break', `${IMPORT}${SB}function f() {\n  return\n  sandboxEnv(d);\n}\nSPAWNSYNC('node', [], { env: f() });`],
+  ['a reassigned destructured alias of the environment', `${IMPORT}let { env } = process;\nenv = { ${FIVE} };\nSPAWNSYNC('node', [], { env });`],
+  ['a delete on the name after a copy was taken', `${IMPORT}const e = { ${FIVE} };\nconst copy = { ...e };\ndelete e.HOME;\nSPAWNSYNC('node', [], { env: copy });`],
+];
+for (const [name, text] of OUTSIDE) {
+  test(`child-env census says unread outside the closed set: ${name}`, () => {
+    const r = asked(text);
+    assert.deepEqual(r.findings, [], name);
+    assert.ok(r.calls === 1 && r.ok === 0 && r.unread === 1, `${name}: ${JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unread, inherit: r.inherit, nohome: r.nohome })}`);
   });
 }

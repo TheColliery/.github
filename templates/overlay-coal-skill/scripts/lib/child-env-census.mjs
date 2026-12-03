@@ -2,23 +2,28 @@
 //
 // THE CANON CHILD-ENV CENSUS (2026-11-09; rebuilt 2026-12-03 around its question). The rule: a TEST that starts a child process must not leave that child able to resolve the OPERATOR'S
 // home or temp folder. A child that holds the operator's HOME, USERPROFILE, TEMP, TMP or TMPDIR can read and write the operator's profile and temp folder, and a fixture that does so
-// is one typo from a real write. So the census judges what the child GETS, for every spawner call of a test file:
-//   whole    the operator's environment handed over: `env: process.env`, or a bare copy of it in any spelling (`{ ...process.env }`, `{ ...process['env'] }`, `const { env } = process`)
+// is one typo from a real write. Every spawner call of a test file gets one verdict.
+//
+// `ok` IS READ FROM A CLOSED SET, NEVER REASONED OUT. JavaScript can spell an environment in more ways than a token reading can follow, so the census enumerates the bounded side:
+// a call reads sandboxed only when the call itself shows all of this --
+//   the options are an object literal written at the call (the last argument, or followed only by inline functions; for a spawner the command comes first and any argument between
+//   them is an array literal; no argument is a spread), its last `env` member is written out with a value, only plain `key: value` or shorthand members follow it, and that value is
+//     either an object literal in which each of the five keys is written as a plain member after every member that is not one (a spread, a computed key, a method), its value one
+//     name or one non-empty string (not `undefined`, `null`, `true`, `false`, `NaN`),
+//     or a call of the shared helper: `sandboxEnv` imported by that name from a `lib/sandbox-env.mjs`, a name the file uses for nothing but calling it, handed first one name or
+//     one non-empty string.
+// Everything else that is not an exposure is `unread`, counted and listed, never a pass.
+//
+// THE EXPOSURES. The census still follows variables in scope, spreads, helpers of the file, Object.assign and choices (`a ? b : c`, `||`, `&&`), to FIND, never to clear:
+//   whole    the operator's environment handed over: `env: process.env`, or a bare copy of it (`{ ...process.env }`, `{ ...process['env'] }`, `const { env } = process`)
 //   partial  HOME or USERPROFILE is named and TEMP, TMP and TMPDIR are not all set (`{ HOME: process.env.HOME }` too)
 //   spread   a copy of the environment with more members that does not point all five keys elsewhere
 //   operator a sandbox key pointed back at the operator's own (`TEMP: os.tmpdir()`), where the env is not one of the above
 //   nohome   an env that copies nothing and does not set all five (`{ PATH }`): the child resolves the operator's own from the platform
 //   inherit  a spawn that names no env at all, so the child inherits everything
-//   ok       all five keys point somewhere the file chose, whatever the parts the census cannot read hold
-//   unread   the census cannot tell (a parameter, an import, a spread it cannot read, written where it may set or replace a key): counted and listed, never `ok`
-// An expression that chooses (`a ? b : c`, `a || b`, `a && b`, a helper with several returns) is judged on every value it can take, and the worst one is the verdict.
-// `whole` and `partial` are findings. The rest of the exposures (spread, operator, nohome, inherit) are COUNTED and LISTED by default, and are findings when the caller asks
-// (`{ reach: 'finding' }`, or `{ spread: 'finding' }` for the copies alone), because promoting them multiplies a room's sweep and that decision is the room's.
-//
-// WHAT IT FOLLOWS, within one file: an env reached through a variable (the nearest declaration in scope), through a spread of one (in the env, or in the options object), through a
-// helper the file defines (judged by what it returns) and through Object.assign. THE SHARED HELPER: a call of `sandboxEnv` imported by that name from a `lib/sandbox-env.mjs` sets
-// the five keys to its first argument AFTER everything else it is handed; the census trusts that by name and path and never opens the file, so a room that uses one keeps a behaviour
-// test of it, one that shows an `extra` naming a key cannot win.
+// `whole` and `partial` are findings. The rest are COUNTED and LISTED by default, and are findings when the caller asks (`{ reach: 'finding' }`, or `{ spread: 'finding' }` for
+// the copies alone), because promoting them multiplies a room's sweep and that decision is the room's. A whole or half-sandboxed env stays that finding when an options part the
+// census cannot read follows it. Following is a token reading: an exposure it does not see ends `unread`, or in a counted class that is not a finding, never `ok`.
 //
 // It is a TOKEN census on the canon's own lexer (git-env-census.mjs, which it imports; a room that adopts this file adopts that one too): the files are passed in, the pins are the
 // ROOM's (scanChildEnv(files, pins)), a pin is { rel, blob, why } and holds only while the file's git blob id is the pinned one. SPAWNERS are spawn, spawnSync, execFile,
@@ -26,13 +31,14 @@
 // (runWaves, runSuite), called bare or as a member, which hand their children process.env when given none.
 //
 // THE NAMED CEILING:
-//   1. a value that comes from a parameter, from an import other than the shared helper, or from a name the file reassigns is `unread`;
-//   2. a member written or deleted on a name is followed on that name only (it makes the keys it can reach unreadable): not through a second name for the same object, and not
-//      through a function the object is handed to;
-//   3. a key's VALUE is judged only for `undefined` and the operator's own spellings (`process.env.<key>`, `os.homedir()`, `os.tmpdir()`); any other value, a parameter included,
-//      counts as a folder the file chose;
+//   1. in the closed set a NAME or a string is taken as a folder the file chose: the census does not prove what it holds (a parameter, a name written later, a name that holds
+//      nothing). A name the census can follow to the operator's own folder or to `undefined` is reported;
+//   2. the shared helper is trusted by name and path to write the five keys AFTER everything it is handed; the census never opens it, so a room that uses one keeps a behaviour test
+//      of it, one that shows an `extra` naming a key cannot win;
+//   3. a delete or a write on the name of a followed object makes it unreadable even when it comes after the copy that was spawned with (it errs to `unread`);
 //   4. the five keys are the question here; a platform's other profile variables (APPDATA, LOCALAPPDATA, HOMEDRIVE, HOMEPATH on Windows) are not judged;
-//   5. a command that rebuilds its own environment (a shell string, `env -i`) is outside a reading of the spawn;
+//   5. a command that rebuilds its own environment (a shell string, `env -i`) is outside a reading of the spawn, and a spawner reached under a name the file did not import it by
+//      is not seen;
 //   6. the lexer is git-env-census.mjs's, with its own ceiling (regex against division, templates); this census reads the same tokens and inherits it.
 import { lex, gitBlobId } from './git-env-census.mjs';
 
@@ -203,7 +209,7 @@ function bindings(toks) {
           const c = matching(toks, j);
           const fromProcess = isP(toks[j], '{') && isP(toks[c + 1], '=') && isId(toks[c + 2], 'process') && !isP(toks[c + 3], '.');
           for (const [s, e] of parts(toks, j + 1, c)) {
-            if (fromProcess && isId(toks[s], 'env') && (e === s + 1 || (isP(toks[s + 1], ':') && isId(toks[s + 2]) && e === s + 3))) add(toks[e - 1].v, { kind: 'env', scope, at: i });
+            if (fromProcess && isId(toks[s], 'env') && (e === s + 1 || (isP(toks[s + 1], ':') && isId(toks[s + 2]) && e === s + 3))) add(toks[e - 1].v, { kind: 'env', scope, at: i, mutable: t.v !== 'const' });
             else for (const n of patternNames(s, e)) add(n, { kind: 'opaque', scope, at: i });
           }
           j = isP(toks[c + 1], '=') ? initEnd(c + 2) : c + 1;
@@ -223,7 +229,7 @@ function bindings(toks) {
         const local = isId(toks[j + 1], 'as') && isId(toks[j + 2]) ? toks[j + 2].v : imported;
         if (isId(toks[j + 1], 'as')) j += 2;
         const kind = imported === SANDBOX_HELPER.name && SANDBOX_HELPER.from.test(spec) ? 'helper' : imported === 'env' && PROCESS.has(spec) ? 'env' : 'opaque';
-        add(local, { kind, scope: [-1, toks.length], at: i });
+        add(local, { kind, scope: [-1, toks.length], at: i, to: f });
       }
       i = f;
       continue;
@@ -302,7 +308,7 @@ function find(ctx, name, at) {
 // the same, with a name the file reassigns reading as nothing
 function resolve(ctx, name, at) {
   const b = find(ctx, name, at);
-  return b && b.kind === 'init' && b.mutable && ctx.assigned.has(name) ? { kind: 'opaque', writes: [] } : b;
+  return b && b.mutable && ctx.assigned.has(name) ? { kind: 'opaque', writes: [] } : b;
 }
 
 const isProcessEnv = (toks, s, e) => e - s === 3 && isId(toks[s], 'process') && isP(toks[s + 1], '.') && isId(toks[s + 2], 'env');
@@ -332,9 +338,9 @@ function choices(toks, s, e) {
     }
     return -1;
   };
-  if (at('=>') >= 0) return null;
+  const arrow = at('=>');
   const q = at('?');
-  if (q >= 0) {
+  if (q >= 0 && (arrow < 0 || q < arrow)) {
     let d = 0; let nest = 0;
     for (let j = q + 1; j < e; j++) {
       if (opens(toks[j])) d++;
@@ -344,6 +350,7 @@ function choices(toks, s, e) {
     }
     return null;
   }
+  if (arrow >= 0) return null;
   const or = at('||', '??');
   if (or >= 0) return [[s, or], [or + 1, e]];
   const and = at('&&');
@@ -376,7 +383,7 @@ function operatorSpelling(ctx, s, e) {
   const call = isId(toks[s], 'os') && isP(toks[s + 1], '.') ? s + 2 : s;
   return (isId(toks[call], 'homedir') || isId(toks[call], 'tmpdir')) && isP(toks[call + 1], '(') && isP(toks[call + 2], ')') && call + 3 === e;
 }
-const WORSE = { sandbox: 0, absent: 1, operator: 2 };
+const WORSE = { sandbox: 0, operator: 1, absent: 2 };
 // what a sandbox key's value is, over every value it can take: 'operator' (the operator's own folder), 'absent' (undefined: the key is not handed over) or 'sandbox' (anything else)
 function keyValue(ctx, s, e, hops = 0) {
   const { toks } = ctx;
@@ -579,12 +586,67 @@ function options(ctx, s, e, hops = 0) {
 function notOptions(ctx, s, e, hops = 0) {
   const { toks } = ctx;
   if (isP(toks[s], '{')) return false;
+  const many = choices(toks, s, e);
+  if (many) return many.every((c) => !c || notOptions(ctx, c[0], c[1], hops + 1));
   if (isP(toks[s], '[') || toks[s].k === 'str' || toks[s].k === 'tplopen' || toks[s].k === 'tpl') return true;
   let d = 0;
   for (let j = s; j < e; j++) { if (opens(toks[j])) d++; else if (closes(toks[j])) d--; else if (d === 0 && isP(toks[j], '=>')) return true; }
   if (isId(toks[s], 'function') || (isId(toks[s], 'async') && isId(toks[s + 1], 'function'))) return true;
   if (e - s === 1 && isId(toks[s]) && hops < MAX_HOPS) { const b = resolve(ctx, toks[s].v, s); if (b?.kind === 'fn') return true; if (b?.kind === 'init') return notOptions(ctx, b.init[0], b.init[1], hops + 1); }
   return false;
+}
+
+// THE CLOSED SET (the file's header): read from the tokens of the call alone. Nothing here follows a name, a spread or a return.
+const NOT_A_FOLDER = new Set(['undefined', 'null', 'true', 'false', 'NaN']);
+const folder = (toks, s, e) => e - s === 1 && ((toks[s].k === 'id' && !NOT_A_FOLDER.has(toks[s].v)) || (toks[s].k === 'str' && toks[s].v !== ''));
+// a member written as `key: value` or as shorthand: { key, value: [s, e) }, else null (a spread, a computed key, a method, an accessor)
+const plain = (toks, a, z) => {
+  if ((toks[a].k === 'id' || toks[a].k === 'str') && isP(toks[a + 1], ':') && z > a + 2) return { key: toks[a].v, value: [a + 2, z] };
+  return toks[a].k === 'id' && z === a + 1 ? { key: toks[a].v, value: [a, z] } : null;
+};
+const literalAt = (toks, s, e) => isP(toks[s], '{') && matching(toks, s) === e - 1;
+function inlineFunction(toks, s, e) {
+  if (isId(toks[s], 'async')) s++;
+  if (isId(toks[s], 'function')) return true;
+  const after = isP(toks[s], '(') ? matching(toks, s) + 1 : isId(toks[s]) ? s + 1 : -1;
+  return after > 0 && after < e && isP(toks[after], '=>');
+}
+// true when the file uses the name for nothing but the import that binds it and calls of it
+function onlyCalled(ctx, name) {
+  const { toks } = ctx;
+  const held = ctx.names.get(name) || [];
+  if (held.length !== 1 || held[0].kind !== 'helper') return false;
+  return toks.every((t, i) => {
+    if (!isId(t, name) || (i > held[0].at && i < held[0].to)) return true;
+    if (!isP(toks[i + 1], '(') || isP(toks[i - 1], '.') || isId(toks[i - 1], 'function')) return false;
+    const c = matching(toks, i + 1);
+    return c > 0 && !isP(toks[c + 1], '{');
+  });
+}
+function closedEnv(ctx, s, e) {
+  const { toks } = ctx;
+  if (literalAt(toks, s, e)) {
+    const written = new Map();
+    let other = -1; // the last member that is not a plain one
+    parts(toks, s + 1, e - 1).forEach(([a, z], i) => { const m = plain(toks, a, z); if (!m) other = i; else if (SANDBOX_KEYS.includes(m.key)) written.set(m.key, { i, value: m.value }); });
+    return SANDBOX_KEYS.every((k) => written.has(k) && written.get(k).i > other && folder(toks, ...written.get(k).value));
+  }
+  if (!(isId(toks[s]) && isP(toks[s + 1], '(') && matching(toks, s + 1) === e - 1) || !onlyCalled(ctx, toks[s].v)) return false;
+  const args = parts(toks, s + 2, e - 1);
+  return args.length > 0 && folder(toks, ...args[0]); // a spread first argument is no folder; one after it cannot move the folder
+}
+function closedCall(ctx, name, open, close) {
+  const { toks } = ctx;
+  const args = parts(toks, open + 1, close);
+  if (args.some(([a]) => isP(toks[a], '...'))) return false;
+  let k = args.length - 1;
+  while (k >= 0 && inlineFunction(toks, ...args[k])) k--;
+  if (HELPERS.has(name) ? k !== 0 : k < 1 || !args.slice(1, k).every(([a, z]) => isP(toks[a], '[') && matching(toks, a) === z - 1)) return false;
+  const [s, e] = args[k];
+  if (!literalAt(toks, s, e)) return false;
+  const members = parts(toks, s + 1, e - 1).map(([a, z]) => plain(toks, a, z));
+  const at = members.reduce((last, m, i) => (m?.key === 'env' ? i : last), -1);
+  return at >= 0 && members.slice(at + 1).every(Boolean) && closedEnv(ctx, ...members[at].value);
 }
 
 // What one spawner call hands its child, the worst over everything its arguments can be: { v, why, named } (named: the call names an env).
@@ -607,7 +669,11 @@ function judgeCall(ctx, name, open, close) {
     // a whole or half-sandboxed env stays a finding: the part after it may replace it, and may not
     return st.replaceable && r.v !== 'whole' && r.v !== 'partial' ? { v: 'unread', why: 'a part of the options the census cannot read is written after the env and may replace it' } : r;
   });
-  return { ...judged.reduce((worst, r) => (RANK[r.v] > RANK[worst.v] ? r : worst)), named: states.some((st) => st.env) };
+  const worst = judged.reduce((w, r) => (RANK[r.v] > RANK[w.v] ? r : w));
+  const named = states.some((st) => st.env);
+  // nothing the census followed clears a call: `ok` is the closed set's to give
+  if (worst.v === 'ok' && !closedCall(ctx, name, open, close)) return { v: 'unread', why: 'not a shape the census proves sandboxed (the five keys written last in a literal at the call, or the shared helper there)', named };
+  return { ...worst, named };
 }
 
 export function scanChildEnv(files, pins = [], { spread = 'count', reach = 'count' } = {}) {
