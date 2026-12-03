@@ -333,13 +333,23 @@ async function main() {
   if (prePush) {
     try {
       if (process.stdin.isTTY) throw new Error('stdin is a terminal');
+      // The hook passes --remote=<git's first hook argument>: the remote NAME, or the URL when the push target has no name. Only a configured remote name narrows the range (see rangeArgs); any other
+      // value is a bare URL, which has no tracking refs of its own, so a new branch or an unheld remote sha is read whole (the scanner's bareUrl option). An empty value is no value.
       let remote = null;
-      if (remoteArg && gitIn(['remote']).split(/\r?\n/).map((s) => s.trim()).includes(remoteArg)) remote = remoteArg;
-      const r = scan.scanPushed(fs.readFileSync(0, 'utf8'), gitIn, { remote });
+      let bareUrl = false;
+      if (remoteArg) {
+        const names = gitIn(['remote']).split(/\r?\n/).map((s) => s.trim());
+        if (names.includes(remoteArg)) remote = remoteArg;
+        else bareUrl = true;
+      }
+      const r = scan.scanPushed(fs.readFileSync(0, 'utf8'), gitIn, { remote, bareUrl });
       const place = { diff: (h) => `${esc(h.file)}:${h.line}`, message: (h) => `(commit message):${h.line}`, tag: (h) => `(tag message):${h.line}` };
       for (const h of r.hits) keep(h, `pushed ${h.commit.slice(0, 12)} ${place[h.kind](h)}`, acksAt(h.refSha));
+      const against = remote ? `new commits measured against ${esc(remote)}'s tracking refs`
+        : bareUrl ? 'new commits measured against no remote\'s tracking refs (a push to a bare URL names no remote: a new branch or an unheld remote sha is read whole)'
+        : 'new commits measured against every remote\'s tracking refs';
       rangeNote = r.refs
-        ? `pushed range: ${r.refs} ref(s), ${r.commits} commit(s) with their messages, ${r.tags} annotated tag message(s)`
+        ? `pushed range: ${r.refs} ref(s), ${r.commits} commit(s) with their messages, ${r.tags} annotated tag message(s), ${against}`
         : 'pushed range: no refs on stdin, nothing to scan';
     } catch (e) {
       if (e && e.code === 'EPATHBYTES') {

@@ -300,8 +300,8 @@ test('leftoverRulesets: only a disabled, same-named ruleset carrying ONLY the li
 });
 
 // ---- UMB-216 (c), AR-75 (3): a required check names its SOURCE -----------------------------------
-// The live shape on all nine gates, read 2026-09-25: every required check carries integration_id null
-// ("any source"), so any app installed on the repo -- five are -- could post a passing `all-green`.
+// LIVE_CHECKS is the unsourced shape, the one all nine gates then existing had when read on 2026-09-25 (integration_id null, "any source": any app installed on the repo -- five were -- could post a passing `all-green`);
+// since the owner's signatures of 2026-12-03 all ten live gates carry the canon shape, so this fixture stands for a gate that has drifted.
 // The canon: the GitHub Actions app (id 15368, GET /apps/github-actions) is the one source.
 const GATE = (checks) => ({
   id: 18703484, name: 'dependabot-auto-merge-gate', enforcement: 'active', target: 'branch',

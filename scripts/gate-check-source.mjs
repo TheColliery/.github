@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // gate-check-source.mjs — UMB-216 (c), AR-75 (3) (the owner's "ทำ", 2026-09-25): every required status
 // check on a `dependabot-auto-merge-gate` ruleset names its SOURCE, the GitHub Actions app
-// (`integration_id` 15368), never "any source". As read on 2026-09-25 all nine gates carried
+// (`integration_id` 15368), never "any source". As read on 2026-09-25 all nine gates then existing carried
 // `integration_id: null`, so any of the five apps installed on the org could post a passing
-// `all-green` and satisfy the gate.
+// `all-green` and satisfy the gate. Read at the API on 2026-12-03, after the owner's signatures of that day,
+// all ten gates (the org repo, the eight Coal* rooms, Kolwen) name 15368 on every required check; this script is
+// what prepares the body when a gate drifts back.
 //
 // DRY RUN by default: reads every public repo's rulesets, judges each gate, builds the exact PUT
 // body (the ruleset as read, with only the integration_id added on each required check -- never a

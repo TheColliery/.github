@@ -1,6 +1,6 @@
 # CodeRabbit configuration for the published-code repo kind.
 #
-# It carries two things and only two:
+# It carries three things and only three:
 #   1. reviews.profile: assertive -- a MEASURED TRIAL against the organization's Chill profile, to be
 #      judged on the next snapshot round. It is not a verdict on the profile, and the organization-level
 #      setting stays Chill until that measurement reads.
@@ -33,10 +33,12 @@ knowledge_base:
     scope: local
     approval_delay: 30
   code_guidelines:
-    # Off, on the owner's law of 2026-10-08 (the header above): since 2026-10-05 CodeRabbit reads a SKILL.md at skills/<name>/
-    # in the repository root as an Agent Skill code guideline, so the product under review becomes the reviewer's own rule
-    # (14 pull requests in the org list one). filePatterns can only add patterns, never drop a default, so this
-    # switch is the only way to stop it (docs.coderabbit.ai/knowledge-base/code-guidelines, read 2026-10-21).
+    # Off, on the owner's law of 2026-10-08 (the header above): CodeRabbit reads a repository's agent files as code guidelines,
+    # so the product under review can become the reviewer's own rule. The vendor's page (docs.coderabbit.ai/knowledge-base/
+    # code-guidelines, read 2026-12-02): a SKILL.md in its own folder under .agents, .claude, .codex, .cursor, .gemini or .github
+    # skills/ at the repository root is read with no configuration; a plain skills/<name>/SKILL.md is not, until an AGENTS.md links
+    # it or filePatterns names it. filePatterns adds to the defaults and never replaces them (an empty list keeps them), so this
+    # switch is the only way to stop them.
     enabled: false
 reviews:
   profile: assertive

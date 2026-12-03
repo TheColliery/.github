@@ -46,5 +46,7 @@ jobs:
           test -f scripts/walks.txt || { echo "walks: scripts/walks.txt is missing (WALKS_ENABLED is on, so the room must list its walk files)"; exit 1; }
           files=$(grep -v -E '^[[:space:]]*(#|$)' scripts/walks.txt || true)
           test -n "$files" || { echo "walks: scripts/walks.txt lists no file"; exit 1; }
-          for f in $files; do test -f "$f" || { echo "walks: $f is listed in scripts/walks.txt and does not exist"; exit 1; }; done
-          node --test "--test-timeout=$WALK_TEST_TIMEOUT_MS" $files
+          # one path per LINE, whole: never split on a space or read as a glob (an unquoted $files did both)
+          list=(); while IFS= read -r f; do list+=("$f"); done <<< "$files"   # a read loop: the step is tested under macOS's bash 3.2 too
+          for f in "${list[@]}"; do test -f "$f" || { echo "walks: '$f' is listed in scripts/walks.txt and does not exist"; exit 1; }; done
+          node --test "--test-timeout=$WALK_TEST_TIMEOUT_MS" "${list[@]}"

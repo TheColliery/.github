@@ -48,7 +48,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The job id is the status-check context GitHub reports. `check` is link-check.yml's job and a required check in the rooms' rulesets, so this
+  # The job id is the status-check context GitHub reports. `check` is link-check.yml's job (a required check wherever a room's ruleset requires it), so this
   # job carries its own name: a required match must never be met by the wrong job (CoalHearth's INSPECT, order 17a). The name: equals the id, so the
   # context stays the same and zizmor's anonymous-definition is answered (CoalFace's courier, order 18a).
   front-door-links:

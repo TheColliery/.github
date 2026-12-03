@@ -12,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const made = [];
+// A child's home, config and temp folders are the fixture's own folder, never the operator's.
+const sandbox = (dir, extra = {}) => ({ ...process.env, HOME: dir, USERPROFILE: dir, XDG_CONFIG_HOME: dir, TEMP: dir, TMP: dir, TMPDIR: dir, ...extra });
 const tmp = (tag) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), `configure-${tag}-`)); made.push(d); return d; };
 process.on('exit', () => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} } });
 
@@ -29,7 +31,7 @@ function project() {
 function run(dir, args = ['--mode', 'auto'], preload = null) {
   const pre = preload ? ['--import', 'file:///' + preload.replace(/\\/g, '/')] : [];
   const r = spawnSync(process.execPath, ['--max-old-space-size=256', ...pre, path.join('scripts', 'configure.mjs'), ...args], {
-    cwd: dir, encoding: 'utf8', timeout: 30000, env: { ...process.env, HOME: dir, USERPROFILE: dir },
+    cwd: dir, encoding: 'utf8', timeout: 30000, env: sandbox(dir),
   });
   return { code: r.status, out: (r.stdout || '') + (r.stderr || '') };
 }
@@ -219,7 +221,7 @@ test('an existing config that is read-only is refused by name before anything is
 // Surface); --help still prints usage to stdout and exits 0.
 test('an unknown flag prints its usage on stderr and exits 1, with nothing on stdout; --help prints on stdout and exits 0', () => {
   const { dir } = project();
-  const cli = (args) => spawnSync(process.execPath, ['--max-old-space-size=256', path.join('scripts', 'configure.mjs'), ...args], { cwd: dir, encoding: 'utf8', timeout: 30000, env: { ...process.env, HOME: dir, USERPROFILE: dir } });
+  const cli = (args) => spawnSync(process.execPath, ['--max-old-space-size=256', path.join('scripts', 'configure.mjs'), ...args], { cwd: dir, encoding: 'utf8', timeout: 30000, env: sandbox(dir) });
   const bad = cli(['--no-such-flag']);
   assert.strictEqual(bad.status, 1, bad.stdout + bad.stderr);
   assert.strictEqual(bad.stdout, '', 'nothing on stdout: ' + bad.stdout);

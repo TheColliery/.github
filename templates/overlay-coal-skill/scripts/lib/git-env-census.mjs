@@ -87,11 +87,11 @@
 //      finding.
 //  12. a second argument of the spawn held in a variable (spawnSync('git', a, { env: gitEnv() })) is passed: node reads a non-array object there as
 //      the options and never looks at the third argument (CoalWash C6, runtime-proved), and the census cannot tell an array from an options
-//      object. The canon's own control P9 passes this idiom, so the guard is the room's own test of the helper that holds it (R6). A name declared once
+//      object. The canon's own control P9 passes this idiom, so the guard is the room's own test of the helper that holds it. A name declared once
 //      with an object literal is told apart and refused; a parameter or any other name stays passed.
 //  13. a name is trusted as a helper only while the file never WRITES it (an assignment, a compound or logical assignment, ++ or --, a
-//      destructuring target) and never BINDS it again as a parameter, a catch binding or a destructured name (CoalLedger F39 A5 A7,
-//      CoalBoard 126 129 NEW-b, CoalWash C5 N8). A write through Object.prototype refuses the whole file; a READ of a prototype method
+//      destructuring target) and never BINDS it again as a parameter, a catch binding or a destructured name (found by the
+//      reviews of three rooms). A write through Object.prototype refuses the whole file; a READ of a prototype method
 //      (Object.prototype.hasOwnProperty.call(o, k)) does not. An escaped spelling in an options key (env) is refused, because the last
 //      duplicate key wins at run time.
 //

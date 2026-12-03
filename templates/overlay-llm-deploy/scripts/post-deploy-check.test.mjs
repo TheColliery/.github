@@ -26,6 +26,9 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+// A child's home, config and temp folders are the fixture's own folder, never the operator's.
+const sandbox = (dir, extra = {}) => ({ ...process.env, HOME: dir, USERPROFILE: dir, XDG_CONFIG_HOME: dir, TEMP: dir, TMP: dir, TMPDIR: dir, ...extra });
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, 'post-deploy-check.mjs');
 
@@ -87,7 +90,7 @@ test('post-deploy-check.mjs: the pause between retry rounds never exceeds the re
     const res = spawnSync(process.execPath, [filled, '--wait', '1'], {
       encoding: 'utf8',
       timeout: 60000,
-      env: { ...process.env, NODE_OPTIONS: '--import=' + pathToFileURL(stub).href, STUB_LOG: log },
+      env: sandbox(dir, { NODE_OPTIONS: '--import=' + pathToFileURL(stub).href, STUB_LOG: log }),
     });
     assert.equal(res.status, 1, 'a page that never matches must fail loud, exit 1: ' + res.stderr + res.stdout);
     assert.match(res.stderr, /still not published after/);
@@ -122,7 +125,7 @@ test('post-deploy-check.mjs: a link in the assets folder is named as skipped, ne
     const res = spawnSync(process.execPath, [filled, '--wait', '1'], {
       encoding: 'utf8',
       timeout: 60000,
-      env: { ...process.env, NODE_OPTIONS: '--import=' + pathToFileURL(stub).href },
+      env: sandbox(dir, { NODE_OPTIONS: '--import=' + pathToFileURL(stub).href }),
     });
     assert.equal(res.status, 0, 'the committed page is served, so the check confirms: ' + res.stderr + res.stdout);
     assert.match(res.stdout, /^skipped "linked": not a regular file/m, 'the link is named: ' + res.stdout);

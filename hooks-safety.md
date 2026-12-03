@@ -46,7 +46,7 @@ This document outlines the design standards for Node.js-based terminal hooks, gi
 - **Fail-silent still binds the hatch itself.** Every hatch write is inside the same `try {} catch {}` as the code it observes—an unwritable home, a full disk, or a denied path must degrade to silence, never to a crash. The hatch may not be the thing that kills the host.
 - **Zero garbage—name the collector, do not assume one.** Whatever the hatch writes is the SKILL's own litter and the skill collects it: the same sweep that already reaps that skill's temp extends to the hatch's files, on the same staleness cutoff. **If a skill adds a hatch and names no collector, it has added a leak**—the hatch is not exempt from Phoenix #1 because it is opt-in, since the operator who switched it on is exactly the person who will forget it is on.
 
-**FOURTH TENSE:** nothing enforces any of this today. No shipped hook carries a hatch, and no gate checks that a future one is env-gated, writes to a file rather than a stream, or has a named collector. This section is the contract a hatch must meet **if** one is built; it is not a report that one exists.
+**FOURTH TENSE:** one room ships a hatch: CoalMine since `v3.26.0` (env var `COALMINE_DEBUG`, the file route only, the collector first in its staleness sweep), and its own test file tests this contract's bullets by behaviour for that room. The other rooms that ship a hook carry none yet. No flock-level gate checks that a hatch is env-gated, writes to a file rather than a stream, or has a named collector: a room's own tests are the only machine.
 
 ## 5. Localization & Adaptive Language
 
@@ -69,7 +69,7 @@ All CoalMine hooks and canary skill scripts must conform to the Phoenix Canary p
 | 8 | ไม่กลายพันธุ์ | **Deterministic** | Same input → same output, always. No random IDs, no time-based branching outside timestamp stamps. |
 | 9 | ไม่จำกัดร่าง | **Portable** | Runs on Windows, macOS, Linux without modification. Use `path.join()`, `os.homedir()`, `os.tmpdir()`. |
 | 10 | ไม่ล้ำเส้น | **Sandbox Compliant** | Never read or write outside `os.tmpdir()` (session state) and `os.homedir()/.claude/` (mode config)—EXCEPT reading the project config from the project git root: `<project>/.<agent-dir>/coal/<skill>.json` (own-agent-dir → `.claude` → `.agents` → `.gemini`, first-found-wins), LEGACY root dotfile (`.coalmine.json`/`.coaltipple.json`/`.coalboard.json`) still read until the flock's next MAJOR. (Writes stay strictly inside the two sandbox roots.) |
-| 11 | ไม่แก่ตัว | **Future-proof** | Use stable Node.js built-ins only. No deprecated APIs. Compatible with Node 22+ (the maintained LTS line the repos' CI tests, 22 · 24; 18/20 are EOL). |
+| 11 | ไม่แก่ตัว | **Future-proof** | Use stable Node.js built-ins only. No deprecated APIs. Compatible with Node 22+ (a maintained LTS line the repos' CI tests; 18 and 20 are EOL). |
 | 12 | ไม่ต้องการผู้ดูแล | **Self-healing** | On any unexpected state (corrupt temp file, missing session ID), silently skip and return cleanly. |
 | 13 | ไม่ส่งเสียง | **Zero Noise** | Hooks output NOTHING to stdout/stderr except the three sanctioned channels: the Stop hook's structured JSON block when an action is required, and conductor context injection on SessionStart or UserPromptSubmit (agent-context stdout—the shipped CB/CT/CW conductors). Everything else is silent. |
 

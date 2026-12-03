@@ -98,7 +98,7 @@ export function gateBypassVerdicts(details, expected = GATE_RULESET_BYPASS, defa
 }
 
 // UMB-216 (c), AR-75 (3) (owner 2026-09-25) -- every required check on the gate ruleset names its
-// SOURCE. Read live the same day: all nine gates carried `integration_id: null` ("any source"), so
+// SOURCE. Read live on 2026-09-25: all nine gates then existing carried `integration_id: null` ("any source"); on 2026-12-03 all ten name 15368. While it was open,
 // any app installed on the repo -- five are, per the vendor register -- could post a passing
 // `all-green`. The one source is the GitHub Actions app (`GET /apps/github-actions` -> id 15368).
 export const GATE_CHECK_SOURCE = Object.freeze({ integration_id: 15368, app: 'GitHub Actions' });

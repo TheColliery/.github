@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { sandboxEnv } from './lib/sandbox-env.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -46,7 +47,7 @@ function run(args, env = {}, state = {}) {
   const log = path.join(dir, 'calls.jsonl');
   fs.writeFileSync(stub, STUB);
   fs.writeFileSync(log, '');
-  const e = { ...process.env, NODE_OPTIONS: `--import=${pathToFileURL(stub).href}`, STUB_LOG: log, STUB_STATE: JSON.stringify({ routes: state.routes ?? ROUTES, gate: state.gate ?? GATE }), GITHUB_READ_TOKEN: 'stub-read' };
+  const e = sandboxEnv(dir, { NODE_OPTIONS: `--import=${pathToFileURL(stub).href}`, STUB_LOG: log, STUB_STATE: JSON.stringify({ routes: state.routes ?? ROUTES, gate: state.gate ?? GATE }), GITHUB_READ_TOKEN: 'stub-read' });
   delete e.GITHUB_TOKEN;
   Object.assign(e, env);
   const res = spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, ...args], { cwd: dir, encoding: 'utf8', env: e, timeout: 60000 });

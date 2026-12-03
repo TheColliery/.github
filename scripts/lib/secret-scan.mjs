@@ -49,17 +49,17 @@
 // what follows such a tag is not judged as part of the value. A tag followed by any other character
 // does not stop it.
 //
-// Also for the generic rule only (C5; 1028b, 2026-10-28): a BARE value that opens with `/` and whose regex literal, read forward from that
+// Also for the generic rule only (2026-10-28): a BARE value that opens with `/` and whose regex literal, read forward from that
 // slash, is followed by a terminator or the end of the line AND holds one of `\ [ ] ( ) { } | ? * ^ $`, is a regex literal, not a secret, and
-// is not judged (the umbrella's house-backup shape: constants that hold a regex). The forward read crosses spaces and terminators both inside
+// is not judged (a shape of constants that hold a regex). The forward read crosses spaces and terminators both inside
 // and outside a class: a backslash escapes the next character, a `/` inside `[...]` does not end the literal, and the literal ends at the first
 // unescaped `/` outside a class anywhere later on the line, then takes flags `[dgimsuyv]*`. It gives up after LITERAL_SCAN_MAX (4,096)
 // characters, and a literal that does not close within that bound is judged as a value. The residue, stated: a bare secret that opens with
-// `/`, closes with `/` and flags before a terminator, and holds one of those characters, escapes. Two shapes are the measured cases (INSPECT,
-// 1028b): `R2`, a bare value holding a `,` with the close after it; and `R3`, a bare value, then a space, then text that holds a metacharacter
+// `/`, closes with `/` and flags before a terminator, and holds one of those characters, escapes. Two shapes are the measured cases (a review,
+// the 2026-10-28 review): a bare value holding a `,` with the close after it; and a bare value, then a space, then text that holds a metacharacter
 // and a later `/`. A literal followed directly by `<` is judged, not skipped (the safe direction). A quoted value is always judged.
 //
-// Also for the generic rule only (LWK-277): a constant that NAMES the environment variable of a secret is not judged. Three
+// Also for the generic rule only: a constant that NAMES the environment variable of a secret is not judged. Three
 // conditions, all required: a left name that says it holds a name (it ends in `_ENV`, `_VAR`, `_VARIABLE`, `_ENVIRONMENT`, `_NAME`,
 // `_ENVVAR`, or is camelCase `…Env`, `…Var`, `…Name`); a value of at least two all-caps segments joined by `_`, each a short token (up
 // to three characters, a letter first: `R2`, `ID`, `KEY`) or a pronounceable word of four or more capitals with a vowel, the whole at
@@ -99,13 +99,15 @@ const L = b`(?:(?<![A-Za-z0-9_])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))`;
 // exact shape of the key just before (`prev`, with an optional `_`), and the end guard, where a key is named, also
 // accepts the next key only when that key is WHOLE, so a prefix alone is not a key. Each adjacency is one alternative
 // naming its own provider, so a word that merely holds a prefix stays refused.
-// WIRED PER PROVIDER (C5; the pair counts were measured on the lib before and after): aws, github classic, google, sendgrid
+// WIRED PER PROVIDER (the pair counts were measured on the lib before and after): aws, github classic, google, sendgrid
 // and stripe-live are FOUND AS A GLUED RUN, one hit per key, on all three joins. The open-ended runs swallow a glued run as ONE hit: gitlab,
 // the two square shapes, anthropic, openai-style and slack do not stop at a key boundary, so back to back and joined by `_` they read as
 // one hit; joined by `-` gitlab reads one. GITHUB FINE-GRAINED IS THE EXCEPTION, a stated limit pinned by a test: a glued PAIR back to back or
 // by `_` reads one hit, a glued RUN of three or more back to back or by `_` reads ZERO (its body cap ends inside the run, never on a word
 // boundary), and joined by `-` it reads one hit per key. No provider finds a glued pair at zero; github fine-grained finds none for a run of three or more.
 const GLUE_START = (prev) => b`(?:${L}|(?<=${prev}))`;
+// Each glued pattern below opens with a zero-width lookahead that names its key's literal head, ahead of GLUE_START. A position that cannot
+// open the head is refused at once, so the glue's lookbehind is reached only where a key can begin.
 const AWS_PREFIX = b`(?:AK` + b`IA|AS` + b`IA)`;
 const AWS_KEY = AWS_PREFIX + b`[0-9A-Z]{16}`;
 const GH_KEY = b`gh[pousr]_[A-Za-z0-9]{36,255}`;
@@ -119,7 +121,7 @@ const STRIPE_HEAD = b`(?:sk|rk)` + b`_live_`;
 const STRIPE_KEY = STRIPE_HEAD + b`[A-Za-z0-9]{24,}`;
 
 export const PATTERNS = Object.freeze([
-  { name: 'aws-access-key-id', re: new RegExp(GLUE_START(b`${AWS_KEY}_?`) + AWS_PREFIX + b`[0-9A-Z]{16}(?:\b|(?=_?${AWS_KEY}))`) },
+  { name: 'aws-access-key-id', re: new RegExp(b`(?=${AWS_PREFIX})` + GLUE_START(b`${AWS_KEY}_?`) + AWS_PREFIX + b`[0-9A-Z]{16}(?:\b|(?=_?${AWS_KEY}))`) },
   // Two shapes. The classic token: a prefix and 36-255 base62 characters. The stateless App installation token: `ghs_APPID_JWT`,
   // about 520 characters (GitHub's changelogs of 2026-10-02 and 2026-05-15, its 2026-04-24 notice and its installation-token docs,
   // read 2026-10-04). None of those pages says what APPID is, and the vendor's own recommended pattern, `ghs_[A-Za-z0-9\.\-_]{36,}`,
@@ -127,10 +129,10 @@ export const PATTERNS = Object.freeze([
   // `-`) with a floor of 100, far above the 40-character legacy form; it never asks for an APPID alphabet. The cost: a snake_case
   // identifier of 100 or more characters right after `ghs_` also fires. The run is open-ended on purpose (no `\b`, no upper bound): a
   // bound would let a longer token through, and a match starts only at the prefix, so the cost stays linear.
-  { name: 'github-token', re: new RegExp(GLUE_START(b`${GH_KEY}_?`) + b`gh` + b`(?:[pousr]_[A-Za-z0-9]{36,255}(?:\b|(?=_?${GH_KEY}))|s_[A-Za-z0-9_.-]{100,})`) },
+  { name: 'github-token', re: new RegExp(b`(?=gh)` + GLUE_START(b`${GH_KEY}_?`) + b`gh` + b`(?:[pousr]_[A-Za-z0-9]{36,255}(?:\b|(?=_?${GH_KEY}))|s_[A-Za-z0-9_.-]{100,})`) },
   { name: 'github-fine-grained-pat', re: new RegExp(L + b`github` + b`_pat_[A-Za-z0-9_]{50,255}\b`) },
   { name: 'gitlab-pat', re: new RegExp(L + b`gl` + b`pat-[A-Za-z0-9_-]{20,}`) },
-  { name: 'sendgrid-api-key', re: new RegExp(GLUE_START(b`${SENDGRID_KEY}_?`) + SENDGRID_KEY + b`(?:\b|(?=_?${SENDGRID_KEY}))`) },
+  { name: 'sendgrid-api-key', re: new RegExp(b`(?=S` + b`G\.)` + GLUE_START(b`${SENDGRID_KEY}_?`) + SENDGRID_KEY + b`(?:\b|(?=_?${SENDGRID_KEY}))`) },
   { name: 'square-access-token', re: new RegExp(L + b`sq0` + b`atp-[A-Za-z0-9_-]{22,}`) },
   { name: 'square-oauth-secret', re: new RegExp(L + b`sq0` + b`csp-[A-Za-z0-9_-]{43,}`) },
   { name: 'anthropic-api-key', re: new RegExp(L + b`sk` + b`-ant-[A-Za-z0-9_-]{32,}`) },
@@ -139,8 +141,8 @@ export const PATTERNS = Object.freeze([
   // that miss is the price of not flagging every long hyphenated identifier.
   { name: 'openai-style-api-key', re: new RegExp(L + b`sk` + b`-(?!ant-)(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{32,}`), check: hasMix },
   { name: 'slack-token', re: new RegExp(L + b`xo` + b`x[abprs]-[A-Za-z0-9-]{10,}`) },
-  { name: 'stripe-live-key', re: new RegExp(GLUE_START(b`${STRIPE_HEAD}[A-Za-z0-9]{24,256}_?`) + STRIPE_KEY + b`(?:\b|(?=_?${STRIPE_KEY}))`) },
-  { name: 'google-api-key', re: new RegExp(GLUE_START(GOOGLE_KEY) + GOOGLE_PREFIX + b`[0-9A-Za-z_-]{35}(?:(?![0-9A-Za-z_-])|(?=[_-]?${GOOGLE_PREFIX}[0-9A-Za-z_-]{35}))`) },
+  { name: 'stripe-live-key', re: new RegExp(b`(?=${STRIPE_HEAD})` + GLUE_START(b`${STRIPE_HEAD}[A-Za-z0-9]{24,256}_?`) + STRIPE_KEY + b`(?:\b|(?=_?${STRIPE_KEY}))`) },
+  { name: 'google-api-key', re: new RegExp(b`(?=${GOOGLE_PREFIX})` + GLUE_START(GOOGLE_KEY) + GOOGLE_PREFIX + b`[0-9A-Za-z_-]{35}(?:(?![0-9A-Za-z_-])|(?=[_-]?${GOOGLE_PREFIX}[0-9A-Za-z_-]{35}))`) },
   { name: 'private-key-pem', re: new RegExp(DASH5 + b`BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?` + DASH5) },
 ]);
 
@@ -238,20 +240,20 @@ function readsAsCode(line, start, end) {
   if ((letters.match(/[A-Z]/g) || []).length > CODE_UPPER_SHARE * letters.length) return false;
   return /[_.]|[a-z][A-Z]/.test(v); // code names are joined by `_`, `.` or a camelCase hump; plain words are not
 }
-// A BARE value that is a regex literal (C5, LIMITS above; 1028b, 2026-10-28): the literal is read FROM ITS OPENING SLASH, not from the
+// A BARE value that is a regex literal (LIMITS above; 2026-10-28): the literal is read FROM ITS OPENING SLASH, not from the
 // value's end. The value walker ends a bare value at its first terminator, and a terminator can sit inside a regex (`)` in `(pem|key)`,
 // `,` in `{40,}`), so the slice the walker judges can hold a regex's head with no closing `/`. regexLiteralEnd scans the literal through its
 // own grammar: a backslash escapes the next character. The scan crosses spaces and terminators both inside and outside a class, and a `/`
 // inside `[...]` does not end it: the literal ends at the first unescaped `/` outside a class anywhere later on the line, within
 // LITERAL_SCAN_MAX characters, then takes flags `[dgimsuyv]*`. The literal is skipped only when a terminator or the end of the line
-// follows AND it holds a character a base64 secret never holds (REGEX_ONLY_CHARS). The umbrella's house-backup constants are this shape.
+// follows AND it holds a character a base64 secret never holds (REGEX_ONLY_CHARS). Constants that hold a regex of that kind have this shape.
 const REGEX_ONLY_CHARS = /[\\[\](){}|?*^$]/;
 const LITERAL_FLAGS = 'dgimsuyv';
 const TERMINATOR_AFTER = /[\s"'\x60,;)&]/;
-// X-1 (1028b, 2026-10-28): the forward read is bounded. A literal that does not close within this many characters of its opening slash is
+// (2026-10-28): the forward read is bounded. A literal that does not close within this many characters of its opening slash is
 // judged as a value, the safe direction, so M never-closing candidates on one line cost M x a constant, not M x the line length.
 const LITERAL_SCAN_MAX = 4096;
-// Test hook (1029b): counted units of work, read by the tests only through the two functions exported below; no caller reads them.
+// Test hook: counted units of work, read by the tests only through the two functions exported below; no caller reads them.
 const work = { literal: 0, cover: 0 };
 function regexLiteralEnd(line, start) {
   if (line[start] !== '/') return -1;
@@ -265,7 +267,7 @@ function regexLiteralEnd(line, start) {
     if (c === '[') { inClass = true; continue; }
     if (c === '/') {
       let j = i + 1;
-      // 1103e: a literal has at most eight distinct flags, so a longer run is not a literal, and the run is read at most eight characters.
+      // A literal has at most eight distinct flags, so a longer run is not a literal, and the run is read at most eight characters.
       while (j < line.length && j - i - 1 < LITERAL_FLAGS.length && LITERAL_FLAGS.includes(line[j])) { work.literal++; j++; }
       return j;
     }
@@ -291,7 +293,7 @@ export function shannon(s) {
   return h;
 }
 
-// LWK-277: a constant that NAMES an environment variable holds a name, not a secret. The left name must end in a word that says so
+// A constant that NAMES an environment variable holds a name, not a secret. The left name must end in a word that says so
 // (`SECRET_ENV`, `token_env_name`, camelCase `secretEnvVar`, `apiKeyName`), and the value must be an environment-variable name:
 // two or more `_`-joined all-caps segments, each a short token (up to three characters, a letter first: R2, ID, KEY) or a word of
 // four or more capitals that pronounce (a quarter of them vowels, Y counted, and no run of four consonants), with at least three
@@ -347,7 +349,7 @@ function genericValues(line) {
     const v = line.slice(start, end);
     if (!/[0-9]/.test(v) || !/[A-Za-z]/.test(v)) continue;
     if (/^[0-9a-f-]+$/i.test(v)) continue;
-    if (isEnvName(v) && isPointerName(m[1]) && NAME_RE.test(v)) continue; // a constant that names a secret's environment variable holds a name (LWK-277)
+    if (isEnvName(v) && isPointerName(m[1]) && NAME_RE.test(v)) continue; // a constant that names a secret's environment variable holds a name
     if (shannon(v) < ENTROPY_THRESHOLD) continue;
     out.push({ value: v, start, end });
   }
@@ -406,7 +408,7 @@ function coveredBy(spans, reach, g) {
   }
   return idx >= 0 && reach[idx] >= g.end;
 }
-// Test hook (1029b): kind is "literal" (regex-literal read steps) or "cover" (containment probes). Never called by the scanner.
+// Test hook: kind is "literal" (regex-literal read steps) or "cover" (containment probes). Never called by the scanner.
 export function _workCountForTests(kind) { return work[kind]; }
 export function _resetWorkCountForTests() { work.literal = 0; work.cover = 0; }
 
@@ -472,10 +474,10 @@ function bomKinds(b) {
   if (b.length >= 2 && ((b[0] === 0xff && b[1] === 0xfe) || (b[0] === 0xfe && b[1] === 0xff))) return ['utf16'];
   return [];
 }
-// ------------------------------------------------------------ WIDE-SPELLED KEYS (20f)
+// ------------------------------------------------------------ WIDE-SPELLED KEYS
 // A file with no mark whose NULs the skew test does not read as wide text (big-endian and little-endian text in one file, balancing each other; or text
 // of one order beside other NUL-bearing bytes) is NOT guessed to be wide text: a guess from the shape of the NULs reads fonts and PE files as text
-// (the 7edf02c review's H1). Its raw bytes are searched instead for the PATTERNS' keys in their four wide spellings: each character followed by one
+// (a review finding on that rule). Its raw bytes are searched instead for the PATTERNS' keys in their four wide spellings: each character followed by one
 // NUL (UTF-16LE) or preceded by one (UTF-16BE), followed by three (UTF-32LE) or preceded by three (UTF-32BE), at every byte offset. Only the
 // provider patterns run on what is found, never the generic high-entropy rule: a binary's bytes match a provider key's prefix and body only when it
 // holds the key. A run of such characters (printable ASCII or a tab) holds no line break, so it is one line; a match is reported at the raw line where
@@ -507,7 +509,7 @@ function spelledIn(text, onMatch) {
       const first = run.index + lead; // the run's first character
       let chars = '';
       for (let i = lead; i < run[0].length; i += w) chars += run[0][i];
-      // The character before the run is put in front of it only in a big-endian reading (21i, 21g thread A): there the byte w before the run's first character
+      // The character before the run is put in front of it only in a big-endian reading: there the byte w before the run's first character
       // is the character of little-endian text read one byte on ('x', NUL, 'g', NUL ... read as NUL, 'g' ...), the reading that would let a glued key through.
       // In a little-endian reading a spelled character before the run is part of the run, so the unit before is a character a spelling cannot hold and does
       // not glue: judged by its first byte, U+0441 (bytes 41 04) read as the letter A and the key after it was dropped. Stated limit, pinned by a test: in a
@@ -526,25 +528,25 @@ function spelledIn(text, onMatch) {
   }
 }
 // The search over bytes in windows of SPELL_WINDOW + SPELL_CARRY bytes, each starting SPELL_WINDOW after the one before, so neighbours overlap by SPELL_CARRY
-// and a window holds a bounded number of bytes whatever the file's size. 21a (a carrier's pull request: CodeRabbit Verify's false rejection, and the fingerprint of a
+// and a window holds a bounded number of bytes whatever the file's size. Found on a carrier's pull request (CodeRabbit Verify's false rejection, and the fingerprint of a
 // key cut by a window): a match is reported by ONE window, the one that OWNS its first byte. A window owns from SPELL_EDGE bytes past its start (the first
 // owns from 0) up to SPELL_EDGE bytes past the next window's start (the last owns to the end), so the owners tile the file. The window's text runs on past
 // what it owns by SPELL_CARRY - SPELL_EDGE bytes, longer than any provider key the patterns accept whole: a match it owns ends inside its text, so a word cut
 // by the window's end (the end of the text satisfying a pattern's closing boundary) is never reported, and a key that crosses an edge is fingerprinted whole.
 // SPELL_EDGE bytes before what a window owns keep the character before a key in view, so a glued key is refused as anywhere. A window with no NUL, or no
-// character a spelling can hold, is skipped (a run of zeros costs one scan for each). The gap 21a named (a match longer than SPELL_CARRY - SPELL_EDGE bytes cut at
-// its owner's text end) is closed in spelledHits at 21i: a window whose owned match reaches its text end is read again further, so the match keeps its whole value.
+// character a spelling can hold, is skipped (a run of zeros costs one scan for each). The gap (a match longer than SPELL_CARRY - SPELL_EDGE bytes cut at
+// its owner's text end) is closed in spelledHits: a window whose owned match reaches its text end is read again further, so the match keeps its whole value.
 // The gate's probe needs no such read: a cut match of an open-ended pattern still matches, and the probe keeps no value, only whether a key was seen.
-// FINGERPRINTS THAT MOVED at 21i, for a room that committed an acknowledgment of one: a wide-spelled match longer than SPELL_CARRY - SPELL_EDGE bytes that
+// FINGERPRINTS THAT MOVED (a match cut at the window's text end, now kept whole), for a repository that committed an acknowledgment of one: a wide-spelled match longer than SPELL_CARRY - SPELL_EDGE bytes that
 // runs past its window's text end (it starts in the window's owned range, wherever, and start + length passes the window's start + 1 MiB + 16 KiB; a file not
-// read as wide text and larger than 1 MiB) was fingerprinted on the cut value and is now fingerprinted on the whole value (measured by the 21i INSPECT: a
+// read as wide text and larger than 1 MiB) was fingerprinted on the cut value and is now fingerprinted on the whole value (measured by a review of that fix: a
 // 48,000-byte match starting 30,000 bytes before the owned end moved too). No other fingerprint moved.
-// FINGERPRINTS THAT MOVED at 21a (7f15919), for a room that committed an acknowledgment of one: in a file that is not read as wide text and is larger than 1 MiB, a
+// FINGERPRINTS THAT MOVED (a match across a 1 MiB offset, now kept whole), for a repository that committed an acknowledgment of one: in a file that is not read as wide text and is larger than 1 MiB, a
 // wide-spelled match that crosses an offset k x 1 MiB (k >= 1) and whose cut prefix already matched a pattern (an open-ended or long body: openai-style, glpat, slack,
 // square) was fingerprinted on the cut value and is now fingerprinted on the whole value; and a match longer than SPELL_CARRY - SPELL_EDGE bytes that starts within
-// SPELL_EDGE bytes after such an offset was whole and was then cut (the gap 21a named, whole again since 21i). Every other fingerprint is unchanged; a 40-character github key across an
+// SPELL_EDGE bytes after such an offset was whole and was then cut (the gap, whole again since the window read-again change above). Every other fingerprint is unchanged; a 40-character github key across an
 // edge never moved, because its cut prefix never matched.
-// 21i (21g thread B, a carrier's pull request): SPELL_EDGE bytes of view before what a window owns held the one character a word boundary reads, but not the WHOLE
+// Found on a carrier's pull request, a dropped second glued key: SPELL_EDGE bytes of view before what a window owns held the one character a word boundary reads, but not the WHOLE
 // previous key a glued key's start guard asks for, so the second of two glued keys starting just past a window's first owned byte was dropped. Every window
 // after the first now also holds SPELL_LEAD bytes before its start, read only as context: ownership is unchanged, so no fingerprint moves; a glued key that was
 // dropped there is now found. SPELL_LEAD is more than four bytes for each of the 265 characters the longest start guard reads (a stripe key: its 8-character head,
@@ -569,7 +571,7 @@ export function spelledHits(bytes, file = '') {
   for (let at = 0; ; at += SPELL_WINDOW) {
     const last = at + SPELL_WINDOW + SPELL_CARRY >= bytes.length;
     const lead = at === 0 ? 0 : SPELL_LEAD;
-    // 21i (the 21a named gap): a match the window owns that reaches the end of its text may be cut there, so the window is read again over twice as many bytes
+    // A match the window owns that reaches the end of its text may be cut there, so the window is read again over twice as many bytes
     // past its start, until every match it owns ends inside its text or the text reaches the file's end; only then are its matches kept, whole.
     let end = last ? bytes.length : at + SPELL_WINDOW + SPELL_CARRY;
     for (;;) {
@@ -660,7 +662,7 @@ export function wideTexts(bytes, extra = []) {
 }
 // THE BOUND on what one blob (or one hunk of added lines) may cost: wide text larger than this is not decoded. Decoding holds every reading at
 // once (four for UTF-16, eight for UTF-32, each about the size of the bytes) and the cost grows with the size, so a large file of 16-bit samples,
-// which the rule reads as UTF-16, could exhaust memory on every commit. 8 MiB: no tracked file in any room is larger (the reviewer's census,
+// which the rule reads as UTF-16, could exhaust memory on every commit. 8 MiB: no tracked file in the repositories surveyed is larger (a census of the tracked files,
 // 2026-11-15), and decoding 8 MiB of 16-bit samples took 3.3 s and a 242 MiB peak on one Windows machine (32 MiB took 13 s and 1.4 GB
 // before the bound). Past the bound the scan does not pass: the bytes get a hit of their
 // own, WIDE_TOO_LARGE, whose fingerprint is that of the file and its exact bytes, so an acknowledgement covers those bytes only and a change asks again.
@@ -676,7 +678,7 @@ function wideLayouts(bytes, extra = []) {
   }
   return out;
 }
-// For one decoded reading, the decoded line on which a raw line's bytes sit (20b, the da5b7e9 review's M1). The raw UTF-8 reading breaks a line at EVERY 0x0A byte, a 0x0A inside a
+// For one decoded reading, the decoded line on which a raw line's bytes sit (a review finding on the line numbers). The raw UTF-8 reading breaks a line at EVERY 0x0A byte, a 0x0A inside a
 // wide character included; a decoded newline is a code unit whose value is 0x0A, and its 0x0A byte (the unit's first byte in little-endian order, its last in big-endian) is one of
 // those raw breaks. So every raw line lies inside one decoded line, and raw line r sits on decoded line 1 + the number of decoded newlines among the r - 1 raw breaks before it.
 function decodedLineMap(bytes, breaks, { width, offset, le }) {
@@ -693,9 +695,9 @@ function decodedLineMap(bytes, breaks, { width, offset, le }) {
   return map;
 }
 // The merge of one raw reading's hits with the wide readings' hits (readings in order, best first). Every raw hit keeps its pattern, fingerprint and place in the list, and is reported
-// at the line in the DECODED text where its bytes sit (20b): its raw line mapped through the reading that first holds its key, or through the best reading when none does, and
-// through the byte-order mark's reading when the file has a mark that fits it (lineOf, built by scanBytes, states the rule once; 20d, 20e). No
-// pairing by count or by ordinal: 20a's equal-count rule and the ordinal before it each named a wrong line in some shape (t352; the da5b7e9 review's two cases), because the raw
+// at the line in the DECODED text where its bytes sit: its raw line mapped through the reading that first holds its key, or through the best reading when none does, and
+// through the byte-order mark's reading when the file has a mark that fits it (lineOf, built by scanBytes, states the rule once). No
+// pairing by count or by ordinal: an equal-count rule, once tried, and the ordinal before it each named a wrong line in some shape (two cases a review found), because the raw
 // and the decoded readings can find different occurrences of one key. A key only a wide reading found is added once, at that reading's line, as before. The count and the
 // fingerprint of every raw hit are unchanged.
 function mergeWide(raw, readings, keyOf, lineOf) {
@@ -706,7 +708,7 @@ function mergeWide(raw, readings, keyOf, lineOf) {
     for (const [k, list] of byKey) if (!won.has(k)) won.set(k, { list, ri });
   });
   // It does not report a decoded occurrence of a key the raw reading also found elsewhere: one line per raw hit, so a second occurrence is named once the first is removed
-  // (UMB4-048, a design change for its own unit: reporting it would change the hit count).
+  // (a design change of its own: reporting it would change the hit count).
   const inRaw = new Set();
   const out = raw.map((h) => {
     const k = keyOf(h);
@@ -714,7 +716,7 @@ function mergeWide(raw, readings, keyOf, lineOf) {
     const w = won.get(k);
     return { ...h, line: lineOf(w ? w.ri : -1, h.line) };
   });
-  // Named gap (UMB4-048, the 6ea2246 review's L2): a key only a decoded reading holds keeps that reading's own line, so in a file that mixes byte orders it can name line 1.
+  // Named gap (a review finding): a key only a decoded reading holds keeps that reading's own line, so in a file that mixes byte orders it can name line 1.
   for (const [k, w] of won) if (!inRaw.has(k)) out.push(w.list[0]);
   return out;
 }
@@ -728,17 +730,17 @@ export function scanBytes(bytes, file = '') {
     return [...scanText(bytes.toString('utf8'), file, { nulDrop: false }), { line: 1, pattern: WIDE_TOO_LARGE, fp: tooLarge(bytes, file) }];
   }
   const hits = scanText(bytes.toString('utf8'), file, { nulDrop: wide });
-  if (!wide) return [...hits, ...spelledHits(bytes, file)]; // 20f: not wide text, so its keys are searched in their wide spellings, never decoded
+  if (!wide) return [...hits, ...spelledHits(bytes, file)]; // Not wide text, so its keys are searched in their wide spellings, never decoded
   const layouts = wideLayouts(bytes);
   const breaks = [];
   for (let i = 0; i < bytes.length; i++) if (bytes[i] === 0x0a) breaks.push(i);
   const maps = new Map(); // one line map per reading, built when a hit first needs it
   const mapOf = (ri) => { if (!maps.has(ri)) maps.set(ri, decodedLineMap(bytes, breaks, layouts[ri])); return maps.get(ri); };
-  // Which reading a raw hit's line is mapped through (lineOf, below, is the rule; this says why). A file with a byte-order mark: the mark's reading (20d, CodeRabbit on
-  // Kolwen PR 197: the first reading that holds a key can be one the file is not written in, little-endian bytes appended to a big-endian file, and a little-endian reading
-  // counts none of its newlines), EXCEPT where the reading that holds the key decodes MORE newlines than the mark's (20e: a mark that lies about the body, or a stray byte
+  // Which reading a raw hit's line is mapped through (lineOf, below, is the rule; this says why). A file with a byte-order mark: the mark's reading (a case an outside reviewer found, CodeRabbit on
+  // one pull request: the first reading that holds a key can be one the file is not written in, little-endian bytes appended to a big-endian file, and a little-endian reading
+  // counts none of its newlines), EXCEPT where the reading that holds the key decodes MORE newlines than the mark's (a case a review named: a mark that lies about the body, or a stray byte
   // after a true mark); then the key's reading names the line. A file with no mark: the reading that first holds the key (a UTF-32 file shifted off its grid by a stray byte is decoded only at its own offset), and for a
-  // key no reading holds (20c, the re-check's N1), of the readings at offset 0 (a file starts on a character), the one that decodes the most newlines (the first of a tie); a
+  // key no reading holds (a finding of a re-check), of the readings at offset 0 (a file starts on a character), the one that decodes the most newlines (the first of a tie); a
   // reading at another offset can count a 0x0A inside a character as a newline. Named gap: a file with NO mark that mixes byte orders still takes its key's first reading.
   let marked;
   const markReading = () => {
@@ -756,7 +758,7 @@ export function scanBytes(bytes, file = '') {
     for (let ri = 1; ri < layouts.length; ri++) if (layouts[ri].offset === 0 && mapOf(ri).newlines > mapOf(best).newlines) best = ri;
     return best;
   };
-  // 20e (the 6ea2246 review's L1): the mark's reading is used only where it fits the file at least as well as the reading that holds the key, measured by the newlines each
+  // A review finding: the mark's reading is used only where it fits the file at least as well as the reading that holds the key, measured by the newlines each
   // decodes. A mark that lies about the body (a big-endian mark over little-endian text), or a stray byte after a true mark (the body at an odd offset), decodes fewer
   // newlines than the reading that holds the key, and that reading's line stands.
   const lineOf = (ri, line) => {
@@ -767,7 +769,7 @@ export function scanBytes(bytes, file = '') {
   return mergeWide(hits, wideTexts(bytes).map((text) => scanText(text, file)), (h) => `${h.pattern} ${h.fp}`, lineOf);
 }
 // The patch is a --unified=0 stream (scanPatch's contract; the push scan's own `git show --unified=0`): a hunk holds no context line, so its added lines are
-// contiguous from the hunk's + line and an added line's number is that line plus its index among them, here and in scanPatchText (21a, reading 4: a patch with context
+// contiguous from the hunk's + line and an added line's number is that line plus its index among them, here and in scanPatchText (a patch with context
 // lines is outside the contract and would be numbered from its first context line).
 // The wide reading of a patch held as BYTES: the added lines of each hunk are joined back into the byte run they were cut from (git cuts at every
 // 0x0A byte, even inside a wide character, and marks a last line with no line break with a "\ No newline" line), and each run the rule reads as
@@ -799,8 +801,8 @@ function scanPatchWide(bytes, opts) {
       else {
         const decoded = wideTexts(runBytes, mark.kinds);
         const texts = decoded.length ? [...decoded, runBytes.toString('utf8')] : [];
-        if (!decoded.length) for (const h of spelledHits(runBytes, file)) hits.push({ commit, file, line: start + h.line - 1, pattern: h.pattern, fp: h.fp }); // 20f, as scanBytes
-        // 21i (21h D13): with the committed file's line map, a decoded reading's line counts from the decoded line where the hunk starts, and the UTF-8 reading's
+        if (!decoded.length) for (const h of spelledHits(runBytes, file)) hits.push({ commit, file, line: start + h.line - 1, pattern: h.pattern, fp: h.fp }); // the same rule as scanBytes
+        // With the committed file's line map, a decoded reading's line counts from the decoded line where the hunk starts, and the UTF-8 reading's
         // raw line is mapped as a whole; with none (a run that holds line 1, or a file with no mark) the lines are git's, as before
         const at = (raw) => (mark.lineOf ? mark.lineOf(raw) : raw);
         texts.forEach((text, i) => {
@@ -866,7 +868,7 @@ function unquotePath(p) {
   }
   return utf8Path(Buffer.from(bytes));
 }
-// A path's bytes as text, or an EPATHBYTES error naming them when they are not UTF-8 (21a, a carrier's pull request): decoded, two such paths would become one name, and their
+// A path's bytes as text, or an EPATHBYTES error naming them when they are not UTF-8 (found in a carrier's pull request): decoded, two such paths would become one name, and their
 // hits one fingerprint that one acknowledgment clears for both. The caller (the gate's push scan) turns the error into a failure that names the path.
 function utf8Path(bytes) {
   const s = bytes.toString('utf8');
@@ -912,7 +914,7 @@ function scanPatchText(patch, opts, nulDrop) {
     if (l.startsWith('\0COMMIT ')) { commit = l.slice(8).trim(); file = null; inHeader = false; continue; }
     if (l.startsWith('diff --git ') || l.startsWith('diff --cc ')) { file = null; inHeader = true; continue; }
     if (inHeader && l.startsWith('+++ ')) {
-      // git ends a `+++` path with ONE TAB when the name holds a space, quoted or not (27D-2, git 2.56.0). An unquoted name never holds a
+      // git ends a `+++` path with ONE TAB when the name holds a space, quoted or not (git 2.56.0). An unquoted name never holds a
       // raw TAB (git writes it as \t), so that one trailing TAB is the separator and never part of the name.
       const p = dropOneTab(l.slice(4));
       file = p === '/dev/null' ? null : unquotePath(p).replace(/^b\//, '');
@@ -949,14 +951,29 @@ export function parsePushRefs(stdinText) {
   return refs;
 }
 
+// Every git call that reads a pushed object takes these first. A replace ref (git replace) changes a commit's parents, tree or message
+// for every reader that honours it, so the range, the objects and the text must all be read with replace refs off.
+export const NO_REPLACE = ['-c', 'core.useReplaceRefs=false'];
+
+// Whether this clone holds a commit (git cat-file -e). The scanner and the gate's name rule read one pushed range through this one test.
+export function holdsCommit(git) {
+  return (sha) => { try { git([...NO_REPLACE, 'cat-file', '-e', `${sha}^{commit}`]); return true; } catch { return false; } };
+}
+
 // The rev-list arguments for one pushed ref, or null for a deletion (nothing is pushed).
 // A brand-new remote branch (remote sha all zeros), or a remote sha this clone does not hold,
 // scans every commit not already on a remote-tracking ref: the PUSH remote's own tracking refs
-// when the caller names it, every remote's when it cannot (a push to a bare URL has no name).
-// A commit held only by some OTHER remote is not on the push remote, so naming it matters.
-export function rangeArgs(ref, hasCommit, remote = null) {
+// when the caller names it. A push to a bare URL names no remote and has no tracking refs of its
+// own, so bareUrl scans the WHOLE range instead: every commit the push sends. Its cost is the full
+// history of a new branch pushed to a new URL, a rare event. With neither a name nor bareUrl (a
+// run by hand), every remote's tracking refs count. A commit held only by some OTHER remote is not
+// on the push remote, so naming it matters.
+export function rangeArgs(ref, hasCommit, remote = null, bareUrl = false) {
   if (ZERO.test(ref.localSha)) return null;
-  if (ZERO.test(ref.remoteSha) || !hasCommit(ref.remoteSha)) return [ref.localSha, '--not', remote ? `--remotes=${remote}` : '--remotes'];
+  if (ZERO.test(ref.remoteSha) || !hasCommit(ref.remoteSha)) {
+    if (bareUrl) return [ref.localSha];
+    return [ref.localSha, '--not', remote ? `--remotes=${remote}` : '--remotes'];
+  }
   return [`${ref.remoteSha}..${ref.localSha}`];
 }
 
@@ -991,7 +1008,7 @@ function tagChain(sha, git) {
       throw e;
     }
     seen.add(cur);
-    const text = git(['cat-file', 'tag', cur]);
+    const text = git([...NO_REPLACE, 'cat-file', 'tag', cur]);
     chain.push({ sha: cur, text });
     const head = text.split(/\r?\n\r?\n/, 1)[0];
     const obj = /^object ([0-9a-f]{40,64})$/m.exec(head);
@@ -1007,7 +1024,7 @@ function tagChain(sha, git) {
 }
 
 // Scan everything being pushed. git(args) -> stdout is injected by the caller and must THROW when
-// git fails. opts: { remote, skipFile } (see rangeArgs and scanPatch).
+// git fails. opts: { remote, bareUrl, skipFile } (see rangeArgs and scanPatch).
 //
 // Per commit: the ADDED lines of its diff, with --text so a file git would call binary (a NUL
 // byte, a -diff attribute) is still read; and its full message (%B), fetched separately so a
@@ -1025,20 +1042,21 @@ function tagChain(sha, git) {
 export function scanPushed(stdinText, git, opts = {}) {
   const refs = parsePushRefs(stdinText);
   const remote = opts.remote === undefined || opts.remote === null || opts.remote === '' ? null : checkRemote(opts.remote);
-  const hasCommit = (sha) => { try { git(['cat-file', '-e', `${sha}^{commit}`]); return true; } catch { return false; } };
+  const bareUrl = opts.bareUrl === true;
+  const hasCommit = holdsCommit(git);
   // The committed file's mark (its byte-order mark): a patch's zero-context hunk does not carry a mark on an unchanged line 1. Read once per file, and
   // only for a run past line 1 that holds a NUL byte (see scanPatchWide): one git call, cat-file blob, which returns the whole blob (git has no head
   // read), so a blob past the caller's git buffer throws and the scan fails. A marked blob past WIDE_DECODE_MAX_BYTES is not decoded: it gets the
-  // fail-closed WIDE_TOO_LARGE hit, keyed by the SHA-256 of its bytes, the tree scan's key for the same file (21i, 21h D14; until then its git blob id, a second fingerprint
+  // fail-closed WIDE_TOO_LARGE hit, keyed by the SHA-256 of its bytes, the tree scan's key for the same file (before that change, its git blob id, a second fingerprint
   // for one file). An unmarked blob past the bound passes on its bytes, as the tree scan passes it.
   const bomOf = (commit, file) => {
     const spec = `${commit}:${file}`;
-    const head = git(['cat-file', 'blob', spec], { buffer: true });
+    const head = git([...NO_REPLACE, 'cat-file', 'blob', spec], { buffer: true });
     if (!Buffer.isBuffer(head)) { const e = new Error('the committed file could not be read as bytes'); e.code = 'EBOMREAD'; throw e; }
     const kinds = bomKinds(head);
-    if (kinds.length && head.length > WIDE_DECODE_MAX_BYTES) return { tooLarge: createHash('sha256').update(head).digest('hex') }; // 21i: the tree scan's key for the same bytes
+    if (kinds.length && head.length > WIDE_DECODE_MAX_BYTES) return { tooLarge: createHash('sha256').update(head).digest('hex') }; // The tree scan's key for the same bytes
     if (!kinds.length) return { kinds };
-    // 21i (21h D13): a hunk's start is git's line number, which counts every 0x0A byte, one inside a wide character too, so it can sit past the decoded line a reader
+    // A hunk's start is git's line number, which counts every 0x0A byte, one inside a wide character too, so it can sit past the decoded line a reader
     // sees. The mark gives the file's layout; its line map turns a raw line of the committed file into the decoded line where its bytes sit (as scanBytes maps a raw hit).
     const breaks = [];
     for (let i = head.indexOf(0x0a); i >= 0; i = head.indexOf(0x0a, i + 1)) breaks.push(i);
@@ -1052,7 +1070,7 @@ export function scanPushed(stdinText, git, opts = {}) {
   const notCommits = [];
   for (const ref of refs) {
     if (ZERO.test(ref.localSha)) continue;
-    const type = git(['cat-file', '-t', `${ref.localSha}^{}`]).trim();
+    const type = git([...NO_REPLACE, 'cat-file', '-t', `${ref.localSha}^{}`]).trim();
     if (type !== 'commit') notCommits.push({ ref: ref.localRef, sha: ref.localSha, type });
   }
   if (notCommits.length) {
@@ -1064,19 +1082,26 @@ export function scanPushed(stdinText, git, opts = {}) {
   const ranges = [];
   const shas = new Set();
   for (const ref of refs) {
-    const args = rangeArgs(ref, hasCommit, remote);
+    const args = rangeArgs(ref, hasCommit, remote, bareUrl);
     if (!args) continue;
-    const list = git(['rev-list', ...args]).split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const list = git([...NO_REPLACE, 'rev-list', ...args]).split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     for (const s of list) shas.add(s);
     ranges.push({ ref, list });
   }
   const bySha = new Map();
   for (const sha of shas) {
     // asked for as bytes, so wide text in it can be decoded; a caller whose git() returns a string still gets the UTF-8 reading
-    const patch = git(['-c', 'core.quotepath=off', 'show', '--format=%x00COMMIT %H', '--unified=0', '--text',
-      '--no-color', '--no-ext-diff', '--no-textconv', '--diff-merges=first-parent', sha], { buffer: true });
+    // The patch's shape is pinned by options, which beat the pusher's own git configuration: log.showRoot=false would hide a root commit's
+    // added lines (--root); diff.srcPrefix, diff.dstPrefix, diff.noprefix and diff.mnemonicPrefix would change the prefixes the parser strips
+    // (--src-prefix, --dst-prefix); diff.relative would shorten the paths from a subfolder (-c diff.relative=false). The message is pinned to UTF-8
+    // (--encoding) against i18n.logOutputEncoding. A replace ref (git replace) would show another commit in place of the pushed one, so every git
+    // call on a pushed object pins it (NO_REPLACE); diff.interHunkContext would merge hunks and move a line number, so the patch pins --inter-hunk-context=0.
+    const patch = git(['-c', 'core.quotepath=off', '-c', 'diff.relative=false', '-c', 'core.useReplaceRefs=false', 'show', '--root', '--src-prefix=a/',
+      '--dst-prefix=b/', '--inter-hunk-context=0', '--format=%x00COMMIT %H', '--unified=0', '--text', '--no-color', '--no-ext-diff', '--no-textconv',
+      '--diff-merges=first-parent', sha],
+    { buffer: true });
     const found = scanPatch(patch, { ...opts, bomOf }).map((h) => ({ ...h, kind: 'diff' }));
-    for (const h of scanText(git(['show', '-s', '--format=%B', sha]), MESSAGE_LABEL.message)) {
+    for (const h of scanText(git(['-c', 'core.useReplaceRefs=false', 'show', '-s', '--encoding=UTF-8', '--format=%B', sha]), MESSAGE_LABEL.message)) {
       found.push({ commit: sha, file: null, line: h.line, pattern: h.pattern, fp: h.fp, kind: 'message' });
     }
     bySha.set(sha, found);
@@ -1085,7 +1110,7 @@ export function scanPushed(stdinText, git, opts = {}) {
   let tags = 0;
   for (const { ref, list } of ranges) {
     for (const sha of list) for (const h of bySha.get(sha)) hits.push({ refSha: ref.localSha, ...h });
-    if (ref.remoteSha !== ref.localSha && git(['cat-file', '-t', ref.localSha]).trim() === 'tag') {
+    if (ref.remoteSha !== ref.localSha && git([...NO_REPLACE, 'cat-file', '-t', ref.localSha]).trim() === 'tag') {
       for (const t of tagChain(ref.localSha, git)) {
         tags++;
         for (const h of scanText(t.text, MESSAGE_LABEL.tag)) {

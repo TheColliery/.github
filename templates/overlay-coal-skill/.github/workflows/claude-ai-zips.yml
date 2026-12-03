@@ -8,7 +8,7 @@ name: claude-ai-zips
 # (scripts/build-claude-ai-zips.mjs — a DERIVED artifact, source skills/*/SKILL.md is
 # never edited), zip each staged directory, and attach the ZIPs to the GitHub Release
 # as assets. The user downloads a ZIP from the Release and uploads it to claude.ai
-# directly. Canonical exemplar: CoalMine (board #40 / C2-v2 design).
+# directly. Canonical exemplar: CoalMine.
 #
 # TWO WAYS IN, ONE WRITER (RELEASE-PATTERN.md, "The posting path for a tag that already exists"):
 #   1. A stable tag push. The run is the tag's own: its CHANGELOG, its commit, its packaging scripts.
@@ -160,6 +160,7 @@ jobs:
           # safe in the URL; a pushed tag outside the form is left to the derive step, which refuses it by name. A kind that cannot be read stops the run.
           # The switch (RELEASE_REQUIRE_SIGNED_TAG, a repository variable a room sets in its settings, default off; only the value `true` turns it on) also asks GitHub
           # whether the tag object's signature is verified. Off, no signature is read.
+          objsha=''
           if [[ "${ver}" =~ ${ver_re} ]]; then
             if ! kinds=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${tag}" --jq '.[] | "\(.ref) \(.object.type) \(.object.sha)"' 2>/dev/null); then
               echo "::error::could not read whether ${tag} is an annotated or a lightweight tag from the GitHub API; nothing was posted -- run it again"; exit 1
@@ -183,7 +184,7 @@ jobs:
               fi
             fi
           fi
-          out "post=true"; out "tag=${tag}"; out "launch=${launch}"; out "repoint=${repoint}"; out "pkg=${pkg}"
+          out "post=true"; out "tag=${tag}"; out "launch=${launch}"; out "repoint=${repoint}"; out "pkg=${pkg}"; out "tagobj=${objsha}"
           echo "posting the Release for ${tag} (launch form: ${launch}${repoint:+, taking over the Release of ${repoint}})"
 
       # `canon` = the workflow's own commit: the default branch on a dispatch, the tag on a push. Its scripts
@@ -205,6 +206,21 @@ jobs:
           ref: refs/tags/${{ steps.gate.outputs.tag }}
           path: tag-src
           fetch-depth: 0 # the heading-continuity check needs the previous stable tag (a walk over the reachable tags)
+
+      # The gate verified the tag as an OBJECT (annotated, and signed where the room requires it) and the checkout above fetched it by its NAME, which a holder of tag-write permission can move in between.
+      # The object the checkout fetched must be the object that was verified. A name outside the vX.Y.Z form carries no verified object (the gate asks nothing of it) and the derive step refuses it by name.
+      - name: Check the tag still names the object that was verified
+        if: steps.gate.outputs.post == 'true'
+        env:
+          POST_TAG: ${{ steps.gate.outputs.tag }}
+          VERIFIED_OBJ: ${{ steps.gate.outputs.tagobj }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${VERIFIED_OBJ}" ]]; then echo "no verified tag object for ${POST_TAG} (a name outside the vX.Y.Z form): the derive step refuses it by name"; exit 0; fi
+          now=$(git -C tag-src rev-parse "refs/tags/${POST_TAG}")
+          if [[ "${now}" != "${VERIFIED_OBJ}" ]]; then
+            echo "::error::${POST_TAG} named the object ${VERIFIED_OBJ} when it was verified and names ${now} now: the tag moved between the check and the checkout, so nothing was posted"; exit 1
+          fi
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: steps.gate.outputs.post == 'true'
@@ -439,12 +455,15 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          rm -f existing-SHA256SUMS.txt
+          rm -f existing-SHA256SUMS.txt release-state.txt
           assets=$(gh release view "${RELEASE_TAG}" --json assets --jq '.assets[].name') || { echo "::error::could not list the assets of the Release of ${RELEASE_TAG} (an API or network failure is not 'no prior SHA256SUMS.txt'); nothing was uploaded"; exit 1; }
+          # The Release's state, read in the same listing step (a failed read fails the step, like the listing): a published Release with no sums is not a first run (decide-upload.mjs reads this file)
+          state=$(gh release view "${RELEASE_TAG}" --json isDraft,assets --jq '[(if .isDraft then "draft" else "published" end), (.assets | length), ([.assets[].name | select(endswith(".zip"))] | length)] | map(tostring) | join(" ")') || { echo "::error::could not read the state of the Release of ${RELEASE_TAG} (a draft or a published one decides whether a missing SHA256SUMS.txt is a first run); nothing was uploaded"; exit 1; }
+          printf '%s\n' "${state}" > release-state.txt
           if printf '%s\n' "${assets}" | grep -qx 'SHA256SUMS.txt'; then
             gh release download "${RELEASE_TAG}" -p 'SHA256SUMS.txt' -O existing-SHA256SUMS.txt --clobber || { echo "::error::SHA256SUMS.txt is on the Release of ${RELEASE_TAG} but could not be downloaded; nothing was uploaded"; exit 1; }
           else
-            echo "no SHA256SUMS.txt on the Release of ${RELEASE_TAG}: a first run for this tag"
+            echo "no SHA256SUMS.txt on the Release of ${RELEASE_TAG}"
           fi
 
       # Measured: zip stores mtimes, so a re-run of a tag whose assets are already
@@ -452,13 +471,13 @@ jobs:
       # sorted, so the same zip program rebuilds the same bytes and the decision is `skip`; a different
       # zip program can still differ, and that red stays the safe outcome (nothing is overwritten; a fully
       # published tag has nothing left to do). A run that died before SHA256SUMS.txt was uploaded
-      # finds no prior file and uploads normally. scripts/lib/asset-upload-mode.mjs has the detail.
+      # finds no prior file and uploads normally while the Release is still a DRAFT; a PUBLISHED Release with no sums is a fail (release-state.txt). scripts/lib/asset-upload-mode.mjs has the detail.
       - name: Decide whether to upload, skip, or fail (a published version must never silently change)
         id: decide
         if: steps.pkg.outputs.package == 'true'
         working-directory: tag-src
         run: |
-          ACTION=$(node ../canon/scripts/decide-upload.mjs dist-claude-ai/SHA256SUMS.txt existing-SHA256SUMS.txt)
+          ACTION=$(node ../canon/scripts/decide-upload.mjs dist-claude-ai/SHA256SUMS.txt existing-SHA256SUMS.txt --state-file release-state.txt)
           echo "action=${ACTION}" >> "$GITHUB_OUTPUT"
 
       - name: Attach ZIPs + SHA256SUMS.txt to the GitHub Release for this tag

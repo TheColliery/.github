@@ -6,6 +6,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { SKELETON_FILES } from './lib/skeleton-check-lib.mjs';
 
@@ -92,5 +94,46 @@ test('the secret gate\'s wide-text constants equal the scanner\'s, in the org re
   };
   for (const c of CARRIERS) {
     for (const name of ['WIDE_MIN_NULS', 'WIDE_SKEW']) assert.equal(constOf(c + 'scripts/secret-gate.mjs', name), constOf(c + 'scripts/lib/secret-scan.mjs', name), `${c || '(org repo) '}${name}: the gate and the scanner disagree`);
+  }
+});
+
+// The pusher's own git configuration changes what `git show` prints, and the scan parses what it prints. A reviewer's run (the CoalMine room, finding 8) showed log.showRoot=false hides a root commit's added lines, and a diff.dstPrefix of /dev/
+// makes a file called null read as /dev/null. The scan pins the shape with options, which beat the configuration. Each plant below is written AFTER the commits into the global file git reads, so a scan that trusts the configuration is blind.
+// The message half: i18n.logOutputEncoding re-encodes a commit message on its way out. No real secret: the key is the scanner test's own fixture, built from char codes.
+const GIT_OK = (() => { try { execFileSync('git', ['--version'], { stdio: 'ignore', timeout: 20000 }); return true; } catch { return false; } })();
+test('the pushed range scan reads git\'s patch and messages in one shape whatever the pusher\'s own configuration says: a root commit, a file named null and a message are still found -- RED before 2026-12-02 (C4)', { skip: !GIT_OK && 'no git on this machine' }, async () => {
+  const { scanPushed } = await import(new URL('./lib/secret-scan.mjs', import.meta.url).href);
+  const key = String.fromCharCode(65, 75, 73, 65) + 'TESTFAKEKEY00000';
+  const PLANTS = {
+    'no plant (the control)': '',
+    'log.showRoot=false': '[log]\n\tshowRoot = false\n',
+    'diff.dstPrefix=/dev/': '[diff]\n\tdstPrefix = /dev/\n',
+    'diff.srcPrefix=/dev/': '[diff]\n\tsrcPrefix = /dev/\n',
+    'diff.noprefix': '[diff]\n\tnoprefix = true\n',
+    'diff.mnemonicPrefix': '[diff]\n\tmnemonicPrefix = true\n',
+    'showRoot=false with dstPrefix=/dev/ (the reviewer\'s run)': '[log]\n\tshowRoot = false\n[diff]\n\tdstPrefix = /dev/\n',
+    'i18n.logOutputEncoding=UTF-16': '[i18n]\n\tlogOutputEncoding = UTF-16\n',
+  };
+  const WANT = ['diff:a.txt:aws-access-key-id', 'diff:null:aws-access-key-id', 'message:null:aws-access-key-id'];
+  const where = (hits) => hits.map((h) => h.kind + ':' + h.file + ':' + h.pattern).sort();
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'secret-scan-cfg-'));
+  try {
+    for (const [name, plant] of Object.entries(PLANTS)) {
+      const home = fs.mkdtempSync(path.join(base, 'h-'));
+      const repo = path.join(home, 'r'); fs.mkdirSync(repo);
+      const gc = path.join(home, 'gc'); fs.writeFileSync(gc, '');
+      const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, windir: process.env.windir, ComSpec: process.env.ComSpec, PATHEXT: process.env.PATHEXT, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home, TEMP: home, TMP: home, TMPDIR: home, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: gc };
+      const git = (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', maxBuffer: 64 << 20, timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'], env });
+      git(['init', '-q']);
+      const commit = (file, msg) => { fs.writeFileSync(path.join(repo, file), 'aws = ' + key + '\n'); git(['add', '--', file]); git(['-c', 'user.email=t@e.invalid', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', msg]); return git(['rev-parse', 'HEAD']).trim(); };
+      commit('a.txt', 'root');
+      const head = commit('null', 'later ' + key);
+      fs.writeFileSync(gc, plant);
+      const stdin = 'refs/heads/main ' + head + ' refs/heads/main ' + '0'.repeat(40) + '\n';
+      assert.deepStrictEqual(where(scanPushed(stdin, git).hits), WANT, name);
+    }
+  } finally {
+    assert.ok(path.resolve(base).startsWith(path.resolve(os.tmpdir())) && path.basename(base).startsWith('secret-scan-cfg-'), 'refusing to delete outside the temp dir');
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
   }
 });

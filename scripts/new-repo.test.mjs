@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { sandboxEnv } from './lib/sandbox-env.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 
@@ -534,13 +535,12 @@ function runWithTeamStub(args, repo, extra = {}) {
   const res = spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, ...args], {
     encoding: 'utf8',
     timeout: 60000,
-    env: {
-      ...process.env,
+    env: sandboxEnv(dir, {
       GITHUB_TOKEN: 'stub-token',
       NODE_OPTIONS: `--import=${pathToFileURL(stubFile).href}`,
       STUB_LOG: logFile,
       STUB_STATE: JSON.stringify({ repo, teamRepos: STUB_TEAM, description: STUB_DESC, ...extra }),
-    },
+    }),
   });
   const calls = fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   fs.rmSync(dir, { recursive: true, force: true });

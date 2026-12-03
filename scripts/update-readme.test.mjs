@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { sandboxEnv } from './lib/sandbox-env.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -188,7 +189,7 @@ test('update-readme CLI: fetches CoalGob, adds it to the combined sums, and rewr
       cwd: dir,
       encoding: 'utf8',
       timeout: 60000,
-      env: { ...process.env, PAT_TOKEN: 'test-token', NODE_OPTIONS: '--import=' + pathToFileURL(stub).href, STUB_LOG: log, STUB_TRAFFIC: JSON.stringify(TRAFFIC) },
+      env: sandboxEnv(dir, { PAT_TOKEN: 'test-token', NODE_OPTIONS: '--import=' + pathToFileURL(stub).href, STUB_LOG: log, STUB_TRAFFIC: JSON.stringify(TRAFFIC) }),
     });
     const calls = readFileSync(log, 'utf8').split('\n').filter(Boolean);
     assert.ok(calls.some((c) => c.endsWith('/CoalGob')), 'CoalGob traffic must be requested: ' + calls.join(','));
@@ -213,7 +214,7 @@ function throughALink(t, script, run) {
   try {
     const link = path.join(dir, 'via');
     try { symlinkSync(path.dirname(fileURLToPath(import.meta.url)), link, 'junction'); } catch (e) { t.skip('no link can be made here: ' + e.code); return; }
-    run(spawnSync(process.execPath, ['--max-old-space-size=512', path.join(link, script)], { cwd: dir, encoding: 'utf8', timeout: 60000, env: { ...process.env, PAT_TOKEN: '' } }));
+    run(spawnSync(process.execPath, ['--max-old-space-size=512', path.join(link, script)], { cwd: dir, encoding: 'utf8', timeout: 60000, env: sandboxEnv(dir, { PAT_TOKEN: '' }) }));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 test('update-readme.mjs started through a link to its folder runs (and fails loud on the missing READMEs) instead of exiting 0 in silence', (t) => {
@@ -225,6 +226,9 @@ test('update-readme.mjs started through a link to its folder runs (and fails lou
 // 2026-11-16m: the entry guard FAILS CLOSED. Imported where process.argv[1] is a path that does not exist, realpath throws; a guard that answers true there runs the script on import
 // (verify-landing would run its gate, update-readme would rewrite the READMEs of the working folder). The compare falls back to file identity and then to the plain paths.
 test('update-readme.mjs imported with an argv path that does not exist does not run: the entry guard fails closed -- RED before 16m', () => {
-  const r = spawnSync(process.execPath, ['--max-old-space-size=512', '--input-type=module', '-e', `await import(${JSON.stringify(new URL('./update-readme.mjs', import.meta.url).href)})`, 'nosuchfile'], { encoding: 'utf8', timeout: 60000, cwd: os.tmpdir(), env: { ...process.env, PAT_TOKEN: '' } });
-  assert.strictEqual(r.stdout + r.stderr, '', 'the import ran the script: ' + (r.stdout + r.stderr).slice(0, 120));
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'entry-probe-'));
+  try {
+    const r = spawnSync(process.execPath, ['--max-old-space-size=512', '--input-type=module', '-e', `await import(${JSON.stringify(new URL('./update-readme.mjs', import.meta.url).href)})`, 'nosuchfile'], { encoding: 'utf8', timeout: 60000, cwd: dir, env: sandboxEnv(dir, { PAT_TOKEN: '' }) });
+    assert.strictEqual(r.stdout + r.stderr, '', 'the import ran the script: ' + (r.stdout + r.stderr).slice(0, 120));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -260,7 +260,7 @@ test('refuses a run with no finite clock, a duplicate file or an empty roster: t
 // ---- the reading itself: the byte-equal core, called as a child --------------------------------------------------------------------------
 // CoalFace's machine-reading.mjs, adopted by blob id and NEVER edited here (the owner's rule, an improvement found here goes back to CoalFace, whose head builds it in its own belt,
 // and this folder re-adopts by blob id). Source: CoalFace commit 87e5cfb (the file at skills/coalface/scripts/machine-reading.mjs, its plugin/ twin the same blob).
-const MACHINE_READING_BLOB = '12192a84b9bcce37573e236410b2b16da8db5257'; // re-pinned 2026-11-15: CoalFace 87e5cfb, skills/coalface/scripts/machine-reading.mjs (the entry guard compares real paths); was 5f861a34 (82f8eaf)
+const MACHINE_READING_BLOB = '9e73258f6215350d87f0240aa422f66d69bb3c14'; // re-pinned 2026-12-01: CoalFace 923399f, skills/coalface/scripts/machine-reading.mjs (two comments name no house id any more); was 12192a84 (87e5cfb)
 test('machine-reading.mjs is CoalFace\'s file byte for byte (its git blob id, line endings as the repository stores them)', () => {
   const text = fs.readFileSync(MACHINE_READING).toString('utf8').replace(/\r\n/g, '\n');
   const body = Buffer.from(text, 'utf8');

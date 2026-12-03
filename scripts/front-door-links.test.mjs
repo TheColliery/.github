@@ -166,6 +166,21 @@ const OLD_extractLinks = (text) => {
   return out;
 };
 const simplify = (links) => links.map((l) => [l.url, l.line]);
+// The two readers agree on every address with no ')' inside it. Where an address holds balanced parentheses (a shields.io badge whose label is "validated_(plugin_folder_...)") the old alternation stops at the first ')', while the
+// one-pass reader balances them (tested by name elsewhere). A file in a room's own tree can hold such an address, so the tree-wide comparison allows exactly that difference and nothing else: same count, same line, and an unequal
+// url only when the old one holds a '(' and is the one-pass url cut at its first ')'. A url with no ')' has no cut.
+const cutAsOld = (url) => { const close = url.indexOf(')'); return close === -1 ? null : url.slice(0, close); };
+const sameLinks = (mine, old) => mine.length === old.length && mine.every(([url, line], i) => line === old[i][1] && (url === old[i][0] || (old[i][0].includes('(') && old[i][0] === cutAsOld(url))));
+const readersAgree = (text) => sameLinks(simplify(extractLinks(text)), simplify(OLD_extractLinks(text)));
+
+// The files the tree-wide comparison reads: what git tracks, so the verdict is the same on every box. A walk of the disk reads every ignored scratch file too (CoalWash: 2,018 markdown files on disk, 19 tracked), and a clone
+// of the same commit then passes on one machine and fails on another. The stated fallback: where the root is no git tree, or git is absent or answers an error, walk the disk (no dot folder, no node_modules). Git's search upward stops at the root's parent (GIT_CEILING_DIRECTORIES), so a root with no .git of its own is not read from the tree around it.
+const walkMarkdown = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.name.startsWith('.') || e.name === 'node_modules' ? [] : e.isDirectory() ? walkMarkdown(path.join(dir, e.name)) : e.name.endsWith('.md') ? [path.join(dir, e.name)] : []));
+const markdownToRead = (root) => {
+  const r = spawnSync('git', ['-C', root, 'ls-files', '-z', '--', '*.md'], { encoding: 'utf8', timeout: 30000, env: childEnv({ GIT_CEILING_DIRECTORIES: path.dirname(root) }) });
+  if (r.error || r.status !== 0) return { source: 'walk', files: walkMarkdown(root) };
+  return { source: 'git', files: r.stdout.split('\0').filter(Boolean).map((f) => path.join(root, f)).filter((f) => fs.existsSync(f)) };
+};
 
 test('the link reader does linear work on the repeated <https:// shapes: steps per character stay bounded, and doubling the text at most doubles the steps', () => {
   const shapes = { repeatedAutolink: (n) => '<https://x'.repeat(n), openAutolink: (n) => '<https://' + 'a'.repeat(n) };
@@ -194,12 +209,11 @@ test('positive control: a counted stand-in that rescans from every < is quadrati
 
 test('the one-pass reader returns the same links as the old alternation on every markdown file in this tree and on 3000 seeded texts', () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const md = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.name.startsWith('.') || e.name === 'node_modules' ? [] : e.isDirectory() ? md(path.join(dir, e.name)) : e.name.endsWith('.md') ? [path.join(dir, e.name)] : []));
-  const files = md(root);
+  const { files } = markdownToRead(root);
   assert.ok(files.length > 0, 'the walk found the markdown');
   for (const f of files) {
     const text = fs.readFileSync(f, 'utf8');
-    assert.deepEqual(simplify(extractLinks(text)), simplify(OLD_extractLinks(text)), f);
+    assert.ok(readersAgree(text), f);
   }
   let seed = 7;
   const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed / 4294967296; };
@@ -211,6 +225,70 @@ test('the one-pass reader returns the same links as the old alternation on every
     for (let j = 0; j < n; j++) s += pieces[Math.floor(rnd() * pieces.length)];
     assert.deepEqual(simplify(extractLinks(s)), simplify(OLD_extractLinks(s)), JSON.stringify(s));
   }
+});
+
+// A room whose README holds a badge address with parentheses inside it (CoalLedger's Antigravity badge; the first re-copy of the canon was blocked by it in CoalBoard, CoalHearth and CoalLedger): the tree-wide comparison above
+// used to demand equal urls, which the old alternation cannot give there. The fixture is that line. RED before: the strict comparison fails on it; the allowance holds it, and still refuses a real disagreement.
+test('the tree-wide comparison of the two readers allows an address with parentheses inside it, and only that difference', () => {
+  const badge = '![Antigravity: validated (plugin folder + directory install, agy 1.4.12)](https://img.shields.io/badge/Antigravity-validated_(plugin_folder_%2B_directory_install%2C_agy_1.4.12)-brightgreen)\n';
+  assert.notDeepEqual(simplify(extractLinks(badge)), simplify(OLD_extractLinks(badge)), 'the premise: the strict comparison fails on this line');
+  assert.equal(readersAgree(badge), true, 'the allowed difference');
+  assert.equal(readersAgree('see [x](https://ex.test/a) and [y](https://ex.test/b)\n'), true, 'no parenthesis: equal as before');
+  assert.equal(readersAgree('[x](https://ex.test/a(b)c)\n'), true, 'a prefix with a parenthesis is the allowance');
+  assert.equal(readersAgree('[x](https://ex.test/a(b)c)\n[y](https://ex.test/zzz)\n'), true, 'and the next link still compares');
+});
+
+// The allowance has rows that must be FALSE: with only true rows asserted, four mutants of the function all survived.
+test('the allowance of the tree-wide comparison refuses a real disagreement: a link more on one side, equal urls on different lines, an unequal url that is no prefix, a prefix whose longer url holds no parenthesis', () => {
+  const a = 'https://ex.test/a';
+  assert.equal(sameLinks([[a, 1]], [[a, 1]]), true, 'the control: one equal link');
+  assert.equal(sameLinks([[a, 1], [a + '2', 2]], [[a, 1]]), false, 'a link more on one side');
+  assert.equal(sameLinks([[a, 1]], [[a, 1], [a + '2', 2]]), false, 'a link more on the other side');
+  assert.equal(sameLinks([[a, 1]], [[a, 2]]), false, 'equal urls on different lines');
+  assert.equal(sameLinks([['https://ex.test/b(c)d', 1]], [[a, 1]]), false, 'an unequal url that is not a prefix');
+  assert.equal(sameLinks([[a + 'x', 1]], [[a, 1]]), false, 'a prefix whose longer url holds no parenthesis');
+  assert.equal(sameLinks([[a + '(b)c', 1]], [[a + '(b', 1]]), true, 'the one allowed difference: the old reader stops at the first closing parenthesis');
+  assert.equal(sameLinks([[a + '(b(c))d', 1]], [[a + '(b(c', 1]]), true, 'the same with nested parentheses');
+  assert.equal(sameLinks([[a + '(b)c', 1]], [[a, 1]]), false, 'a prefix shorter than that cut');
+  assert.equal(sameLinks([[a + '(bc', 1]], [[a + '(b', 1]]), false, 'a url with an opening parenthesis and no closing one has no cut');
+  assert.equal(sameLinks([[a + ')b', 1]], [[a, 1]]), false, 'a cut with no opening parenthesis before it');
+});
+
+// The tree-wide leg reads what git tracks (so a box's ignored scratch files do not change the verdict) and walks the disk only where the root is no git tree.
+const GIT_PROBE = spawnSync('git', ['--version'], { encoding: 'utf8', timeout: 10000, env: childEnv() });
+test('the tree-wide leg reads the tracked markdown files only, and falls back to a walk of the disk where the root is no git tree', { skip: GIT_PROBE.status !== 0 && 'no git on this machine' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-md-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'tracked.md'), '[x](https://ex.test/a)\n');
+    fs.writeFileSync(path.join(dir, 'ignored.md'), '[x](https://ex.test/b)\n');
+    fs.writeFileSync(path.join(dir, '.gitignore'), 'ignored.md\n');
+    const names = (r) => r.files.map((f) => path.basename(f)).sort();
+    const noTree = markdownToRead(dir);
+    assert.equal(noTree.source, 'walk', 'no git tree: the fallback');
+    assert.deepEqual(names(noTree), ['ignored.md', 'tracked.md'], 'the walk reads both');
+    const git = (...args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 30000, env: childEnv() });
+    assert.equal(git('init', '-q').status, 0);
+    assert.equal(git('add', '--', 'tracked.md', '.gitignore').status, 0);
+    const tree = markdownToRead(dir);
+    assert.equal(tree.source, 'git', 'a git tree: the tracked list');
+    assert.deepEqual(names(tree), ['tracked.md'], 'the ignored file is not read');
+    fs.rmSync(path.join(dir, 'tracked.md'));
+    assert.deepEqual(markdownToRead(dir).files, [], 'a tracked file deleted from the disk is not read');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// A root that holds no .git of its own but sits INSIDE another git tree (a temp folder under a home folder kept in git; a copy of a room put untracked inside another checkout) is not a git tree for this leg: git's search upward
+// stops at the root's parent (GIT_CEILING_DIRECTORIES, as the gate's test does), so the leg walks the disk there and reads the root's own markdown, not the outer tree's tracked list.
+test('a root with no .git that sits inside another git tree is walked, not read from the outer tree (the ceiling stops git\'s search at the root\'s parent) -- RED before 2026-12-03', { skip: GIT_PROBE.status !== 0 && 'no git on this machine' }, () => {
+  const outer = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-outer-'));
+  try {
+    assert.equal(spawnSync('git', ['-C', outer, 'init', '-q'], { encoding: 'utf8', timeout: 30000, env: childEnv() }).status, 0);
+    const inner = path.join(outer, 'inner'); fs.mkdirSync(inner);
+    fs.writeFileSync(path.join(inner, 'a.md'), '[x](https://ex.test/a)\n');
+    const r = markdownToRead(inner);
+    assert.equal(r.source, 'walk', 'the outer tree is not this root\'s tree');
+    assert.deepEqual(r.files.map((f) => path.basename(f)), ['a.md'], 'the root\'s own markdown is read');
+  } finally { fs.rmSync(outer, { recursive: true, force: true }); }
 });
 
 // ---- the redirect chain honours the skip list, a control character never reaches a FAIL line raw, and a named file is read only as a
@@ -883,6 +961,14 @@ test('extractLinks: a fenced block inside a list item is code, read relative to 
   assert.deepEqual(extractLinks(`- item\n\n  \`\`\`\n  ${link}\nprose [x](https://ex.test/after)\n`).map((l) => l.url), ['https://ex.test/after'], 'a line less indented than the item ends it, and its unclosed fence with it');
   assert.deepEqual(extractLinks(`1. Install:\n\n        \`\`\`sh\n    [x](https://ex.test/indented-code)\n`).map((l) => l.url), ['https://ex.test/indented-code'], 'five spaces past the item column is an indented code block, not a fence: the next line is prose');
   assert.deepEqual(extractLinks(`    \`\`\`\n${link}\n`).map((l) => l.url), ['https://ex.test/in-code'], 'at the top level four spaces is still no fence');
+});
+// Three branches of the list reader the test above leaves to luck (each was put back by hand as a mutant and seen to survive): an item ends at a line less indented than its column,
+// a tab is four columns wide, and a marker followed by five spaces or more starts an indented code block one space in, so the item's column stays small. Each case is read against the one answer that kills its mutant.
+test('extractLinks: a list item ends at a less indented line, a tab counts four columns, and a marker with five spaces after it keeps the item\'s column at two', () => {
+  const link = '[x](https://ex.test/in-code)';
+  assert.deepEqual(extractLinks(`1. item\n\nprose\n\n    \`\`\`\n    [x](https://ex.test/after)\n`).map((l) => l.url), ['https://ex.test/after'], 'a paragraph at column 0 ends the item: a fence four spaces in after it is no fence (a reader whose item never ends hides the next line)');
+  assert.deepEqual(extractLinks(`1. a\n\tcontinued\n    \`\`\`\n    ${link}\n    \`\`\`\n`).map((l) => l.url), [], 'a tab-indented line is four columns in, so it stays inside the item and the fence after it is read against the item\'s column (a reader that counts a tab as one column ends the item)');
+  assert.deepEqual(extractLinks(`-     code\n\n    \`\`\`\n    ${link}\n    \`\`\`\n`).map((l) => l.url), [], 'five spaces after a marker: the item starts one space after it (column two), so a fence four spaces in is a fence (a reader that takes all five spaces as the item\'s indent ends it)');
 });
 // Two mutants of the engine's own rules that the tests above did not kill: a longer backtick run closes a code span, and a closing fence is accepted at any indent.
 test('extractLinks: a run of three never closes a span of two, and a four-space line inside a fence is not its closer', () => {
