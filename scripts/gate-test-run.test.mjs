@@ -241,7 +241,9 @@ test('gated ok', async () => {
 // of the day decides nothing here. Every expected test is looked for by NAME.
 // `ceiling` rewrites the copy's own ceiling line, so a leg about the ceiling meets it on a machine of any size; the line is pinned: a changed formula fails here
 const CEILING_LINE = 'const AT_ONCE = Math.max(1, os.availableParallelism() - 1);';
-function laidOut(verdictExit, { ceiling } = {}) {
+// `readMs` rewrites the copy's own clock of one reading (the test's scaled clock); `reader` is the whole fake reader, where an exit code alone is not enough
+const READ_LINE = 'const READ_TIMEOUT_MS = 30000;';
+function laidOut(verdictExit, { ceiling, readMs, reader = ["process.stdout.write('{}');", `process.exitCode = ${verdictExit};`] } = {}) {
   const dir = scratchRepo();
   const lib = path.join(dir, 'gate', 'templates', 'overlay-coal-skill', 'scripts', 'lib');
   fs.mkdirSync(lib, { recursive: true });
@@ -249,9 +251,11 @@ function laidOut(verdictExit, { ceiling } = {}) {
   const runner = path.join(dir, 'gate', 'scripts', 'gate-test-run.mjs');
   const source = fs.readFileSync(RUNNER, 'utf8');
   assert.equal(source.split(CEILING_LINE).length, 2, 'the ceiling is Node\'s own default for files at once');
-  fs.writeFileSync(runner, ceiling === undefined ? source : source.replace(CEILING_LINE, `const AT_ONCE = ${ceiling};`));
+  assert.equal(source.split(READ_LINE).length, 2, 'one reading has a clock of 30 seconds');
+  const scaled = readMs === undefined ? source : source.replace(READ_LINE, `const READ_TIMEOUT_MS = ${readMs};`);
+  fs.writeFileSync(runner, ceiling === undefined ? scaled : scaled.replace(CEILING_LINE, `const AT_ONCE = ${ceiling};`));
   fs.copyFileSync(path.join(ROOT, 'templates', 'overlay-coal-skill', 'scripts', 'lib', 'wave-run.mjs'), path.join(lib, 'wave-run.mjs'));
-  fs.writeFileSync(path.join(lib, 'machine-reading.mjs'), ["process.stdout.write('{}');", `process.exitCode = ${verdictExit};`, ''].join('\n'));
+  fs.writeFileSync(path.join(lib, 'machine-reading.mjs'), [...reader, ''].join('\n'));
   // each file marks its start and its end in one trace file and stays up long enough for a second one to start beside it
   for (const n of WAVE_NAMES) fs.writeFileSync(path.join(dir, `${n}.test.mjs`), [
     "import test from 'node:test';",
@@ -324,6 +328,67 @@ test('the time limit ends a held run too: the running file is killed with its ou
   assert.match(r.stderr, /killed after 4 seconds \(the time limit\)/);
   assert.match(fs.readFileSync(LOG(w.dir), 'utf8'), /HANG-STARTED/);
   assert.ok(!fs.existsSync(w.trace), 'the held file never started');
+});
+
+// UMB4-188, 1.A: a reader that never answers cost its whole clock again for every file after the first, so the hook's own roster passed the whole-run limit.
+test('a reader that does not answer within its clock is asked once and not again: the whole roster still runs inside the run limit -- RED before UMB4-188', () => {
+  const w = laidOut(null, { ceiling: 2, readMs: 4000, reader: ["import fs from 'node:fs';", "fs.appendFileSync(process.env.ASKED, 'asked;');", 'setInterval(() => {}, 1000);'] });
+  // eight files: asked before each of the seven further ones, the readings alone are 28 seconds against a 20 second limit
+  const names = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => `quick${n}`);
+  for (const n of names) fs.writeFileSync(path.join(w.dir, `${n}.test.mjs`), `import test from 'node:test';\ntest('silent leg ${n}', () => {});\n`);
+  const asked = path.join(w.dir, 'asked');
+  const r = runLaid(w, names.map((n) => `${n}.test.mjs`), { ASKED: asked, GATE_TEST_RUN_TIMEOUT_MS: '20000' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const n of names) assert.match(r.stdout, new RegExp(`silent leg ${n}`));
+  assert.equal(summaryLines(r.stdout, 'tests 8'), 1, r.stdout);
+  assert.equal(fs.readFileSync(asked, 'utf8'), 'asked;', 'one reading was asked for, not one per file');
+  assert.match(r.stderr, /gate-test-run: a machine reading did not answer within 4 seconds; none is taken for the rest of this run/);
+});
+
+test('a reading that is unmeasured at once is asked for again before the next file: only a reading that outlives its clock is the last', () => {
+  const w = laidOut(null, { ceiling: 2, reader: ["import fs from 'node:fs';", "fs.appendFileSync(process.env.ASKED, 'asked;');", 'process.exitCode = 2;'] });
+  const asked = path.join(w.dir, 'asked');
+  const r = runLaid(w, WAVE_FILES, { ASKED: asked });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(fs.readFileSync(asked, 'utf8').split('asked;').length - 1 > 1, 'asked more than once');
+  assert.doesNotMatch(r.stderr, /did not answer within/);
+});
+
+// 1.B: the file that was running ends while the runner is still waiting for the reading, and the reading then says WAIT. Nothing is left to wake the runner.
+test('a WAIT that arrives after the last running file has ended starts the next file at once: the runner does not wait for an end that already happened', () => {
+  const w = laidOut(null, { ceiling: 2, reader: [
+    "import fs from 'node:fs';",
+    'const until = Date.now() + 20000;',
+    "const ended = () => fs.existsSync(process.env.TRACE) && fs.readFileSync(process.env.TRACE, 'utf8').includes('end;');",
+    'while (!ended() && Date.now() < until) await new Promise((r) => setTimeout(r, 50));',
+    'await new Promise((r) => setTimeout(r, 3000)); // time for the runner to see that file close',
+    "process.stdout.write('{}');",
+    'process.exitCode = 1;',
+  ] });
+  const r = runLaid(w, ['one.test.mjs', 'two.test.mjs'], { GATE_TEST_RUN_TIMEOUT_MS: '30000' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const n of ['one', 'two']) assert.match(r.stdout, new RegExp(`wave leg ${n}`));
+  assert.equal(summaryLines(r.stdout, 'tests 2'), 1, r.stdout);
+});
+
+// 1.C: a `node --test` process that dies by a signal has no exit code, and no code is not a pass. A fixture that kills only ITSELF never gets there: it runs in a
+// child of that process, which reports its death as exit 1. So the second fixture kills its parent, the process the runner started, and the last assertion
+// runs the same fixture against the line turned to 0, so that a fixture which stops reaching the line fails here instead of passing for nothing.
+const NO_CODE_LINE = 'code = c === null ? 1 : c;';
+test('a test run that dies by a signal fails the gate: exit 1 -- venue-only: a death by signal is observable on POSIX, so it skips visibly where it is not', (t) => {
+  const probe = spawnSync(process.execPath, ['--max-old-space-size=64', '-e', "process.kill(process.pid, 'SIGKILL'); setTimeout(() => {}, 5000)"], { timeout: 30000 });
+  if (probe.signal !== 'SIGKILL') { t.skip(`a self-kill is not reported as a signal here (status ${probe.status}, signal ${probe.signal}): the ubuntu and macOS runners clear this`); return; }
+  const w = laidOut(0);
+  fs.writeFileSync(path.join(w.dir, 'selfkill.test.mjs'), "process.kill(process.pid, 'SIGKILL');\n");
+  fs.writeFileSync(path.join(w.dir, 'runkill.test.mjs'), "process.kill(process.ppid, 'SIGKILL');\nprocess.kill(process.pid, 'SIGKILL');\n");
+  for (const f of ['selfkill.test.mjs', 'runkill.test.mjs']) {
+    const r = runLaid(w, [f]);
+    assert.equal(r.status, 1, `${f}: ${r.stdout}${r.stderr}`);
+  }
+  const source = fs.readFileSync(w.runner, 'utf8');
+  assert.equal(source.split(NO_CODE_LINE).length, 2, 'the line that reads a missing exit code as a failure');
+  fs.writeFileSync(w.runner, source.replace(NO_CODE_LINE, 'code = c === null ? 0 : c;'));
+  assert.equal(runLaid(w, ['runkill.test.mjs']).status, 0, 'the second fixture reaches that line');
 });
 
 // A test that prints in a loop: the runner holds a bounded part of one file's output; past the bound it goes to the log as it arrives.

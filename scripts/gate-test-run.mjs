@@ -11,7 +11,9 @@
 // reads nothing, which held the machine at full CPU for minutes. Here each file is its own `node --test <file>`, with the same flags, and a
 // further one starts only after a FRESH reading of this machine that does not say WAIT (AGENTS.md THE MACHINE BOUND): the first file always
 // runs, so a run never sticks; a reading that cannot be taken is unmeasured and admits; a WAIT holds the next file until a running one ends;
-// and never more run at once than Node's own default. No count and no threshold is added here: the reading and its thresholds are the carried
+// and never more run at once than Node's own default. A reading that does not answer within its clock is the last one asked for: the reader is
+// unmeasured for the rest of that run, and one line says so (UMB4-188: asked again for every file, a reader that never answers cost its whole
+// clock each time, and the hook's own roster passed the time limit). No count and no threshold is added here: the reading and its thresholds are the carried
 // machine-reading.mjs, called through wave-run.mjs's defaultRead. wave-run.mjs's runWaves is NOT used whole: it forces each file process to
 // exit, picks its own reporter, calls a file with no test VACUOUS and keeps only a red file's output, and each of those changes what this
 // gate judges or shows.
@@ -108,11 +110,30 @@ function heldStream(file, log) {
   };
 }
 
+// This run's readings, each answered with a verdict. A reading that outlives its own clock is the last: every later answer is UNMEASURED at once.
+function readings(emit) {
+  const read = defaultRead({ timeoutMs: READ_TIMEOUT_MS });
+  let silent = false;
+  return async (running) => {
+    if (silent) return 'UNMEASURED';
+    let late = false;
+    const clock = setTimeout(() => { late = true; }, READ_TIMEOUT_MS); // armed before the reading's own clock of the same length, so it has fired when that one ends the reader
+    try {
+      const { verdict } = await read({ running });
+      if (late && verdict === 'UNMEASURED') {
+        silent = true;
+        emit(process.stderr, `gate-test-run: a machine reading did not answer within ${READ_TIMEOUT_MS / 1000} seconds; none is taken for the rest of this run, and files start unread\n`);
+      }
+      return verdict;
+    } finally { clearTimeout(clock); }
+  };
+}
+
 // The wave loop. `stop.why` is set by the time limit or a signal: nothing starts after it and every running tree is killed.
 // A throw (a reading refused by name) comes back as `broke`, so the run still ends through the failing path: trees killed, their output written, the log kept.
 // ponytail: 53 lines at declaration — one loop and the state only it holds (queue, running trees, counts)
 async function runInWaves(files, stop, emit, log) {
-  const read = defaultRead({ timeoutMs: READ_TIMEOUT_MS });
+  const ask = readings(emit);
   const queue = [...files];
   const running = new Set();
   const closes = [];
@@ -154,7 +175,7 @@ async function runInWaves(files, stop, emit, log) {
     for (;;) {
       const seen = ended;
       while (queue.length && !stop.why && running.size < AT_ONCE) {
-        if (running.size > 0 && (await read({ running: running.size })).verdict === 'WAIT') break;
+        if (running.size > 0 && (await ask(running.size)) === 'WAIT') break;
         if (!stop.why) start(queue.shift());
       }
       if (stop.why || (!queue.length && !running.size)) break;
