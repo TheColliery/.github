@@ -301,6 +301,15 @@ test('a failure in a held run is the failure of the run: exit 1, the later files
   assert.match(fs.readFileSync(LOG(w.dir), 'utf8'), /planted failure/);
 });
 
+test('a reader that refuses its arguments (a defect of ours) fails the gate at once, by name: no file is released unread and the hook is not held to the time limit', () => {
+  const w = laidOut(64);
+  const t0 = Date.now();
+  const r = runLaid(w);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /machine-reading refused its arguments/);
+  assert.ok(Date.now() - t0 < 60000, 'it ended');
+});
+
 test('the time limit ends a held run too: the running file is killed with its output kept, and the held file never starts', () => {
   const w = laidOut(1);
   fs.writeFileSync(path.join(w.dir, 'hang.test.mjs'), ["process.stderr.write('HANG-STARTED' + String.fromCharCode(10));", 'setInterval(() => {}, 1000);', ''].join('\n'));

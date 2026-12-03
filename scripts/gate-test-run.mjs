@@ -142,9 +142,13 @@ async function main(args) {
   // the children sit in process groups of their own (detached, POSIX), which Ctrl-C and a hook's terminate do not reach: the runner kills the trees itself on an interrupt and exits 128 + the signal number (UMB3-006)
   const handlers = [['SIGINT', 2], ['SIGTERM', 15], ['SIGHUP', 1]].map(([sig, num]) => [sig, () => halt({ sig, num })]);
   for (const [sig, h] of handlers) process.on(sig, h);
-  const { code, total, unstarted } = await runInWaves(args, stop, emit);
-  clearTimeout(timer);
-  for (const [sig, h] of handlers) process.off(sig, h);
+  let ran;
+  // a run that throws must still end: a live timer would hold the hook until the time limit
+  try { ran = await runInWaves(args, stop, emit); } finally {
+    clearTimeout(timer);
+    for (const [sig, h] of handlers) process.off(sig, h);
+  }
+  const { code, total, unstarted } = ran;
   if (total.mark) emit(process.stdout, totalBlock(total, Date.now() - startedAt));
   const why = stop.why;
   if (why) {
