@@ -47,7 +47,7 @@ for t in scripts/verify-landing.test.mjs scripts/update-readme.test.mjs \
          templates/overlay-coal-skill/scripts/configure.test.mjs; do
   [ -f "$t" ] || { echo "gate: missing $t" >&2; exit 1; }
 done
-# The suite runs through scripts/gate-test-run.mjs: the same `node --test`, streamed as before, plus a log of a FAILING run under the git directory
+# The suite runs through scripts/gate-test-run.mjs: `node --test` on each file, in waves that read this machine first (UMB4-181 (1)), plus a log of a FAILING run under the git directory
 # (hook-test-last.log, never tracked; a green run deletes it), so a failure that scrolls away or is retried away still explains itself.
 node scripts/gate-test-run.mjs scripts/verify-landing.test.mjs scripts/update-readme.test.mjs \
             scripts/release-conform.test.mjs scripts/skeleton-check.test.mjs \
