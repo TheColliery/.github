@@ -239,13 +239,17 @@ test('gated ok', async () => {
 // UMB4-181 (1): the gate released the whole suite at once after one reading. It now starts each further file only on a fresh reading of this machine (the carried
 // wave-run.mjs / machine-reading.mjs reading), so these legs lay the runner out in a scratch tree beside a FAKE reader that answers what the test says: the machine
 // of the day decides nothing here. Every expected test is looked for by NAME.
-function laidOut(verdictExit) {
+// `ceiling` rewrites the copy's own ceiling line, so a leg about the ceiling meets it on a machine of any size; the line is pinned: a changed formula fails here
+const CEILING_LINE = 'const AT_ONCE = Math.max(1, os.availableParallelism() - 1);';
+function laidOut(verdictExit, { ceiling } = {}) {
   const dir = scratchRepo();
   const lib = path.join(dir, 'gate', 'templates', 'overlay-coal-skill', 'scripts', 'lib');
   fs.mkdirSync(lib, { recursive: true });
   fs.mkdirSync(path.join(dir, 'gate', 'scripts'));
   const runner = path.join(dir, 'gate', 'scripts', 'gate-test-run.mjs');
-  fs.copyFileSync(RUNNER, runner);
+  const source = fs.readFileSync(RUNNER, 'utf8');
+  assert.equal(source.split(CEILING_LINE).length, 2, 'the ceiling is Node\'s own default for files at once');
+  fs.writeFileSync(runner, ceiling === undefined ? source : source.replace(CEILING_LINE, `const AT_ONCE = ${ceiling};`));
   fs.copyFileSync(path.join(ROOT, 'templates', 'overlay-coal-skill', 'scripts', 'lib', 'wave-run.mjs'), path.join(lib, 'wave-run.mjs'));
   fs.writeFileSync(path.join(lib, 'machine-reading.mjs'), ["process.stdout.write('{}');", `process.exitCode = ${verdictExit};`, ''].join('\n'));
   // each file marks its start and its end in one trace file and stays up long enough for a second one to start beside it
@@ -280,13 +284,11 @@ test('while the machine reads WAIT the files run one at a time, every one of the
 });
 
 for (const [name, verdictExit] of [['BREATHE', 0], ['a reading it cannot take (unmeasured never blocks)', 2]]) {
-  test(`on ${name} files start beside each other, never more than Node's own default at once`, (t) => {
-    if (os.availableParallelism() < 3) { t.skip('this machine gives the runner one file at a time by the Node default'); return; }
-    const w = laidOut(verdictExit);
+  test(`on ${name} files start beside each other, up to the ceiling and no further`, () => {
+    const w = laidOut(verdictExit, { ceiling: 2 });
     const r = runLaid(w);
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.ok(peak(w.trace) >= 2, `peak ${peak(w.trace)}`);
-    assert.ok(peak(w.trace) <= os.availableParallelism() - 1);
+    assert.equal(peak(w.trace), 2, 'two are up together, and with three listed a third never joins them');
   });
 }
 
@@ -301,13 +303,17 @@ test('a failure in a held run is the failure of the run: exit 1, the later files
   assert.match(fs.readFileSync(LOG(w.dir), 'utf8'), /planted failure/);
 });
 
-test('a reader that refuses its arguments (a defect of ours) fails the gate at once, by name: no file is released unread and the hook is not held to the time limit', () => {
+test('a reader that refuses its arguments (a defect of ours) fails the gate at once, by name, with its log kept and named: no file is released unread and the hook is not held to the time limit', (t) => {
+  if (os.availableParallelism() < 3) { t.skip('with two CPUs or fewer the ceiling is one file at a time, so no reading is ever taken for the reader to refuse'); return; }
   const w = laidOut(64);
   const t0 = Date.now();
   const r = runLaid(w);
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stderr, /machine-reading refused its arguments/);
   assert.ok(Date.now() - t0 < 60000, 'it ended');
+  assert.match(r.stderr, /gate-test-run: this failing run's whole output is kept at .*hook-test-last\.log/);
+  assert.match(fs.readFileSync(LOG(w.dir), 'utf8'), /machine-reading refused its arguments/, 'the reason is in the kept log');
+  assert.deepEqual(fs.readdirSync(path.join(w.dir, '.git')).filter((n) => /hook-test-last\.log\./.test(n)), [], 'no unfinished log is left behind');
 });
 
 test('the time limit ends a held run too: the running file is killed with its output kept, and the held file never starts', () => {
@@ -318,4 +324,57 @@ test('the time limit ends a held run too: the running file is killed with its ou
   assert.match(r.stderr, /killed after 4 seconds \(the time limit\)/);
   assert.match(fs.readFileSync(LOG(w.dir), 'utf8'), /HANG-STARTED/);
   assert.ok(!fs.existsSync(w.trace), 'the held file never started');
+});
+
+// A test that prints in a loop: the runner holds a bounded part of one file's output; past the bound it goes to the log as it arrives.
+const LOUD_BYTES = 96 * 65536;
+const loudFile = (dir) => fs.writeFileSync(path.join(dir, 'loud.test.mjs'), [
+  "import test from 'node:test';",
+  "import fs from 'node:fs';",
+  "test('loud leg', async () => {",
+  "  const say = (text) => process.stdout.write(text + String.fromCharCode(10));",
+  "  say('LOUD-FIRST');",
+  "  for (let i = 0; i < 96; i++) say('x'.repeat(65535));",
+  "  say('LOUD-LAST');",
+  '  const until = Date.now() + 60000;',
+  "  while (!fs.existsSync(process.env.GO_FILE) && Date.now() < until) await new Promise((r) => setTimeout(r, 50));",
+  '});',
+  '',
+].join('\n'));
+
+test('a file that prints past the bound is in the log while it still runs, and the hook is shown only its newest part, with a line that says so', async () => {
+  const dir = scratchRepo();
+  loudFile(dir);
+  const go = path.join(dir, 'go');
+  const child = spawn(process.execPath, ['--max-old-space-size=512', RUNNER, 'loud.test.mjs'], { cwd: dir, env: childEnv(dir, { GO_FILE: go }), stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
+  const out = [];
+  let err = '';
+  child.stdout.on('data', (d) => out.push(d)); child.stderr.on('data', (d) => { err += d; });
+  const exited = new Promise((resolve) => child.on('close', resolve));
+  const logged = () => fs.readdirSync(path.join(dir, '.git')).filter((n) => /^hook-test-last\.log/.test(n)).reduce((n, f) => Math.max(n, fs.statSync(path.join(dir, '.git', f), { throwIfNoEntry: false })?.size ?? 0), 0);
+  try {
+    await waitFor(() => logged() > LOUD_BYTES - 1024 * 1024, 40000);
+    fs.writeFileSync(go, 'go');
+    assert.equal(await exited, 0, err);
+  } finally { fs.writeFileSync(go, 'go'); child.kill(); }
+  const shown = Buffer.concat(out).toString('utf8');
+  // `assert.ok` on `includes`: a failing `assert.match` would print megabytes
+  assert.ok(shown.includes('LOUD-LAST'), 'the newest part is shown');
+  assert.ok(!shown.includes('LOUD-FIRST'), 'the oldest part is not');
+  assert.ok(shown.length < LOUD_BYTES - 1024 * 1024, `the hook was shown ${shown.length} characters`);
+  assert.match(err, /gate-test-run: loud\.test\.mjs printed [0-9]+ bytes; only the newest [0-9]+ are shown here/);
+  assert.ok(shown.includes('loud leg'));
+  assert.equal(summaryLines(shown, 'tests 1'), 1, 'its counts are in the total');
+});
+
+test('at the whole-run limit nothing a loud file printed is lost: the kept log holds its first line and its last', () => {
+  const dir = scratchRepo();
+  loudFile(dir);
+  const r = spawnSync(process.execPath, ['--max-old-space-size=512', RUNNER, 'loud.test.mjs'], { cwd: dir, encoding: 'utf8', timeout: 120000, maxBuffer: 64 * 1024 * 1024, env: childEnv(dir, { GO_FILE: path.join(dir, 'never'), GATE_TEST_RUN_TIMEOUT_MS: '20000' }) });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /killed after 20 seconds/);
+  const log = fs.readFileSync(LOG(dir), 'utf8');
+  assert.ok(log.includes('LOUD-FIRST') && log.includes('LOUD-LAST'), 'the kept log holds both ends');
+  assert.equal(log.split('LOUD-LAST').length - 1, 1, 'and nothing is written to it twice');
+  assert.ok(!r.stdout.includes('LOUD-FIRST'), 'the runner did not hold it all to the end');
 });

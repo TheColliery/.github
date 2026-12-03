@@ -17,8 +17,9 @@
 // gate judges or shows.
 //
 // WHAT A READER SEES: each file's report is written whole when that file ends (completion order, not list order), and the eight summary lines
-// the files each end with are summed into one block at the end. A run killed from outside by a signal nothing can catch loses the output of
-// the files still running.
+// the files each end with are summed into one block at the end. A stream of one file past HELD_MAX bytes is no longer held: it goes to the log
+// as it arrives (so other files' reports can land in the middle of it), and the hook is shown its newest part and a line that says so. A run
+// killed from outside by a signal nothing can catch loses what was still held for the files then running.
 //
 // Usage:   node scripts/gate-test-run.mjs <test file> [<test file> ...]
 // Example: node scripts/gate-test-run.mjs scripts/verify-landing.test.mjs scripts/update-readme.test.mjs
@@ -38,6 +39,7 @@ const HEAP_CAP_MB = 2048;
 const PER_TEST_TIMEOUT_MS = 300000;
 const RUN_TIMEOUT_MS = Number(process.env.GATE_TEST_RUN_TIMEOUT_MS) > 0 ? Number(process.env.GATE_TEST_RUN_TIMEOUT_MS) : 1200000;
 const READ_TIMEOUT_MS = 30000; // the reader child's own clock; past it the reading is unmeasured
+const HELD_MAX = 4 * 1024 * 1024; // bytes of one stream of one file held in memory
 const AT_ONCE = Math.max(1, os.availableParallelism() - 1); // Node's own default for --test-concurrency: the platform's ceiling, not ours
 
 function killTree(child) {
@@ -70,32 +72,75 @@ function takeSummary(text, total) {
 
 const totalBlock = (total, ms) => `${COUNTS.map((k, i) => `${total.mark} ${k} ${total.sums[i]}\n`).join('')}${total.mark} duration_ms ${ms}\n`;
 
+// The temporary log, created exclusively and owner-only, and written synchronously so that no queue of it grows in memory. A write that fails ends the log, never the run.
+function openLog(file) {
+  let fd = null;
+  let whole = false;
+  try { if (file) { fd = fs.openSync(file, 'wx', 0o600); whole = true; } } catch { whole = false; }
+  return {
+    write(data) { if (!whole) return; try { fs.writeFileSync(fd, data); } catch { whole = false; } },
+    whole: () => whole,
+    close() { if (fd !== null) { try { fs.closeSync(fd); } catch { whole = false; } fd = null; } return whole; },
+  };
+}
+
+// One stream of one file's output. Up to HELD_MAX it is held and written whole when the file ends. Past it, what is held and each further chunk go to the log
+// as they arrive and only the newest stay here, for the hook: a test that prints in a loop cannot grow this process.
+function heldStream(file, log) {
+  const chunks = [];
+  let held = 0;
+  let printed = 0;
+  let over = false;
+  return {
+    add(d) {
+      printed += d.length;
+      if (!over && held + d.length > HELD_MAX) {
+        over = true;
+        log.write(`gate-test-run: ${file} printed more than ${HELD_MAX} bytes; from here on its output is written as it arrives\n`);
+        for (const c of chunks) log.write(c);
+      }
+      if (over) log.write(d);
+      chunks.push(d);
+      held += d.length;
+      while (over && chunks.length > 1 && held > HELD_MAX) held -= chunks.shift().length;
+    },
+    take: () => ({ text: Buffer.concat(chunks).toString('utf8'), over, printed, shown: held }),
+  };
+}
+
 // The wave loop. `stop.why` is set by the time limit or a signal: nothing starts after it and every running tree is killed.
-async function runInWaves(files, stop, emit) {
+// A throw (a reading refused by name) comes back as `broke`, so the run still ends through the failing path: trees killed, their output written, the log kept.
+// ponytail: 53 lines at declaration — one loop and the state only it holds (queue, running trees, counts)
+async function runInWaves(files, stop, emit, log) {
   const read = defaultRead({ timeoutMs: READ_TIMEOUT_MS });
   const queue = [...files];
   const running = new Set();
   const closes = [];
   const total = { mark: null, sums: COUNTS.map(() => 0) };
   let code = 0;
+  let broke = null;
   let ended = 0;
   let wake = () => {};
   stop.kill = () => { for (const child of running) killTree(child); };
   const start = (file) => {
     const child = spawn(process.execPath, [`--max-old-space-size=${HEAP_CAP_MB}`, '--test', `--test-timeout=${PER_TEST_TIMEOUT_MS}`, file], { stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
     running.add(child);
-    const out = [];
-    const err = [];
-    child.stdout.on('data', (d) => out.push(d));
-    child.stderr.on('data', (d) => err.push(d));
+    const out = heldStream(file, log);
+    const err = heldStream(file, log);
+    child.stdout.on('data', out.add);
+    child.stderr.on('data', err.add);
     closes.push(new Promise((resolve) => {
       let done = false;
       const finish = (c) => {
         if (done) return;
         done = true;
         running.delete(child);
-        emit(process.stdout, takeSummary(Buffer.concat(out).toString('utf8'), total));
-        emit(process.stderr, Buffer.concat(err).toString('utf8'));
+        const o = out.take();
+        const e = err.take();
+        emit(process.stdout, takeSummary(o.text, total), o.over); // a stream past the bound is in the log already
+        emit(process.stderr, e.text, e.over);
+        const rest = log.whole() ? 'all of it is in the log a failing run keeps' : 'there is no log to hold the rest';
+        for (const s of [o, e]) if (s.over) emit(process.stderr, `gate-test-run: ${file} printed ${s.printed} bytes; only the newest ${s.shown} are shown here (${rest})\n`);
         if (code === 0 && c !== 0) code = c === null ? 1 : c;
         ended++;
         wake();
@@ -115,11 +160,12 @@ async function runInWaves(files, stop, emit) {
       if (stop.why || (!queue.length && !running.size)) break;
       if (ended === seen) await new Promise((resolve) => { wake = resolve; }); // a file that ended while this pass was reading is looked at again at once
     }
-    await Promise.all(closes);
-  } finally { stop.kill(); } // a reading that threw leaves no tree behind
-  return { code, total, unstarted: queue.length };
+  } catch (e) { broke = e; stop.kill(); }
+  await Promise.all(closes);
+  return { code: broke ? 1 : code, total, unstarted: queue.length, broke };
 }
 
+// ponytail: 55 lines at declaration — one run's life in order: the checks, the log, the stops, the verdict
 async function main(args) {
   if (args.includes('-h') || args.includes('--help')) { console.log(USAGE); return 0; }
   const flag = args.find((a) => a.startsWith('-'));
@@ -132,9 +178,8 @@ async function main(args) {
   // beside each other never share a file: a green run's cleanup cannot delete a failing run's log (UMB3-032, the rename is the node/runtime.md section 5 shape).
   const startedAt = Date.now();
   const tmpLog = log ? `${log}.${process.pid}.${startedAt}.tmp` : null;
-  let out = null;
-  if (tmpLog) { try { out = fs.createWriteStream(tmpLog, { flags: 'wx', mode: 0o600 }); out.on('error', () => { out = null; }); } catch { out = null; } }
-  const emit = (sink, text) => { if (text) { sink.write(text); if (out) out.write(text); } };
+  const kept = openLog(tmpLog);
+  const emit = (sink, text, logged = false) => { if (text) { sink.write(text); if (!logged) kept.write(text); } };
 
   const stop = { why: null, kill: () => {} };
   const halt = (why) => { if (!stop.why) { stop.why = why; stop.kill(); } };
@@ -144,31 +189,32 @@ async function main(args) {
   for (const [sig, h] of handlers) process.on(sig, h);
   let ran;
   // a run that throws must still end: a live timer would hold the hook until the time limit
-  try { ran = await runInWaves(args, stop, emit); } finally {
+  try { ran = await runInWaves(args, stop, emit, kept); } finally {
     clearTimeout(timer);
     for (const [sig, h] of handlers) process.off(sig, h);
   }
-  const { code, total, unstarted } = ran;
+  const { code, total, unstarted, broke } = ran;
   if (total.mark) emit(process.stdout, totalBlock(total, Date.now() - startedAt));
   const why = stop.why;
+  if (broke) emit(process.stderr, `gate-test-run: ${broke.message || broke}\n`);
   if (why) {
     emit(process.stderr, why.timedOut
       ? `gate-test-run: killed after ${Math.round(RUN_TIMEOUT_MS / 1000)} seconds (the time limit)\n`
       : `gate-test-run: interrupted by ${why.sig}; the test tree was killed\n`);
-    if (unstarted) emit(process.stderr, `gate-test-run: ${unstarted} of ${args.length} test files had not started\n`);
   }
-  if (out) await new Promise((resolve) => out.end(resolve));
+  if ((why || broke) && unstarted) emit(process.stderr, `gate-test-run: ${unstarted} of ${args.length} test files had not started\n`);
+  const whole = kept.close();
 
   if (code === 0 && !why) {
     if (tmpLog) fs.rmSync(tmpLog, { force: true });
     // an older kept log goes; a newer one belongs to a failing run that finished beside this one
-    const kept = log ? fs.statSync(log, { throwIfNoEntry: false }) : undefined;
-    if (kept && kept.mtimeMs < startedAt) fs.rmSync(log, { force: true });
+    const older = log ? fs.statSync(log, { throwIfNoEntry: false }) : undefined;
+    if (older && older.mtimeMs < startedAt) fs.rmSync(log, { force: true });
     return 0;
   }
   // publish: the temporary log replaces the kept one in one rename; where the rename is refused (a reader holds the target open on Windows) the temporary log itself is the kept one
   let keptAt = null;
-  if (tmpLog && out !== null) { try { fs.renameSync(tmpLog, log); keptAt = log; } catch { keptAt = tmpLog; } }
+  if (whole) { try { fs.renameSync(tmpLog, log); keptAt = log; } catch { keptAt = tmpLog; } }
   console.error(keptAt
     ? `gate-test-run: this failing run's whole output is kept at ${keptAt}`
     : 'gate-test-run: there is no git directory here, so the output was not kept');
