@@ -2164,7 +2164,7 @@ test('the response-time sentence (AR-71 (b) VM-01.01) is word for word in the or
 
 // 2026-12-03h (UMB4-168): the two-gate advisory rule. Gate one decides the CHANGELOG heading, gate two whether an advisory is drafted too; the two SECURITY.md files say it to a reporter.
 const TWO_GATE_PROMISE = 'disclosed once a fix ships: every fixed vulnerability is named under Security in the changelog, and one that breaks a security promise the project makes is also published as a GitHub security advisory, unless its impact is limited or it reaches a niche configuration only.';
-const TWO_GATE_SCOPE = 'A flaw an outsider can reach is always named under Security in the changelog; it gets an advisory as well when it breaks a security promise the project states or plainly implies, its impact is not limited, and it reaches more than a niche configuration.';
+const TWO_GATE_SCOPE = 'A flaw with a security impact that an outsider can reach is always named under Security in the changelog; it gets an advisory as well when it breaks a security promise the project states or plainly implies, its impact is not limited, and it reaches more than a niche configuration.';
 
 test('ADVISORY-PATTERN.md holds two gates, cites the CVE program\'s rules 4.2.1 and names the five rulings -- RED before UMB4-168', () => {
   const text = fs.readFileSync(path.join(ROOT, 'ADVISORY-PATTERN.md'), 'utf8').replace(/\r\n/g, '\n');
@@ -2182,6 +2182,8 @@ test('the CHANGELOG rule, the release body row and the index line carry the two 
   assert.match(doc, /\*\*Which heading a fix goes under is one question: is the defect a vulnerability \(MUST\)\.\*\*/);
   assert.match(doc, /\*\*A fixed vulnerability is always named under `### Security` in the CHANGELOG/);
   assert.match(fs.readFileSync(path.join(ROOT, 'RELEASE-PATTERN.md'), 'utf8'), /names it under its own `### Security` heading, with the advisory or the assigned CVE where one exists/);
+  assert.ok(doc.includes('or by crossing a security boundary (network to machine, one user to another)'), 'the CHANGELOG rule names both routes of gate one');
+  assert.ok(doc.includes('A fix that fails the first gate (the defect is not a vulnerability') && doc.includes('it makes no security promise of the product untrue, its impact is limited, or it reaches a niche configuration only'), 'row 2 states both gates as the advisory pattern does');
   assert.match(fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8'), /the two gates that say whether a finding is a vulnerability and whether it also gets one/);
 });
 
@@ -2193,7 +2195,7 @@ test('both public SECURITY.md files tell a reporter the two gates, with no card 
     assert.doesNotMatch(text, /\b(?:BB|UMB)\d?-\d+/, rel + ' carries no card id');
   }
   const tpl = fs.readFileSync(path.join(ROOT, 'templates', 'published-code', 'SECURITY.md'), 'utf8');
-  assert.ok(tpl.includes('its Security entry in the CHANGELOG is its disclosure'), 'the template comment: a vulnerability with no advisory');
+  assert.ok(tpl.includes('its Security entry in the CHANGELOG is its disclosure') && tpl.includes('it stopped at the second gate: no security promise broken, a limited impact, or a niche configuration only'), 'the template comment: a vulnerability with no advisory, and the three ways gate two stops one');
 });
 
 // 14h3, UMB3-020 (card BB-162 (ก), the owner 2026-10-14: "ต่อจากนี้ให้โพสต์ช่อง GHSA"): where a fixed vulnerability is announced. One rule, stated where a room reads it (the SECURITY.md row of DOC-PATTERN.md),
@@ -2268,7 +2270,7 @@ test('the published-code SECURITY.md template carries "What counts as a vulnerab
   assert.match(body, /The shipped code is in scope/);
   assert.match(body, /maintainer's checkout/);
   assert.match(body, /fixed as hardening/);
-  assert.match(body, /published advisory only when an outsider can reach the flaw through input they control/);
+  assert.match(body, /published advisory only when an outsider can reach the flaw, through input they control/);
   assert.match(body, /a pull request from a fork/);
   assert.match(body, /only the maintainer or the user feeds does not get one/);
   assert.match(body, /counts as reachable until the maintainers have decided/);
