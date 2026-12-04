@@ -18,9 +18,10 @@
 // Exit:  1 on a read or compare error, a LICENSE finding, a workflow with no concurrency group, and, with --settings, a setting that
 //        DIFFERS or a settings read that fails; else 0. File drift is a report line and is not counted.
 //   --settings: also diff each live repo's GitHub settings against templates/repo-settings.*.json
-//               via REST GET calls (read with GITHUB_READ_TOKEN_THECOLLIERY first, else GITHUB_TOKEN; a read of a
-//               HetCreep repo that answers 403 is asked again with GITHUB_TOKEN, GET only, and its line names the
-//               token that answered; SKIPs, does not fail, when neither is set — an unset token is an expected local condition). A field the
+//               via REST GET calls, each repository read with the token of its OWNER (lib/read-token.mjs: TheColliery with
+//               GITHUB_READ_TOKEN_THECOLLIERY, Kolwen-AI with GITHUB_READ_TOKEN_KOLWEN_AI, HetCreep and any other owner with GITHUB_TOKEN;
+//               GET only, and the repository's first settings line names the token; a read-token name that is not set falls to GITHUB_TOKEN, by name;
+//               SKIPs, does not fail, when no token of the owner's row is set — an unset token is an expected local condition). A field the
 //               answer omits (the token cannot see it) reads UNREAD, never DIFFERS (a pull_request
 //               parameter a named divergence states is no such field: omitted, it DIFFERS); the last line
 //               counts DIFFERS, failed reads, UNREAD and skipped repositories (UMB4-171). For a
@@ -58,6 +59,7 @@ import { compareOverlaySet } from './lib/overlay-set.mjs';
 import { pinOnlyDifference, pinLine } from './lib/pin-normalize.mjs';
 import { rulesetMatchesSpec, gateBypassVerdicts, gateCheckSourceVerdicts, leftoverRulesets, gateDivergence, gateDivergenceVerdicts } from './lib/ruleset-match.mjs';
 import { readRulesetDetails } from './lib/ruleset-read.mjs';
+import { readTokenFor } from './lib/read-token.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const githubRepo = path.resolve(scriptDir, '..');
@@ -221,21 +223,6 @@ async function readObject(get, urlPath) {
   return r.json;
 }
 
-// The reader of one repo's settings. The house's read token first (GITHUB_READ_TOKEN_THECOLLIERY; the retired bare GITHUB_READ_TOKEN is never read), else GITHUB_TOKEN. A read of a HetCreep repo that
-// answers 403 is asked again with GITHUB_TOKEN (the owner's rule of 2026-10-23: the read token never reached the personal account's alert surfaces), GET only, and a line names which token answered.
-const READ_TOKEN_ENV = 'GITHUB_READ_TOKEN_THECOLLIERY';
-function settingsReader(owner) {
-  const readToken = process.env[READ_TOKEN_ENV];
-  const writeToken = process.env.GITHUB_TOKEN;
-  return async (urlPath) => {
-    if (!readToken) return ghGet(writeToken, urlPath);
-    const r = await ghGet(readToken, urlPath);
-    if (r.status !== 403 || owner.toLowerCase() !== 'hetcreep' || !writeToken) return r;
-    const again = await ghGet(writeToken, urlPath);
-    console.log(`    [settings] GET ${urlPath}: HTTP 403 on ${READ_TOKEN_ENV}; GITHUB_TOKEN answered HTTP ${again.status} (GET only)`);
-    return again;
-  };
-}
 
 // A ruleset spec against every detail. 'ok', 'unread' (a ruleset carries the spec's rules and its answer lists no bypass, so neither an empty list nor a full one is shown), 'bypassed' or 'missing'.
 function specState(details, spec, defaultBranch) {
@@ -248,15 +235,18 @@ const NO_LIST = 'UNREAD (an active ruleset carries the rules and the answer list
 
 async function diffSettings(counted, kind, ownerRepo, settingsPath) {
   const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-  if (!process.env[READ_TOKEN_ENV] && !process.env.GITHUB_TOKEN) {
-    console.log(`  [settings]: SKIP (neither ${READ_TOKEN_ENV} nor GITHUB_TOKEN is set in the environment)`);
+  const { owner, repo } = ownerRepo;
+  // The token is picked by the OWNER (lib/read-token.mjs, the twin of the umbrella's gh-token.mjs): every read of this repository uses it, GET only, and the line below names it.
+  const token = readTokenFor(owner);
+  if (!token.value) {
+    console.log(`  [settings]: SKIP (${token.names.length > 1 ? `neither ${token.names.join(' nor ')} is set` : `${token.names[0]} is not set`} in the environment)`);
     counted.skipped++;
     return;
   }
-  const { owner, repo } = ownerRepo;
-  const get = settingsReader(owner);
+  const get = (urlPath) => ghGet(token.value, urlPath);
   const base = `/repos/${owner}/${repo}`;
   console.log(`  [settings] vs templates/repo-settings.${kind}.json:`);
+  console.log(`    [settings] token: ${token.name}${token.name === token.row ? '' : ` (${token.row} is not set)`}, GET only`);
 
   const live = await readObject(get, base);
   if (settings.repoPatch) diffFields(counted, 'repoPatch', settings.repoPatch, live);

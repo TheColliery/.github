@@ -4,6 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { sandboxEnv } from './lib/sandbox-env.mjs';
+import { readTokenFor } from './lib/read-token.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
@@ -1239,17 +1240,21 @@ test('skeleton-check.mjs prints no [dependabot] line for a published-code room t
   assert.doesNotMatch(res.stdout, /\[dependabot\]/, res.stdout);
 });
 
-// --- the settings reads and their token (the read token first; a HetCreep repo's 403 is asked again with GITHUB_TOKEN, GET only, and the line names which token answered) ---
-function runSettingsWithTokens(origin, env) {
+// --- the settings reads and their token: each repository is read with the token of its OWNER (lib/read-token.mjs), GET only, and its first settings line names the token ---
+// The stub models a fine-grained token: it reads its own owner only (any other owner's repository answers 404, as a private one does), and GITHUB_TOKEN reads every owner.
+function runSettingsWithTokens(origin, env, stubEnv = {}) {
   const root = scratchUmbrellaWithRoom(origin);
   const stub = path.join(root, 'stub.mjs');
   fs.writeFileSync(stub, [
     "import fs from 'node:fs';",
+    "const OWNERS = { 'token stub-co': 'thecolliery', 'token stub-kolwen': 'kolwen-ai' };",
     "globalThis.fetch = async (url, init = {}) => {",
     "  const u = new URL(String(url));",
     "  const auth = (init.headers && init.headers.Authorization) || '(none)';",
     "  fs.appendFileSync(process.env.STUB_LOG, auth + '|' + (init.method || 'GET') + '|' + u.pathname + '\\n');",
-    "  if (u.pathname.endsWith('/vulnerability-alerts')) return auth === 'token stub-write' ? new Response(null, { status: 204 }) : new Response('{}', { status: 403 });",
+    "  const owner = u.pathname.split('/')[2].toLowerCase();",
+    "  if (auth !== 'token stub-write' && OWNERS[auth] !== owner) return new Response('{}', { status: 404 });",
+    "  if (u.pathname.endsWith('/vulnerability-alerts')) return process.env.STUB_ALERTS ? new Response('{}', { status: Number(process.env.STUB_ALERTS) }) : new Response(null, { status: 204 });",
     "  if (u.pathname.endsWith('/rulesets')) return new Response('[]', { status: 200 });",
     "  return new Response(JSON.stringify({ default_branch: 'main' }), { status: 200 });",
     "};",
@@ -1257,44 +1262,93 @@ function runSettingsWithTokens(origin, env) {
   ].join('\n'));
   const res = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(root, '.github', 'scripts', 'skeleton-check.mjs'), '--settings'], {
     encoding: 'utf8', timeout: 60000,
-    env: sandboxEnv(root, { GITHUB_READ_TOKEN_THECOLLIERY: '', GITHUB_READ_TOKEN: '', GITHUB_TOKEN: '', NODE_OPTIONS: '--import=' + pathToFileURL(stub).href, STUB_LOG: path.join(root, 'calls.txt'), ...env }), // the operator's own tokens never reach the child: each case names the ones it holds
+    env: sandboxEnv(root, { GITHUB_READ_TOKEN_THECOLLIERY: '', GITHUB_READ_TOKEN_KOLWEN_AI: '', GITHUB_READ_TOKEN: '', GITHUB_TOKEN: '', NODE_OPTIONS: '--import=' + pathToFileURL(stub).href, STUB_LOG: path.join(root, 'calls.txt'), ...stubEnv, ...env }), // the operator's own tokens never reach the child: each case names the ones it holds
   });
   res.calls = fs.existsSync(path.join(root, 'calls.txt')) ? fs.readFileSync(path.join(root, 'calls.txt'), 'utf8').split('\n').filter(Boolean) : [];
   fs.rmSync(root, { recursive: true, force: true });
   return res;
 }
-const READ = { GITHUB_READ_TOKEN_THECOLLIERY: 'stub-read' };
+const CO = { GITHUB_READ_TOKEN_THECOLLIERY: 'stub-co' };
+const KOLWEN = { GITHUB_READ_TOKEN_KOLWEN_AI: 'stub-kolwen' };
 const WRITE = { GITHUB_TOKEN: 'stub-write' };
+const ALL_THREE = { ...CO, ...KOLWEN, ...WRITE };
+const allWith = (res, token) => res.calls.length > 0 && res.calls.every((c) => c.startsWith(`token ${token}|`));
 
-test('skeleton-check.mjs --settings: a HetCreep repo whose read answers 403 is asked again with GITHUB_TOKEN, GET only, and the line names which token answered', () => {
-  const res = runSettingsWithTokens('HetCreep/Demo', { ...READ, ...WRITE });
-  assert.match(res.stdout, /GET \/repos\/HetCreep\/Demo\/vulnerability-alerts: HTTP 403 on GITHUB_READ_TOKEN_THECOLLIERY; GITHUB_TOKEN answered HTTP 204 \(GET only\)/, res.stdout + res.stderr);
-  assert.match(res.stdout, /vulnerabilityAlerts: identical \(enabled\)/);
-  assert.ok(res.calls.every((c) => c.split('|')[1] === 'GET'), 'every call is a GET');
-  const viaWrite = res.calls.filter((c) => c.startsWith('token stub-write|'));
-  assert.deepEqual(viaWrite, ['token stub-write|GET|/repos/HetCreep/Demo/vulnerability-alerts'], 'only the refused read is asked again with the write token');
-  assert.ok(res.calls.some((c) => c.startsWith('token stub-read|')), 'the read token went first');
+test('readTokenFor: the owner picks the row, the owner name is compared case-folded, and an owner with no row reads with GITHUB_TOKEN', () => {
+  const env = { GITHUB_READ_TOKEN_THECOLLIERY: 'a', GITHUB_READ_TOKEN_KOLWEN_AI: 'b', GITHUB_TOKEN: 'c', GITHUB_READ_TOKEN: 'old' };
+  const names = (owner, e = env) => { const t = readTokenFor(owner, e); return [t.row, t.name, t.value]; };
+  assert.deepEqual(names('TheColliery'), ['GITHUB_READ_TOKEN_THECOLLIERY', 'GITHUB_READ_TOKEN_THECOLLIERY', 'a']);
+  assert.deepEqual(names('thecolliery'), ['GITHUB_READ_TOKEN_THECOLLIERY', 'GITHUB_READ_TOKEN_THECOLLIERY', 'a']);
+  assert.deepEqual(names('Kolwen-AI'), ['GITHUB_READ_TOKEN_KOLWEN_AI', 'GITHUB_READ_TOKEN_KOLWEN_AI', 'b']);
+  assert.deepEqual(names('KOLWEN-ai'), ['GITHUB_READ_TOKEN_KOLWEN_AI', 'GITHUB_READ_TOKEN_KOLWEN_AI', 'b']);
+  for (const owner of ['HetCreep', 'hetcreep', 'SomeoneElse', '', undefined, 'constructor', '__proto__']) assert.deepEqual(names(owner), ['GITHUB_TOKEN', 'GITHUB_TOKEN', 'c'], String(owner));
+  // an unset row name falls to GITHUB_TOKEN by name; the retired bare name is no row and no fall
+  assert.deepEqual(names('TheColliery', { GITHUB_TOKEN: 'c' }), ['GITHUB_READ_TOKEN_THECOLLIERY', 'GITHUB_TOKEN', 'c']);
+  assert.deepEqual(names('Kolwen-AI', { GITHUB_READ_TOKEN_THECOLLIERY: 'a', GITHUB_TOKEN: 'c' }), ['GITHUB_READ_TOKEN_KOLWEN_AI', 'GITHUB_TOKEN', 'c']);
+  assert.deepEqual(names('TheColliery', { GITHUB_READ_TOKEN: 'old' }), ['GITHUB_READ_TOKEN_THECOLLIERY', '', '']);
+  assert.deepEqual(readTokenFor('Kolwen-AI', {}).names, ['GITHUB_READ_TOKEN_KOLWEN_AI', 'GITHUB_TOKEN']);
+  assert.deepEqual(readTokenFor('HetCreep', {}).names, ['GITHUB_TOKEN']);
 });
 
-test('skeleton-check.mjs --settings: a TheColliery repo whose read answers 403 is a FAIL, never asked again with GITHUB_TOKEN', () => {
-  const res = runSettingsWithTokens('TheColliery/Demo', { ...READ, ...WRITE });
-  assert.match(res.stdout, /\[settings\]: FAIL \(GET \/repos\/TheColliery\/Demo\/vulnerability-alerts -> HTTP 403/, res.stdout + res.stderr);
-  assert.ok(!res.calls.some((c) => c.startsWith('token stub-write|')), res.calls.join('\n'));
+test('skeleton-check.mjs --settings: each owner is read with its own row\'s token when all three are set, and the line names it', () => {
+  for (const [origin, token, name] of [
+    ['TheColliery/Demo', 'stub-co', 'GITHUB_READ_TOKEN_THECOLLIERY'],
+    ['Kolwen-AI/Demo', 'stub-kolwen', 'GITHUB_READ_TOKEN_KOLWEN_AI'],
+    ['HetCreep/Demo', 'stub-write', 'GITHUB_TOKEN'],
+    ['SomeoneElse/Demo', 'stub-write', 'GITHUB_TOKEN'],
+  ]) {
+    const res = runSettingsWithTokens(origin, ALL_THREE);
+    assert.ok(allWith(res, token), `${origin}: ${res.calls.join('\n')}`);
+    assert.match(res.stdout, new RegExp(`^    \\[settings\\] token: ${name}, GET only$`, 'm'), res.stdout + res.stderr);
+    assert.doesNotMatch(res.stdout, /\[settings\]: (FAIL|SKIP)/, `${origin}: ${res.stdout}`);
+    assert.ok(res.calls.every((c) => c.split('|')[1] === 'GET'), 'every call is a GET');
+  }
 });
 
-test('skeleton-check.mjs --settings: with only the read token it reads with it, and a HetCreep 403 has no second token to ask (a FAIL)', () => {
-  const co = runSettingsWithTokens('TheColliery/Demo', READ);
-  assert.doesNotMatch(co.stdout, /SKIP/, co.stdout + co.stderr);
-  assert.ok(co.calls.length > 0 && co.calls.every((c) => c.startsWith('token stub-read|')), co.calls.join('\n'));
-  const het = runSettingsWithTokens('HetCreep/Demo', READ);
-  assert.match(het.stdout, /\[settings\]: FAIL \(GET \/repos\/HetCreep\/Demo\/vulnerability-alerts -> HTTP 403/, het.stdout + het.stderr);
-  assert.ok(het.calls.length > 0 && het.calls.every((c) => c.startsWith('token stub-read|')), het.calls.join('\n'));
+test('skeleton-check.mjs --settings: the owner name is compared case-folded (a lower-case Kolwen-AI origin reads with the Kolwen-AI row)', () => {
+  const res = runSettingsWithTokens('kolwen-ai/Demo', ALL_THREE);
+  assert.ok(allWith(res, 'stub-kolwen'), res.calls.join('\n'));
+  assert.match(res.stdout, /token: GITHUB_READ_TOKEN_KOLWEN_AI, GET only/, res.stdout + res.stderr);
 });
 
-test('skeleton-check.mjs --settings: with only GITHUB_TOKEN every read uses it (the run as it was before the read token)', () => {
-  const res = runSettingsWithTokens('TheColliery/Demo', WRITE);
-  assert.match(res.stdout, /vulnerabilityAlerts: identical \(enabled\)/, res.stdout + res.stderr);
-  assert.ok(res.calls.length > 0 && res.calls.every((c) => c.startsWith('token stub-write|')), res.calls.join('\n'));
+test('skeleton-check.mjs --settings: another owner\'s read token never reads a repository, so a Kolwen-AI repo with only the TheColliery token SKIPs and sends nothing', () => {
+  const res = runSettingsWithTokens('Kolwen-AI/Demo', CO);
+  assert.match(res.stdout, /\[settings\]: SKIP \(neither GITHUB_READ_TOKEN_KOLWEN_AI nor GITHUB_TOKEN is set in the environment\)/, res.stdout + res.stderr);
+  assert.deepEqual(res.calls, []);
+  const co = runSettingsWithTokens('TheColliery/Demo', KOLWEN);
+  assert.match(co.stdout, /\[settings\]: SKIP \(neither GITHUB_READ_TOKEN_THECOLLIERY nor GITHUB_TOKEN is set in the environment\)/, co.stdout + co.stderr);
+  assert.deepEqual(co.calls, []);
+});
+
+test('skeleton-check.mjs --settings: a HetCreep repo is read with GITHUB_TOKEN from the first call, with no read token tried first and nothing sent without it', () => {
+  const res = runSettingsWithTokens('HetCreep/Demo', ALL_THREE);
+  assert.equal(res.calls[0].split('|')[0], 'token stub-write', 'the first call already carries GITHUB_TOKEN');
+  assert.ok(!res.calls.some((c) => /stub-(co|kolwen)/.test(c)), res.calls.join('\n'));
+  const readOnly = runSettingsWithTokens('HetCreep/Demo', { ...CO, ...KOLWEN });
+  assert.match(readOnly.stdout, /\[settings\]: SKIP \(GITHUB_TOKEN is not set in the environment\)/, readOnly.stdout + readOnly.stderr);
+  assert.deepEqual(readOnly.calls, [], 'a read token of another owner is never sent to the personal account');
+});
+
+test('skeleton-check.mjs --settings: no status code asks a read again with another token (a 403 or a 404 is one FAIL, each path requested once)', () => {
+  const alerts = runSettingsWithTokens('HetCreep/Demo', ALL_THREE, { STUB_ALERTS: '403' });
+  assert.match(alerts.stdout, /\[settings\]: FAIL \(GET \/repos\/HetCreep\/Demo\/vulnerability-alerts -> HTTP 403/, alerts.stdout + alerts.stderr);
+  assert.ok(allWith(alerts, 'stub-write'), alerts.calls.join('\n'));
+  const paths = alerts.calls.map((c) => c.split('|')[2]);
+  assert.equal(new Set(paths).size, paths.length, 'no path is requested twice: ' + paths.join(' '));
+  // the owner's token answers 404 (the stub gives a token of the wrong owner no repository): the owner's row is the only token tried
+  const gone = runSettingsWithTokens('TheColliery/Demo', { GITHUB_READ_TOKEN_THECOLLIERY: 'stub-kolwen', ...WRITE });
+  assert.match(gone.stdout, /\[settings\]: FAIL \(GET \/repos\/TheColliery\/Demo -> HTTP 404\)/, gone.stdout + gone.stderr);
+  assert.deepEqual(gone.calls, ['token stub-kolwen|GET|/repos/TheColliery/Demo'], 'one call, one token, GITHUB_TOKEN never asked');
+});
+
+test('skeleton-check.mjs --settings: with only GITHUB_TOKEN every owner reads with it, and the line says the owner\'s read-token name is not set', () => {
+  for (const [origin, row] of [['TheColliery/Demo', 'GITHUB_READ_TOKEN_THECOLLIERY'], ['Kolwen-AI/Demo', 'GITHUB_READ_TOKEN_KOLWEN_AI']]) {
+    const res = runSettingsWithTokens(origin, WRITE);
+    assert.ok(allWith(res, 'stub-write'), `${origin}: ${res.calls.join('\n')}`);
+    assert.match(res.stdout, new RegExp(`token: GITHUB_TOKEN \\(${row} is not set\\), GET only`), res.stdout + res.stderr);
+    assert.match(res.stdout, /vulnerabilityAlerts: identical \(enabled\)/);
+    assert.doesNotMatch(res.stdout, /\[settings\]: (FAIL|SKIP)/, res.stdout);
+  }
 });
 
 test('skeleton-check.mjs --settings: the retired bare name GITHUB_READ_TOKEN alone is no token, so the settings SKIP and no call is made', () => {
@@ -1302,5 +1356,5 @@ test('skeleton-check.mjs --settings: the retired bare name GITHUB_READ_TOKEN alo
   assert.match(res.stdout, /\[settings\]: SKIP \(neither GITHUB_READ_TOKEN_THECOLLIERY nor GITHUB_TOKEN is set in the environment\)/, res.stdout + res.stderr);
   assert.deepEqual(res.calls, []);
   const withWrite = runSettingsWithTokens('TheColliery/Demo', { GITHUB_READ_TOKEN: 'old-name-value', ...WRITE });
-  assert.ok(withWrite.calls.length > 0 && withWrite.calls.every((c) => c.startsWith('token stub-write|')), 'beside GITHUB_TOKEN the old name is still never a token: ' + withWrite.calls.join('\n'));
+  assert.ok(allWith(withWrite, 'stub-write'), 'beside GITHUB_TOKEN the old name is still never a token: ' + withWrite.calls.join('\n'));
 });
