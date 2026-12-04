@@ -1238,3 +1238,69 @@ test('skeleton-check.mjs prints no [dependabot] line for a published-code room t
   fs.rmSync(root, { recursive: true, force: true });
   assert.doesNotMatch(res.stdout, /\[dependabot\]/, res.stdout);
 });
+
+// --- the settings reads and their token (the read token first; a HetCreep repo's 403 is asked again with GITHUB_TOKEN, GET only, and the line names which token answered) ---
+function runSettingsWithTokens(origin, env) {
+  const root = scratchUmbrellaWithRoom(origin);
+  const stub = path.join(root, 'stub.mjs');
+  fs.writeFileSync(stub, [
+    "import fs from 'node:fs';",
+    "globalThis.fetch = async (url, init = {}) => {",
+    "  const u = new URL(String(url));",
+    "  const auth = (init.headers && init.headers.Authorization) || '(none)';",
+    "  fs.appendFileSync(process.env.STUB_LOG, auth + '|' + (init.method || 'GET') + '|' + u.pathname + '\\n');",
+    "  if (u.pathname.endsWith('/vulnerability-alerts')) return auth === 'token stub-write' ? new Response(null, { status: 204 }) : new Response('{}', { status: 403 });",
+    "  if (u.pathname.endsWith('/rulesets')) return new Response('[]', { status: 200 });",
+    "  return new Response(JSON.stringify({ default_branch: 'main' }), { status: 200 });",
+    "};",
+    "",
+  ].join('\n'));
+  const res = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(root, '.github', 'scripts', 'skeleton-check.mjs'), '--settings'], {
+    encoding: 'utf8', timeout: 60000,
+    env: sandboxEnv(root, { GITHUB_READ_TOKEN_THECOLLIERY: '', GITHUB_READ_TOKEN: '', GITHUB_TOKEN: '', NODE_OPTIONS: '--import=' + pathToFileURL(stub).href, STUB_LOG: path.join(root, 'calls.txt'), ...env }), // the operator's own tokens never reach the child: each case names the ones it holds
+  });
+  res.calls = fs.existsSync(path.join(root, 'calls.txt')) ? fs.readFileSync(path.join(root, 'calls.txt'), 'utf8').split('\n').filter(Boolean) : [];
+  fs.rmSync(root, { recursive: true, force: true });
+  return res;
+}
+const READ = { GITHUB_READ_TOKEN_THECOLLIERY: 'stub-read' };
+const WRITE = { GITHUB_TOKEN: 'stub-write' };
+
+test('skeleton-check.mjs --settings: a HetCreep repo whose read answers 403 is asked again with GITHUB_TOKEN, GET only, and the line names which token answered', () => {
+  const res = runSettingsWithTokens('HetCreep/Demo', { ...READ, ...WRITE });
+  assert.match(res.stdout, /GET \/repos\/HetCreep\/Demo\/vulnerability-alerts: HTTP 403 on GITHUB_READ_TOKEN_THECOLLIERY; GITHUB_TOKEN answered HTTP 204 \(GET only\)/, res.stdout + res.stderr);
+  assert.match(res.stdout, /vulnerabilityAlerts: identical \(enabled\)/);
+  assert.ok(res.calls.every((c) => c.split('|')[1] === 'GET'), 'every call is a GET');
+  const viaWrite = res.calls.filter((c) => c.startsWith('token stub-write|'));
+  assert.deepEqual(viaWrite, ['token stub-write|GET|/repos/HetCreep/Demo/vulnerability-alerts'], 'only the refused read is asked again with the write token');
+  assert.ok(res.calls.some((c) => c.startsWith('token stub-read|')), 'the read token went first');
+});
+
+test('skeleton-check.mjs --settings: a TheColliery repo whose read answers 403 is a FAIL, never asked again with GITHUB_TOKEN', () => {
+  const res = runSettingsWithTokens('TheColliery/Demo', { ...READ, ...WRITE });
+  assert.match(res.stdout, /\[settings\]: FAIL \(GET \/repos\/TheColliery\/Demo\/vulnerability-alerts -> HTTP 403/, res.stdout + res.stderr);
+  assert.ok(!res.calls.some((c) => c.startsWith('token stub-write|')), res.calls.join('\n'));
+});
+
+test('skeleton-check.mjs --settings: with only the read token it reads with it, and a HetCreep 403 has no second token to ask (a FAIL)', () => {
+  const co = runSettingsWithTokens('TheColliery/Demo', READ);
+  assert.doesNotMatch(co.stdout, /SKIP/, co.stdout + co.stderr);
+  assert.ok(co.calls.length > 0 && co.calls.every((c) => c.startsWith('token stub-read|')), co.calls.join('\n'));
+  const het = runSettingsWithTokens('HetCreep/Demo', READ);
+  assert.match(het.stdout, /\[settings\]: FAIL \(GET \/repos\/HetCreep\/Demo\/vulnerability-alerts -> HTTP 403/, het.stdout + het.stderr);
+  assert.ok(het.calls.length > 0 && het.calls.every((c) => c.startsWith('token stub-read|')), het.calls.join('\n'));
+});
+
+test('skeleton-check.mjs --settings: with only GITHUB_TOKEN every read uses it (the run as it was before the read token)', () => {
+  const res = runSettingsWithTokens('TheColliery/Demo', WRITE);
+  assert.match(res.stdout, /vulnerabilityAlerts: identical \(enabled\)/, res.stdout + res.stderr);
+  assert.ok(res.calls.length > 0 && res.calls.every((c) => c.startsWith('token stub-write|')), res.calls.join('\n'));
+});
+
+test('skeleton-check.mjs --settings: the retired bare name GITHUB_READ_TOKEN alone is no token, so the settings SKIP and no call is made', () => {
+  const res = runSettingsWithTokens('TheColliery/Demo', { GITHUB_READ_TOKEN: 'old-name-value' });
+  assert.match(res.stdout, /\[settings\]: SKIP \(neither GITHUB_READ_TOKEN_THECOLLIERY nor GITHUB_TOKEN is set in the environment\)/, res.stdout + res.stderr);
+  assert.deepEqual(res.calls, []);
+  const withWrite = runSettingsWithTokens('TheColliery/Demo', { GITHUB_READ_TOKEN: 'old-name-value', ...WRITE });
+  assert.ok(withWrite.calls.length > 0 && withWrite.calls.every((c) => c.startsWith('token stub-write|')), 'beside GITHUB_TOKEN the old name is still never a token: ' + withWrite.calls.join('\n'));
+});
