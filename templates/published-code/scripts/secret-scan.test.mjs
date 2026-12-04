@@ -1218,12 +1218,62 @@ test('a replace ref that changes a commit\'s parent cannot hide it from rev-list
   inTemp((root) => {
     const d = repoIn(root, 'par');
     const base = commitIn(d, { 'a.txt': 'hello\n' }, 'base');
-    const key = commitIn(d, { 'k.txt': `aws = ${SAMPLES['aws-access-key-id']}\n` }, 'key');
+    commitIn(d, { 'k.txt': `aws = ${SAMPLES['aws-access-key-id']}\n` }, 'key');
     const top = commitIn(d, { 'other.txt': 'y\n' }, 'clean on top');
     const topTree = run(d, ['rev-parse', `${top}^{tree}`]).trim();
     const skip = run(d, ['commit-tree', topTree, '-p', base, '-m', 'clean on top']).trim();
     run(d, ['replace', top, skip]);
     assert.deepStrictEqual(where(scanPushed(refLine(top, base), gitAt(d)).hits), ['diff:k.txt:aws-access-key-id']);
+  });
+});
+// A remote sha this clone does not hold starts a range of its own. A replace ref under that sha must not shrink the range of a push.
+// The pin in holdsCommit is observable for a sha the clone DOES hold: the next row replaces such a sha with a blob.
+test('a replace ref under a remote sha this clone does not hold cannot shrink the range of a push', () => {
+  inTemp((root) => {
+    const d = repoIn(root, 'held');
+    commitIn(d, { 'a.txt': 'hello\n' }, 'base');
+    commitIn(d, { 'k.txt': `aws = ${SAMPLES['aws-access-key-id']}\n` }, 'key');
+    const top = commitIn(d, { 'other.txt': 'y\n' }, 'clean on top');
+    const unheld = '1'.repeat(40);
+    run(d, ['update-ref', `refs/replace/${unheld}`, top]);
+    assert.deepStrictEqual(where(scanPushed(refLine(top, unheld), gitAt(d)).hits), ['diff:k.txt:aws-access-key-id']);
+  });
+});
+// holdsCommit's pin, for a held remote commit that a replace ref turns into a blob. Pinned, cat-file -e finds the commit, so the push range is
+// remote..local and the old key on the remote's own history is not reported. Unpinned, the sha reads as unheld, the range runs back to every
+// remote-tracking ref (none in this clone), and the key is reported.
+test('a replace ref that turns a held remote commit into a blob keeps the push range to its own commits, the pinned cat-file -e', () => {
+  inTemp((root) => {
+    const d = repoIn(root, 'heldblob');
+    commitIn(d, { 'k.txt': `aws = ${SAMPLES['aws-access-key-id']}\n` }, 'an old key, already on the remote');
+    const remote = commitIn(d, { 'a.txt': 'clean\n' }, 'the remote tip, held');
+    const top = commitIn(d, { 'b.txt': 'clean too\n' }, 'the pushed commit');
+    fs.writeFileSync(path.join(d, 'plain.txt'), 'a blob\n');
+    const blob = run(d, ['hash-object', '-w', 'plain.txt']).trim();
+    run(d, ['update-ref', `refs/replace/${remote}`, blob]);
+    assert.deepStrictEqual(where(scanPushed(refLine(top, remote), gitAt(d)).hits), []);
+  });
+});
+// The same as gitAt, but a call that asks for bytes ({ buffer: true }, as bomOf does) gets them. gitAt answers text only, and with text the scanner
+// takes its UTF-8 reading and never reaches bomOf, so a row about bomOf through gitAt would pass for a reason that is not its own.
+const gitBytesAt = (cwd) => (args, o = {}) => execFileSync('git', args, { cwd, encoding: o.buffer ? undefined : 'utf8', maxBuffer: 64 << 20, timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'], env: gitEnv() });
+// bomOf's pin, for a marked file past WIDE_DECODE_MAX_BYTES, edited past line 1, whose blob a replace ref replaces with a plain one. Pinned,
+// cat-file blob reads the committed bytes: the file is past the bound, so it gets the too-large hit. Unpinned, the plain replacement is read and
+// the file reads as clean.
+test('a replace ref on a big marked file blob cannot hide its too-large hit, the pinned cat-file blob', () => {
+  inTemp((root) => {
+    const d = repoIn(root, 'bigbom');
+    const bom = Buffer.from([0xff, 0xfe]);
+    const wide = (s) => Buffer.concat([bom, Buffer.from(s, 'utf16le')]);
+    const line = 'x'.repeat(70) + '\r\n';
+    const body = line.repeat(Math.ceil((scanLib.WIDE_DECODE_MAX_BYTES / 2) / line.length) + 10);
+    const base = commitIn(d, { 'w.txt': wide('first\r\n' + body) }, 'wide big base');
+    const top = commitIn(d, { 'w.txt': wide('first\r\nhello world, a plain line\r\n' + body) }, 'wide big edit');
+    fs.writeFileSync(path.join(d, 'plain.txt'), 'plain\n');
+    const plain = run(d, ['hash-object', '-w', 'plain.txt']).trim();
+    const blob = run(d, ['rev-parse', `${top}:w.txt`]).trim();
+    run(d, ['replace', blob, plain]);
+    assert.deepStrictEqual(where(scanPushed(refLine(top, base), gitBytesAt(d)).hits), [`diff:w.txt:${scanLib.WIDE_TOO_LARGE}`]);
   });
 });
 test('a replace ref that changes only a pushed commit\'s message cannot hide a key in it (the pinned message call)', () => {
