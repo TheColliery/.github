@@ -66,7 +66,7 @@
 //   6. the lexer is git-env-census.mjs's, with its own ceiling (regex against division, templates); this census reads the same tokens and inherits it;
 //   7. a call whose arguments take more alternatives than the census follows reads `unread`, an exposure among them included;
 //   8. `require` and `import` are taken as Node's own, and the module they return as unchanged: a rewrite of it through a second handle (`require('child_process').spawnSync = x`,
-//      a mock set up in another file) is outside the reading.
+//      a mock set up in another file) is outside the reading, and so is a write to the handle through `Object.defineProperty`, `Reflect.set` or a function the handle is passed to.
 import { lex, gitBlobId } from './git-env-census.mjs';
 
 export const SPAWNERS = new Set(['spawn', 'spawnSync', 'execFile', 'execFileSync', 'fork', 'exec', 'execSync']);

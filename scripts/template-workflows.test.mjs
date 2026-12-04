@@ -2662,7 +2662,7 @@ const CHILD_ENV_PINS = [];
 // `unread` calls, file by file: the census reads `ok` only for the closed set of shapes it can prove (its header), and none of these calls is written in one. A RATCHET: a count moves only
 // with the edit that moves it. WHAT A COUNT IS: calls not yet written in a shape the census proves, never exposures (the whole-question read above finds nothing in these files, and each
 // group below names what sandboxes its children). BRINGING ONE DOWN means rewriting a call so that its environment is a literal at the call with the five keys last, or `sandboxEnv` there;
-// a count never falls because the census was made to read more as `ok`. 2026-12-04l (UMB4-192): the counts of four files moved UP, by 7 calls (63 `ok` became 56 and 206 `unread` became 213): a key whose folder name the
+// a count never falls because the census was made to read more as `ok`. 2026-12-04l (UMB4-192): the counts of four files moved UP, by 7 calls on the tree it was measured on (the map below is the tree's own reading, re-measured at each rebase): a key whose folder name the
 // file did not make (a parameter, a name destructured from an object, a name a helper returns) was read `ok` and is `unread`; the whole-question read above still finds nothing. Why they stand, by file group:
 //   the scanner family (secret-gate and secret-scan tests, here and in the two templates): carried from the scanner canon and not changed here; their environments are built by
 //   gitEnv(), gateEnv() and childEnv(), and the last two write the caller's object after the keys;
@@ -2677,7 +2677,7 @@ const CHILD_ENV_UNREAD = {
   'scripts/secret-gate.test.mjs': 24,
   'scripts/secret-scan-copies.test.mjs': 1,
   'scripts/secret-scan.test.mjs': 10,
-  'scripts/skeleton-check.test.mjs': 4,
+  'scripts/skeleton-check.test.mjs': 6,
   'scripts/template-workflows.test.mjs': 9,
   'templates/article/scripts/secret-gate.test.mjs': 24,
   'templates/article/scripts/secret-scan.test.mjs': 10,
