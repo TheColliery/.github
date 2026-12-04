@@ -329,6 +329,36 @@ export function workflowsMissingConcurrency(repoDir) {
     .sort();
 }
 
+// UMB4-201 -- the canon's `dependabot.yml` row for a private-working repo (SERIES-CANON.md): a repo that holds an npm manifest (a `package.json`)
+// carries `.github/dependabot.yml` with an npm entry. The folders holding one, relative, sorted, '.' for the root; `node_modules` and `.git` are
+// not the repo's own manifests, a link is not followed, and the walk stops at DEPENDABOT_WALK_DEPTH folders down.
+const DEPENDABOT_WALK_DEPTH = 6;
+function npmManifestDirs(repoDir) {
+  const found = [];
+  const walk = (rel, depth) => {
+    const abs = path.join(repoDir, rel);
+    const entries = fs.readdirSync(abs, { withFileTypes: true });
+    if (entries.some((e) => e.isFile() && e.name === 'package.json')) found.push(rel === '' ? '.' : rel.split(path.sep).join('/'));
+    if (depth >= DEPENDABOT_WALK_DEPTH) return;
+    for (const e of entries) if (e.isDirectory() && e.name !== 'node_modules' && e.name !== '.git') walk(path.join(rel, e.name), depth + 1);
+  };
+  walk('', 0);
+  return found.sort();
+}
+
+// null when the repo holds no npm manifest or carries a dependabot.yml with an npm entry; else the report line. Report only: the caller counts nothing.
+// What it does NOT read: whether the entry's `directory` reaches each folder named, or any other ecosystem.
+export function dependabotGap(repoDir) {
+  const dirs = npmManifestDirs(repoDir);
+  if (dirs.length === 0) return null;
+  const file = path.join(repoDir, '.github', 'dependabot.yml');
+  const where = `a package.json stands at ${dirs.join(', ')} (SERIES-CANON.md, the dependabot.yml row; report only)`;
+  if (!fs.existsSync(file)) return `.github/dependabot.yml is absent, and ${where}`;
+  const text = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+  if (!/^[ \t]*(?:-[ \t]+)?package-ecosystem[ \t]*:[ \t]*["']?npm["']?[ \t]*(?:#.*)?$/m.test(text)) return `.github/dependabot.yml names no npm entry, and ${where}`;
+  return null;
+}
+
 // UMB-128 -- `--details`: the REPO DETAILS surface (About description · website · topics)
 // judged against DOC-PATTERN.md §"Repo details". Pure: the caller fetches the org's repo
 // list (`GET /orgs/{org}/repos`) and hands the objects here. The instrument REPORTS; it never

@@ -51,7 +51,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'node:url';
-import { findRepos as findReposLib, SKELETON_FILES, TEMPLATE_DIR_FOR_KIND, parseGithubOrigin, matchesWithPlaceholders, placeholderVerdict, formatDetailsTable, liveFileVerdict, gitRemoteState, noRemoteVerdict, workflowsMissingConcurrency } from './lib/skeleton-check-lib.mjs';
+import { findRepos as findReposLib, SKELETON_FILES, TEMPLATE_DIR_FOR_KIND, parseGithubOrigin, matchesWithPlaceholders, placeholderVerdict, formatDetailsTable, liveFileVerdict, gitRemoteState, noRemoteVerdict, workflowsMissingConcurrency, dependabotGap } from './lib/skeleton-check-lib.mjs';
 import { isLicenseStub, licenseIdentityMismatches } from './lib/license-check-lib.mjs';
 import { compareOverlaySet } from './lib/overlay-set.mjs';
 import { pinOnlyDifference, pinLine } from './lib/pin-normalize.mjs';
@@ -436,6 +436,17 @@ async function main() {
     } catch (e) {
       console.log(`  [concurrency]: FAIL reading .github/workflows (${e.message})`);
       counted.compare++;
+    }
+    // UMB4-201: a private-working room that holds an npm manifest carries a dependabot.yml with an npm entry (SERIES-CANON.md). A report line,
+    // counted into nothing: the two rooms the census found carry none until their own belt adds it, and a count would fail the run for them.
+    if (kind === 'private-working') {
+      try {
+        const gap = dependabotGap(repo.dir);
+        if (gap) console.log(`  [dependabot] ${gap}`);
+      } catch (e) {
+        console.log(`  [dependabot]: FAIL reading the tree (${e.message})`);
+        counted.compare++;
+      }
     }
     // UMB-348: an overlay is adopted as ONE set. A room carrying a canon release workflow is judged on every file the workflow runs
     // (derived from the workflow, scripts/lib/overlay-set.mjs), by blob id; a stale or missing script is a named row, not a failed tag run.
