@@ -18,8 +18,10 @@
 // Exit:  1 on a read or compare error, a LICENSE finding, a workflow with no concurrency group, and, with --settings, a setting that
 //        DIFFERS or a settings read that fails; else 0. File drift is a report line and is not counted.
 //   --settings: also diff each live repo's GitHub settings against templates/repo-settings.*.json
-//               via REST GET calls (needs GITHUB_TOKEN in the environment; SKIPs, does not
-//               fail, when it is absent — an unset token is an expected local condition). A field the
+//               via REST GET calls, each repository read with the token of its OWNER (lib/read-token.mjs: TheColliery with
+//               GITHUB_READ_TOKEN_THECOLLIERY, Kolwen-AI with GITHUB_READ_TOKEN_KOLWEN_AI, HetCreep and any other owner with GITHUB_TOKEN;
+//               GET only, and the repository's first settings line names the token; a read-token name that is not set falls to GITHUB_TOKEN, by name;
+//               SKIPs, does not fail, when no token of the owner's row is set — an unset token is an expected local condition). A field the
 //               answer omits (the token cannot see it) reads UNREAD, never DIFFERS (a pull_request
 //               parameter a named divergence states is no such field: omitted, it DIFFERS); the last line
 //               counts DIFFERS, failed reads, UNREAD and skipped repositories (UMB4-171). For a
@@ -57,6 +59,7 @@ import { compareOverlaySet } from './lib/overlay-set.mjs';
 import { pinOnlyDifference, pinLine } from './lib/pin-normalize.mjs';
 import { rulesetMatchesSpec, gateBypassVerdicts, gateCheckSourceVerdicts, leftoverRulesets, gateDivergence, gateDivergenceVerdicts } from './lib/ruleset-match.mjs';
 import { readRulesetDetails } from './lib/ruleset-read.mjs';
+import { readTokenFor } from './lib/read-token.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const githubRepo = path.resolve(scriptDir, '..');
@@ -213,12 +216,13 @@ function diffFields(counted, label, expected, actual) {
 }
 
 // A read that is not 2xx, or that answers with something other than an object, is a failed read: every per-field line would be judged against nothing (UMB-112 row 22).
-async function readObject(token, urlPath) {
-  const r = await ghGet(token, urlPath);
+async function readObject(get, urlPath) {
+  const r = await get(urlPath);
   if (!r.ok) throw new Error(`GET ${urlPath} -> HTTP ${r.status}`);
   if (!r.json || typeof r.json !== 'object' || Array.isArray(r.json)) throw new Error(`GET ${urlPath} -> an answer that is not an object`);
   return r.json;
 }
+
 
 // A ruleset spec against every detail. 'ok', 'unread' (a ruleset carries the spec's rules and its answer lists no bypass, so neither an empty list nor a full one is shown), 'bypassed' or 'missing'.
 function specState(details, spec, defaultBranch) {
@@ -231,17 +235,20 @@ const NO_LIST = 'UNREAD (an active ruleset carries the rules and the answer list
 
 async function diffSettings(counted, kind, ownerRepo, settingsPath) {
   const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-  const token = process.env.GITHUB_TOKEN;
-  if (!token) {
-    console.log('  [settings]: SKIP (GITHUB_TOKEN not set in the environment)');
+  const { owner, repo } = ownerRepo;
+  // The token is picked by the OWNER (lib/read-token.mjs, the twin of the umbrella's gh-token.mjs): every read of this repository uses it, GET only, and the line below names it.
+  const token = readTokenFor(owner);
+  if (!token.value) {
+    console.log(`  [settings]: SKIP (${token.names.length > 1 ? `neither ${token.names.join(' nor ')} is set` : `${token.names[0]} is not set`} in the environment)`);
     counted.skipped++;
     return;
   }
-  const { owner, repo } = ownerRepo;
+  const get = (urlPath) => ghGet(token.value, urlPath);
   const base = `/repos/${owner}/${repo}`;
   console.log(`  [settings] vs templates/repo-settings.${kind}.json:`);
+  console.log(`    [settings] token: ${token.name}${token.name === token.row ? '' : ` (${token.row} is not set)`}, GET only`);
 
-  const live = await readObject(token, base);
+  const live = await readObject(get, base);
   if (settings.repoPatch) diffFields(counted, 'repoPatch', settings.repoPatch, live);
 
   // UMB-062: allow_auto_merge lived inside repoPatch until this unit -- a free-org
@@ -268,7 +275,7 @@ async function diffSettings(counted, kind, ownerRepo, settingsPath) {
   };
 
   if (settings.vulnerabilityAlerts?.enable) await attempt(async () => {
-    const r = await ghGet(token, `${base}/vulnerability-alerts`);
+    const r = await get(`${base}/vulnerability-alerts`);
     // 204 is on and 404 is off; any other refusal is a read that failed, not a setting that differs
     if (!r.ok && r.status !== 404) throw new Error(`GET ${base}/vulnerability-alerts -> HTTP ${r.status}`);
     settle(counted, r.status === 204 ? 'ok' : 'differs', `vulnerabilityAlerts: ${r.status === 204 ? 'identical (enabled)' : `DIFFERS (HTTP ${r.status}, expected 204 enabled)`}`);
@@ -280,13 +287,13 @@ async function diffSettings(counted, kind, ownerRepo, settingsPath) {
     // Unlike vulnerability-alerts (204/404), this endpoint returns 200 with a JSON body
     // {"enabled": bool} — confirmed live 2026-09-03 (a 200/enabled:false reply on a repo
     // where the feature was never turned on, not a 404).
-    const answer = await readObject(token, `${base}/private-vulnerability-reporting`);
+    const answer = await readObject(get, `${base}/private-vulnerability-reporting`);
     if (answer.enabled === undefined) settle(counted, 'unread', 'privateVulnerabilityReporting: UNREAD (the answer omits enabled; want true)');
     else settle(counted, answer.enabled === true ? 'ok' : 'differs', `privateVulnerabilityReporting: ${answer.enabled === true ? 'identical (enabled)' : `DIFFERS (body ${JSON.stringify(answer)})`}`);
   });
 
   if (settings.actionsWorkflowToken) await attempt(async () => {
-    diffFields(counted, 'actionsWorkflowToken', settings.actionsWorkflowToken, await readObject(token, `${base}/actions/permissions/workflow`));
+    diffFields(counted, 'actionsWorkflowToken', settings.actionsWorkflowToken, await readObject(get, `${base}/actions/permissions/workflow`));
   });
 
   if (settings.ruleset?.status === 'n/a') {
@@ -305,7 +312,7 @@ async function diffSettings(counted, kind, ownerRepo, settingsPath) {
     // original main-guard) reads as DIFFERS, never as covered.
     const wantedTypes = (settings.ruleset.rules || []).map((rule) => rule.type);
     // the list follows its pages and every detail is read, or the read fails by name: an unsuccessful list read used to be an empty set and a failed detail was dropped (UMB3-006)
-    const details = await readRulesetDetails((p) => ghGet(token, p), base);
+    const details = await readRulesetDetails(get, base);
     const defaultBranch = live.default_branch;
     const guard = specState(details, settings.ruleset, defaultBranch);
     const guardLine = {

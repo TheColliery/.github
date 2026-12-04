@@ -15,7 +15,7 @@ const S = JSON.parse(process.env.STUB_STATE);
 globalThis.fetch = async (url, init = {}) => {
   const p = String(url).replace('https://api.github.com', '');
   const method = init.method || 'GET';
-  fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ method, path: p, body: init.body ? JSON.parse(init.body) : null }) + '\\n');
+  fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ method, path: p, auth: init.headers && init.headers.Authorization, body: init.body ? JSON.parse(init.body) : null }) + '\\n');
   if (method === 'PUT') { S.put = JSON.parse(init.body); return new Response(JSON.stringify({ id: 18703484 }), { status: 200 }); }
   if (p === '/repos/TheColliery/CoalMine/rulesets/18703484' && S.put) return new Response(JSON.stringify({ ...S.gate, rules: S.put.rules }), { status: 200 });
   const hit = Object.entries(S.routes).filter(([k]) => p.startsWith(k)).sort((a, b) => b[0].length - a[0].length)[0];
@@ -48,7 +48,7 @@ function run(args, env = {}, state = {}) {
   fs.writeFileSync(stub, STUB);
   fs.writeFileSync(log, '');
   const { GITHUB_TOKEN: _operators, ...base } = process.env; // the operator's write token is never the child's; a case hands its own
-  const e = sandboxEnv(dir, { NODE_OPTIONS: `--import=${pathToFileURL(stub).href}`, STUB_LOG: log, STUB_STATE: JSON.stringify({ routes: state.routes ?? ROUTES, gate: state.gate ?? GATE }), GITHUB_READ_TOKEN: 'stub-read', ...env }, base);
+  const e = sandboxEnv(dir, { NODE_OPTIONS: `--import=${pathToFileURL(stub).href}`, STUB_LOG: log, STUB_STATE: JSON.stringify({ routes: state.routes ?? ROUTES, gate: state.gate ?? GATE }), GITHUB_READ_TOKEN_THECOLLIERY: 'stub-read', ...env }, base);
   const res = spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, ...args], { cwd: dir, encoding: 'utf8', env: e, timeout: 60000 });
   const calls = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   const bodies = fs.existsSync(path.join(dir, 'gate-check-source-bodies.json')) ? JSON.parse(fs.readFileSync(path.join(dir, 'gate-check-source-bodies.json'), 'utf8')) : null;
@@ -172,4 +172,44 @@ test('--org, --out and --repo with no value, or with a next argument that is a f
 test('a value flag that is followed by an ordinary value still works (control)', () => {
   const { res } = run(['--org', 'TheColliery', '--repo', 'CoalMine', '--out', 'x.json']);
   assert.equal(res.status, 0, res.stderr);
+});
+
+test('reads use the org read token by its own name, GITHUB_READ_TOKEN_THECOLLIERY', () => {
+  const { res, calls } = run([]);
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.ok(calls.length > 0 && calls.every((c) => c.auth === 'Bearer stub-read'), JSON.stringify(calls.map((c) => c.auth)));
+});
+
+// The token is the OWNER's row of lib/read-token.mjs (the settings check's table), never a name built from the org's letters: Kolwen-AI is GITHUB_READ_TOKEN_KOLWEN_AI.
+const NONE = { GITHUB_READ_TOKEN_THECOLLIERY: '', GITHUB_READ_TOKEN_KOLWEN_AI: '', GITHUB_READ_TOKEN: '', GITHUB_TOKEN: '' };
+const authsOf = (calls) => JSON.stringify(calls.map((c) => c.auth));
+const allAuth = (calls, auth) => calls.length > 0 && calls.every((c) => c.auth === auth);
+
+test('--org Kolwen-AI reads with GITHUB_READ_TOKEN_KOLWEN_AI, with all three names set and with that name alone (the name is not built from the org\'s letters)', () => {
+  const three = { ...NONE, GITHUB_READ_TOKEN_THECOLLIERY: 'stub-read', GITHUB_READ_TOKEN_KOLWEN_AI: 'stub-kolwen', GITHUB_TOKEN: 'stub-write' };
+  assert.ok(allAuth(run(['--org', 'Kolwen-AI'], three).calls, 'Bearer stub-kolwen'), authsOf(run(['--org', 'Kolwen-AI'], three).calls));
+  const alone = run(['--org', 'Kolwen-AI'], { ...NONE, GITHUB_READ_TOKEN_KOLWEN_AI: 'stub-kolwen' });
+  assert.ok(allAuth(alone.calls, 'Bearer stub-kolwen'), authsOf(alone.calls));
+  assert.ok(allAuth(run(['--org', 'kolwen-ai'], three).calls, 'Bearer stub-kolwen'), 'the org name is compared case-folded');
+});
+
+test('another org\'s read token never reads this org: --org Kolwen-AI with only the TheColliery name sends no credential', () => {
+  const { calls } = run(['--org', 'Kolwen-AI'], { ...NONE, GITHUB_READ_TOKEN_THECOLLIERY: 'stub-read' });
+  assert.ok(allAuth(calls, undefined), authsOf(calls));
+});
+
+test('a read-token name that is not set falls to GITHUB_TOKEN by name, for each org', () => {
+  assert.ok(allAuth(run([], { ...NONE, GITHUB_TOKEN: 'stub-write' }).calls, 'Bearer stub-write'), 'TheColliery');
+  assert.ok(allAuth(run(['--org', 'Kolwen-AI'], { ...NONE, GITHUB_READ_TOKEN_THECOLLIERY: 'stub-read', GITHUB_TOKEN: 'stub-write' }).calls, 'Bearer stub-write'), 'Kolwen-AI');
+});
+
+test('--org HetCreep reads with GITHUB_TOKEN even when both read tokens are set', () => {
+  const { calls } = run(['--org', 'HetCreep'], { ...NONE, GITHUB_READ_TOKEN_THECOLLIERY: 'stub-read', GITHUB_READ_TOKEN_KOLWEN_AI: 'stub-kolwen', GITHUB_TOKEN: 'stub-write' });
+  assert.ok(allAuth(calls, 'Bearer stub-write'), authsOf(calls));
+});
+
+test('the retired bare name GITHUB_READ_TOKEN is never read: with the org name empty, no call carries its value', () => {
+  const { res, calls } = run([], { GITHUB_READ_TOKEN_THECOLLIERY: '', GITHUB_READ_TOKEN: 'old-name-value' });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.ok(calls.length > 0 && calls.every((c) => c.auth === undefined), JSON.stringify(calls.map((c) => c.auth)));
 });

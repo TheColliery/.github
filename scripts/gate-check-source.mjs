@@ -22,6 +22,7 @@ import fs from 'node:fs';
 import { GATE_CHECK_SOURCE, gateCheckSourceVerdicts, gateCheckSourceBody, rulesetCoversRules } from './lib/ruleset-match.mjs';
 import { getAllPages, pageNote } from './lib/paginate.mjs';
 import { readRulesetDetails } from './lib/ruleset-read.mjs';
+import { readTokenFor } from './lib/read-token.mjs';
 
 const API = 'https://api.github.com';
 
@@ -98,7 +99,8 @@ export function unsafeLeaf(value, at = 'body') {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) { console.log(usage()); return; }
-  const readToken = process.env.GITHUB_READ_TOKEN || process.env.GITHUB_TOKEN || '';
+  // the owner's token by the table the settings check uses (lib/read-token.mjs); the retired bare name GITHUB_READ_TOKEN is never read
+  const readToken = readTokenFor(args.org).value;
   if (args.apply) {
     if (!args.repo) throw new Error('--apply needs --repo <name>: one repo per run, on the owner\'s word for that repo');
     if (!process.env.GITHUB_TOKEN) throw new Error('--apply needs GITHUB_TOKEN (the write token) in the environment; nothing was written');
