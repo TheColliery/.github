@@ -534,3 +534,33 @@ test('child-env census, 2.D: a spawner called on the require itself is a mention
   assert.ok(r.calls === 2 && r.unread === 2 && r.ok === 0 && r.findings.length === 0, JSON.stringify({ calls: r.calls, unread: r.unreadList })); // the specifier, and the name the result is held in
   assert.equal(scan("const out = require('node:child_process').spawnSync;\nout('node', [], { env: process.env });").findings.length, 1, 'control: the property kept as a name is judged');
 });
+
+// 2026-12-04, the module handle the file changed: a name given a new value, or a member written on it, no longer holds what its one initializer says, so a folder it makes is not shown made.
+const HANDLE_CHANGED = [
+  ['P1 a required fs handle given a new value', `${IMPORT}let fs = require('node:fs');\nfs = { mkdtempSync: () => process.env.HOME };\nconst d = fs.mkdtempSync('x-');\nSPAWNSYNC('node', [], { env: { ${KEYS('d')} } });`],
+  ['P2 an imported fs handle given a new value', `${IMPORT}import fs from 'node:fs';\nfs = { mkdtempSync: () => process.env.HOME };\nconst d = fs.mkdtempSync('x-');\nSPAWNSYNC('node', [], { env: { ${KEYS('d')} } });`],
+  ['P3 a path handle given a new value under a join', `${IMPORT}import fs from 'node:fs';\nlet path = require('node:path');\npath = { join: () => process.env.HOME };\nconst d = path.join(fs.mkdtempSync('x-'), 'a');\nSPAWNSYNC('node', [], { env: { ${KEYS('d')} } });`],
+  ['P4 a required fs handle replaced by a destructuring assignment', `${IMPORT}let fs = require('node:fs');\n({ fs } = { fs: { mkdtempSync: () => process.env.HOME } });\nconst d = fs.mkdtempSync('x-');\nSPAWNSYNC('node', [], { env: { ${KEYS('d')} } });`],
+  ['P5 a name imported in braces from fs given a new value', `${IMPORT}import { mkdtempSync } from 'node:fs';\nmkdtempSync = () => process.env.HOME;\nconst d = mkdtempSync('x-');\nSPAWNSYNC('node', [], { env: { ${KEYS('d')} } });`],
+  ['W1 a member written on a required fs handle', `${IMPORT}const fs = require('node:fs');\nfs.mkdtempSync = () => process.env.HOME;\nconst d = fs.mkdtempSync('x-');\nSPAWNSYNC('node', [], { env: { ${KEYS('d')} } });`],
+  ['W2 a member written on an imported fs handle', `${IMPORT}import fs from 'node:fs';\nfs.mkdtempSync = () => process.env.HOME;\nconst d = fs.mkdtempSync('x-');\nSPAWNSYNC('node', [], { env: { ${KEYS('d')} } });`],
+  ['W3 Object.assign onto the fs handle', `${IMPORT}const fs = require('node:fs');\nObject.assign(fs, { mkdtempSync: () => process.env.HOME });\nconst d = fs.mkdtempSync('x-');\nSPAWNSYNC('node', [], { env: { ${KEYS('d')} } });`],
+  ['W5 a member written on the path handle', `${IMPORT}${FS_BOX}path.join = () => process.env.HOME;\nconst d = path.join(fs.mkdtempSync('x-'), 'a');\nSPAWNSYNC('node', [], { env: { ${KEYS('d')} } });`],
+  ['N1 a name that shadows NaN', `${IMPORT}${FS_BOX}const NaN = fs.mkdtempSync('x-');\nconst d = NaN;\nSPAWNSYNC('node', [], { env: { ${KEYS('d')} } });`],
+];
+for (const [name, text] of HANDLE_CHANGED) {
+  test(`child-env census, 2.M, a module handle the file changed shows no made folder, so the call reads unread: ${name}`, () => {
+    const r = asked(text);
+    assert.ok(r.calls === 1 && r.ok === 0 && r.unread === 1 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+  });
+}
+test('child-env census, 2.M: a handle nothing changed still shows a made folder (the control of the rows above)', () => {
+  for (const text of [`${IMPORT}const fs = require('node:fs');\nconst d = fs.mkdtempSync('x-');\nSPAWNSYNC('node', [], { env: { ${KEYS('d')} } });`, `${IMPORT}${FS_BOX}const d = path.join(fs.mkdtempSync('x-'), 'a');\nother.x = 1;\nSPAWNSYNC('node', [], { env: { ${KEYS('d')} } });`]) {
+    const r = asked(text);
+    assert.ok(r.calls === 1 && r.ok === 1 && r.unread === 0 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+  }
+});
+test('child-env census, 2.D, the declared ceiling: a module specifier built from parts is not counted, so the call reads no call at all', () => {
+  const r = scan("const cp = require('child' + '_process');\ncp.SPAWNSYNC('node', ['a']);");
+  assert.ok(r.calls === 0 && r.ok === 0 && r.unread === 0 && r.findings.length === 0, JSON.stringify({ calls: r.calls, unread: r.unreadList }));
+});

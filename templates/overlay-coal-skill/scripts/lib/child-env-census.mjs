@@ -1,6 +1,6 @@
 // child-env-census.mjs -- zero-dependency, node builtins only (it imports the canon lexer beside it).
 //
-// ponytail: 933 lines at declaration -- one census in one file: a room adopts it by blob id beside its lexer, and a split would be one more file for every room to carry and pin.
+// ponytail: 937 lines at declaration -- one census in one file: a room adopts it by blob id beside its lexer, and a split would be one more file for every room to carry and pin.
 //
 // THE CANON CHILD-ENV CENSUS (2026-11-09; rebuilt 2026-12-03 around its question). The rule: a TEST that starts a child process must not leave that child able to resolve the OPERATOR'S
 // home or temp folder. A child that holds the operator's HOME, USERPROFILE, TEMP, TMP or TMPDIR can read and write the operator's profile and temp folder, and a fixture that does so
@@ -23,11 +23,12 @@
 // A MADE FOLDER is one the file's own text shows it made: a non-empty string; `mkdtemp` or `mkdtempSync` of the fs module (imported from `fs` or `node:fs`, by the name in braces or as the module, or the name
 // holding `require` of it, bound once in the file); `realpathSync` (or its `.native`) of a made folder; `path.join` (the path module, bound once) of a made folder and then plain strings that climb nowhere
 // (no `..`); or a name whose one visible declaration, the innermost and never reassigned, holds such an expression whole. A parameter, a destructured name, a name a helper of the file returns, a member, a
-// template and `path.resolve` are not one, and a call that rests on one reads `unread`.
+// template and `path.resolve` are not one, and a call that rests on one reads `unread`. The module handle (`fs`, `path`) is read only while the file never changes it: a name given a new value, or a member written on it
+// (`fs.mkdtempSync = …`, `Object.assign(fs, …)`), shows nothing made, and the call reads `unread`.
 // THE MODULE SIDE: every mention of child_process the census did not judge is counted `unread` too, one per mention: the specifier of a statement whose every binding it did not read (`{ default as cp }`, a rest,
 // a re-export, a property of the require that is no spawner, `process.getBuiltinModule`, `createRequire(...)`, a require wrapped in another call), and every use of a name bound to it that is no call it judged,
 // no binding it wrote and no key or property of that spelling (`name.call(`, `Reflect.apply(name`, `ns['x'](`, `const { x } = ns`, `name?.(`). A name bound to two spawners is read as each, and the worst
-// word is the call's.
+// word is the call's. A module specifier built from parts (`require('child' + '_process')`) is not counted: no mention of the module's name stands in the file for the census to find.
 // Everything else that is not an exposure is `unread`, counted and listed, never a pass.
 //
 // THE EXPOSURES. The census still follows variables in scope, spreads, helpers of the file, Object.assign and choices (`a ? b : c`, `||`, `&&`), to FIND, never to clear:
@@ -687,20 +688,23 @@ function notOptions(ctx, s, e, hops = 0) {
 const NOT_A_FOLDER = new Set(['undefined', 'null', 'true', 'false', 'NaN']);
 const FS_MODULE = /^(?:node:)?fs(?:\/promises)?$/;
 const PATH_MODULE = /^(?:node:)?path(?:\/posix|\/win32)?$/;
-// true when the name is bound once in the file, as the node module `spec` names: imported from it, or `const name = require('<it>')`
+// true when the name is bound once in the file, as the node module `spec` names: imported from it, or `const name = require('<it>')`, and the file never changed what it holds:
+// not given a new value (`fs = …`, `({ fs } = …)`), and no member written on it (`fs.mkdtempSync = …`, `Object.assign(fs, …)`)
 function moduleHandle(ctx, name, spec) {
   const { toks } = ctx;
+  if (ctx.assigned.has(name)) return false;
   const held = ctx.names.get(name) || [];
   if (held.length !== 1) return false;
   const b = held[0];
+  if (b.writes.length > 0) return false;
   if (b.kind === 'opaque' && b.to !== undefined) return spec.test(toks[b.to].v);
   const [s, e] = b.init ?? [0, 0];
   return b.kind === 'init' && e - s === 4 && isId(toks[s], 'require') && isP(toks[s + 1], '(') && toks[s + 2].k === 'str' && spec.test(toks[s + 2].v) && isP(toks[s + 3], ')');
 }
-// true when the name is bound once in the file, by an import in braces of `imported` from the node module `spec` names
+// true when the name is bound once in the file, by an import in braces of `imported` from the node module `spec` names, and never given a new value
 const importedFrom = (ctx, name, imported, spec) => {
   const held = ctx.names.get(name) || [];
-  return held.length === 1 && held[0].kind === 'opaque' && held[0].to !== undefined && held[0].imported === imported && spec.test(ctx.toks[held[0].to].v);
+  return !ctx.assigned.has(name) && held.length === 1 && held[0].kind === 'opaque' && held[0].to !== undefined && held[0].imported === imported && spec.test(ctx.toks[held[0].to].v);
 };
 // `a.b.c(...)` over [s, e): { names: ['a', 'b', 'c'], open }, or null
 function dotted(toks, s, e) {
