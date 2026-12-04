@@ -12,7 +12,7 @@ import {
   ARTICLE_PRIVATE_MARKER, ARTICLE_CHANGEREQUEST_MARKER, PRIVATE_WORKING_MARKER,
   TEMPLATE_DIR_FOR_KIND, parseGithubOrigin, matchesWithPlaceholders,
   ORG_DEFAULT_FILES, liveFileVerdict, gitRemoteState, noRemoteVerdict,
-  hasTopLevelConcurrency, workflowsMissingConcurrency, placeholderVerdict,
+  hasTopLevelConcurrency, workflowsMissingConcurrency, placeholderVerdict, dependabotGap, npmDirsLabel,
 } from './lib/skeleton-check-lib.mjs';
 
 // A scratch zones-root, one fixture per test to keep each hermetic. Every fixture is
@@ -1102,4 +1102,139 @@ test('skeleton-check.mjs --settings: a ruleset answer with no bypass list shows 
   });
   assert.match(r.stdout, /ruleset \(rules: deletion\+non_fast_forward, empty bypass\): UNREAD \(/, r.stdout);
   assert.match(r.stdout, /tagRuleset \([^\n]*\): UNREAD \(/, r.stdout);
+});
+
+// --- dependabot (UMB4-201): a private-working repo that holds an npm manifest carries .github/dependabot.yml with an npm entry; the instrument reports the gap and counts nothing ---
+
+const NPM_ENTRY = 'version: 2\nupdates:\n  - package-ecosystem: npm\n    directory: /\n    schedule:\n      interval: weekly\n';
+
+test('dependabotGap: no package.json anywhere is no gap, whatever else the repo holds', () => {
+  const root = makeScratch();
+  write(path.join(root, 'r', 'README.md'), 'x');
+  write(path.join(root, 'r', '.github', 'workflows', 'gate.yml'), WF_WITH);
+  assert.equal(dependabotGap(path.join(root, 'r')), null);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('dependabotGap: a root package.json and no dependabot.yml is a gap that says the file is absent and names the folder', () => {
+  const root = makeScratch();
+  write(path.join(root, 'r', 'package.json'), '{}');
+  const gap = dependabotGap(path.join(root, 'r'));
+  assert.match(gap, /\.github\/dependabot\.yml is absent/);
+  assert.match(gap, /package\.json stands at "\."/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('dependabotGap: a nested package.json counts, sorted; one under node_modules or .git does not', () => {
+  const root = makeScratch();
+  write(path.join(root, 'r', 'worker', 'b', 'package.json'), '{}');
+  write(path.join(root, 'r', 'api', 'package.json'), '{}');
+  write(path.join(root, 'r', 'node_modules', 'x', 'package.json'), '{}');
+  write(path.join(root, 'r', '.git', 'x', 'package.json'), '{}');
+  assert.match(dependabotGap(path.join(root, 'r')), /package\.json stands at "api", "worker\/b"/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('dependabotGap: only node_modules and .git hold a package.json is no gap', () => {
+  const root = makeScratch();
+  write(path.join(root, 'r', 'node_modules', 'x', 'package.json'), '{}');
+  write(path.join(root, 'r', '.git', 'x', 'package.json'), '{}');
+  assert.equal(dependabotGap(path.join(root, 'r')), null);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('dependabotGap: a dependabot.yml with an npm entry is no gap, in the plain, quoted and CRLF spellings', () => {
+  for (const entry of [NPM_ENTRY, NPM_ENTRY.replace('npm', '"npm"'), NPM_ENTRY.replace('npm', "'npm'"), NPM_ENTRY.replace(/\n/g, '\r\n')]) {
+    const root = makeScratch();
+    write(path.join(root, 'r', 'package.json'), '{}');
+    write(path.join(root, 'r', '.github', 'dependabot.yml'), entry);
+    assert.equal(dependabotGap(path.join(root, 'r')), null, entry);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('dependabotGap: a dependabot.yml that names only github-actions, or npm only in a comment, is a gap that says there is no npm entry', () => {
+  for (const text of ['version: 2\nupdates:\n  - package-ecosystem: github-actions\n    directory: /\n', 'version: 2\n# package-ecosystem: npm\nupdates:\n  - package-ecosystem: github-actions\n    directory: /\n', 'version: 2\nupdates:\n  - package-ecosystem: npmx\n    directory: /\n']) {
+    const root = makeScratch();
+    write(path.join(root, 'r', 'package.json'), '{}');
+    write(path.join(root, 'r', '.github', 'dependabot.yml'), text);
+    assert.match(dependabotGap(path.join(root, 'r')), /dependabot\.yml names no npm entry/, text);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('dependabotGap: a quoted package-ecosystem KEY is the same entry as the plain one (YAML allows quoted keys)', () => {
+  for (const entry of [NPM_ENTRY.replace('package-ecosystem', '"package-ecosystem"'), NPM_ENTRY.replace('package-ecosystem', "'package-ecosystem'"), NPM_ENTRY.replace('package-ecosystem: npm', '"package-ecosystem": "npm"')]) {
+    const root = makeScratch();
+    write(path.join(root, 'r', 'package.json'), '{}');
+    write(path.join(root, 'r', '.github', 'dependabot.yml'), entry);
+    assert.equal(dependabotGap(path.join(root, 'r')), null, entry);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('dependabotGap: an entry in flow style reads as no npm entry (the declared ceiling), and a quoted key of another ecosystem is still no npm entry', () => {
+  for (const text of ['version: 2\nupdates: [{ package-ecosystem: npm, directory: / }]\n', 'version: 2\nupdates:\n  - "package-ecosystem": github-actions\n    directory: /\n']) {
+    const root = makeScratch();
+    write(path.join(root, 'r', 'package.json'), '{}');
+    write(path.join(root, 'r', '.github', 'dependabot.yml'), text);
+    assert.match(dependabotGap(path.join(root, 'r')), /dependabot\.yml names no npm entry/, text);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('dependabotGap: the walk reads six folders down and stops there (the declared ceiling): a manifest at six reads a gap, at seven it reads none', () => {
+  const six = makeScratch();
+  write(path.join(six, 'r', 'a', 'b', 'c', 'd', 'e', 'f', 'package.json'), '{}');
+  assert.match(dependabotGap(path.join(six, 'r')), /package\.json stands at "a\/b\/c\/d\/e\/f"/);
+  fs.rmSync(six, { recursive: true, force: true });
+  const seven = makeScratch();
+  write(path.join(seven, 'r', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'package.json'), '{}');
+  assert.equal(dependabotGap(path.join(seven, 'r')), null);
+  fs.rmSync(seven, { recursive: true, force: true });
+});
+
+test('npmDirsLabel: each folder name is printed as one JSON string, so a CR or LF in a name stays on its own line (CWE-117)', () => {
+  const evil = 'x\n  [settings]: identical';
+  const label = npmDirsLabel(['.', 'a b', evil, 'cr\rlf']);
+  assert.ok(!/[\r\n]/.test(label), JSON.stringify(label));
+  assert.equal(label, '".", "a b", "x\\n  [settings]: identical", "cr\\rlf"');
+  assert.equal(npmDirsLabel(['api', 'worker/b']), '"api", "worker/b"');
+});
+
+test('dependabotGap: a folder whose name holds a newline writes one report line, not two (runs where the volume allows such a name)', (ctx) => {
+  const root = makeScratch();
+  const name = 'x\n  [settings]: identical';
+  try { fs.mkdirSync(path.join(root, 'r', name), { recursive: true }); } catch { fs.rmSync(root, { recursive: true, force: true }); return ctx.skip('this volume refuses a folder name that holds a newline'); }
+  write(path.join(root, 'r', name, 'package.json'), '{}');
+  const gap = dependabotGap(path.join(root, 'r'));
+  fs.rmSync(root, { recursive: true, force: true });
+  assert.ok(!/[\r\n]/.test(gap), JSON.stringify(gap));
+});
+
+function runPrivateWorkingRoom(files) {
+  const root = scratchUmbrellaWithRoom();
+  const room = path.join(root, 'CoalWorks', 'Demo');
+  fs.rmSync(path.join(room, '.github'), { recursive: true, force: true });
+  write(path.join(room, '.private-working'), '');
+  for (const [rel, text] of Object.entries(files)) write(path.join(room, rel), text);
+  const res = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(root, '.github', 'scripts', 'skeleton-check.mjs')], { encoding: 'utf8', timeout: 60000, env: sandboxEnv(root, {}) });
+  fs.rmSync(root, { recursive: true, force: true });
+  return res;
+}
+
+test('skeleton-check.mjs prints the [dependabot] line for a private-working room with a package.json and no dependabot.yml, and counts nothing for it', () => {
+  const gap = runPrivateWorkingRoom({ 'package.json': '{}' });
+  const none = runPrivateWorkingRoom({});
+  assert.match(gap.stdout, /^  \[dependabot\] \.github\/dependabot\.yml is absent, and a package\.json stands at "\."/m, gap.stdout + gap.stderr);
+  assert.doesNotMatch(none.stdout, /\[dependabot\]/);
+  assert.equal(gap.status, none.status, 'a report line: the exit is the same with and without the gap');
+});
+
+test('skeleton-check.mjs prints no [dependabot] line for a published-code room that holds a package.json', () => {
+  const root = scratchUmbrellaWithRoom();
+  write(path.join(root, 'CoalWorks', 'Demo', 'package.json'), '{}');
+  const res = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(root, '.github', 'scripts', 'skeleton-check.mjs')], { encoding: 'utf8', timeout: 60000, env: sandboxEnv(root, {}) });
+  fs.rmSync(root, { recursive: true, force: true });
+  assert.doesNotMatch(res.stdout, /\[dependabot\]/, res.stdout);
 });
