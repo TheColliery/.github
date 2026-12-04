@@ -1,0 +1,59 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      # CodeQL analyzes js/ts only — NO markdown needs a security scan, so skip ALL docs (a doc-only commit doesn't run CodeQL). Shipped SKILL.md/commands consistency is ci.yml's job (verify dist-sync), not CodeQL's.
+      - '**.md'
+      - 'LICENSE'
+      - 'NOTICE'
+  # NO path filter on pull_request, MUST: the gate ruleset requires `analyze (javascript)`, and GitHub leaves the check of a workflow a
+  # path filter skipped "Pending", blocking the merge (troubleshooting required status checks, read 2026-11-27). A room that skips
+  # the analysis on a doc-only pull request does it inside the run, in a job-level gate (SKILL-REPO-PATTERN.md).
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '0 6 * * 1'
+
+permissions:
+  contents: read
+
+# cancel-in-progress: TRUE -- a superseded CodeQL run simply never uploads its SARIF, and the
+# previous analysis stands; nothing is left half-written. The newer push analyzes the newer tree,
+# which is the state anyone cares about.
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: analyze (javascript)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30 # testing.md: every run has a finite clock; a room re-sizes this from its own measured suite time
+    # GATED ON AT LEAST ONE JS/TS SOURCE FILE EXISTING — CodeQL's javascript-typescript
+    # analyzer fails outright ("no source code was seen during the build") against a bare
+    # "Use this template" repo, which ships docs + CI only and has zero .js/.mjs/.cjs/.ts
+    # files until the room's own scripts land. hashFiles() returns '' when nothing
+    # matches, so the init/analyze STEPS are cleanly SKIPPED (not silently passed) until then.
+    # The gate MUST sit on the steps, never on the job: hashFiles() is not available in a
+    # job-level `if:` (GitHub's context-availability table), and a job-level use makes the
+    # whole workflow invalid -- a run with zero jobs that reads "failure" (the 2026-09-03
+    # seed did exactly that; TheColliery/.github's scripts/template-workflows.test.mjs guards it).
+    # A job-level block REPLACES the workflow's top-level one, so a scope it does not name is none: contents is named for the checkout.
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # This job pushes nothing, so the workflow token has no business staying in .git/config for the
+          # rest of the job, readable by every later step (SKILL-REPO-PATTERN.md, Layer 5).
+          persist-credentials: false
+      - if: hashFiles('**/*.js', '**/*.mjs', '**/*.cjs', '**/*.ts', '**/*.tsx') != ''
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: javascript-typescript
+          queries: security-and-quality
+      - if: hashFiles('**/*.js', '**/*.mjs', '**/*.cjs', '**/*.ts', '**/*.tsx') != ''
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5

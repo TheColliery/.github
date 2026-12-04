@@ -1,0 +1,67 @@
+name: Update Traffic Stats Badges
+
+on:
+  schedule:
+    - cron: '15 0 * * *' # Daily at 00:15 UTC (07:15 AM Thailand time)
+  workflow_dispatch: # Allows manual trigger from the GitHub Actions UI
+
+# Nothing at the workflow level; the one job declares its own write (SKILL-REPO-PATTERN.md, Layer 5).
+permissions: {}
+
+# cancel-in-progress: FALSE -- the job PUSHES a commit to main with the owner's PAT, a publish, and it is
+# schedule-driven (daily) besides a manual trigger, so overlap is rare and queueing costs nothing
+# (SKILL-REPO-PATTERN.md's concurrency bullet: the scorecard.yml class). One constant group: the
+# schedule only ever runs on the default branch.
+concurrency:
+  group: update-readme
+  cancel-in-progress: false
+
+jobs:
+  update-stats:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10 # testing.md: every run has a finite clock; a room re-sizes this from its own measured suite time
+    permissions:
+      contents: write   # least-privilege: granted at the JOB, not the whole workflow
+    steps:
+      - name: Checkout Repository # zizmor: ignore[artipacked]
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # PAT_TOKEN is the owner's classic PAT (no expiry; scopes narrowed 2026-09-25, AR-75 (1)).
+          # It does two things here, both documented: the traffic API read below (a user PAT is
+          # required; GITHUB_TOKEN answers 403) and the PUSH of the regenerated badges to main.
+          # The push cannot use GITHUB_TOKEN: the dependabot-auto-merge-gate ruleset requires the
+          # `verify` check on main, and its only bypass is the admin RepositoryRole, which the PAT's
+          # owner holds. Five GitHub Apps are installed on the org (.claude/VENDOR-REGISTER.md in
+          # the umbrella); none of them is the identity that pushes here. checkout persists this
+          # credential on purpose, for the push step below; every other workflow in this repo sets
+          # persist-credentials: false.
+          # zizmor reports this as artipacked (a credential left in .git/config) and the finding is answered, not hidden: the
+          # "Commit and Push Changes" step is the one that needs the credential to push, and between this checkout and that
+          # push run only actions/setup-node (pinned to a commit SHA) and the house's own scripts/update-readme.mjs, and the job uploads no artifact.
+          token: ${{ secrets.PAT_TOKEN }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false # a restored cache is a poisoning path into a job that can write contents (zizmor cache-poisoning)
+
+      - name: Run Stats Update Script
+        env:
+          # Only PAT_TOKEN — the traffic API needs a user PAT; GITHUB_TOKEN can't satisfy it
+          # (403), so exposing it only enabled a silent wrong-token fallback. Missing PAT now
+          # fails loud in the script. The push step below uses checkout's own git auth.
+          PAT_TOKEN: ${{ secrets.PAT_TOKEN }}
+        run: node scripts/update-readme.mjs
+
+      - name: Commit and Push Changes
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add profile/README.md README.md
+          if ! git diff --cached --quiet; then
+            git commit -m "ci: update traffic stats badges"
+            git push origin main
+          else
+            echo "No changes in traffic stats detected."
+          fi
