@@ -347,15 +347,18 @@ function npmManifestDirs(repoDir) {
 }
 
 // null when the repo holds no npm manifest or carries a dependabot.yml with an npm entry; else the report line. Report only: the caller counts nothing.
-// What it does NOT read: whether the entry's `directory` reaches each folder named, or any other ecosystem.
+// What it does NOT read: whether the entry's `directory` reaches each folder named, any other ecosystem, a manifest more than DEPENDABOT_WALK_DEPTH folders down, or an entry in flow
+// style (`updates: [{ package-ecosystem: npm }]` reads as no npm entry). A key may be plain, single-quoted or double-quoted, as YAML allows.
+// Each folder name as one JSON string: a name from a scanned tree may hold CR or LF (CWE-117), and one joined raw would write a second line into the report.
+export const npmDirsLabel = (dirs) => dirs.map((d) => JSON.stringify(d)).join(', ');
 export function dependabotGap(repoDir) {
   const dirs = npmManifestDirs(repoDir);
   if (dirs.length === 0) return null;
   const file = path.join(repoDir, '.github', 'dependabot.yml');
-  const where = `a package.json stands at ${dirs.join(', ')} (SERIES-CANON.md, the dependabot.yml row; report only)`;
+  const where = `a package.json stands at ${npmDirsLabel(dirs)} (SERIES-CANON.md, the dependabot.yml row; report only)`;
   if (!fs.existsSync(file)) return `.github/dependabot.yml is absent, and ${where}`;
   const text = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
-  if (!/^[ \t]*(?:-[ \t]+)?package-ecosystem[ \t]*:[ \t]*["']?npm["']?[ \t]*(?:#.*)?$/m.test(text)) return `.github/dependabot.yml names no npm entry, and ${where}`;
+  if (!/^[ \t]*(?:-[ \t]+)?["']?package-ecosystem["']?[ \t]*:[ \t]*["']?npm["']?[ \t]*(?:#.*)?$/m.test(text)) return `.github/dependabot.yml names no npm entry, and ${where}`;
   return null;
 }
 
