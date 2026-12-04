@@ -989,6 +989,8 @@ function runFleet({ realDifference, plant = '' }) {
     '  let sets = SETS;',
     "  if (plant === 'guardMissing') sets = SETS.filter((s) => s.id !== 1);",
     "  if (plant === 'tagMissing') sets = SETS.filter((s) => s.id !== 2);",
+    "  if (plant === 'guardBypass') sets = SETS.map((s) => (s.id === 1 ? { ...s, bypass_actors: [{ actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'always' }] } : s));",
+    "  if (plant === 'tagBypass') sets = SETS.map((s) => (s.id === 2 ? { ...s, bypass_actors: [{ actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'always' }] } : s));",
     "  if (plant === 'gateBypass') sets = SETS.map((s) => (s.id === 3 ? { ...s, bypass_actors: [] } : s));",
     "  if (plant === 'gateSource') sets = SETS.map((s) => (s.id === 3 ? { ...s, rules: [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'all-green' }] } }] } : s));",
     "  if (plant === 'leftover') sets = [...SETS, LEFT];",
@@ -1027,6 +1029,9 @@ for (const [plant, differs, failedReads, named] of [
   ['pvrOff', 1, 0, /privateVulnerabilityReporting: DIFFERS/],
   ['guardMissing', 1, 0, /ruleset \(rules: deletion\+non_fast_forward, empty bypass\): DIFFERS \(no active branch ruleset/],
   ['tagMissing', 1, 0, /tagRuleset \([^\n]*\): DIFFERS \(no active tag ruleset/],
+  ['guardBypass', 1, 0, /ruleset \(rules: deletion\+non_fast_forward, empty bypass\): DIFFERS \(an active ruleset covers deletion\+non_fast_forward but its bypass list is not empty/],
+  // the tag line's reason is not pinned: for a bypassed tag ruleset it still reads "no active tag ruleset covers it"
+  ['tagBypass', 1, 0, /tagRuleset \([^\n]*empty bypass\): DIFFERS \(/],
   ['gateBypass', 1, 0, /"dependabot-auto-merge-gate" bypass_actors: DIFFERS/],
   ['gateSource', 1, 0, /"dependabot-auto-merge-gate" check source: DIFFERS/],
   ['leftover', 1, 0, /leftoverRuleset "Code Quality Copilot review for default branch" \(id 9\): DIFFERS/],
