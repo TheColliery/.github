@@ -2104,7 +2104,7 @@ test('the canon release-notes.mjs and its test (the list\'s P1 and P2) read clea
   }
 });
 
-test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob 56a85c56;a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
+test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob 56a85c56; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
   for (const name of ['secret-scan.test.mjs', 'secret-gate.test.mjs', 'secret-gate.mjs']) {
     const blobs = CARRIER_DIRS.map((d) => gitBlobId(readText(`${d}/${name}`)));
     assert.equal(new Set(blobs).size, 1, `${name} differs between the three places: ${blobs.join(' ')}`);
@@ -2662,7 +2662,8 @@ const CHILD_ENV_PINS = [];
 // `unread` calls, file by file: the census reads `ok` only for the closed set of shapes it can prove (its header), and none of these calls is written in one. A RATCHET: a count moves only
 // with the edit that moves it. WHAT A COUNT IS: calls not yet written in a shape the census proves, never exposures (the whole-question read above finds nothing in these files, and each
 // group below names what sandboxes its children). BRINGING ONE DOWN means rewriting a call so that its environment is a literal at the call with the five keys last, or `sandboxEnv` there;
-// a count never falls because the census was made to read more as `ok`. Why they stand, by file group:
+// a count never falls because the census was made to read more as `ok`. 2026-12-04l (UMB4-192): the counts of four files moved UP, by 7 calls (63 `ok` became 56 and 206 `unread` became 213): a key whose folder name the
+// file did not make (a parameter, a name destructured from an object, a name a helper returns) was read `ok` and is `unread`; the whole-question read above still finds nothing. Why they stand, by file group:
 //   the scanner family (secret-gate and secret-scan tests, here and in the two templates): carried from the scanner canon and not changed here; their environments are built by
 //   gitEnv(), gateEnv() and childEnv(), and the last two write the caller's object after the keys;
 //   decide-upload, prune-release-zips, release-notes and verify-release-shape: a childEnv that lets a case override a sandbox key it names in `allow`, refused at run time otherwise;
@@ -2670,13 +2671,14 @@ const CHILD_ENV_PINS = [];
 const CHILD_ENV_UNREAD = {
   'scripts/front-door-links.test.mjs': 9,
   'scripts/gate-check-source.test.mjs': 1,
-  'scripts/gate-test-run.test.mjs': 8,
+  'scripts/gate-test-run.test.mjs': 9,
+  'scripts/new-repo.test.mjs': 1,
   'scripts/overlay-entry-guards.test.mjs': 2,
   'scripts/secret-gate.test.mjs': 24,
   'scripts/secret-scan-copies.test.mjs': 1,
   'scripts/secret-scan.test.mjs': 10,
-  'scripts/skeleton-check.test.mjs': 1,
-  'scripts/template-workflows.test.mjs': 7,
+  'scripts/skeleton-check.test.mjs': 4,
+  'scripts/template-workflows.test.mjs': 9,
   'templates/article/scripts/secret-gate.test.mjs': 24,
   'templates/article/scripts/secret-scan.test.mjs': 10,
   'templates/overlay-coal-skill/scripts/build-claude-ai-zips.test.mjs': 14,
@@ -2779,6 +2781,13 @@ test('a child-env pin holds only while the file is the pinned blob, and one adde
     assert.ok(scanChildEnv([{ rel: p.rel, text: f.text }], []).findings.length >= 1, p.rel + ' is read as a real finding without its pin');
     assert.ok(scanChildEnv([{ rel: p.rel, text: f.text + '\n' }], [p]).findings.length >= 1, 'one added byte spends the pin');
   }
+});
+
+test('SKILL-REPO-PATTERN.md Layer 4 carries the child-env-census row: the made folder, the module side and the two spawners of one name -- RED before 04l (UMB4-185, UMB4-192, UMB4-193)', () => {
+  const row = PATTERN.split('\n').find((l) => l.startsWith('| `scripts/lib/child-env-census.mjs`'));
+  assert.ok(row, 'the row exists');
+  for (const re of [/each holding one non-empty string or one name bound by its one visible declaration to a folder the file made/, /`mkdtemp` or `mkdtempSync` of the `fs` module/, /a parameter, a destructured name or a name a helper of the file returns reads `unread`/, /every mention of `child_process`[^|]*not judged as a call[^|]*counted `unread`/, /a name bound to two spawners is read as each, and the worst word is the call's/, /a string is taken as a folder the file chose, and a made folder as one that is not the operator's/]) assert.match(row, re);
+  assert.equal(row.trim().split(/(?<!\\)\|/).length - 2, 3, 'the row keeps its three cells');
 });
 
 test('SKILL-REPO-PATTERN.md Layer 4 carries the child-env-census row: the rule, the two findings, the spread, the sandbox keys, the ratchet and the ceiling -- RED before UMB3-193 round 5', () => {

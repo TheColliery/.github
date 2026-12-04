@@ -1,6 +1,6 @@
 // child-env-census.mjs -- zero-dependency, node builtins only (it imports the canon lexer beside it).
 //
-// ponytail: 826 lines at declaration -- one census in one file: a room adopts it by blob id beside its lexer, and a split would be one more file for every room to carry and pin.
+// ponytail: 933 lines at declaration -- one census in one file: a room adopts it by blob id beside its lexer, and a split would be one more file for every room to carry and pin.
 //
 // THE CANON CHILD-ENV CENSUS (2026-11-09; rebuilt 2026-12-03 around its question). The rule: a TEST that starts a child process must not leave that child able to resolve the OPERATOR'S
 // home or temp folder. A child that holds the operator's HOME, USERPROFILE, TEMP, TMP or TMPDIR can read and write the operator's profile and temp folder, and a fixture that does so
@@ -17,9 +17,17 @@
 //   file name, with no query, no fragment, no scheme and no escape. No argument is a spread. The last `env` member is written out
 //   with a value, only plain `key: value` or shorthand members follow it (a string key written with an escape is not one), and that value is
 //     either an object literal in which each of the five keys is written as a plain member after every member that is not one (a spread, a computed key, a method), its value one
-//     name or one non-empty string (not `undefined`, `null`, `true`, `false`, `NaN`),
+//     non-empty string, or one name bound by its one visible declaration to a MADE FOLDER (below; not `undefined`, `null`, `true`, `false`, `NaN`),
 //     or a call of the shared helper: `sandboxEnv` imported by that name in braces from a `lib/sandbox-env.mjs`, a name the file uses for nothing but calling it, handed first
-//     one name or one non-empty string (a test that sits inside a `lib/` folder writes that path as `../lib/sandbox-env.mjs`).
+//     one such string or name (a test that sits inside a `lib/` folder writes that path as `../lib/sandbox-env.mjs`).
+// A MADE FOLDER is one the file's own text shows it made: a non-empty string; `mkdtemp` or `mkdtempSync` of the fs module (imported from `fs` or `node:fs`, by the name in braces or as the module, or the name
+// holding `require` of it, bound once in the file); `realpathSync` (or its `.native`) of a made folder; `path.join` (the path module, bound once) of a made folder and then plain strings that climb nowhere
+// (no `..`); or a name whose one visible declaration, the innermost and never reassigned, holds such an expression whole. A parameter, a destructured name, a name a helper of the file returns, a member, a
+// template and `path.resolve` are not one, and a call that rests on one reads `unread`.
+// THE MODULE SIDE: every mention of child_process the census did not judge is counted `unread` too, one per mention: the specifier of a statement whose every binding it did not read (`{ default as cp }`, a rest,
+// a re-export, a property of the require that is no spawner, `process.getBuiltinModule`, `createRequire(...)`, a require wrapped in another call), and every use of a name bound to it that is no call it judged,
+// no binding it wrote and no key or property of that spelling (`name.call(`, `Reflect.apply(name`, `ns['x'](`, `const { x } = ns`, `name?.(`). A name bound to two spawners is read as each, and the worst
+// word is the call's.
 // Everything else that is not an exposure is `unread`, counted and listed, never a pass.
 //
 // THE EXPOSURES. The census still follows variables in scope, spreads, helpers of the file, Object.assign and choices (`a ? b : c`, `||`, `&&`), to FIND, never to clear:
@@ -44,14 +52,16 @@
 // room's own, so its calls are counted and judged for exposures and never read sandboxed.
 //
 // THE NAMED CEILING:
-//   1. in the closed set a NAME or a string is taken as a folder the file chose: the census does not prove what it holds (a parameter, a name written later, a name that holds
-//      nothing). A name the census can follow to the operator's own folder or to `undefined` is reported;
+//   1. in the closed set a string is taken as a folder the file chose, and a made folder as one the system made fresh: the census does not prove what a string holds, and it reads a name
+//      through its one visible declaration only. A name it can follow to the operator's own folder or to `undefined` is reported; every other name (a parameter, a destructured name,
+//      a name a helper of the file returns) reads `unread`;
 //   2. the shared helper is trusted by name and path to write the five keys AFTER everything it is handed; the census never opens it, so a room that uses one keeps a behaviour test
 //      of it, one that shows an `extra` naming a key cannot win. runWaves is trusted the same way, to hand its children the env it is given;
 //   3. a delete or a write on the name of a followed object makes it unreadable even when it comes after the copy that was spawned with (it errs to `unread`);
 //   4. the five keys are the question here; a platform's other profile variables (APPDATA, LOCALAPPDATA, HOMEDRIVE, HOMEPATH on Windows) are not judged;
 //   5. a command that rebuilds its own environment (a shell string, `env -i`) is outside a reading of the spawn, and a spawner reached under a name the file did not import it by
-//      is not seen, nor a helper reached under another name than its own;
+//      is not seen as a call (the mention that reaches it, a `getBuiltinModule`, a `createRequire`, a destructure of the namespace, is counted `unread`), nor a helper reached under
+//      another name than its own;
 //   6. the lexer is git-env-census.mjs's, with its own ceiling (regex against division, templates); this census reads the same tokens and inherits it;
 //   7. a call whose arguments take more alternatives than the census follows reads `unread`, an exposure among them included;
 //   8. `require` and `import` are taken as Node's own, and the module they return as unchanged: a rewrite of it through a second handle (`require('child_process').spawnSync = x`,
@@ -122,18 +132,26 @@ function wholeRequire(toks, i) {
   const call = toks[i - 2];
   if (!isP(toks[i - 1], '(') || !isP(toks[i + 1], ')')) return -1;
   const eq = isId(call, 'require') ? i - 3 : isId(call, 'import') && isId(toks[i - 3], 'await') ? i - 4 : -1;
-  const after = toks[i + 2];
-  const ends = !after || [';', ',', '}'].some((v) => isP(after, v)) || (isId(after) && after.ln > toks[i + 1].ln);
-  return eq > 0 && isP(toks[eq], '=') && ends ? eq : -1;
+  return eq > 0 && isP(toks[eq], '=') && ends(toks, i + 1) ? eq : -1;
+}
+// true when the token at `last` ends a value: nothing follows it on its statement
+function ends(toks, last) {
+  const after = toks[last + 1];
+  return !after || [';', ',', '}'].some((v) => isP(after, v)) || (isId(after) && after.ln > toks[last].ln);
 }
 
-// Names bound to child_process in this file: { named: local name -> the spawner it was bound from, ns: local names of the module itself, sites: local name -> the places it is bound by
-// a statement that is certainly child_process's own (an import of it, or its require as a whole declared value) }.
+// Names bound to child_process in this file: { named: local name -> the spawners it was bound from (a name written twice has both), ns: local names of the module itself, sites: local name -> the
+// places it is bound by a statement that is certainly child_process's own (an import of it, its require as a whole declared value, or its require as a property that is a spawner), bound: the
+// token of every name a binding of the module writes, understood: the specifier of each statement whose every binding the census read }.
 function cpBindings(toks) {
   const named = new Map();
   const ns = new Set();
   const sites = new Map();
+  const bound = new Set();
+  const understood = new Set();
   const site = (at) => sites.set(toks[at].v, [...(sites.get(toks[at].v) ?? []), at]);
+  const bindNamed = (at, imported, own) => { const n = toks[at].v; named.set(n, [...new Set([...(named.get(n) ?? []), imported])]); bound.add(at); if (own) site(at); };
+  const bindNs = (at, own) => { ns.add(toks[at].v); bound.add(at); if (own) site(at); };
   toks.forEach((t, i) => {
     if (t.k !== 'str' || !CP.has(t.v)) return;
     // import ... from 'child_process'
@@ -143,6 +161,7 @@ function cpBindings(toks) {
       if (s < 0) return;
       // a string or an `export` between the two words means the `import` found is another statement's
       const own = toks.slice(s + 1, i - 1).every((x) => x.k !== 'str' && !isId(x, 'export'));
+      let fine = own; // every binding of the statement is one the census reads: `default` inside braces is not
       let k = s + 1;
       while (k < i - 1) {
         if (isP(toks[k], '{')) {
@@ -151,17 +170,19 @@ function cpBindings(toks) {
             if (!isId(toks[m])) continue;
             const imported = toks[m].v;
             const at = isId(toks[m + 1], 'as') && isId(toks[m + 2]) ? m + 2 : m;
-            if (SPAWNERS.has(imported)) { named.set(toks[at].v, imported); if (own) site(at); }
+            if (imported === 'default') fine = false;
+            else if (SPAWNERS.has(imported)) bindNamed(at, imported, own);
             m = at;
           }
           k = e + 1;
-        } else if (isP(toks[k], '*') && isId(toks[k + 1], 'as') && isId(toks[k + 2])) { ns.add(toks[k + 2].v); if (own) site(k + 2); k += 3; }
-        else if (isId(toks[k]) && !isP(toks[k + 1], ',')) { ns.add(toks[k].v); if (own) site(k); k++; }
+        } else if (isP(toks[k], '*') && isId(toks[k + 1], 'as') && isId(toks[k + 2])) { bindNs(k + 2, own); k += 3; }
+        else if (isId(toks[k])) { bindNs(k, own); k++; }
         else k++;
       }
+      if (fine) understood.add(i);
       return;
     }
-    // const x = require('child_process'), const { a } = require(...), const { a } = await import(...)
+    // const x = require('child_process'), const { a } = require(...), const { a } = await import(...), const a = require(...).a
     const call = isP(toks[i - 1], '(') ? toks[i - 2] : null;
     if (call && isId(call) && (call.v === 'require' || call.v === 'import')) {
       let s = i - 3;
@@ -170,17 +191,26 @@ function cpBindings(toks) {
       const eq = wholeRequire(toks, i);
       if (isP(toks[s + 1], '{')) {
         const e = matching(toks, s + 1);
+        const own = eq === e + 1;
+        let fine = own;
         for (let m = s + 2; m < e; m++) {
           if (!isId(toks[m])) continue;
+          if (isP(toks[m - 1], '...')) fine = false; // a rest holds spawners under a name the census does not follow
           const imported = toks[m].v;
           const at = isP(toks[m + 1], ':') && isId(toks[m + 2]) ? m + 2 : m;
-          if (SPAWNERS.has(imported)) { named.set(toks[at].v, imported); if (eq === e + 1) site(at); }
+          if (SPAWNERS.has(imported)) bindNamed(at, imported, own);
           if (isP(toks[m + 1], ':')) m += 2;
         }
-      } else if (isId(toks[s + 1])) { ns.add(toks[s + 1].v); if (eq === s + 2) site(s + 1); }
+        if (fine) understood.add(i);
+      } else if (isId(toks[s + 1])) {
+        const member = isP(toks[i + 1], ')') && isP(toks[i + 2], '.') && isId(toks[i + 3]) && SPAWNERS.has(toks[i + 3].v);
+        if (eq === s + 2) { bindNs(s + 1, true); understood.add(i); }
+        else if (member && s + 2 === i - 3 && isP(toks[s + 2], '=') && isId(toks[i - 2], 'require') && ends(toks, i + 3)) { bindNamed(s + 1, toks[i + 3].v, true); understood.add(i); }
+        else bindNs(s + 1, false);
+      }
     }
   });
-  return { named, ns, sites };
+  return { named, ns, sites, bound, understood };
 }
 
 // true when the name is bound once, at a child_process statement, and every other place the file writes it is one that cannot bind it again or change what it holds: a property or a key
@@ -284,7 +314,7 @@ function bindings(toks) {
         if (isId(toks[j + 1], 'as')) j += 2;
         const canon = (h) => braced && imported === h.name && h.from.test(spec);
         const kind = canon(SANDBOX_HELPER) ? 'helper' : canon(WAVE_HELPER) ? 'waves' : imported === 'env' && PROCESS.has(spec) ? 'env' : 'opaque';
-        add(local, { kind, scope: [-1, toks.length], at: i, to: f });
+        add(local, { kind, scope: [-1, toks.length], at: i, to: f, imported });
       }
       i = f;
       continue;
@@ -655,7 +685,63 @@ function notOptions(ctx, s, e, hops = 0) {
 
 // THE CLOSED SET (the file's header): read from the tokens of the call alone. Nothing here follows a name, a spread or a return.
 const NOT_A_FOLDER = new Set(['undefined', 'null', 'true', 'false', 'NaN']);
-const folder = (toks, s, e) => e - s === 1 && ((toks[s].k === 'id' && !NOT_A_FOLDER.has(toks[s].v)) || (toks[s].k === 'str' && toks[s].v !== ''));
+const FS_MODULE = /^(?:node:)?fs(?:\/promises)?$/;
+const PATH_MODULE = /^(?:node:)?path(?:\/posix|\/win32)?$/;
+// true when the name is bound once in the file, as the node module `spec` names: imported from it, or `const name = require('<it>')`
+function moduleHandle(ctx, name, spec) {
+  const { toks } = ctx;
+  const held = ctx.names.get(name) || [];
+  if (held.length !== 1) return false;
+  const b = held[0];
+  if (b.kind === 'opaque' && b.to !== undefined) return spec.test(toks[b.to].v);
+  const [s, e] = b.init ?? [0, 0];
+  return b.kind === 'init' && e - s === 4 && isId(toks[s], 'require') && isP(toks[s + 1], '(') && toks[s + 2].k === 'str' && spec.test(toks[s + 2].v) && isP(toks[s + 3], ')');
+}
+// true when the name is bound once in the file, by an import in braces of `imported` from the node module `spec` names
+const importedFrom = (ctx, name, imported, spec) => {
+  const held = ctx.names.get(name) || [];
+  return held.length === 1 && held[0].kind === 'opaque' && held[0].to !== undefined && held[0].imported === imported && spec.test(ctx.toks[held[0].to].v);
+};
+// `a.b.c(...)` over [s, e): { names: ['a', 'b', 'c'], open }, or null
+function dotted(toks, s, e) {
+  const names = [];
+  for (let j = s; j < e; j += 2) {
+    if (!isId(toks[j])) return null;
+    names.push(toks[j].v);
+    if (isP(toks[j + 1], '(')) return matching(toks, j + 1) === e - 1 ? { names, open: j + 1 } : null;
+    if (!isP(toks[j + 1], '.')) return null;
+  }
+  return null;
+}
+// true when the expression [s, e) is a folder the file's own text shows it made: a non-empty string; `mkdtemp` or `mkdtempSync` of the fs module; `realpathSync` (or its `.native`) of a made folder;
+// `path.join` of a made folder and then plain strings that climb nowhere; or a name whose one visible declaration holds such an expression whole. Read from the bounded side: any other
+// expression, a parameter, a destructured name, a member or a call of a helper of the file is not one.
+function madeFolder(ctx, s, e, hops = 0) {
+  const { toks } = ctx;
+  [s, e] = bare(toks, s, e);
+  if (s >= e || hops > MAX_HOPS) return false;
+  if (e - s === 1) {
+    const t = toks[s];
+    if (t.k === 'str') return t.v !== '';
+    if (!isId(t) || NOT_A_FOLDER.has(t.v)) return false;
+    const b = resolve(ctx, t.v, s);
+    return b?.kind === 'init' && madeFolder(ctx, b.init[0], b.init[1], hops + 1);
+  }
+  const call = dotted(toks, s, e);
+  if (!call) return false;
+  const { names } = call;
+  const args = parts(toks, call.open + 1, e - 1);
+  const [head, ...rest] = names;
+  const bareName = rest.length === 0;
+  const fsMade = (imported) => (bareName ? importedFrom(ctx, head, imported, FS_MODULE) : rest.length === 1 && rest[0] === imported && moduleHandle(ctx, head, FS_MODULE));
+  if (fsMade('mkdtempSync') || fsMade('mkdtemp')) return true;
+  const real = bareName ? importedFrom(ctx, head, 'realpathSync', FS_MODULE) : moduleHandle(ctx, head, FS_MODULE) && rest[0] === 'realpathSync' && (rest.length === 1 || (rest.length === 2 && rest[1] === 'native'));
+  if (real) return args.length === 1 && madeFolder(ctx, ...args[0], hops + 1);
+  const join = bareName ? importedFrom(ctx, head, 'join', PATH_MODULE) : rest.length === 1 && rest[0] === 'join' && moduleHandle(ctx, head, PATH_MODULE);
+  const plainString = ([a, z]) => z - a === 1 && toks[a].k === 'str' && toks[a].v !== '' && !toks[a].v.includes('..') && !escaped(toks[a]);
+  return Boolean(join) && args.length >= 1 && madeFolder(ctx, ...args[0], hops + 1) && args.slice(1).every(plainString);
+}
+
 // a member written as `key: value` or as shorthand: { key, value: [s, e) }, else null (a spread, a computed key, a method, an accessor)
 const plain = (toks, a, z) => {
   if ((toks[a].k === 'id' || (toks[a].k === 'str' && !escaped(toks[a]))) && isP(toks[a + 1], ':') && z > a + 2) return { key: toks[a].v, value: [a + 2, z] };
@@ -686,11 +772,11 @@ function closedEnv(ctx, s, e) {
     const written = new Map();
     let other = -1; // the last member that is not a plain one
     parts(toks, s + 1, e - 1).forEach(([a, z], i) => { const m = plain(toks, a, z); if (!m) other = i; else if (SANDBOX_KEYS.includes(m.key)) written.set(m.key, { i, value: m.value }); });
-    return SANDBOX_KEYS.every((k) => written.has(k) && written.get(k).i > other && folder(toks, ...written.get(k).value));
+    return SANDBOX_KEYS.every((k) => written.has(k) && written.get(k).i > other && madeFolder(ctx, ...written.get(k).value));
   }
   if (!(isId(toks[s]) && isP(toks[s + 1], '(') && matching(toks, s + 1) === e - 1) || !onlyCalled(ctx, toks[s].v, 'helper')) return false;
   const args = parts(toks, s + 2, e - 1);
-  return args.length > 0 && folder(toks, ...args[0]); // a spread first argument is no folder; one after it cannot move the folder
+  return args.length > 0 && madeFolder(ctx, ...args[0]); // a spread first argument is no folder; one after it cannot move the folder
 }
 function closedCall(ctx, name, open, close) {
   const { toks } = ctx;
@@ -757,7 +843,7 @@ function judgeCall(ctx, name, open, close) {
     if (isP(ctx.toks[s], '...')) { shifted = true; continue; }
     if (i < first || i > last || notOptions(ctx, s, e)) continue;
     // the environment itself where the options may stand: they then name no env, so the child inherits it whole
-    const can = isEnvironment(ctx, s, e) ? [{ env: theirs({ exact: true, bare: true }), replaceable: false, open: false }] : options(ctx, s, e);
+    const can = isEnvironment(ctx, s, e) ? [{ env: theirs({ exact: true, bare: true }), replaceable: false, open: false, held: true }] : options(ctx, s, e);
     if (can.every((o) => o === null)) { unsure = true; continue; }
     read = true;
     for (const o of can) {
@@ -777,12 +863,22 @@ function judgeCall(ctx, name, open, close) {
     return st.replaceable && r.v !== 'whole' && r.v !== 'partial' ? { v: 'unread', why: 'a part of the options the census cannot read is written after the env and may replace it' } : r;
   });
   const worst = [...judged, ...(found ? [found] : [])].reduce((w, r) => (RANK[r.v] > RANK[w.v] ? r : w));
-  const named = states.some((st) => st.env);
+  const named = states.some((st) => st.env && !st.held);
   // a spread moves the arguments, so what was read may not be what Node reads: only a hand-over of the operator's folders is still said
   if (shifted && worst.v !== 'whole' && worst.v !== 'partial') return { v: 'unread', why: 'a spread argument stands before the options: the census cannot tell what Node reads', named };
   // nothing the census followed clears a call: `ok` is the closed set's to give
   if (worst.v === 'ok' && !closedCall(ctx, name, open, close)) return { v: 'unread', why: 'not a shape the census proves sandboxed (the five keys written last in a literal at the call, or the shared helper there)', named };
   return { ...worst, named };
+}
+
+// true when the token at `i` mentions child_process (its specifier, or a name bound to it) and nothing the census judged or read accounts for it
+function unaccounted(toks, i, { named, ns, judged, bound, understood }) {
+  const t = toks[i];
+  if (t.k === 'str') return CP.has(t.v) && !understood.has(i);
+  if (!isId(t) || !(named.has(t.v) || ns.has(t.v))) return false;
+  const prev = toks[i - 1];
+  if (judged.has(i) || bound.has(i) || isP(prev, '.') || isP(prev, '?.')) return false;
+  return !((isP(prev, '{') || isP(prev, ',')) && (isP(toks[i + 1], ':') || isId(toks[i + 1], 'as')));
 }
 
 export function scanChildEnv(files, pins = [], { spread = 'count', reach = 'count' } = {}) {
@@ -792,22 +888,26 @@ export function scanChildEnv(files, pins = [], { spread = 'count', reach = 'coun
   for (const { rel, text } of files) {
     if (pins.some((e) => e.rel === rel && e.blob === gitBlobId(text))) { counts.exempted++; continue; }
     const toks = normalize(lex(text));
-    const { named, ns, sites } = cpBindings(toks);
+    const { named, ns, sites, bound, understood } = cpBindings(toks);
     const ctx = { toks, sites, ...bindings(toks) };
+    const judged = new Set(); // the token that heads each call the census judged: the name, or the namespace of a member call
     for (let i = 0; i < toks.length; i++) {
       const t = toks[i];
       if (!isId(t) || !isP(toks[i + 1], '(')) continue;
       const prev = toks[i - 1];
       const member = isP(prev, '.') || isP(prev, '?.');
       let isCall = false;
-      const from = member ? undefined : named.get(t.v); // the spawner a bare name was bound from, whatever the file calls it
+      const from = member ? undefined : named.get(t.v); // every spawner a bare name was bound from, whatever the file calls it
       if (from || HELPERS.has(t.v)) isCall = !(isId(prev, 'function'));
       else if (member && SPAWNERS.has(t.v) && isId(toks[i - 2]) && ns.has(toks[i - 2].v)) isCall = true;
       if (!isCall) continue;
       const close = matching(toks, i + 1);
       if (close < 0) continue;
+      judged.add(member ? i - 2 : i);
       counts.calls++;
-      const r = judgeCall(ctx, from ?? t.v, i + 1, close);
+      // a name bound to two spawners is read as each, and the worst word is the call's
+      const all = (from ?? [t.v]).map((f) => judgeCall(ctx, f, i + 1, close));
+      const r = { ...all.reduce((w, x) => (RANK[x.v] > RANK[w.v] ? x : w)), named: all.some((x) => x.named) };
       if (r.named) counts.withEnv++;
       counts[r.v]++;
       if (r.v === 'ok') continue;
@@ -817,6 +917,13 @@ export function scanChildEnv(files, pins = [], { spread = 'count', reach = 'coun
         findings.push(`${line} -- ${r.v === 'whole' || r.v === 'inherit' ? 'give the child a sandboxed environment' : 'set HOME, USERPROFILE, TEMP, TMP and TMPDIR to the test\'s own folder'}`);
       } else lists[r.v].push(line);
     }
+    // THE MODULE SIDE: a mention of child_process, or of a name bound to it, that no call, binding, key or property above accounts for is counted `unread`
+    toks.forEach((t, i) => {
+      if (!unaccounted(toks, i, { named, ns, judged, bound, understood })) return;
+      counts.calls++;
+      counts.unread++;
+      lists.unread.push(`${rel}:${t.ln} ${t.v}: a mention of child_process the census does not judge as a call`);
+    });
   }
   return { findings, unreadList: lists.unread, spreadList: lists.spread, noHomeList: lists.nohome, inheritList: lists.inherit, operatorList: lists.operator, ...counts };
 }
