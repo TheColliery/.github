@@ -2104,12 +2104,12 @@ test('the canon release-notes.mjs and its test (the list\'s P1 and P2) read clea
   }
 });
 
-test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob 30a2688f; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
+test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob 56a85c56;a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
   for (const name of ['secret-scan.test.mjs', 'secret-gate.test.mjs', 'secret-gate.mjs']) {
     const blobs = CARRIER_DIRS.map((d) => gitBlobId(readText(`${d}/${name}`)));
     assert.equal(new Set(blobs).size, 1, `${name} differs between the three places: ${blobs.join(' ')}`);
   }
-  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('30a2688f'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
+  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('56a85c56'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
 });
 
 test('the public hooks say what the secret scan does NOT catch, including a token header with a scheme word: the answer to CoalMine LOW-1 -- the scan-limit sentence', () => {
@@ -2674,11 +2674,11 @@ const CHILD_ENV_UNREAD = {
   'scripts/overlay-entry-guards.test.mjs': 2,
   'scripts/secret-gate.test.mjs': 24,
   'scripts/secret-scan-copies.test.mjs': 1,
-  'scripts/secret-scan.test.mjs': 9,
+  'scripts/secret-scan.test.mjs': 10,
   'scripts/skeleton-check.test.mjs': 1,
   'scripts/template-workflows.test.mjs': 7,
   'templates/article/scripts/secret-gate.test.mjs': 24,
-  'templates/article/scripts/secret-scan.test.mjs': 9,
+  'templates/article/scripts/secret-scan.test.mjs': 10,
   'templates/overlay-coal-skill/scripts/build-claude-ai-zips.test.mjs': 14,
   'templates/overlay-coal-skill/scripts/configure.test.mjs': 5,
   'templates/overlay-coal-skill/scripts/decide-upload.test.mjs': 1,
@@ -2689,7 +2689,7 @@ const CHILD_ENV_UNREAD = {
   'templates/overlay-llm-deploy/scripts/post-deploy-check.test.mjs': 2,
   'templates/published-code/scripts/front-door-links.test.mjs': 9,
   'templates/published-code/scripts/secret-gate.test.mjs': 24,
-  'templates/published-code/scripts/secret-scan.test.mjs': 9,
+  'templates/published-code/scripts/secret-scan.test.mjs': 10,
 };
 function childEnvFiles() {
   const files = [];
