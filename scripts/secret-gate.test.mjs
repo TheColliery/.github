@@ -441,8 +441,9 @@ test('a git.exe planted in the scanned checkout is never run in git\'s place on 
 // compared with the same gate on the same tree before the blob is staged. A peak also counts chunks already let go that still wait for the collector,
 // and how long they wait is the runtime's choice: without a forced collection the growth for this 128 MiB blob read 49.7 to 53.5 MiB on one Windows
 // machine (node 26.14.0, 15 readings) and 131.0 to 141.5 MiB in three red readings on a Linux runner (node 26), where a held blob would read too. So the
-// preload runs the collector (--expose-gc) each time another 4 MiB has come out of cat-file: what the gate let go leaves the peak, what it holds
-// stays in it. With that, on the same machine: 14.9 to 22.0 MiB (30 readings), and 141.5 to 143.0 MiB for a gate made to hold the blob (its passing
+// preload runs the collector (--expose-gc) each time another 4 MiB has come out of cat-file: the chunks the gate let go are freed before they pile
+// up. The peak is a high-water mark and never falls: a blob the gate holds is in it whole, a blob streamed past only by the chunks not yet
+// freed. With that, on the same machine: 14.9 to 22.0 MiB (30 readings), and 141.5 to 143.0 MiB for a gate made to hold the blob (its passing
 // pieces, the whole batch, or the blob in one buffer). The bound is the blob's own size, because holding the blob raises the peak by at least that.
 // A run in which the collector did not run fails. The leg stays cheap (a few seconds) in every room's pre-commit and pre-push, and the blob is piped
 // into git, never written as a file or held in memory here.
@@ -497,7 +498,7 @@ test('a staged binary blob is streamed past, never held: the gate passes, names 
   assert.ok(big.collected >= 16, `the collector ran while the blob streamed past: ${big.collected} collections`);
   const grew = big.peak - base.peak;
   t.diagnostic(`peak growth ${(grew / 1048576).toFixed(1)} MiB for a ${BIG_BLOB_BYTES / 1048576} MiB blob, ${big.collected} collections`);
-  assert.ok(grew < BIG_BLOB_BYTES,`the peak grew by ${(grew / 1048576).toFixed(1)} MiB for a ${BIG_BLOB_BYTES / 1048576} MiB blob: the blob was held`);
+  assert.ok(grew < BIG_BLOB_BYTES, `the peak grew by ${(grew / 1048576).toFixed(1)} MiB for a ${BIG_BLOB_BYTES / 1048576} MiB blob: the blob was held`);
 });
 
 // git honours a replace ref when it reads an object, so a local `git replace` could show the gate a clean blob in place of the one the commit
