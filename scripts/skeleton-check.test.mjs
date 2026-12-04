@@ -1030,8 +1030,7 @@ for (const [plant, differs, failedReads, named] of [
   ['guardMissing', 1, 0, /ruleset \(rules: deletion\+non_fast_forward, empty bypass\): DIFFERS \(no active branch ruleset/],
   ['tagMissing', 1, 0, /tagRuleset \([^\n]*\): DIFFERS \(no active tag ruleset/],
   ['guardBypass', 1, 0, /ruleset \(rules: deletion\+non_fast_forward, empty bypass\): DIFFERS \(an active ruleset covers deletion\+non_fast_forward but its bypass list is not empty/],
-  // the tag line's reason is not pinned: for a bypassed tag ruleset it still reads "no active tag ruleset covers it"
-  ['tagBypass', 1, 0, /tagRuleset \([^\n]*empty bypass\): DIFFERS \(/],
+  ['tagBypass', 1, 0, /tagRuleset \([^\n]*empty bypass\): DIFFERS \(an active tag ruleset covers update\+deletion\+non_fast_forward but its bypass list is not empty -- the canon removes every bypass\)/],
   ['gateBypass', 1, 0, /"dependabot-auto-merge-gate" bypass_actors: DIFFERS/],
   ['gateSource', 1, 0, /"dependabot-auto-merge-gate" check source: DIFFERS/],
   ['leftover', 1, 0, /leftoverRuleset "Code Quality Copilot review for default branch" \(id 9\): DIFFERS/],

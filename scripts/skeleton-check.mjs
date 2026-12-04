@@ -319,7 +319,7 @@ async function diffSettings(counted, kind, ownerRepo, settingsPath) {
     else if (settings.tagRuleset?.name) {
       const tagWanted = settings.tagRuleset.rules.map((rule) => rule.type).join('+');
       const tag = specState(details, settings.tagRuleset);
-      const tagLine = tag === 'ok' ? 'identical' : tag === 'unread' ? NO_LIST : 'DIFFERS (no active tag ruleset covers it)';
+      const tagLine = { ok: 'identical', unread: NO_LIST, bypassed: `DIFFERS (an active tag ruleset covers ${tagWanted} but its bypass list is not empty -- the canon removes every bypass)`, missing: 'DIFFERS (no active tag ruleset covers it)' }[tag];
       settle(counted, tag === 'ok' || tag === 'unread' ? tag : 'differs', `tagRuleset (rules: ${tagWanted}, refs: ${settings.tagRuleset.conditions.ref_name.include.join(',')}, empty bypass): ${tagLine}`);
     }
     for (const rs of leftoverRulesets(details, settings.leftoverRulesets)) settle(counted, 'differs', `leftoverRuleset "${rs.name}" (id ${rs.id}): DIFFERS (a disabled GitHub-created leftover; new-repo.mjs --apply-settings --only rulesets deletes it)`);
