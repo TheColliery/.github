@@ -657,7 +657,7 @@ function runSettingsWithStubStatus(status) {
   const res = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(root, '.github', 'scripts', 'skeleton-check.mjs'), '--settings'], {
     encoding: 'utf8',
     timeout: 60000,
-    env: sandboxEnv(root, { GITHUB_TOKEN: 'stub-token', NODE_OPTIONS: '--import=' + pathToFileURL(stub).href }),
+    env: sandboxEnv(root, { GITHUB_READ_TOKEN_THECOLLIERY: '', GITHUB_READ_TOKEN_KOLWEN_AI: '', GITHUB_READ_TOKEN: '', GITHUB_TOKEN: 'stub-token', NODE_OPTIONS: '--import=' + pathToFileURL(stub).href }),
   });
   fs.rmSync(root, { recursive: true, force: true });
   return res;
@@ -698,7 +698,7 @@ function runSettingsWithRoutes(routes, origin) {
   ].join('\n'));
   const res = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(root, '.github', 'scripts', 'skeleton-check.mjs'), '--settings'], {
     encoding: 'utf8', timeout: 60000,
-    env: sandboxEnv(root, { GITHUB_TOKEN: 'stub-token', NODE_OPTIONS: '--import=' + pathToFileURL(stub).href, STUB_LOG: path.join(root, 'calls.txt'), STUB_ROUTES: JSON.stringify({ '/repos/TheColliery/Demo': { status: 200, json: { default_branch: 'main' } }, ...routes }) }),
+    env: sandboxEnv(root, { GITHUB_READ_TOKEN_THECOLLIERY: '', GITHUB_READ_TOKEN_KOLWEN_AI: '', GITHUB_READ_TOKEN: '', GITHUB_TOKEN: 'stub-token', NODE_OPTIONS: '--import=' + pathToFileURL(stub).href, STUB_LOG: path.join(root, 'calls.txt'), STUB_ROUTES: JSON.stringify({ '/repos/TheColliery/Demo': { status: 200, json: { default_branch: 'main' } }, ...routes }) }),
   });
   res.calls = fs.existsSync(path.join(root, 'calls.txt')) ? fs.readFileSync(path.join(root, 'calls.txt'), 'utf8').split('\n').filter(Boolean) : [];
   fs.rmSync(root, { recursive: true, force: true });
@@ -1006,7 +1006,7 @@ function runFleet({ realDifference, plant = '' }) {
     '',
   ].join('\n'));
   const res = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(root, '.github', 'scripts', 'skeleton-check.mjs'), '--settings'], {
-    encoding: 'utf8', timeout: 60000, env: sandboxEnv(root, { GITHUB_TOKEN: 'stub-token', REAL: realDifference ? '1' : '0', PLANT: plant, NODE_OPTIONS: '--import=' + pathToFileURL(stub).href }),
+    encoding: 'utf8', timeout: 60000, env: sandboxEnv(root, { GITHUB_READ_TOKEN_THECOLLIERY: '', GITHUB_READ_TOKEN_KOLWEN_AI: '', GITHUB_READ_TOKEN: '', GITHUB_TOKEN: 'stub-token', REAL: realDifference ? '1' : '0', PLANT: plant, NODE_OPTIONS: '--import=' + pathToFileURL(stub).href }),
   });
   fs.rmSync(root, { recursive: true, force: true });
   return res;
@@ -1273,6 +1273,11 @@ const KOLWEN = { GITHUB_READ_TOKEN_KOLWEN_AI: 'stub-kolwen' };
 const WRITE = { GITHUB_TOKEN: 'stub-write' };
 const ALL_THREE = { ...CO, ...KOLWEN, ...WRITE };
 const allWith = (res, token) => res.calls.length > 0 && res.calls.every((c) => c.startsWith(`token ${token}|`));
+// every path is first asked with `token`; a path asked again is asked with GITHUB_TOKEN (the second ask of a field the owner's read token leaves out), and nothing else is sent
+const firstAsks = (res, token) => {
+  const seen = new Set();
+  return res.calls.length > 0 && res.calls.every((c) => { const [auth, , p] = c.split('|'); const first = !seen.has(p); seen.add(p); return auth === (first ? `token ${token}` : 'token stub-write'); });
+};
 
 test('readTokenFor: the owner picks the row, the owner name is compared case-folded, and an owner with no row reads with GITHUB_TOKEN', () => {
   const env = { GITHUB_READ_TOKEN_THECOLLIERY: 'a', GITHUB_READ_TOKEN_KOLWEN_AI: 'b', GITHUB_TOKEN: 'c', GITHUB_READ_TOKEN: 'old' };
@@ -1298,7 +1303,7 @@ test('skeleton-check.mjs --settings: each owner is read with its own row\'s toke
     ['SomeoneElse/Demo', 'stub-write', 'GITHUB_TOKEN'],
   ]) {
     const res = runSettingsWithTokens(origin, ALL_THREE);
-    assert.ok(allWith(res, token), `${origin}: ${res.calls.join('\n')}`);
+    assert.ok(firstAsks(res, token), `${origin}: ${res.calls.join('\n')}`);
     assert.match(res.stdout, new RegExp(`^    \\[settings\\] token: ${name}, GET only$`, 'm'), res.stdout + res.stderr);
     assert.doesNotMatch(res.stdout, /\[settings\]: (FAIL|SKIP)/, `${origin}: ${res.stdout}`);
     assert.ok(res.calls.every((c) => c.split('|')[1] === 'GET'), 'every call is a GET');
@@ -1307,7 +1312,7 @@ test('skeleton-check.mjs --settings: each owner is read with its own row\'s toke
 
 test('skeleton-check.mjs --settings: the owner name is compared case-folded (a lower-case Kolwen-AI origin reads with the Kolwen-AI row)', () => {
   const res = runSettingsWithTokens('kolwen-ai/Demo', ALL_THREE);
-  assert.ok(allWith(res, 'stub-kolwen'), res.calls.join('\n'));
+  assert.ok(firstAsks(res, 'stub-kolwen'), res.calls.join('\n'));
   assert.match(res.stdout, /token: GITHUB_READ_TOKEN_KOLWEN_AI, GET only/, res.stdout + res.stderr);
 });
 
@@ -1357,4 +1362,123 @@ test('skeleton-check.mjs --settings: the retired bare name GITHUB_READ_TOKEN alo
   assert.deepEqual(res.calls, []);
   const withWrite = runSettingsWithTokens('TheColliery/Demo', { GITHUB_READ_TOKEN: 'old-name-value', ...WRITE });
   assert.ok(allWith(withWrite, 'stub-write'), 'beside GITHUB_TOKEN the old name is still never a token: ' + withWrite.calls.join('\n'));
+});
+
+// --- the second ask: a field the owner's read token leaves out is asked again with GITHUB_TOKEN, GET only, and the line names the token that answered ---
+// A stub keyed by token and path: STUB_MAP is { "token <value>": { "<pathname>": body | { status } } }; an unlisted path answers 404, /vulnerability-alerts 204 and a ruleset list [].
+function runSettingsAsk(origin, env, map) {
+  const root = scratchUmbrellaWithRoom(origin);
+  const stub = path.join(root, 'stub.mjs');
+  fs.writeFileSync(stub, [
+    "import fs from 'node:fs';",
+    "const MAP = JSON.parse(process.env.STUB_MAP);",
+    "globalThis.fetch = async (url, init = {}) => {",
+    "  const u = new URL(String(url));",
+    "  const auth = (init.headers && init.headers.Authorization) || '(none)';",
+    "  fs.appendFileSync(process.env.STUB_LOG, auth + '|' + (init.method || 'GET') + '|' + u.pathname + '\\n');",
+    "  const hit = (MAP[auth] || {})[u.pathname];",
+    "  if (hit && hit.status) return new Response('{}', { status: hit.status });",
+    "  if (hit) return new Response(JSON.stringify(hit), { status: 200 });",
+    "  if (u.pathname.endsWith('/vulnerability-alerts')) return new Response(null, { status: 204 });",
+    "  if (u.pathname.endsWith('/rulesets')) return new Response('[]', { status: 200 });",
+    "  return new Response('{}', { status: 404 });",
+    "};",
+    "",
+  ].join('\n'));
+  const res = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(root, '.github', 'scripts', 'skeleton-check.mjs'), '--settings'], {
+    encoding: 'utf8', timeout: 60000,
+    env: sandboxEnv(root, { GITHUB_READ_TOKEN_THECOLLIERY: '', GITHUB_READ_TOKEN_KOLWEN_AI: '', GITHUB_READ_TOKEN: '', GITHUB_TOKEN: '', NODE_OPTIONS: '--import=' + pathToFileURL(stub).href, STUB_LOG: path.join(root, 'calls.txt'), STUB_MAP: JSON.stringify(map), ...env }),
+  });
+  res.calls = fs.existsSync(path.join(root, 'calls.txt')) ? fs.readFileSync(path.join(root, 'calls.txt'), 'utf8').split('\n').filter(Boolean) : [];
+  fs.rmSync(root, { recursive: true, force: true });
+  return res;
+}
+const PUBLISHED = JSON.parse(fs.readFileSync(path.join(path.dirname(SKELETON_SCRIPT), '..', 'templates', 'repo-settings.published-code.json'), 'utf8'));
+const REPO = '/repos/TheColliery/Demo';
+const WORKFLOW = { default_workflow_permissions: 'read', can_approve_pull_request_reviews: false };
+const SECURE = { security_and_analysis: { secret_scanning: { status: 'enabled' } } };
+const OTHERS = { [`${REPO}/actions/permissions/workflow`]: WORKFLOW, [`${REPO}/private-vulnerability-reporting`]: { enabled: true } };
+// the owner's read token answers without these fields (the merge methods and the update-branch switch of a repository, as an admin sees them)
+const GATE_FIELDS = ['allow_merge_commit', 'allow_rebase_merge', 'allow_update_branch'];
+const withoutKeys = (o, keys) => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k)));
+const NAMED = { GITHUB_READ_TOKEN_THECOLLIERY: 'stub-co', GITHUB_TOKEN: 'stub-write' };
+const callsOf = (res, token, p) => res.calls.filter((c) => c.startsWith(`token ${token}|`) && c.endsWith(`|${p}`));
+const SUMMARY = /^--settings: (\d+) DIFFERS, (\d+) failed read\(s\), (\d+) UNREAD/m;
+
+test('skeleton-check.mjs --settings: a field the owner\'s read token leaves out is read again with GITHUB_TOKEN, GET only, and the line names the token that answered', () => {
+  const res = runSettingsAsk('TheColliery/Demo', NAMED, {
+    'token stub-co': { [REPO]: withoutKeys(PUBLISHED.repoPatch, ['allow_squash_merge']), [`${REPO}/actions/permissions/workflow`]: WORKFLOW, [`${REPO}/private-vulnerability-reporting`]: { enabled: true } },
+    'token stub-write': { [REPO]: { ...PUBLISHED.repoPatch, ...SECURE } },
+  });
+  assert.match(res.stdout, /^    repoPatch\.allow_squash_merge: identical \[answered by GITHUB_TOKEN; GITHUB_READ_TOKEN_THECOLLIERY left the field out\]$/m, res.stdout + res.stderr);
+  assert.match(res.stdout, /^    repoPatch\.has_issues: identical$/m, 'a field the first token answered carries no token name');
+  assert.match(res.stdout, /^    secretScanning: identical \[answered by GITHUB_TOKEN; GITHUB_READ_TOKEN_THECOLLIERY left the field out\]$/m, res.stdout);
+  assert.match(res.stdout, /^    \[settings\] token: GITHUB_READ_TOKEN_THECOLLIERY, GET only$/m, 'the first line still names the owner\'s token');
+  assert.equal(callsOf(res, 'stub-co', REPO).length, 1, res.calls.join('\n'));
+  assert.equal(callsOf(res, 'stub-write', REPO).length, 1, 'the second ask is one more read of the same path');
+  assert.ok(res.calls.every((c) => c.split('|')[1] === 'GET'), 'every call is a GET');
+  assert.ok(res.calls.every((c) => c.startsWith('token stub-co|') || c.startsWith('token stub-write|')), res.calls.join('\n'));
+});
+
+test('skeleton-check.mjs --settings: nothing is asked twice when the owner\'s read token answers every wanted field', () => {
+  const res = runSettingsAsk('TheColliery/Demo', NAMED, {
+    'token stub-co': { [REPO]: { ...PUBLISHED.repoPatch, ...SECURE }, [`${REPO}/actions/permissions/workflow`]: WORKFLOW, [`${REPO}/private-vulnerability-reporting`]: { enabled: true } },
+  });
+  assert.doesNotMatch(res.stdout, /answered by GITHUB_TOKEN|^    .*: UNREAD/m, res.stdout + res.stderr);
+  assert.equal(res.calls.filter((c) => c.startsWith('token stub-write|')).length, 0, res.calls.join('\n'));
+});
+
+test('skeleton-check.mjs --settings: a field neither token returns is still UNREAD, and the line says both were asked', () => {
+  const res = runSettingsAsk('TheColliery/Demo', NAMED, {
+    'token stub-co': { [REPO]: withoutKeys(PUBLISHED.repoPatch, ['allow_auto_merge']), ...OTHERS },
+    'token stub-write': { [REPO]: withoutKeys(PUBLISHED.repoPatch, ['allow_auto_merge']) },
+  });
+  assert.match(res.stdout, /^    repoPatch\.allow_auto_merge: UNREAD \(the answer omits the field, from GITHUB_READ_TOKEN_THECOLLIERY and from GITHUB_TOKEN: it omits the field too; want true\)$/m, res.stdout + res.stderr);
+  const [, , failed, unread] = SUMMARY.exec(res.stdout).map(Number);
+  assert.ok(unread >= 1 && failed === 0, res.stdout);
+});
+
+test('skeleton-check.mjs --settings: the three merge-method fields of a gate repository the read token hides are counted DIFFERS, never hidden as UNREAD', () => {
+  const live = { ...PUBLISHED.repoPatch, allow_merge_commit: true, allow_rebase_merge: true, allow_update_branch: false };
+  const res = runSettingsAsk('TheColliery/Demo', NAMED, {
+    'token stub-co': { [REPO]: withoutKeys(PUBLISHED.repoPatch, GATE_FIELDS) },
+    'token stub-write': { [REPO]: live },
+  });
+  for (const [key, want, got] of [['allow_merge_commit', false, true], ['allow_rebase_merge', false, true], ['allow_update_branch', true, false]]) {
+    assert.match(res.stdout, new RegExp(`^    repoPatch\\.${key}: DIFFERS \\(want ${want}, live ${got}\\) \\[answered by GITHUB_TOKEN; GITHUB_READ_TOKEN_THECOLLIERY left the field out\\]$`, 'm'), res.stdout + res.stderr);
+  }
+  assert.doesNotMatch(res.stdout, /repoPatch\.allow_(merge_commit|rebase_merge|update_branch): UNREAD/, res.stdout);
+  assert.ok(Number(SUMMARY.exec(res.stdout)[1]) >= 3, res.stdout);
+});
+
+test('skeleton-check.mjs --settings: with no GITHUB_TOKEN set, or when GITHUB_TOKEN is the token itself, nothing is asked twice', () => {
+  const map = { 'token stub-co': { [REPO]: withoutKeys(PUBLISHED.repoPatch, GATE_FIELDS) }, 'token stub-write': { '/repos/HetCreep/Demo': withoutKeys(PUBLISHED.repoPatch, GATE_FIELDS) } };
+  const none = runSettingsAsk('TheColliery/Demo', { GITHUB_READ_TOKEN_THECOLLIERY: 'stub-co' }, map);
+  assert.match(none.stdout, /^    repoPatch\.allow_merge_commit: UNREAD \(the answer omits the field; want false\)$/m, none.stdout + none.stderr);
+  assert.ok(none.calls.every((c) => c.startsWith('token stub-co|')), none.calls.join('\n'));
+  const own = runSettingsAsk('HetCreep/Demo', NAMED, map);
+  assert.match(own.stdout, /^    repoPatch\.allow_merge_commit: UNREAD \(the answer omits the field; want false\)$/m, own.stdout + own.stderr);
+  assert.equal(callsOf(own, 'stub-write', '/repos/HetCreep/Demo').length, 1, 'GITHUB_TOKEN is read once, not asked again with itself');
+});
+
+test('skeleton-check.mjs --settings: a second ask GITHUB_TOKEN is refused is no failed read; the field stays UNREAD and the line says why', () => {
+  const res = runSettingsAsk('TheColliery/Demo', NAMED, {
+    'token stub-co': { [REPO]: withoutKeys(PUBLISHED.repoPatch, GATE_FIELDS), ...OTHERS },
+    'token stub-write': { [REPO]: { status: 403 } },
+  });
+  assert.match(res.stdout, /^    repoPatch\.allow_merge_commit: UNREAD \(the answer omits the field, from GITHUB_READ_TOKEN_THECOLLIERY and from GITHUB_TOKEN: GET \/repos\/TheColliery\/Demo -> HTTP 403; want false\)$/m, res.stdout + res.stderr);
+  assert.equal(Number(SUMMARY.exec(res.stdout)[2]), 0, 'a refused second ask is not counted as a failed read');
+});
+
+test('skeleton-check.mjs --settings: the private-vulnerability-reporting answer and the workflow-token answer are asked again too, and so are ruleset details that list no bypass', () => {
+  const rs = { id: 7, name: 'main-guard', target: 'branch', enforcement: 'active', conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } }, rules: PUBLISHED.ruleset.rules };
+  const res = runSettingsAsk('TheColliery/Demo', NAMED, {
+    'token stub-co': { [REPO]: { ...PUBLISHED.repoPatch, ...SECURE }, [`${REPO}/private-vulnerability-reporting`]: {}, [`${REPO}/actions/permissions/workflow`]: { default_workflow_permissions: 'read' }, [`${REPO}/rulesets`]: [{ id: 7 }], [`${REPO}/rulesets/7`]: rs },
+    'token stub-write': { [`${REPO}/private-vulnerability-reporting`]: { enabled: true }, [`${REPO}/actions/permissions/workflow`]: WORKFLOW, [`${REPO}/rulesets`]: [{ id: 7 }], [`${REPO}/rulesets/7`]: { ...rs, bypass_actors: [] } },
+  });
+  assert.match(res.stdout, /^    privateVulnerabilityReporting: identical \(enabled\) \[answered by GITHUB_TOKEN; GITHUB_READ_TOKEN_THECOLLIERY left the field out\]$/m, res.stdout + res.stderr);
+  assert.match(res.stdout, /^    actionsWorkflowToken\.can_approve_pull_request_reviews: identical \[answered by GITHUB_TOKEN; GITHUB_READ_TOKEN_THECOLLIERY left the field out\]$/m, res.stdout);
+  assert.match(res.stdout, /^    \[settings\] rulesets: the bypass lists were asked again with GITHUB_TOKEN \(GITHUB_READ_TOKEN_THECOLLIERY lists none\): GITHUB_TOKEN answered$/m, res.stdout);
+  assert.doesNotMatch(res.stdout, /ruleset \(rules: .*UNREAD/, 'the ruleset verdict is judged on the bypass list GITHUB_TOKEN returned');
+  assert.ok(res.calls.every((c) => c.split('|')[1] === 'GET'), 'every call is a GET');
 });
