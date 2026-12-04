@@ -70,6 +70,9 @@ export const GATE_RULESET_BYPASS = Object.freeze([
 const actorKey = (a) => JSON.stringify([a?.actor_id ?? null, a?.actor_type ?? null, a?.bypass_mode ?? null]);
 const canonList = (list) => (Array.isArray(list) ? list : []).map(actorKey).sort();
 
+// GitHub returns a ruleset's bypass list only to a caller who may see it: an answer without one is not an empty list.
+const unlisted = (name) => ({ ok: false, unread: true, text: `${name} bypass_actors: UNREAD (the answer carries no list: this token cannot read it)` });
+
 /** null when `actual` is exactly the `expected` set; otherwise `{ want, live }` for the report. */
 export function bypassActorsDiffer(actual, expected = GATE_RULESET_BYPASS) {
   const a = canonList(actual);
@@ -80,7 +83,8 @@ export function bypassActorsDiffer(actual, expected = GATE_RULESET_BYPASS) {
 
 /**
  * One verdict per ACTIVE default-branch ruleset carrying a required_status_checks rule (the
- * gate), judged on its bypass list; a single not-ok verdict when none exists. `details` = full
+ * gate), judged on its bypass list; a single not-ok verdict when none exists. A verdict that is not ok
+ * and carries `unread` says the answer holds nothing to judge (UMB4-171), which is not a difference. `details` = full
  * ruleset detail objects (the single-ruleset GET -- the list endpoint carries no rules or
  * bypass_actors). A ruleset without that rule (main-guard) is not a gate and is not judged here.
  */
@@ -90,6 +94,7 @@ export function gateBypassVerdicts(details, expected = GATE_RULESET_BYPASS, defa
     return [{ ok: false, text: 'ruleset bypass: DIFFERS (no active required_status_checks ruleset on the default branch -- SWEEP-MARKS expects the dependabot-auto-merge-gate)' }];
   }
   return gates.map((rs) => {
+    if (!Array.isArray(rs.bypass_actors)) return unlisted(`ruleset "${rs.name}"`);
     const d = bypassActorsDiffer(rs.bypass_actors, expected);
     return d
       ? { ok: false, text: `ruleset "${rs.name}" bypass_actors: DIFFERS (want ${JSON.stringify(d.want)}, live ${JSON.stringify(d.live)})` }
@@ -156,7 +161,8 @@ function states(want, live) {
 
 /**
  * The verdicts for a repository with a named divergence: per gate (same selection as gateBypassVerdicts) one on its bypass list and one on its pull_request rule and that rule's stated
- * parameters. An answer with no bypass list is DIFFERS, never an empty list (GitHub returns the list only to a caller who may see it).
+ * parameters. An answer with no bypass list reads UNREAD: never an empty list, and never a difference (UMB4-171). A stated parameter the answer omits reads DIFFERS: a
+ * read with no credential shows every parameter of a public repository's rule, so an omitted one is no limit of the token.
  */
 export function gateDivergenceVerdicts(details, divergence, defaultBranch) {
   const gates = (details || []).filter((rs) => rulesetCoversRules(rs, ['required_status_checks'], defaultBranch));
@@ -166,7 +172,7 @@ export function gateDivergenceVerdicts(details, divergence, defaultBranch) {
     const listed = Array.isArray(rs.bypass_actors);
     const d = listed ? bypassActorsDiffer(rs.bypass_actors, divergence.bypass_actors) : null;
     const bypass = !listed
-      ? { ok: false, text: `${name} bypass_actors: DIFFERS (the answer carries no list: this token cannot read it, so an empty list is not shown)` }
+      ? unlisted(name)
       : d
         ? { ok: false, text: `${name} bypass_actors: DIFFERS (want ${JSON.stringify(d.want)}, the named divergence; live ${JSON.stringify(d.live)})` }
         : { ok: true, text: `${name} bypass_actors: identical (empty) -- NAMED DIVERGENCE: SWEEP-MARKS.md's gate row states it for this repository` };

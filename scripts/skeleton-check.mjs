@@ -15,9 +15,14 @@
 //
 // Usage: node scripts/skeleton-check.mjs [--settings] [--clone <kind>=<path> ...]
 //        node scripts/skeleton-check.mjs --details
+// Exit:  1 on a read or compare error, a LICENSE finding, a workflow with no concurrency group, and, with --settings, a setting that
+//        DIFFERS or a settings read that fails; else 0. File drift is a report line and is not counted.
 //   --settings: also diff each live repo's GitHub settings against templates/repo-settings.*.json
 //               via REST GET calls (needs GITHUB_TOKEN in the environment; SKIPs, does not
-//               fail, when it is absent — an unset token is an expected local condition). For a
+//               fail, when it is absent — an unset token is an expected local condition). A field the
+//               answer omits (the token cannot see it) reads UNREAD, never DIFFERS (a pull_request
+//               parameter a named divergence states is no such field: omitted, it DIFFERS); the last line
+//               counts DIFFERS, failed reads, UNREAD and skipped repositories (UMB4-171). For a
 //               published-code repo it also judges the gate ruleset's bypass_actors against the
 //               canon value (lib/ruleset-match.mjs GATE_RULESET_BYPASS, from SWEEP-MARKS.md -- UMB-131).
 //               A repository the canon states differently (GATE_DIVERGENCES there) has its gate's
@@ -188,34 +193,56 @@ async function runDetails() {
   if (fails.length) process.exitCode = 1;
 }
 
+// One settings line and its count. 'differs': the live value is read and is not the canon's. 'unread': the answer omits it, so nothing is known.
+function settle(counted, state, line) {
+  console.log(`    ${line}`);
+  if (state !== 'ok') counted[state]++;
+}
+
 // Compares one non-N/A settings entry's fields against the live GET response and prints
-// identical/DIFFERS lines. `expected` is a plain object of key->value to check against
+// identical/DIFFERS/UNREAD lines. `expected` is a plain object of key->value to check against
 // `actual` (also a plain object) — used for repoPatch and actionsWorkflowToken, whose
 // shape is "several keys on one response object."
-function diffFields(label, expected, actual) {
+function diffFields(counted, label, expected, actual) {
   for (const [key, want] of Object.entries(expected)) {
-    const got = actual ? actual[key] : undefined;
-    const verdict = got === want ? 'identical' : `DIFFERS (want ${JSON.stringify(want)}, live ${JSON.stringify(got)})`;
-    console.log(`    ${label}.${key}: ${verdict}`);
+    const got = actual[key];
+    if (got === undefined) settle(counted, 'unread', `${label}.${key}: UNREAD (the answer omits the field; want ${JSON.stringify(want)})`);
+    else if (got === want) settle(counted, 'ok', `${label}.${key}: identical`);
+    else settle(counted, 'differs', `${label}.${key}: DIFFERS (want ${JSON.stringify(want)}, live ${JSON.stringify(got)})`);
   }
 }
 
-async function diffSettings(kind, ownerRepo, settingsPath) {
+// A read that is not 2xx, or that answers with something other than an object, is a failed read: every per-field line would be judged against nothing (UMB-112 row 22).
+async function readObject(token, urlPath) {
+  const r = await ghGet(token, urlPath);
+  if (!r.ok) throw new Error(`GET ${urlPath} -> HTTP ${r.status}`);
+  if (!r.json || typeof r.json !== 'object' || Array.isArray(r.json)) throw new Error(`GET ${urlPath} -> an answer that is not an object`);
+  return r.json;
+}
+
+// A ruleset spec against every detail. 'ok', 'unread' (a ruleset carries the spec's rules and its answer lists no bypass, so neither an empty list nor a full one is shown), 'bypassed' or 'missing'.
+function specState(details, spec, defaultBranch) {
+  const sameRules = details.filter((rs) => rulesetMatchesSpec({ ...rs, bypass_actors: spec.bypass_actors ?? [] }, spec, defaultBranch));
+  if (sameRules.some((rs) => Array.isArray(rs.bypass_actors) && rulesetMatchesSpec(rs, spec, defaultBranch))) return 'ok';
+  if (sameRules.some((rs) => !Array.isArray(rs.bypass_actors))) return 'unread';
+  return sameRules.length ? 'bypassed' : 'missing';
+}
+const NO_LIST = 'UNREAD (an active ruleset carries the rules and the answer lists no bypass: this token cannot read it)';
+
+async function diffSettings(counted, kind, ownerRepo, settingsPath) {
   const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
   const token = process.env.GITHUB_TOKEN;
   if (!token) {
     console.log('  [settings]: SKIP (GITHUB_TOKEN not set in the environment)');
+    counted.skipped++;
     return;
   }
   const { owner, repo } = ownerRepo;
   const base = `/repos/${owner}/${repo}`;
   console.log(`  [settings] vs templates/repo-settings.${kind}.json:`);
 
-  const repoRes = await ghGet(token, base);
-  // A failed read is a FAIL, never ordinary drift: with a 403/404/5xx every per-field line below
-  // would be judged against an empty body (UMB-112 row 22, CodeRabbit).
-  if (!repoRes.ok) throw new Error(`GET ${base} -> HTTP ${repoRes.status}`);
-  if (settings.repoPatch) diffFields('repoPatch', settings.repoPatch, repoRes.json);
+  const live = await readObject(token, base);
+  if (settings.repoPatch) diffFields(counted, 'repoPatch', settings.repoPatch, live);
 
   // UMB-062: allow_auto_merge lived inside repoPatch until this unit -- a free-org
   // PRIVATE repo silently ignores the field (PATCH returns 200, GET reads back
@@ -229,32 +256,38 @@ async function diffSettings(kind, ownerRepo, settingsPath) {
   if (settings.secretScanning?.status === 'n/a') {
     console.log(`    secretScanning: N/A (${settings.secretScanning.reason})`);
   } else if (settings.secretScanning) {
-    const live = repoRes.json?.security_and_analysis?.secret_scanning?.status;
-    console.log(`    secretScanning: ${live === settings.secretScanning.status ? 'identical' : `DIFFERS (want ${settings.secretScanning.status}, live ${live})`}`);
+    const got = live.security_and_analysis?.secret_scanning?.status;
+    const want = settings.secretScanning.status;
+    if (got === undefined) settle(counted, 'unread', `secretScanning: UNREAD (the answer omits security_and_analysis.secret_scanning; want ${want})`);
+    else settle(counted, got === want ? 'ok' : 'differs', `secretScanning: ${got === want ? 'identical' : `DIFFERS (want ${want}, live ${got})`}`);
   }
 
-  if (settings.vulnerabilityAlerts?.enable) {
+  // One read of one setting that fails is counted and costs its own lines only: the reads after it are still judged.
+  const attempt = async (fn) => {
+    try { await fn(); } catch (e) { console.log(`  [settings]: FAIL (${e.message})`); counted.read++; }
+  };
+
+  if (settings.vulnerabilityAlerts?.enable) await attempt(async () => {
     const r = await ghGet(token, `${base}/vulnerability-alerts`);
-    console.log(`    vulnerabilityAlerts: ${r.status === 204 ? 'identical (enabled)' : `DIFFERS (HTTP ${r.status}, expected 204 enabled)`}`);
-  }
+    // 204 is on and 404 is off; any other refusal is a read that failed, not a setting that differs
+    if (!r.ok && r.status !== 404) throw new Error(`GET ${base}/vulnerability-alerts -> HTTP ${r.status}`);
+    settle(counted, r.status === 204 ? 'ok' : 'differs', `vulnerabilityAlerts: ${r.status === 204 ? 'identical (enabled)' : `DIFFERS (HTTP ${r.status}, expected 204 enabled)`}`);
+  });
 
   if (settings.privateVulnerabilityReporting?.status === 'n/a') {
     console.log(`    privateVulnerabilityReporting: N/A (${settings.privateVulnerabilityReporting.reason})`);
-  } else if (settings.privateVulnerabilityReporting?.enable) {
+  } else if (settings.privateVulnerabilityReporting?.enable) await attempt(async () => {
     // Unlike vulnerability-alerts (204/404), this endpoint returns 200 with a JSON body
     // {"enabled": bool} — confirmed live 2026-09-03 (a 200/enabled:false reply on a repo
     // where the feature was never turned on, not a 404).
-    const r = await ghGet(token, `${base}/private-vulnerability-reporting`);
-    const enabled = r.json?.enabled === true;
-    console.log(`    privateVulnerabilityReporting: ${enabled ? 'identical (enabled)' : `DIFFERS (HTTP ${r.status}, body ${JSON.stringify(r.json)})`}`);
-  }
+    const answer = await readObject(token, `${base}/private-vulnerability-reporting`);
+    if (answer.enabled === undefined) settle(counted, 'unread', 'privateVulnerabilityReporting: UNREAD (the answer omits enabled; want true)');
+    else settle(counted, answer.enabled === true ? 'ok' : 'differs', `privateVulnerabilityReporting: ${answer.enabled === true ? 'identical (enabled)' : `DIFFERS (body ${JSON.stringify(answer)})`}`);
+  });
 
-  if (settings.actionsWorkflowToken) {
-    const r = await ghGet(token, `${base}/actions/permissions/workflow`);
-    // a failed read is a FAIL, never per-field drift off an empty body (as the repository read above; UMB3-006)
-    if (!r.ok) throw new Error(`GET ${base}/actions/permissions/workflow -> HTTP ${r.status}`);
-    diffFields('actionsWorkflowToken', settings.actionsWorkflowToken, r.json);
-  }
+  if (settings.actionsWorkflowToken) await attempt(async () => {
+    diffFields(counted, 'actionsWorkflowToken', settings.actionsWorkflowToken, await readObject(token, `${base}/actions/permissions/workflow`));
+  });
 
   if (settings.ruleset?.status === 'n/a') {
     console.log(`    ruleset: N/A (${settings.ruleset.reason})`);
@@ -273,26 +306,33 @@ async function diffSettings(kind, ownerRepo, settingsPath) {
     const wantedTypes = (settings.ruleset.rules || []).map((rule) => rule.type);
     // the list follows its pages and every detail is read, or the read fails by name: an unsuccessful list read used to be an empty set and a failed detail was dropped (UMB3-006)
     const details = await readRulesetDetails((p) => ghGet(token, p), base);
-    const defaultBranch = repoRes.json?.default_branch;
-    const covered = details.some((rs) => rulesetMatchesSpec(rs, settings.ruleset, defaultBranch));
-    const coveredButBypassed = !covered && details.some((rs) => rulesetMatchesSpec({ ...rs, bypass_actors: [] }, settings.ruleset, defaultBranch));
-    console.log(`    ruleset (rules: ${wantedTypes.join('+')}, empty bypass): ${covered ? 'identical (covered by an existing active ruleset, matched by rules and an empty bypass list -- not necessarily named "' + settings.ruleset.name + '")' : coveredButBypassed ? 'DIFFERS (an active ruleset covers ' + wantedTypes.join('+') + ' but its bypass list is not empty -- the canon removes every bypass)' : `DIFFERS (no active branch ruleset on the default branch covers ${wantedTypes.join('+')})`}`);
+    const defaultBranch = live.default_branch;
+    const guard = specState(details, settings.ruleset, defaultBranch);
+    const guardLine = {
+      ok: `identical (covered by an existing active ruleset, matched by rules and an empty bypass list -- not necessarily named "${settings.ruleset.name}")`,
+      unread: NO_LIST,
+      bypassed: `DIFFERS (an active ruleset covers ${wantedTypes.join('+')} but its bypass list is not empty -- the canon removes every bypass)`,
+      missing: `DIFFERS (no active branch ruleset on the default branch covers ${wantedTypes.join('+')})`,
+    }[guard];
+    settle(counted, guard === 'ok' || guard === 'unread' ? guard : 'differs', `ruleset (rules: ${wantedTypes.join('+')}, empty bypass): ${guardLine}`);
     if (settings.tagRuleset?.status === 'n/a') console.log(`    tagRuleset: N/A (${settings.tagRuleset.reason})`);
     else if (settings.tagRuleset?.name) {
       const tagWanted = settings.tagRuleset.rules.map((rule) => rule.type).join('+');
-      const tagOk = details.some((rs) => rulesetMatchesSpec(rs, settings.tagRuleset));
-      console.log(`    tagRuleset (rules: ${tagWanted}, refs: ${settings.tagRuleset.conditions.ref_name.include.join(',')}, empty bypass): ${tagOk ? 'identical' : 'DIFFERS (no active tag ruleset covers it)'}`);
+      const tag = specState(details, settings.tagRuleset);
+      const tagLine = tag === 'ok' ? 'identical' : tag === 'unread' ? NO_LIST : 'DIFFERS (no active tag ruleset covers it)';
+      settle(counted, tag === 'ok' || tag === 'unread' ? tag : 'differs', `tagRuleset (rules: ${tagWanted}, refs: ${settings.tagRuleset.conditions.ref_name.include.join(',')}, empty bypass): ${tagLine}`);
     }
-    for (const rs of leftoverRulesets(details, settings.leftoverRulesets)) console.log(`    leftoverRuleset "${rs.name}" (id ${rs.id}): DIFFERS (a disabled GitHub-created leftover; new-repo.mjs --apply-settings --only rulesets deletes it)`);
+    for (const rs of leftoverRulesets(details, settings.leftoverRulesets)) settle(counted, 'differs', `leftoverRuleset "${rs.name}" (id ${rs.id}): DIFFERS (a disabled GitHub-created leftover; new-repo.mjs --apply-settings --only rulesets deletes it)`);
     // UMB-131: the gate ruleset's bypass list -- a room can pass the coverage row above and still have
     // lost its admin bypass (CoalMine, 2026-09-17 org transfer); judged against the canon value.
     // Only published-code: the gate exists for dependabot-auto-merge.yml, which article repos do not ship
     // (a "no gate" line there would be a false positive -- measured on SpriteDesignDatum).
     // a repository the canon states differently (GATE_DIVERGENCES) is judged against what its row states: the pull_request rule, its parameters and the bypass list
     const divergence = kind === 'published-code' ? gateDivergence(`${owner}/${repo}`) : null;
-    if (kind === 'published-code') for (const v of divergence ? gateDivergenceVerdicts(details, divergence, repoRes.json?.default_branch) : gateBypassVerdicts(details, undefined, repoRes.json?.default_branch)) console.log(`    ${v.text}`);
+    const gate = (v) => settle(counted, v.ok ? 'ok' : v.unread ? 'unread' : 'differs', v.text);
+    if (kind === 'published-code') for (const v of divergence ? gateDivergenceVerdicts(details, divergence, defaultBranch) : gateBypassVerdicts(details, undefined, defaultBranch)) gate(v);
     // UMB-216 (c): the gate's required checks name their source (GitHub Actions), never "any source".
-    if (kind === 'published-code') for (const v of gateCheckSourceVerdicts(details, repoRes.json?.default_branch)) console.log(`    ${v.text}`);
+    if (kind === 'published-code') for (const v of gateCheckSourceVerdicts(details, defaultBranch)) gate(v);
   }
 }
 
@@ -325,7 +365,8 @@ async function main() {
   const signalCount = repos.filter((r) => r.hasSignal).length;
   console.log(`Found ${signalCount} repo(s) under ${ZONES.join(', ')} (${repos.length} director${repos.length === 1 ? 'y' : 'ies'} scanned).\n`);
 
-  let failed = 0;
+  // what raises the exit, class by class; `unread` and `skipped` are named in the --settings line and raise nothing
+  const counted = { compare: 0, license: 0, concurrency: 0, differs: 0, read: 0, unread: 0, skipped: 0 };
   for (const repo of repos) {
     const kind = repo.kind;
     if (!repo.hasSignal) {
@@ -364,37 +405,37 @@ async function main() {
         // never SPDX-only, never a stub -- checked independently of the template diff
         // above (a live LICENSE identical to a STUB template is exactly the failure
         // this refuses, which `compareFile`'s identical/DIFFERS verdict alone cannot
-        // say). REFUSES: counted into `failed` so the run exits non-zero.
+        // say). REFUSES: counted so the run exits non-zero.
         if (rel === 'LICENSE' && fs.existsSync(livePath)) {
           const liveContent = fs.readFileSync(livePath, 'utf8');
           if (isLicenseStub(liveContent)) {
             console.log('  LICENSE: STUB (a name/URL pointer, not the licence\'s own text -- replace with a full licence body)');
-            failed++;
+            counted.license++;
           } else {
             // UMB-058: a real, identifiable body -- check it against the surfaces
             // that CLAIM a licence (the README badge, NOTICE) rather than reproduce it.
             const mismatches = checkLicenseIdentity(repo.dir, liveContent);
             for (const m of mismatches) {
               console.log(`  LICENSE: badge/notice mismatch (${m})`);
-              failed++;
+              counted.license++;
             }
           }
         }
       } catch (e) {
         console.log(`  ${rel}: FAIL comparing (${e.message})`);
-        failed++;
+        counted.compare++;
       }
     }
     // UMB4-023: the canon's `concurrency:` MUST (one top-level group per workflow), checked on the room's OWN workflow folder,
-    // every file in it, not only the skeleton's; a gap is counted into `failed`, like a LICENSE stub. The fix is the room's belt.
+    // every file in it, not only the skeleton's; a gap is counted, like a LICENSE stub. The fix is the room's belt.
     try {
       for (const wf of workflowsMissingConcurrency(repo.dir)) {
         console.log(`  [concurrency] .github/workflows/${wf}: no top-level concurrency: group (SKILL-REPO-PATTERN.md, one per workflow)`);
-        failed++;
+        counted.concurrency++;
       }
     } catch (e) {
       console.log(`  [concurrency]: FAIL reading .github/workflows (${e.message})`);
-      failed++;
+      counted.compare++;
     }
     // UMB-348: an overlay is adopted as ONE set. A room carrying a canon release workflow is judged on every file the workflow runs
     // (derived from the workflow, scripts/lib/overlay-set.mjs), by blob id; a stale or missing script is a named row, not a failed tag run.
@@ -413,7 +454,7 @@ async function main() {
         }
       } catch (e) {
         console.log(`  [overlay]: FAIL comparing (${e.message})`);
-        failed++;
+        counted.compare++;
       }
     }
     if (withSettings) {
@@ -424,12 +465,13 @@ async function main() {
         const ownerRepo = getOwnerRepo(repo.dir);
         if (!ownerRepo) {
           console.log('  [settings]: SKIP (no parseable "origin" remote in .git/config)');
+          counted.skipped++;
         } else {
           try {
-            await diffSettings(kind, ownerRepo, settingsPath);
+            await diffSettings(counted, kind, ownerRepo, settingsPath);
           } catch (e) {
             console.log(`  [settings]: FAIL (${e.message})`);
-            failed++;
+            counted.read++;
           }
         }
       }
@@ -461,30 +503,28 @@ async function main() {
           const cloneContent = fs.readFileSync(clonePath, 'utf8');
           if (isLicenseStub(cloneContent)) {
             console.log('  LICENSE: STUB (a name/URL pointer, not the licence\'s own text -- replace with a full licence body)');
-            failed++;
+            counted.license++;
           } else {
             const mismatches = checkLicenseIdentity(templateRepoDir, cloneContent, { templateRepo: true });
             for (const m of mismatches) {
               console.log(`  LICENSE: badge/notice mismatch (${m})`);
-              failed++;
+              counted.license++;
             }
           }
         }
       } catch (e) {
         console.log(`  ${rel}: FAIL comparing (${e.message})`);
-        failed++;
+        counted.compare++;
       }
     }
     console.log('');
   }
 
+  const { compare, license, concurrency, differs, read, unread, skipped } = counted;
+  if (withSettings) console.log(`--settings: ${differs} DIFFERS, ${read} failed read(s), ${unread} UNREAD (the answer omits the field: not counted), ${skipped} repositor(ies) skipped`);
+  const failed = compare + license + concurrency + differs + read;
   if (failed > 0) {
-    // `failed` aggregates four distinct classes (a read/compare error, a LICENSE
-    // stub, a workflow with no concurrency group, a --settings mismatch) -- see the per-item lines above for which one(s)
-    // fired; the old wording named only the first class and misdescribed a run whose
-    // sole issue was a LICENSE stub or a settings FAIL as "an actual read/compare
-    // failure" (self-caught, UMB-054 item 3's own rot-canary pass).
-    console.error(`FAIL: ${failed} issue(s) found — a read/compare error, a LICENSE stub, a workflow with no concurrency group, or a --settings mismatch (see the lines above for which).`);
+    console.error(`FAIL: ${failed} counted -- ${compare} read or compare error(s), ${license} LICENSE finding(s), ${concurrency} workflow(s) with no concurrency group, ${differs} --settings DIFFERS, ${read} failed --settings read(s). The lines above name each. UNREAD fields and file drift are not counted.`);
     process.exitCode = 1;
   }
 }
