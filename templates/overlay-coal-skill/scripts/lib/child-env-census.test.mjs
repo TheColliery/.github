@@ -298,7 +298,7 @@ const SIGNED = [
   ['an escaped profile key after the five', `${IMPORT}SPAWNSYNC('node', [], { env: { ${FIVE}, 'USERPR\\x4fFILE': process.env.USERPROFILE } });`, 'unread', 1, 0],
   ['control: an escaped key before the env, which the env then wins over', `${IMPORT}SPAWNSYNC('node', [], { 'e\\x6ev': process.env, env: { ${FIVE} } });`, 'ok', 1, 0],
   // a helper reads sandboxed only as the canon's own: runWaves, imported by that name from a lib/wave-run.mjs
-  ['a function of the file under a helper name', `${IMPORT}function runSuite(o) { return SPAWNSYNC('node', ['-e', '']); }\nrunSuite({ env: { ${FIVE} } });`, 'unread', 2, 0],
+  ['a function of the file under a helper name', `${IMPORT}function runSuite(o) { return SPAWNSYNC('node', ['-e', '']); }\nrunSuite({ env: { ${FIVE} } });`, 'unread', 2, 0, 1],
   ['the canon helper name from another module', `import { runWaves } from './my-runner.mjs';\nawait runWaves({ env: { ${FIVE} } });`, 'unread', 1, 0],
   ['a helper name called as a member', `tool.runSuite({ env: { ${FIVE} } });`, 'unread', 1, 0],
   ['the canon helper as a member of its module', `const wave = await import('./lib/wave-run.mjs');\nawait wave.runWaves({ env: { ${FIVE} } });`, 'unread', 1, 0],
@@ -383,13 +383,15 @@ SIGNED.push(
   ['options that may name only a home, then another object', `${IMPORT}const o = c ? { env: { HOME: d } } : null;\nSPAWNSYNC('x', o, { env: { ${FIVE} } });`, 'partial', 1, 1],
   ['control: a name holding an array, then the options', `${IMPORT}const a = ['-v'];\nSPAWNSYNC('x', a, { env: { ${FIVE} } });`, 'unread', 1, 0],
 );
-for (const [name, text, verdict, calls, byDefault] of SIGNED) {
+// a row's own count of spawns that name no env (an `inherit`): 1 on an `inherit` row, 0 elsewhere unless the row says so, and never read back from the census it checks
+for (const [name, text, verdict, calls, byDefault, inherit = verdict === 'inherit' ? 1 : 0] of SIGNED) {
   test(`child-env census, by signature, spelling and identity: ${name}`, () => {
     const r = scan(text);
     const said = JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, inherit: r.inherit, whole: r.whole, findings: r.findings });
     assert.equal(r.calls, calls, said);
     assert.equal(r.ok, verdict === 'ok' ? 1 : 0, said);
-    assert.equal(r[verdict], verdict === 'unread' ? calls - r.inherit : 1, said); // every call and every mention the census could not account for reads unread, but for a spawn that names no env
+    assert.equal(r.inherit, inherit, said);
+    assert.equal(r[verdict], verdict === 'unread' ? calls - inherit : 1, said); // every call and every mention the census could not account for reads unread, but for a spawn that names no env
     assert.equal(r.findings.length, byDefault, said);
   });
 }
@@ -560,6 +562,39 @@ test('child-env census, 2.M: a handle nothing changed still shows a made folder 
     assert.ok(r.calls === 1 && r.ok === 1 && r.unread === 0 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
   }
 });
+// the named import `realpathSync` followed by `.native`, and a name bound by braces that is not the module itself. The `ok` rows are the controls the `unread` rows must not move.
+const NAMED_FS = "import { mkdtempSync, realpathSync } from 'node:fs';\n";
+const KEYS_D = `SPAWNSYNC('node', [], { env: { ${KEYS('d')} } });`;
+const REAL_OK = [
+  ['A0 the named realpathSync, then .native, of a made folder', `${IMPORT}${NAMED_FS}const d = realpathSync.native(mkdtempSync('x-'));\n${KEYS_D}`],
+  ['A1 the named realpathSync, called bare, of a made folder', `${IMPORT}${NAMED_FS}const d = realpathSync(mkdtempSync('x-'));\n${KEYS_D}`],
+  ['A2 realpathSync.native as a member of the fs module', `${IMPORT}${FS_BOX}const d = fs.realpathSync.native(fs.mkdtempSync('x-'));\n${KEYS_D}`],
+  ['A4 the named realpathSync under an alias, then .native', `${IMPORT}import { mkdtempSync, realpathSync as rp } from 'node:fs';\nconst d = rp.native(mkdtempSync('x-'));\n${KEYS_D}`],
+  ['A7 the fs module imported as default inside braces', `${IMPORT}import { default as fs } from 'node:fs';\nconst d = fs.mkdtempSync('x-');\n${KEYS_D}`],
+  ['A8 the fs module imported whole', `${IMPORT}import * as fs from 'node:fs';\nconst d = fs.mkdtempSync('x-');\n${KEYS_D}`],
+];
+const REAL_UNREAD = [
+  ['A3 a member written on the named realpathSync before it is called', `${IMPORT}${NAMED_FS}realpathSync.native = () => process.env.HOME;\nconst d = realpathSync.native(mkdtempSync('x-'));\n${KEYS_D}`],
+  ['A5 Object.assign onto the named realpathSync', `${IMPORT}${NAMED_FS}Object.assign(realpathSync, { native: () => process.env.HOME });\nconst d = realpathSync.native(mkdtempSync('x-'));\n${KEYS_D}`],
+  ['A3b the named realpathSync given a new value', `${IMPORT}${NAMED_FS}realpathSync = () => process.env.HOME;\nconst d = realpathSync.native(mkdtempSync('x-'));\n${KEYS_D}`],
+  ['A6 a name bound by braces that is not the module: promises as fs', `${IMPORT}import { promises as fs } from 'node:fs';\nconst d = fs.mkdtemp('x-');\n${KEYS_D}`],
+  ['A9 a default import named like a member of the module', `${IMPORT}import mkdtempSync from 'node:fs';\nconst d = mkdtempSync('x-');\n${KEYS_D}`],
+  ['A10 the named realpathSync, then .native, of a folder the file did not make', `${IMPORT}${NAMED_FS}const d = realpathSync.native(base);\n${KEYS_D}`],
+  ['A11 the named realpathSync of another module, then .native', `${IMPORT}import { mkdtempSync } from 'node:fs';\nimport { realpathSync } from './evil.mjs';\nconst d = realpathSync.native(mkdtempSync('x-'));\n${KEYS_D}`],
+  ['A12 another member after the named realpathSync', `${IMPORT}${NAMED_FS}const d = realpathSync.other(mkdtempSync('x-'));\n${KEYS_D}`],
+];
+for (const [name, text] of REAL_OK) {
+  test(`child-env census, 2.M, a folder the file made through the fs names reads ok: ${name}`, () => {
+    const r = asked(text);
+    assert.ok(r.calls === 1 && r.ok === 1 && r.unread === 0 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+  });
+}
+for (const [name, text] of REAL_UNREAD) {
+  test(`child-env census, 2.M, a folder the fs names do not show made reads unread: ${name}`, () => {
+    const r = asked(text);
+    assert.ok(r.calls === 1 && r.ok === 0 && r.unread === 1 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+  });
+}
 test('child-env census, 2.D, the declared ceiling: a module specifier built from parts is not counted, so the call reads no call at all', () => {
   const r = scan("const cp = require('child' + '_process');\ncp.SPAWNSYNC('node', ['a']);");
   assert.ok(r.calls === 0 && r.ok === 0 && r.unread === 0 && r.findings.length === 0, JSON.stringify({ calls: r.calls, unread: r.unreadList }));

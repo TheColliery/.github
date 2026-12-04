@@ -1,6 +1,6 @@
 // child-env-census.mjs -- zero-dependency, node builtins only (it imports the canon lexer beside it).
 //
-// ponytail: 937 lines at declaration -- one census in one file: a room adopts it by blob id beside its lexer, and a split would be one more file for every room to carry and pin.
+// ponytail: 938 lines at declaration -- one census in one file: a room adopts it by blob id beside its lexer, and a split would be one more file for every room to carry and pin.
 //
 // THE CANON CHILD-ENV CENSUS (2026-11-09; rebuilt 2026-12-03 around its question). The rule: a TEST that starts a child process must not leave that child able to resolve the OPERATOR'S
 // home or temp folder. A child that holds the operator's HOME, USERPROFILE, TEMP, TMP or TMPDIR can read and write the operator's profile and temp folder, and a fixture that does so
@@ -24,7 +24,7 @@
 // holding `require` of it, bound once in the file); `realpathSync` (or its `.native`) of a made folder; `path.join` (the path module, bound once) of a made folder and then plain strings that climb nowhere
 // (no `..`); or a name whose one visible declaration, the innermost and never reassigned, holds such an expression whole. A parameter, a destructured name, a name a helper of the file returns, a member, a
 // template and `path.resolve` are not one, and a call that rests on one reads `unread`. The module handle (`fs`, `path`) is read only while the file never changes it: a name given a new value, or a member written on it
-// (`fs.mkdtempSync = …`, `Object.assign(fs, …)`), shows nothing made, and the call reads `unread`.
+// (`fs.mkdtempSync = …`, `Object.assign(fs, …)`), shows nothing made, and the call reads `unread`. A name bound in braces is the module only as `default`: `{ promises as fs }` is not it. The named `realpathSync` is followed by `.native` (alias included) on the same terms: no new value, no member written.
 // THE MODULE SIDE: every mention of child_process the census did not judge is counted `unread` too, one per mention: the specifier of a statement whose every binding it did not read (`{ default as cp }`, a rest,
 // a re-export, a property of the require that is no spawner, `process.getBuiltinModule`, `createRequire(...)`, a require wrapped in another call), and every use of a name bound to it that is no call it judged,
 // no binding it wrote and no key or property of that spelling (`name.call(`, `Reflect.apply(name`, `ns['x'](`, `const { x } = ns`, `name?.(`). A name bound to two spawners is read as each, and the worst
@@ -315,7 +315,7 @@ function bindings(toks) {
         if (isId(toks[j + 1], 'as')) j += 2;
         const canon = (h) => braced && imported === h.name && h.from.test(spec);
         const kind = canon(SANDBOX_HELPER) ? 'helper' : canon(WAVE_HELPER) ? 'waves' : imported === 'env' && PROCESS.has(spec) ? 'env' : 'opaque';
-        add(local, { kind, scope: [-1, toks.length], at: i, to: f, imported });
+        add(local, { kind, scope: [-1, toks.length], at: i, to: f, imported, braced });
       }
       i = f;
       continue;
@@ -697,14 +697,14 @@ function moduleHandle(ctx, name, spec) {
   if (held.length !== 1) return false;
   const b = held[0];
   if (b.writes.length > 0) return false;
-  if (b.kind === 'opaque' && b.to !== undefined) return spec.test(toks[b.to].v);
+  if (b.kind === 'opaque' && b.to !== undefined) return (!b.braced || b.imported === 'default') && spec.test(toks[b.to].v);
   const [s, e] = b.init ?? [0, 0];
   return b.kind === 'init' && e - s === 4 && isId(toks[s], 'require') && isP(toks[s + 1], '(') && toks[s + 2].k === 'str' && spec.test(toks[s + 2].v) && isP(toks[s + 3], ')');
 }
 // true when the name is bound once in the file, by an import in braces of `imported` from the node module `spec` names, and never given a new value
 const importedFrom = (ctx, name, imported, spec) => {
   const held = ctx.names.get(name) || [];
-  return !ctx.assigned.has(name) && held.length === 1 && held[0].kind === 'opaque' && held[0].to !== undefined && held[0].imported === imported && spec.test(ctx.toks[held[0].to].v);
+  return !ctx.assigned.has(name) && held.length === 1 && held[0].kind === 'opaque' && held[0].braced && held[0].to !== undefined && held[0].imported === imported && spec.test(ctx.toks[held[0].to].v);
 };
 // `a.b.c(...)` over [s, e): { names: ['a', 'b', 'c'], open }, or null
 function dotted(toks, s, e) {
@@ -739,7 +739,8 @@ function madeFolder(ctx, s, e, hops = 0) {
   const bareName = rest.length === 0;
   const fsMade = (imported) => (bareName ? importedFrom(ctx, head, imported, FS_MODULE) : rest.length === 1 && rest[0] === imported && moduleHandle(ctx, head, FS_MODULE));
   if (fsMade('mkdtempSync') || fsMade('mkdtemp')) return true;
-  const real = bareName ? importedFrom(ctx, head, 'realpathSync', FS_MODULE) : moduleHandle(ctx, head, FS_MODULE) && rest[0] === 'realpathSync' && (rest.length === 1 || (rest.length === 2 && rest[1] === 'native'));
+  const realNamed = rest.length === 1 && rest[0] === 'native' && importedFrom(ctx, head, 'realpathSync', FS_MODULE) && ctx.names.get(head)[0].writes.length === 0; // `realpathSync.native(…)` on the named import, while no member was written on it
+  const real = bareName ? importedFrom(ctx, head, 'realpathSync', FS_MODULE) : realNamed || (moduleHandle(ctx, head, FS_MODULE) && rest[0] === 'realpathSync' && (rest.length === 1 || (rest.length === 2 && rest[1] === 'native')));
   if (real) return args.length === 1 && madeFolder(ctx, ...args[0], hops + 1);
   const join = bareName ? importedFrom(ctx, head, 'join', PATH_MODULE) : rest.length === 1 && rest[0] === 'join' && moduleHandle(ctx, head, PATH_MODULE);
   const plainString = ([a, z]) => z - a === 1 && toks[a].k === 'str' && toks[a].v !== '' && !toks[a].v.includes('..') && !escaped(toks[a]);

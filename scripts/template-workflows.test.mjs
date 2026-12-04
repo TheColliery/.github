@@ -2677,7 +2677,7 @@ const CHILD_ENV_UNREAD = {
   'scripts/secret-gate.test.mjs': 24,
   'scripts/secret-scan-copies.test.mjs': 1,
   'scripts/secret-scan.test.mjs': 10,
-  'scripts/skeleton-check.test.mjs': 6,
+  'scripts/skeleton-check.test.mjs': 7,
   'scripts/template-workflows.test.mjs': 9,
   'templates/article/scripts/secret-gate.test.mjs': 24,
   'templates/article/scripts/secret-scan.test.mjs': 10,
