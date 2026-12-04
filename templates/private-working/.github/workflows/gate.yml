@@ -1,17 +1,18 @@
 name: gate
 
 # ONE workflow, ONE Linux job — sized to a PRIVATE repo, not to the published-code shape.
-# Reason: minutes come from the org's shared 2,000/month Free pool. A 3-OS x 2-node matrix
-# would exhaust the whole org quota in a small number of pushes and take every other
-# private repo down with it. Every published-code repo is PUBLIC, where that matrix is free.
+# Reason: Actions use on a private repo is money, drawn from one dollar allowance the organization's plan includes each month
+# (Team: $18 USD, GitHub's billing page, read 2026-11-16; Free: $12), shared by every private repo. A 3-OS x 2-node matrix
+# would spend that allowance in a small number of pushes and take every other private repo down with it. Every published-code repo is PUBLIC, where that matrix is free.
 
 on:
   push:
     branches: [main]
     paths-ignore: ['**/*.png', 'LICENSE', 'NOTICE']
+  # NO path filter on pull_request, MUST: a ruleset that requires `gate` would leave the check of a workflow a path filter skipped
+  # "Pending", blocking the merge (GitHub, troubleshooting required status checks, read 2026-11-27; SKILL-REPO-PATTERN.md).
   pull_request:
     branches: [main]
-    paths-ignore: ['**/*.png', 'LICENSE', 'NOTICE']
 
 permissions:
   contents: read
@@ -26,15 +27,23 @@ concurrency:
 jobs:
   gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 20 # testing.md: every run has a finite clock; a room re-sizes this from its own measured suite time
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # Shallow by design: no tags, no history-dependent check here.
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          # This job pushes nothing, so the workflow token has no business staying in .git/config for the
+          # rest of the job, readable by every later step (SKILL-REPO-PATTERN.md, Layer 5; including the
+          # third-party markdownlint action).
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
 
       # The SAME script the pre-push hook runs. Never re-implement a check in this YAML —
       # a check that lives in only one caller is a check that silently stops running.
+      # The gate's flag contract: --verbose here; --pre-push and --remote=<name> from the hook
+      # — a gate accepts all three, and one that ignores them still runs.
       #
       # GATED ON scripts/gate.mjs EXISTING — this skeleton ships the workflow, never the
       # gate script itself (genuinely bespoke per repo, per this template's own README).
@@ -50,7 +59,7 @@ jobs:
         run: node scripts/gate.mjs --verbose
 
       - name: markdownlint
-        uses: DavidAnson/markdownlint-cli2-action@21c1be1b93ad9ed58fa840aacc3f279cde2a72ff # v24.2.0
+        uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
         continue-on-error: true # report-only
         with:
           globs: '**/*.md'

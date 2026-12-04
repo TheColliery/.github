@@ -6,7 +6,8 @@
 // only an actual `[text](path)` link — the one shape a reader can click, and the one shape
 // GitHub itself resolves against this repo — is a real claim this gate can verify).
 //
-// Scope: every `*.md` at this repo's root, plus `profile/*.md` (glob-derived, never a
+// Scope: every `*.md` at this repo's root, plus `profile/*.md`, `.github/*.md` (the org-default community
+// files, UMB-177) and `patterns/*.md` (the GitBook Patterns space, UMB-169) (glob-derived, never a
 // hardcoded file list — a new doc file is swept automatically, closing the class of
 // enumeration drift this org has hit before). Fenced code blocks and inline code spans that
 // wrap an ENTIRE `[text](target)`-looking sequence are excluded — those are illustrative
@@ -29,7 +30,52 @@ const ROOT = process.argv[2]
   ? path.resolve(process.argv[2])
   : path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
-const LINK = /\[([^\]]*)\]\(([^)]+)\)/g;
+// Every `[text](destination "title")` on one line. The destination may contain balanced
+// parentheses (`foo(bar).md`) or sit in <angle brackets> (a space allowed); the optional title may be
+// "double", 'single' or (paren) quoted. A tail that does not parse as a link falls back to the
+// old reading (everything up to the first ")"), so a genuinely malformed link is still reported,
+// never silently skipped (UMB-112 row 19, CodeRabbit).
+function* linksIn(line) {
+  const OPEN = /\[([^\]]*)\]\(/g;
+  let m;
+  while ((m = OPEN.exec(line))) {
+    let i = OPEN.lastIndex;
+    while (line[i] === ' ' || line[i] === '\t') i++;
+    const from = i;
+    let target = null;
+    if (line[i] === '<') {
+      const j = line.indexOf('>', i);
+      if (j !== -1) { target = line.slice(i + 1, j); i = j + 1; }
+    } else {
+      let depth = 0;
+      for (; i < line.length; i++) {
+        const c = line[i];
+        if (c === '\\') { i++; continue; }
+        if (c === '(') depth++;
+        else if (c === ')') { if (depth === 0) break; depth--; } else if (/\s/.test(c) && depth === 0) break;
+      }
+      target = line.slice(from, i);
+    }
+    let ok = target !== null;
+    if (ok) {
+      while (/\s/.test(line[i] ?? '')) i++;
+      const q = line[i];
+      if (q === '"' || q === "'") { const j = line.indexOf(q, i + 1); if (j === -1) ok = false; else i = j + 1; }
+      else if (q === '(') { const j = line.indexOf(')', i + 1); if (j === -1) ok = false; else i = j + 1; }
+      while (/\s/.test(line[i] ?? '')) i++;
+      if (line[i] !== ')') ok = false;
+    }
+    if (ok) {
+      yield { start: m.index, end: i + 1, target: target.trim() };
+      OPEN.lastIndex = i + 1;
+      continue;
+    }
+    const close = line.indexOf(')', OPEN.lastIndex);
+    if (close === -1) continue;
+    yield { start: m.index, end: close + 1, target: line.slice(OPEN.lastIndex, close).trim().split(/\s+["']/)[0] };
+    OPEN.lastIndex = close + 1;
+  }
+}
 const CODE_SPAN = /`[^`]+`/g;
 
 function stripFences(text) {
@@ -52,10 +98,12 @@ function fullyInsideACodeSpan(start, end, ranges) {
 function docFiles() {
   const root = fs.readdirSync(ROOT).filter((f) => f.toLowerCase().endsWith('.md'));
   const files = root.map((f) => f);
-  const profileDir = path.join(ROOT, 'profile');
-  if (fs.existsSync(profileDir) && fs.statSync(profileDir).isDirectory()) {
-    for (const f of fs.readdirSync(profileDir)) {
-      if (f.toLowerCase().endsWith('.md')) files.push(path.join('profile', f));
+  for (const sub of ['profile', '.github', 'patterns']) {
+    const dir = path.join(ROOT, sub);
+    if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
+      for (const f of fs.readdirSync(dir)) {
+        if (f.toLowerCase().endsWith('.md')) files.push(path.join(sub, f));
+      }
     }
   }
   return files.sort();
@@ -70,18 +118,22 @@ function findDanglingRefs(relFile) {
   const dangling = [];
   lines.forEach((line, idx) => {
     const ranges = codeSpanRanges(line);
-    let m;
-    LINK.lastIndex = 0;
-    while ((m = LINK.exec(line))) {
-      const start = m.index;
-      const end = start + m[0].length;
+    for (const { start, end, target } of linksIn(line)) {
       if (fullyInsideACodeSpan(start, end, ranges)) continue;
-      let target = m[2].trim().split(/\s+"/)[0];
       if (/^(https?:|mailto:|#)/i.test(target)) continue;
       const [pathPart] = target.split('#');
       if (!pathPart) continue;
       const targetAbs = path.resolve(dir, pathPart);
-      if (!fs.existsSync(targetAbs)) {
+      // Resolve-and-contain (node/runtime.md #4): existsSync alone says "found it somewhere
+      // on this disk" -- a link climbing above ROOT via `../..` can resolve to a real file
+      // that happens to sit outside the repo (e682aa7: RELEASE-PATTERN.md's `../AGENTS.md`
+      // hit the private umbrella constitution on this machine, absent on every CI runner and
+      // every reader's clone). A relative path from ROOT that starts with '..', or that is
+      // itself absolute (a different root/drive entirely), escapes containment and is
+      // dangling regardless of what exists at that address.
+      const rel = path.relative(ROOT, targetAbs);
+      const escapesRoot = rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+      if (escapesRoot || !fs.existsSync(targetAbs)) {
         dangling.push({ line: idx + 1, target, targetAbs });
       }
     }

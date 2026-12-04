@@ -9,11 +9,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sandboxEnv } from './lib/sandbox-env.mjs';
+
+// the folder a child of these tests takes for its home and temp folder when a test has none of its own
+const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'doc-refs-box-'));
+test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'doc-refs.mjs');
 
 function run(rootDir) {
-  return spawnSync(process.execPath, [SCRIPT, rootDir], { encoding: 'utf8' });
+  return spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, rootDir], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 60000 });
 }
 
 function scratchRoot() {
@@ -95,4 +100,63 @@ test('doc-refs.mjs: profile/*.md is swept too, not only the root (UMB-057)', () 
   assert.notEqual(res.status, 0, res.stderr + res.stdout);
   assert.match(res.stderr, /FAIL profile[\\/]README\.md:1:/);
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+// UMB-112 row 19: the link pattern stopped at the FIRST ")" and only knew a double-quoted title.
+test('doc-refs.mjs: a destination containing balanced parentheses resolves (UMB-112 row 19)', () => {
+  const root = scratchRoot();
+  write(path.join(root, 'foo(bar).md'), 'x\n');
+  write(path.join(root, 'README.md'), '[paren](foo(bar).md) is here.\n');
+  const res = run(root);
+  assert.equal(res.status, 0, res.stderr + res.stdout);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('doc-refs.mjs: a dangling parenthesised destination is reported WHOLE, not cut at the first ")" (UMB-112 row 19)', () => {
+  const root = scratchRoot();
+  write(path.join(root, 'README.md'), '[gone](gone(bar).md) is not here.\n');
+  const res = run(root);
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /dangling link 'gone\(bar\)\.md'/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('doc-refs.mjs: a single-quoted or parenthesised title, and an angle-bracket destination with a space, resolve (UMB-112 row 19)', () => {
+  const root = scratchRoot();
+  write(path.join(root, 'real.md'), 'x\n');
+  write(path.join(root, 'real file.md'), 'x\n');
+  write(path.join(root, 'README.md'), [
+    "[a](real.md 'single title') and [b](real.md (paren title)) and [c](real.md \"title with (parens)\") and [d](<real file.md>) resolve.",
+    '',
+  ].join('\n'));
+  const res = run(root);
+  assert.equal(res.status, 0, res.stderr + res.stdout);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+// Live incident (e682aa7 CI red): RELEASE-PATTERN.md linked `../AGENTS.md` -- a file that
+// exists on THIS machine (the private umbrella constitution, one level above the repo root)
+// but not on any CI runner or reader's clone. existsSync(targetAbs) alone says "found it" --
+// the gate needs to say "found it, but it is not MY file" for anything resolving outside ROOT.
+test('doc-refs.mjs: a link resolving OUTSIDE the repo root is dangling even when the target file exists on disk (e682aa7)', () => {
+  const root = scratchRoot();
+  const outside = path.join(path.dirname(root), `doc-refs-outside-${path.basename(root)}.md`);
+  write(outside, 'a real file, just not inside this repo\n');
+  write(path.join(root, 'README.md'), '[escapes](../' + path.basename(outside) + ') is not mine.\n');
+  const res = run(root);
+  assert.notEqual(res.status, 0, 'a link climbing above the repo root must fail even though the target exists: ' + res.stdout);
+  assert.match(res.stderr, /FAIL README\.md:1: dangling link/);
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(outside, { force: true });
+});
+
+test('doc-refs.mjs: scope covers the org-default community files under .github/ and the patterns/ space, not only the root and profile/ (UMB-177)', () => {
+  for (const dir of ['.github', 'patterns']) {
+    const root = scratchRoot();
+    write(path.join(root, dir, 'CONTRIBUTING.md'), '[gone](./nowhere.md) is not here.\n');
+    const res = run(root);
+    assert.equal(res.status, 1, dir + ': ' + res.stderr + res.stdout);
+    assert.match(res.stdout + res.stderr, /nowhere\.md/);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

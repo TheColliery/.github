@@ -1,0 +1,52 @@
+name: walks
+
+# OPTIONAL, and OFF by default (the canon's `private-working` Workflows row, SERIES-CANON.md; the owner's ruling of 2026-11-29). A private repository whose suite does not fit the one `gate`
+# job (20 minutes) runs its long files, its "walks", here instead: once a week on a schedule, and on the out-of-round button (workflow_dispatch). NEVER on a push or a pull request: a walk spends
+# the private Actions allowance, which is money (GitHub Linux 2-core, $0.006 a minute, read 2026-11-29; the Team plan includes $18 USD a month shared by every private repository).
+# A room that has no walks changes nothing: it does not keep this file, or keeps it and leaves WALKS_ENABLED unset, and the job is skipped (a skipped job is not billed).
+# TO TURN IT ON: (1) list the room's walk files, one path per line, in scripts/walks.txt (a line starting with # is a comment); (2) set the repository variable WALKS_ENABLED to true;
+# (3) resize `timeout-minutes` and WALK_TEST_TIMEOUT_MS below from the room's own measured walk time: the numbers here are placeholders, never the canon's figure for any room.
+# WHEN IT RUNS: the cron is Thursday 01:07 UTC, which is 08:07 in Bangkok (no daylight time there), about four hours before the weekly reset round (Thursday 12:00 Asia/Bangkok; the
+# Dependabot weekly row and the content round of .claude/EVENT-TRIGGERS.md), so the result is ready when that round reads CI. An off-the-hour minute, as GitHub's scheduling advice asks.
+# If the reset moves, this time moves with it, in one batch through the canon. A RED goes back to the room that made the change, like any red (AGENTS.md, the red CI run rule).
+
+on:
+  schedule:
+    - cron: '7 1 * * 4' # Thursday 01:07 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# cancel-in-progress: FALSE. A walk is the longest run the repository has, and a second press while one runs should wait its turn rather than throw away an hour of paid minutes.
+concurrency:
+  group: walks-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  walks:
+    if: vars.WALKS_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120 # testing.md: every run has a finite clock; a room that turns walks on resizes this from its own measured walk time
+    env:
+      WALK_TEST_TIMEOUT_MS: '900000' # one test file's clock, node --test-timeout; a room resizes it from its own measured walk time
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Pushes nothing: the workflow token has no business staying in .git/config for the rest of the job (SKILL-REPO-PATTERN.md, Layer 5).
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      # The room's own walk files, enumerated (node/runtime.md section 2): a listed file that is missing, or a list with no file, FAILS loud, never passes by running nothing.
+      - name: walks
+        shell: bash
+        run: |
+          test -f scripts/walks.txt || { echo "walks: scripts/walks.txt is missing (WALKS_ENABLED is on, so the room must list its walk files)"; exit 1; }
+          files=$(grep -v -E '^[[:space:]]*(#|$)' scripts/walks.txt || true)
+          test -n "$files" || { echo "walks: scripts/walks.txt lists no file"; exit 1; }
+          # one path per LINE, whole: never split on a space or read as a glob (an unquoted $files did both)
+          list=(); while IFS= read -r f; do list+=("$f"); done <<< "$files"   # a read loop: the step is tested under macOS's bash 3.2 too
+          for f in "${list[@]}"; do test -f "$f" || { echo "walks: '$f' is listed in scripts/walks.txt and does not exist"; exit 1; }; done
+          node --test "--test-timeout=$WALK_TEST_TIMEOUT_MS" "${list[@]}"

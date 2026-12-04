@@ -16,19 +16,45 @@ on:
 permissions:
   contents: read
 
+# cancel-in-progress: TRUE -- the gate reads, tests and compares; it publishes nothing and touches no
+# external state, so a superseded run has nothing to leave half-done (a newer push carries its own run).
+concurrency:
+  group: verify-landing-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    # The macOS leg (order 09f, 2026-10-09; node/runtime.md section 6): the canon's tests ran on ubuntu alone, so six rooms' main went red on macOS from a canon test the canon could not see.
+    # The Windows leg joins in order 09g (node/runtime.md section 6 asks for all three; the box that writes the canon is Windows). The ubuntu leg keeps the check name `verify`; a leg that is not
+    # ubuntu is named `verify (<os>)`. Only the unit tests run on every leg: the three steps after them read the repo, not the OS.
+    # The Node 24 legs join in order 19c (node/runtime.md section 6, the matrix [22, 24], now [22, 24, 26]; the rooms' own CI already ran the copies on Node 24 on all three systems). The images behind the three
+    # -latest labels (ubuntu-24.04, macOS-26-arm64, windows-2025-vs2026) cache Node 22.23.4 and 24.22.2 (actions/runner-images readmes, read 2026-11-19), so `24` resolves without a download.
+    # A Node 22 leg keeps its name (the required check `verify` and its siblings); a Node 24 leg is `verify (<os>, node 24)`.
+    # The Node 26 legs join in order 29e (node/runtime.md section 6: Node 26 is Active LTS since 2026-10-28, the Release WG schedule.json read 2026-11-29): a leg that is not Node 22 carries its Node in its name,
+    # `verify (<os>, node 26)`, so it never takes the name of the Node 22 leg. Node 26 is not among the Node versions the three runner images cache (readme list read 2026-11-19), so `26` is downloaded by setup-node.
+    name: ${{ matrix.node != 22 && format('verify ({0}, node {1})', matrix.os, matrix.node) || (matrix.os == 'ubuntu-latest' && 'verify' || format('verify ({0})', matrix.os)) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [22, 24, 26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15 # testing.md: every run has a finite clock; a room re-sizes this from its own measured suite time
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # This job pushes nothing, so the workflow token has no business staying in .git/config for the
+          # rest of the job, readable by every later step (SKILL-REPO-PATTERN.md, Layer 5).
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
 
       - name: Unit-test every scripts/*.test.mjs (enumerated, fails loud on a missing file)
+        shell: bash
         # UMB-055 item 2: this repo's other four test files (release-conform,
         # skeleton-check, license-check, new-repo -- the template/skeleton tooling)
         # never ran in CI before this step; only the landing pair did. `node --test`
@@ -42,16 +68,52 @@ jobs:
           for t in scripts/verify-landing.test.mjs scripts/update-readme.test.mjs \
                    scripts/release-conform.test.mjs scripts/skeleton-check.test.mjs \
                    scripts/license-check.test.mjs scripts/new-repo.test.mjs \
-                   scripts/doc-refs.test.mjs scripts/ruleset-match.test.mjs; do
+                   scripts/doc-refs.test.mjs scripts/ruleset-match.test.mjs \
+                   scripts/lcov-to-cobertura.test.mjs scripts/template-workflows.test.mjs scripts/coal-team.test.mjs \
+                   scripts/test-roster.test.mjs scripts/overlay-entry-guards.test.mjs templates/overlay-llm-deploy/scripts/post-deploy-check.test.mjs \
+                   scripts/gitbook-config.test.mjs scripts/community-files.test.mjs scripts/org-health-watch.test.mjs scripts/paginate.test.mjs scripts/gate-check-source.test.mjs scripts/materialize-fixtures.test.mjs scripts/overlay-set.test.mjs scripts/front-door-links.test.mjs scripts/front-door-links-copies.test.mjs templates/published-code/scripts/front-door-links.test.mjs scripts/announce-release.test.mjs scripts/pin-normalize.test.mjs scripts/gate-test-run.test.mjs scripts/workflow-duplicate-keys.test.mjs scripts/secret-scan.test.mjs scripts/secret-gate.test.mjs scripts/secret-scan-copies.test.mjs scripts/watcher/watcher.test.mjs scripts/watcher/cold-read.test.mjs scripts/watcher/deploy-payload.test.mjs scripts/inbox/inbox.test.mjs scripts/inbox/deploy-payload.test.mjs scripts/mirror/mirror.test.mjs scripts/mirror/deploy-payload.test.mjs templates/published-code/scripts/secret-scan.test.mjs templates/published-code/scripts/secret-gate.test.mjs templates/article/scripts/secret-scan.test.mjs templates/article/scripts/secret-gate.test.mjs \
+                   templates/overlay-coal-skill/scripts/lib/release-shape.test.mjs \
+                   templates/overlay-coal-skill/scripts/lib/release-prune.test.mjs \
+                   templates/overlay-coal-skill/scripts/lib/wave-run.test.mjs \
+                   templates/overlay-coal-skill/scripts/lib/git-env-census.test.mjs \
+                   templates/overlay-coal-skill/scripts/lib/child-env-census.test.mjs \
+                   templates/overlay-coal-skill/scripts/lib/asset-upload-mode.test.mjs \
+                   templates/overlay-coal-skill/scripts/release-notes.test.mjs \
+                   templates/overlay-coal-skill/scripts/verify-release-shape.test.mjs \
+                   templates/overlay-coal-skill/scripts/decide-upload.test.mjs \
+                   templates/overlay-coal-skill/scripts/build-claude-ai-zips.test.mjs \
+                   templates/overlay-coal-skill/scripts/prune-release-zips.test.mjs \
+                   templates/overlay-coal-skill/scripts/configure.test.mjs; do
             [ -f "$t" ] || { echo "::error::listed test file missing: $t"; exit 1; }
           done
           node --test scripts/verify-landing.test.mjs scripts/update-readme.test.mjs \
                       scripts/release-conform.test.mjs scripts/skeleton-check.test.mjs \
                       scripts/license-check.test.mjs scripts/new-repo.test.mjs \
-                      scripts/doc-refs.test.mjs scripts/ruleset-match.test.mjs
+                      scripts/doc-refs.test.mjs scripts/ruleset-match.test.mjs \
+                      scripts/lcov-to-cobertura.test.mjs scripts/template-workflows.test.mjs scripts/coal-team.test.mjs \
+                      scripts/test-roster.test.mjs scripts/overlay-entry-guards.test.mjs templates/overlay-llm-deploy/scripts/post-deploy-check.test.mjs \
+                      scripts/gitbook-config.test.mjs scripts/community-files.test.mjs scripts/org-health-watch.test.mjs scripts/paginate.test.mjs scripts/gate-check-source.test.mjs scripts/materialize-fixtures.test.mjs scripts/overlay-set.test.mjs scripts/front-door-links.test.mjs scripts/front-door-links-copies.test.mjs templates/published-code/scripts/front-door-links.test.mjs scripts/announce-release.test.mjs scripts/pin-normalize.test.mjs scripts/gate-test-run.test.mjs scripts/workflow-duplicate-keys.test.mjs scripts/secret-scan.test.mjs scripts/secret-gate.test.mjs scripts/secret-scan-copies.test.mjs scripts/watcher/watcher.test.mjs scripts/watcher/cold-read.test.mjs scripts/watcher/deploy-payload.test.mjs scripts/inbox/inbox.test.mjs scripts/inbox/deploy-payload.test.mjs scripts/mirror/mirror.test.mjs scripts/mirror/deploy-payload.test.mjs templates/published-code/scripts/secret-scan.test.mjs templates/published-code/scripts/secret-gate.test.mjs templates/article/scripts/secret-scan.test.mjs templates/article/scripts/secret-gate.test.mjs \
+                      templates/overlay-coal-skill/scripts/lib/release-shape.test.mjs \
+                      templates/overlay-coal-skill/scripts/lib/release-prune.test.mjs \
+                      templates/overlay-coal-skill/scripts/lib/wave-run.test.mjs \
+                      templates/overlay-coal-skill/scripts/lib/git-env-census.test.mjs \
+                      templates/overlay-coal-skill/scripts/lib/child-env-census.test.mjs \
+                      templates/overlay-coal-skill/scripts/lib/asset-upload-mode.test.mjs \
+                      templates/overlay-coal-skill/scripts/release-notes.test.mjs \
+                      templates/overlay-coal-skill/scripts/verify-release-shape.test.mjs \
+                      templates/overlay-coal-skill/scripts/decide-upload.test.mjs \
+                      templates/overlay-coal-skill/scripts/build-claude-ai-zips.test.mjs \
+                      templates/overlay-coal-skill/scripts/prune-release-zips.test.mjs \
+                      templates/overlay-coal-skill/scripts/configure.test.mjs
+
+      - name: Secret scan (the tracked tree; the pushed range runs in the pre-push hook — UMB-282 (a))
+        if: matrix.os == 'ubuntu-latest' && matrix.node == 22
+        run: node scripts/secret-gate.mjs
 
       - name: Doc references (every markdown link resolves — UMB-057)
+        if: matrix.os == 'ubuntu-latest' && matrix.node == 22
         run: node scripts/doc-refs.mjs
 
       - name: Verify the landing (no-Thai · org-row · dated)
+        if: matrix.os == 'ubuntu-latest' && matrix.node == 22
         run: node scripts/verify-landing.mjs

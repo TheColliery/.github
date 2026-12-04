@@ -10,6 +10,15 @@
 # instead of passing quietly (hooks-safety.md 1.0 — a git pre-* hook MUST be
 # able to abort; scripts-quality.md 1 — CLI scripts fail loud).
 
+# UMB-282 (a): the house secret scan (scripts/secret-gate.mjs). git hands only pre-push the ref lines on stdin, so only
+# pre-push passes --pre-push (every pushed commit, message and tag); pre-commit scans the staged tree (the index). One file, two
+# hook names, identical bytes, so the branch is on the name git invoked.
+if [ "$(basename "$0")" = "pre-push" ]; then
+  node scripts/secret-gate.mjs --pre-push "--remote=$1" || exit 1
+else
+  node scripts/secret-gate.mjs || exit 1
+fi
+
 # `node --test` silently ignores a missing path arg (on Node 24 it is reinterpreted
 # as a zero-match name filter), so a renamed test would drop out of the gate with a
 # green exit. This repo has no scripts/test.mjs runner to own the list — check first.
@@ -20,12 +29,44 @@
 for t in scripts/verify-landing.test.mjs scripts/update-readme.test.mjs \
          scripts/release-conform.test.mjs scripts/skeleton-check.test.mjs \
          scripts/license-check.test.mjs scripts/new-repo.test.mjs \
-         scripts/doc-refs.test.mjs scripts/ruleset-match.test.mjs; do
+         scripts/doc-refs.test.mjs scripts/ruleset-match.test.mjs \
+         scripts/lcov-to-cobertura.test.mjs scripts/template-workflows.test.mjs scripts/coal-team.test.mjs \
+         scripts/test-roster.test.mjs scripts/overlay-entry-guards.test.mjs templates/overlay-llm-deploy/scripts/post-deploy-check.test.mjs \
+         scripts/gitbook-config.test.mjs scripts/community-files.test.mjs scripts/org-health-watch.test.mjs scripts/paginate.test.mjs scripts/gate-check-source.test.mjs scripts/materialize-fixtures.test.mjs scripts/overlay-set.test.mjs scripts/front-door-links.test.mjs scripts/front-door-links-copies.test.mjs templates/published-code/scripts/front-door-links.test.mjs scripts/announce-release.test.mjs scripts/pin-normalize.test.mjs scripts/gate-test-run.test.mjs scripts/workflow-duplicate-keys.test.mjs scripts/secret-scan.test.mjs scripts/secret-gate.test.mjs scripts/secret-scan-copies.test.mjs scripts/watcher/watcher.test.mjs scripts/watcher/cold-read.test.mjs scripts/watcher/deploy-payload.test.mjs scripts/inbox/inbox.test.mjs scripts/inbox/deploy-payload.test.mjs scripts/mirror/mirror.test.mjs scripts/mirror/deploy-payload.test.mjs templates/published-code/scripts/secret-scan.test.mjs templates/published-code/scripts/secret-gate.test.mjs templates/article/scripts/secret-scan.test.mjs templates/article/scripts/secret-gate.test.mjs \
+         templates/overlay-coal-skill/scripts/lib/release-shape.test.mjs \
+         templates/overlay-coal-skill/scripts/lib/release-prune.test.mjs \
+         templates/overlay-coal-skill/scripts/lib/wave-run.test.mjs \
+         templates/overlay-coal-skill/scripts/lib/git-env-census.test.mjs \
+         templates/overlay-coal-skill/scripts/lib/child-env-census.test.mjs \
+         templates/overlay-coal-skill/scripts/lib/asset-upload-mode.test.mjs \
+         templates/overlay-coal-skill/scripts/release-notes.test.mjs \
+         templates/overlay-coal-skill/scripts/verify-release-shape.test.mjs \
+         templates/overlay-coal-skill/scripts/decide-upload.test.mjs \
+         templates/overlay-coal-skill/scripts/build-claude-ai-zips.test.mjs \
+         templates/overlay-coal-skill/scripts/prune-release-zips.test.mjs \
+         templates/overlay-coal-skill/scripts/configure.test.mjs; do
   [ -f "$t" ] || { echo "gate: missing $t" >&2; exit 1; }
 done
-node --test scripts/verify-landing.test.mjs scripts/update-readme.test.mjs \
+# The suite runs through scripts/gate-test-run.mjs: `node --test` on each file, in waves that read this machine first (UMB4-181 (1)), plus a log of a FAILING run under the git directory
+# (hook-test-last.log, never tracked; a green run deletes it), so a failure that scrolls away or is retried away still explains itself.
+node scripts/gate-test-run.mjs scripts/verify-landing.test.mjs scripts/update-readme.test.mjs \
             scripts/release-conform.test.mjs scripts/skeleton-check.test.mjs \
             scripts/license-check.test.mjs scripts/new-repo.test.mjs \
-            scripts/doc-refs.test.mjs scripts/ruleset-match.test.mjs || exit 1
+            scripts/doc-refs.test.mjs scripts/ruleset-match.test.mjs \
+            scripts/lcov-to-cobertura.test.mjs scripts/template-workflows.test.mjs scripts/coal-team.test.mjs \
+            scripts/test-roster.test.mjs scripts/overlay-entry-guards.test.mjs templates/overlay-llm-deploy/scripts/post-deploy-check.test.mjs \
+            scripts/gitbook-config.test.mjs scripts/community-files.test.mjs scripts/org-health-watch.test.mjs scripts/paginate.test.mjs scripts/gate-check-source.test.mjs scripts/materialize-fixtures.test.mjs scripts/overlay-set.test.mjs scripts/front-door-links.test.mjs scripts/front-door-links-copies.test.mjs templates/published-code/scripts/front-door-links.test.mjs scripts/announce-release.test.mjs scripts/pin-normalize.test.mjs scripts/gate-test-run.test.mjs scripts/workflow-duplicate-keys.test.mjs scripts/secret-scan.test.mjs scripts/secret-gate.test.mjs scripts/secret-scan-copies.test.mjs scripts/watcher/watcher.test.mjs scripts/watcher/cold-read.test.mjs scripts/watcher/deploy-payload.test.mjs scripts/inbox/inbox.test.mjs scripts/inbox/deploy-payload.test.mjs scripts/mirror/mirror.test.mjs scripts/mirror/deploy-payload.test.mjs templates/published-code/scripts/secret-scan.test.mjs templates/published-code/scripts/secret-gate.test.mjs templates/article/scripts/secret-scan.test.mjs templates/article/scripts/secret-gate.test.mjs \
+            templates/overlay-coal-skill/scripts/lib/release-shape.test.mjs \
+            templates/overlay-coal-skill/scripts/lib/release-prune.test.mjs \
+            templates/overlay-coal-skill/scripts/lib/wave-run.test.mjs \
+            templates/overlay-coal-skill/scripts/lib/git-env-census.test.mjs \
+            templates/overlay-coal-skill/scripts/lib/child-env-census.test.mjs \
+            templates/overlay-coal-skill/scripts/lib/asset-upload-mode.test.mjs \
+            templates/overlay-coal-skill/scripts/release-notes.test.mjs \
+            templates/overlay-coal-skill/scripts/verify-release-shape.test.mjs \
+            templates/overlay-coal-skill/scripts/decide-upload.test.mjs \
+            templates/overlay-coal-skill/scripts/build-claude-ai-zips.test.mjs \
+            templates/overlay-coal-skill/scripts/prune-release-zips.test.mjs \
+            templates/overlay-coal-skill/scripts/configure.test.mjs || exit 1
 node scripts/verify-landing.mjs || exit 1
 node scripts/doc-refs.mjs

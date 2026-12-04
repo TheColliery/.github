@@ -7,6 +7,17 @@ name: Dependabot auto-merge
 # PR open (the dependabot.yml `assignees` then notifies the maintainer). MAJOR bumps
 # are never auto-merged (a human reviews the breaking change). Only `dependabot[bot]`
 # reaches the merge step, so a human-opened PR never auto-merges.
+#
+# What the merge does NOT start (TheColliery/.github SKILL-REPO-PATTERN.md, the bullet after the
+# allowlist one): this step arms the merge on the workflow's own GITHUB_TOKEN, and GitHub starts no
+# new workflow run for the push that token makes. So the merge commit gets NO `push` run of any
+# workflow on the default branch. Until the next push or schedule that runs that workflow, the
+# record of the merged commit is the pull request's own run: it tested the head merged with the
+# default branch as that branch stood then, so if the branch moved in between, the merged tree was
+# not run. The flag this step sets outlives the run: the pull request stays armed until it merges or
+# someone clears it by hand (`gh pr merge --disable-auto`); GitHub itself clears it when someone
+# without write permissions pushes new changes to the head branch or switches the base branch.
+# A tag or a Release created on this token is the same case: no workflow that listens for it starts.
 on: pull_request
 
 # Minimal top-level token (Scorecard Token-Permissions best practice); only the
@@ -14,19 +25,20 @@ on: pull_request
 permissions:
   contents: read
 
-# cancel-in-progress: FALSE -- enabling auto-merge on a PR is a one-shot, near-instant
-# outward state change on the PR; cancelling it mid-call buys nothing (the job is seconds long)
-# and could leave auto-merge un-enabled on a PR whose checks then go green with nobody watching.
-# Per-PR grouping, never per-ref: two different Dependabot PRs must not serialise behind each
-# other.
+# cancel-in-progress: TRUE -- the test is ATOMICITY, not read-vs-write. Enabling auto-merge
+# (`gh pr merge --auto`) is IDEMPOTENT within one PR's own group, so a cancelled run corrupts
+# nothing: the next push to that same PR simply re-enables it. Per-PR grouping, never per-ref:
+# two different Dependabot PRs must not serialise behind each other (the ruling lives in
+# TheColliery/.github SKILL-REPO-PATTERN.md's `concurrency:` bullet).
 concurrency:
   group: dependabot-auto-merge-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   auto-merge:
     if: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10 # testing.md: every run has a finite clock; a room re-sizes this from its own measured suite time
     permissions:
       contents: write
       pull-requests: write
@@ -36,9 +48,12 @@ jobs:
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-      # Patch + minor auto-merge; a major bump waits for a human.
+      # Patch + minor auto-merge, an ALLOWLIST (an empty or new update-type waits for a human too, like a major bump).
       - name: Enable auto-merge (patch/minor)
-        if: ${{ steps.meta.outputs.update-type != 'version-update:semver-major' }}
-        run: gh pr merge --squash --auto "${{ github.event.pull_request.html_url }}"
+        if: ${{ steps.meta.outputs.update-type == 'version-update:semver-patch' || steps.meta.outputs.update-type == 'version-update:semver-minor' }}
+        run: gh pr merge --squash --auto "$PR_URL"
         env:
+          # The URL goes through an env variable, never interpolated into the script (GitHub's hardening
+          # guide: script injection). html_url is GitHub-generated, so this closes a shape, not a live hole.
+          PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,8 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
+import path, { join } from 'node:path';
+import { sandboxEnv } from './lib/sandbox-env.mjs';
+import os, { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { verifyLanding } from './verify-landing.mjs';
 
 // hermetic fixture builder — sandboxed under os.tmpdir(), cleaned by the caller
@@ -168,4 +171,85 @@ test('a "first run pending" digest with NO record anywhere is legal (honest laun
   try {
     assert.deepEqual(verifyLanding(root), [], 'pending with no backing record anywhere is not flagged');
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// UMB-112 row 9: the forward check was `sec[0].includes('**Tool**')` -- a bold mention ANYWHERE in the
+// section's prose satisfied it, so a benchmark with no row at all read as enumerated.
+test('a bold **Tool** mention in the section PROSE is not an enumeration row -- the forward check parses row/list shapes like the reverse one (UMB-112 row 9)', () => {
+  const root = fixture((r) => {
+    write(r, 'profile/README.md', '# Org\n\n## Benchmarks\n\nSee the **FakeTool** record for the numbers, measured 2026-07-03.\n');
+    write(r, 'benchmarks/FakeTool/RESULTS.md', '# FakeTool\n\nMeasured 2026-07-03.\n');
+  });
+  try {
+    assert.match(verifyLanding(root).join('\n'), /'FakeTool' is NOT listed in the Benchmarks section/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a real table row and a real list entry both still enumerate a benchmark (UMB-112 row 9 control)', () => {
+  const root = fixture((r) => {
+    write(r, 'profile/README.md', '# Org\n\n## Benchmarks\n\n| Tool | Result |\n|---|---|\n| **RowTool** | 2026-07-03 |\n');
+    write(r, 'README.md', '# Repo\n\n## Series Benchmarks\n\n* **RowTool** -- ok.\n');
+    write(r, 'benchmarks/RowTool/RESULTS.md', '# RowTool\n\nMeasured 2026-07-03.\n');
+  });
+  try {
+    assert.deepEqual(verifyLanding(root), []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// UMB-112 row 10: `files.some(...)` let "first run pending" in ANY benchmark file (a protocol README's
+// prose, say) exempt a digest that carries no date and no record at all.
+test('"first run pending" in a NON-digest file does not exempt an undated digest (UMB-112 row 10)', () => {
+  const root = fixture((r) => {
+    write(r, 'profile/README.md', '# Org\n\n## Benchmarks\n\n| Tool | Result |\n|---|---|\n| **PendTool** | pending |\n');
+    write(r, 'benchmarks/PendTool/README.md', '# Protocol\n\nThe first run pending a decision on the corpus is described below.\n');
+    write(r, 'benchmarks/PendTool/RESULTS.md', '# PendTool\n\nNo run yet, and no date.\n');
+  });
+  try {
+    assert.match(verifyLanding(root).join('\n'), /'PendTool' has NO dated record/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('catches the retired HetCreep/CoalMine address on an install / landing surface (UMB-167, RED before the sweep)', () => {
+  const bench = '# Org\n\n## Benchmarks\n\n| Tool | Result |\n|---|---|\n| **FakeTool** | measured 2026-07-03 |\n';
+  const root = fixture((r) => {
+    write(r, 'profile/README.md', bench + '\n| **[CoalMine](https://github.com/HetCreep/CoalMine)** | old address |\n');
+    write(r, 'benchmarks/FakeTool/RESULTS.md', '# FakeTool result\n\nMeasured 2026-07-03.\n');
+    write(r, 'install.mjs', "run('claude', ['plugin', 'marketplace', 'add', 'HetCreep/CoalMine']);\n");
+    write(r, 'scripts/update-readme.mjs', "fetchRepoClonesSafe('HetCreep/CoalMine');\n");
+    write(r, 'README.md', '# Landing\n\n[CoalMine](https://github.com/TheColliery/CoalMine)\n'); // conforming
+  });
+  try {
+    const f = verifyLanding(root);
+    for (const surface of ['profile/README.md', 'install.mjs', 'scripts/update-readme.mjs']) {
+      assert.ok(f.some((x) => x.startsWith(surface + ': names the retired address')), surface + ' must be flagged: ' + f.join(' | '));
+    }
+    assert.ok(!f.some((x) => x.startsWith('README.md:')), 'a conforming surface is not flagged');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// 2026-11-16l: an entry guard compares what the process was started with against what this file really is (node/runtime.md section 4). Started through a junction or a symlink to
+// this folder, argv[1] is the link's spelling and import.meta.url is the real file, so a guard that compares them as typed is false and the script exits 0 having done nothing.
+// The witness runs the script through a link and asks for output: the work either ran or failed loud, never a silent no-op.
+function throughALink(t, script, run) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'entry-link-'));
+  try {
+    const link = path.join(dir, 'via');
+    try { symlinkSync(path.dirname(fileURLToPath(import.meta.url)), link, 'junction'); } catch (e) { t.skip('no link can be made here: ' + e.code); return; }
+    run(spawnSync(process.execPath, ['--max-old-space-size=512', path.join(link, script)], { cwd: dir, encoding: 'utf8', timeout: 60000, env: sandboxEnv(dir, { PAT_TOKEN: '' }) }));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+test('verify-landing.mjs started through a link to its folder runs its check instead of exiting 0 in silence', (t) => {
+  throughALink(t, 'verify-landing.mjs', (r) => {
+    assert.match(r.stdout + r.stderr, /\[verify-landing\]/, 'a run through a link did nothing and said nothing: exit ' + r.status);
+  });
+});
+
+// 2026-11-16m: the entry guard FAILS CLOSED. Imported where process.argv[1] is a path that does not exist, realpath throws; a guard that answers true there runs the script on import
+// (verify-landing would run its gate, update-readme would rewrite the READMEs of the working folder). The compare falls back to file identity and then to the plain paths.
+test('verify-landing.mjs imported with an argv path that does not exist does not run: the entry guard fails closed -- RED before 16m', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'entry-probe-'));
+  try {
+    const r = spawnSync(process.execPath, ['--max-old-space-size=512', '--input-type=module', '-e', `await import(${JSON.stringify(new URL('./verify-landing.mjs', import.meta.url).href)})`, 'nosuchfile'], { encoding: 'utf8', timeout: 60000, cwd: dir, env: sandboxEnv(dir, { PAT_TOKEN: '' }) });
+    assert.strictEqual(r.stdout + r.stderr, '', 'the import ran the script: ' + (r.stdout + r.stderr).slice(0, 120));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

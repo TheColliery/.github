@@ -4,7 +4,7 @@
 
 > {{ONE_SENTENCE_TAGLINE}}
 
-**{{ONE_SENTENCE_WHAT_IT_DOES}}**
+**{{ONE_SENTENCE_WHAT_IT_DOES_NO_FULL_STOP}}.**
 
 ![version](https://img.shields.io/github/v/tag/{{ORG}}/{{REPO_NAME}}?label=version&color=blue)
 ![license](https://img.shields.io/badge/license-{{LICENSE_BADGE}}-blue)
@@ -81,7 +81,7 @@ Full key reference: `scripts/lib/config-schema.mjs` + the commented `platform-co
 
 {{REPO_NAME}} is {{ROLE_IN_SERIES}}:
 
-- [CoalMine](https://github.com/HetCreep/CoalMine) — quality canary suite
+- [CoalMine](https://github.com/TheColliery/CoalMine) — quality canary suite
 - [CoalTipple](https://github.com/TheColliery/CoalTipple) — model/effort router
 - [CoalBoard](https://github.com/TheColliery/CoalBoard) — multi-agent consensus board
 - [CoalHearth](https://github.com/TheColliery/CoalHearth) — session warm-resume

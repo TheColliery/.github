@@ -10,7 +10,7 @@
 | A—sawtooth (CoalWash at its band gauge) |—*(measurement pending—protocol ready)* |—|
 | B—bloat (no CoalWash) |—| (baseline) |
 
-### Controlled equal-size fidelity (v1 · 2026-07-12)
+## Controlled equal-size fidelity (v1 · 2026-07-12)
 
 A complementary controlled experiment—**hold output SIZE constant, measure what each arm LOST**—on one real dogfood corpus (the pre-re-wash `MEMORY.md`, 150,115 B → ~68,924 B, a ~54% cut of always-loaded bytes). Fidelity is recomputed independently with the shipped inventory engine—the tool's own gate is never cited as its own proof.
 
@@ -22,15 +22,15 @@ A complementary controlled experiment—**hold output SIZE constant, measure wha
 
 **At equal saving, opposite fidelity:** CoalWash lost **0 of 448** structured tokens and kept **100%** of what it removed from the live file recoverable in the on-demand archive; the *fair* naive compress lost a mean **218.8** tokens (K=4, range 204–226) at the same size and **0%** of what it removed is recoverable. The differentiator is **SAFE saving, not a smaller file**. Full record + method + limitations: [controlled-fidelity (v1)](results/controlled-fidelity-claude-code-2026-07-12.md). (The time-flip / regret-timeline arm is deferred to v2.)
 
-### Generational-compounding mini-lab (loss class #54 · 2026-07-15)
+## Generational-compounding mini-lab (loss class #54 · 2026-07-15)
 
 A targeted, one-round validation (not a full benchmark axis) for a newly-catalogued loss class: repeated lossy consolidation passes diffing against each PRIOR pass's output, never the original, compound losses invisibly to a per-pass-only fidelity check. On one synthetic fixture (K=4 sequential passes, haiku), pairwise (hop-to-hop) recall stayed a reassuring 62–91% at every step while cumulative recall against the true original collapsed to **33.3%**—a same-size-class single-shot compression of the original, working under an easier size target, still out-recalled the 4-pass chain (43.3%). The shipped `anchor-diff` detector (built from CoalWash's existing snapshot + bin artifacts, no new storage) reproduces the exact cumulative-loss candidate set on this fixture. Full method, tables, and limitations: [generational-compounding (2026-07-15)](results/generational-compounding-claude-code-2026-07-15.md).
 
-### Loss-class catalog additions #55–#58 · 2026-07-16
+## Loss-class catalog additions #55–#58 · 2026-07-16
 
 Four loss classes were added to the master taxonomy—catalogued by world-incident mining, a live read-only probe of the real memory-store population, and round 1 of the estate-layer wear campaign—as **catalog entries (damage mechanism + precondition + executable trap each), not scored wear-lab runs**: no scores exist for them, and the closed campaign's 53/53 scorecard is unchanged. **#55 MULTI-STORE PROPAGATION GAP**—a correction lands in one memory store and never re-syncs to sibling stores holding the same fact; no rewrite ever touches the stale copy, so single-artifact gates and the #54 lineage detector are structurally blind to it (#54 is one LINEAGE, each hop rewriting the last; #55 is a POPULATION of independently-edited copies). **#56 VERIFY-SCOPE / DELETE-SCOPE MISMATCH (prune-superset)**—a verify-then-delete prune whose delete uses a coarser handle (a whole-directory `rm -rf`, a glob) than the verified file list destroys any un-enumerated member un-backed. **#57 FILESYSTEM-SEMANTICS-ASSUMPTION BREAK**—durability code assumes POSIX-local rename/`O_EXCL`/read semantics that network and cloud-sync mounts do not provide, including cloud placeholders that return self-consistent stub bytes on a plain `read()` with no error. **#58 DELETION-UNAWARE TIME-TRAVEL RESTORE**—a designed recovery path surfaces a frozen pre-deletion copy as current fact with no tombstone cross-check: the mirror-image of #54 (loss accumulating silently vs the deliberately-removed resurrecting). Detector status per the taxonomy: #54's detector is shipped; #55 sits in the detector family but its detector is an unbuilt sketch; #56–#58 are signature/trap entries (executable trap specified, no detector code). Full per-class record: [loss-class catalog additions (2026-07-16)](results/loss-class-catalog-2026-07-16.md).
 
-### ULTRA reduce-engine destruction ladder (pre-ship IC-pin campaign · IN PROGRESS · as of 2026-07-23)
+## ULTRA reduce-engine destruction ladder (pre-ship IC-pin campaign · IN PROGRESS · as of 2026-07-23)
 
 A blind, black-box adversarial red-team ladder (setter≠solver, loop-fix-to-dry, JESD-ported accelerated-stress + rule-of-three) on the class-A ULTRA engine (`explode.mjs` reduce engine + `detonate.mjs` input-verify)—pre-ship hardening per the blueprint's own gate (§19.6: the engine must not be claimed safe until the full destruction ladder), NOT a shipped-engine result. As of 2026-07-23, most invariant legs are dry over repeated blind waves; one—the engine's cost bound—is still being tightened, and every real bug caught lived at the stateful "pipe-switches" (the wave/resume/budget machinery streaming requires), never the pure byte-in→byte-out transform—caught before the engine ships, which is the ladder's job. Granular detail is withheld by the same discipline as the trap corpus above; honest state + method class: [ultra-destruction-ladder (2026-07-23)](results/ultra-destruction-ladder-claude-code-2026-07-23.md).
 

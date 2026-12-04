@@ -1,19 +1,21 @@
 // {{TOOL}} post-deploy smoke check — is what is SERVED what we committed?
 //
-// Closes the same class Kolwen's LWK-077 O1-O3 closed: Workers Builds deploys on push,
+// Closes the same class a live Kolwen incident closed: Workers Builds deploys on push,
 // outside Actions, and has silently produced no build at all before (a real incident:
 // a stale page served until a human curled it).
 //
-// Sourced verbatim (mechanism) from Kolwen's live scripts/post-deploy-check.mjs
-// (LLMWorks/Kolwen, read 2026-09-03, UMB-045 letter (D); re-synced against Kolwen
-// commit 9c834a1, a CodeQL js/trivial-conditional fix — the while-loop's own internal
-// `if (matched) break;` already made the removed `!matched` clause dead code). The
-// ORIGINS list and the assets directory are {{PLACEHOLDER}}s — fill with this tool's
-// own domain(s) and dir.
+// Sourced from Kolwen's live scripts/post-deploy-check.mjs (LLMWorks/Kolwen, read
+// 2026-09-03; re-synced against Kolwen commit 9c834a1, a CodeQL
+// js/trivial-conditional fix — the while-loop's own internal `if (matched) break;` already
+// made the removed `!matched` clause dead code). TWO declared divergences from Kolwen's
+// copy, both on 2026-09-21: every fetch AND the pause between retry rounds are bounded
+// by what is left of the --wait budget (Kolwen's loop lets one hung request, or a 15 s
+// pause, outlive it). The ORIGINS list and the assets directory are {{PLACEHOLDER}}s —
+// fill with this tool's own domain(s) and dir.
 //
 // Usage: node scripts/post-deploy-check.mjs [--wait <seconds>]
 // Exit 0 = every deployed file matches. Exit 1 = a mismatch, or nothing could be observed.
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
 const args = process.argv.slice(2);
@@ -54,14 +56,20 @@ const sha = b => createHash('sha256').update(b).digest('hex').slice(0, 16);
 // index.html would print "deploy confirmed" for a commit that changed a different file and
 // never looked at it.
 const ASSETS_DIR = '{{ASSETS_DIR}}';
-const files = readdirSync(ASSETS_DIR).filter(f => statSync(`${ASSETS_DIR}/${f}`).isFile());
+// The file type comes from the listing itself (a Dirent), never a second stat of each name before it is read.
+// A symlinked entry is not a file here and is not walked: an assets folder holds built files, and a statSync used to follow such a link. An entry that is not walked is named on its own line, so "deploy confirmed" never covers a file this check did not look at.
+const listed = readdirSync(ASSETS_DIR, { withFileTypes: true });
+for (const d of listed) if (!d.isFile() && !d.isDirectory()) console.log(`skipped ${JSON.stringify(d.name)}: not a regular file (a link is not followed)`);
+const files = listed.filter(d => d.isFile()).map(d => d.name);
 const TEXT = /\.(html|xml|txt|svg|json)$/i;
 
 async function probe(origin) {
   const misses = [];
   for (const f of files) {
     const url = origin + (f === 'index.html' ? '' : f) + '?cb=' + Date.now();
-    const r = await fetch(url, { headers: { 'Cache-Control': 'no-cache' } });
+    // Bounded by what is LEFT of the wait budget: the loop below only re-reads the clock BETWEEN requests, so
+    // an unbounded fetch lets one hung connection outlive --wait entirely.
+    const r = await fetch(url, { headers: { 'Cache-Control': 'no-cache' }, signal: AbortSignal.timeout(remainingMs()) });
     if (!r.ok) throw new Error(`HTTP ${r.status} on ${f}`);
     if (TEXT.test(f)) {
       const live = normHtml(await r.text());
@@ -81,6 +89,7 @@ async function probe(origin) {
 // flight and goes red on a commit that is in fact fine. A mismatch RETRIES until the
 // budget runs out; only the final state is reported.
 const started = Date.now();
+const remainingMs = () => Math.max(1, Math.ceil(budget * 1000 - (Date.now() - started)));
 let matched = false, lastMisses = null, lastErr = {};
 while ((Date.now() - started) / 1000 < budget) {
   for (const origin of ORIGINS) {
@@ -96,7 +105,8 @@ while ((Date.now() - started) / 1000 < budget) {
     } catch (e) { lastErr[origin] = e.message; }
   }
   if (matched) break;
-  await new Promise(r => setTimeout(r, 15000));
+  // Bounded by what is LEFT of the budget, like the fetch above: a constant 15 s pause overshoots --wait by up to 15 s.
+  await new Promise(r => setTimeout(r, Math.min(15000, remainingMs())));
 }
 
 if (matched) {

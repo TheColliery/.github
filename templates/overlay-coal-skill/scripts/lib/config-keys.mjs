@@ -3,7 +3,7 @@
 // notice strings) must RESOLVE in config-schema.mjs, or be declared.
 //
 // Ported from CoalMine's exemplar (scripts/lib/config-keys.mjs, live
-// 2026-09-03, CWK-059/CWK-061) — the MECHANISM is copied verbatim; the
+// 2026-09-03) — the MECHANISM is copied verbatim; the
 // CoalMine-specific history (its own ticket numbers, its own measured
 // false-positive counts, its own NOT_CONFIG/BLIND_KEYS entries) is NOT —
 // those are that room's own measurements, re-derive this room's own before
@@ -177,7 +177,8 @@ export function checkConfigKeys({
     }
   }
 
-  for (const [tok, files] of [...seen].sort((a, b) => a[0].localeCompare(b[0]))) {
+  // by code point: the order of the findings never depends on the machine's locale
+  for (const [tok, files] of [...seen].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
     if (known.has(tok)) continue;
     if (tableReported.has(tok)) continue;
     if (Object.hasOwn(notConfig, tok)) continue;

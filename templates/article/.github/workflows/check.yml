@@ -8,20 +8,26 @@ on:
 permissions:
   contents: read
 
-# cancel-in-progress: TRUE -- the corpus checker reads and reports; it publishes nothing
-# and touches no external state, so a superseded run has nothing to leave half-done
-# (SKILL-REPO-PATTERN.md's concurrency MUST, cited not restated).
+# cancel-in-progress: TRUE off the default branch -- the corpus checker reads and reports; it publishes nothing
+# and touches no external state, so a superseded run has nothing to leave half-done (SKILL-REPO-PATTERN.md's
+# concurrency MUST, cited not restated). On the default branch a run is NEVER cancelled: the GitBook-commit guard below
+# reads each push's range, and a cancelled run would let a commit in its range escape.
 concurrency:
   group: check-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # testing.md: every run has a finite clock; a room re-sizes this from its own measured suite time
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # This job pushes nothing, so the workflow token has no business staying in .git/config for the
+          # rest of the job, readable by every later step (SKILL-REPO-PATTERN.md, Layer 5).
+          persist-credentials: false
 
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
 
@@ -38,3 +44,52 @@ jobs:
       - name: Run the corpus checker
         if: hashFiles('tools/check.mjs') != ''
         run: node tools/check.mjs
+
+      # The room's OWN tests (the template's secret-scan tests are the canon's and run in the canon, not here). The room lists its test files, one path per line, in
+      # scripts/tests.txt (a line starting with # is a comment). A listed file that is missing FAILS loud, because `node --test` passes silently when one name of several is missing
+      # (node/runtime.md section 2); a list with no file fails too; a room with no scripts/tests.txt gets one notice line and no failure, so the skeleton stays green until the room has tests.
+      - name: Run the room's own tests
+        shell: bash
+        run: |
+          if [ ! -f scripts/tests.txt ]; then echo "no scripts/tests.txt: this room lists no test of its own scripts, nothing run"; exit 0; fi
+          files=$(grep -v -E '^[[:space:]]*(#|$)' scripts/tests.txt || true)
+          test -n "$files" || { echo "scripts/tests.txt lists no file"; exit 1; }
+          # one path per LINE, whole: never split on a space or read as a glob (an unquoted $files did both)
+          list=(); while IFS= read -r f; do list+=("$f"); done <<< "$files"   # a read loop: the step is tested under macOS's bash 3.2 too
+          for f in "${list[@]}"; do test -f "$f" || { echo "'$f' is listed in scripts/tests.txt and does not exist"; exit 1; }; done
+          node --test --test-timeout=120000 "${list[@]}"
+
+  # This job refuses a commit made by GitBook on the default branch. The platform's sync can carry an edit made in the GitBook editor back
+  # into this repository as a commit whose subject starts with GITBOOK-.
+  # The GITBOOK- subject prefix is the format measured on 2026-10-03 (n = 1: one such commit read), so if GitBook changes it, the guard
+  # would pass what it was meant to refuse: a format change is a fact to re-measure.
+  # The site is not a write surface (state it in this repository's governance statement), so such a commit on the default branch
+  # means that rule failed: this job fails the push it arrives on. It reads the pushed range (the whole range, so a
+  # superseded run elsewhere cannot hide a commit: the workflow above never cancels a run on the default branch), and for a
+  # first push only the tip. The inputs reach bash through env, never a run: line.
+  gitbook-commit-guard:
+    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Nothing is pushed from here, so the workflow token has no business staying in .git/config.
+          persist-credentials: false
+          fetch-depth: 0 # the pushed range needs the commits before it
+
+      - name: Refuse a commit made by GitBook on the default branch
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          set -uo pipefail
+          if [[ "${BEFORE}" =~ ^0+$ ]]; then range=(-1 "${AFTER}"); else range=("${BEFORE}..${AFTER}"); fi
+          if ! subjects=$(git log --format='%h %s' "${range[@]}"); then
+            echo "::error::could not list the pushed commits, so the check for a GitBook-made commit did not run; run it again"; exit 1
+          fi
+          bad=$(grep -E '^[0-9a-f]+ GITBOOK-' <<< "${subjects}" | cut -d' ' -f1 || true)
+          if [[ -n "${bad}" ]]; then
+            echo "::error::a commit made by GitBook is on the default branch (short hash: $(tr '\n' ' ' <<< "${bad}")). The site is not a write surface: report it and roll it back, never merge it as an edit"; exit 1
+          fi
+          echo "no commit in this push was made by GitBook"

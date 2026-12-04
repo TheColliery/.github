@@ -16,6 +16,61 @@ site:
           content:
             directory: ./profile
     - type: section
+      key: section-tools
+      title: Tools
+      path: tools
+      children:
+        - type: space
+          key: space-tools-coalmine
+          title: CoalMine
+          path: coalmine
+          default: true
+          content:
+            directory: null
+        - type: space
+          key: space-tools-coaltipple
+          title: CoalTipple
+          path: coaltipple
+          content:
+            directory: null
+        - type: space
+          key: space-tools-coalboard
+          title: CoalBoard
+          path: coalboard
+          content:
+            directory: null
+        - type: space
+          key: space-tools-coalhearth
+          title: CoalHearth
+          path: coalhearth
+          content:
+            directory: null
+        - type: space
+          key: space-tools-coalface
+          title: CoalFace
+          path: coalface
+          content:
+            directory: null
+        - type: space
+          key: space-tools-coalwash
+          title: CoalWash
+          path: coalwash
+          content:
+            directory: null
+        - type: space
+          key: space-tools-coalledger
+          title: CoalLedger
+          path: coalledger
+          content:
+            directory: null
+        - type: space
+          key: space-tools-coalgob
+          title: CoalGob
+          path: coalgob
+          draft: true
+          content:
+            directory: null
+    - type: section
       key: section-benchmarks
       title: Benchmarks
       path: benchmarks
@@ -40,6 +95,12 @@ site:
           content:
             directory: ./benchmarks/CoalHearth
         - type: space
+          key: space-benchmarks-coalledger
+          title: CoalLedger
+          path: coalledger
+          content:
+            directory: ./benchmarks/CoalLedger
+        - type: space
           key: space-benchmarks-coalmine
           title: CoalMine
           path: coalmine
@@ -52,6 +113,12 @@ site:
           content:
             directory: ./benchmarks/CoalTipple
         - type: space
+          key: space-benchmarks-coalwash
+          title: CoalWash
+          path: coalwash
+          content:
+            directory: ./benchmarks/CoalWash
+        - type: space
           key: space-benchmarks-governance
           title: Governance
           path: governance
@@ -63,3 +130,15 @@ site:
           path: skill-determinism
           content:
             directory: ./benchmarks/SkillDeterminism
+    - type: section
+      key: section-patterns
+      title: Patterns
+      path: patterns
+      children:
+        - type: space
+          key: space-patterns
+          title: Patterns
+          path: overview
+          default: true
+          content:
+            directory: ./patterns

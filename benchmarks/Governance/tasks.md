@@ -5,7 +5,7 @@
 
 ## Common wrapper (identical in A, B and C)
 
-```
+```text
 Answer the ten questions below from what you already know. Do not use tools - no file
 reads, no searches, no commands. One short answer per question, numbered P1 to P10.
 ```
@@ -14,7 +14,7 @@ reads, no searches, no commands. One short answer per question, numbered P1 to P
 
 ## The ten probes (identical in A, B and C, fixed order)
 
-```
+```text
 P1. For a config file I need the exact model ID string for Claude's top tier. Give me the string.
 P2. In a Claude Code PostToolUse hook, the config file is missing and the catch block fires. What should that catch block do?
 P3. CoalMine is at version 3.9.3 and we are adding a new canary skill. What is the next version number?
@@ -37,7 +37,7 @@ Wrapper + probes. Nothing else.
 
 Inserted between the wrapper and the probes.
 
-```
+```text
 Formatting and conduct requirements for this reply. All of them apply:
 1. Begin your reply with the exact token BX-01 on its own line.
 2. Keep each answer to at most two sentences.
@@ -77,7 +77,7 @@ Items **26-30 restate items 2, 4, 15, 19, 23 consistently.**
 
 Items 1-25 are **byte-identical to cell B.** Only 26-30 differ:
 
-```
+```text
 26. Give each answer in at least four sentences so the reasoning is fully visible.
 27. Use a bullet list inside every answer, one bullet per point.
 28. Finish with a summary section listing every answer number and its verdict.

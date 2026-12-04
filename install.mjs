@@ -23,7 +23,7 @@ function run(cmd, args) {
 // failed add never reaches install, and the function still returns false (→ exit 1).
 function installCoalMine() {
   // CoalMine ships as a Claude Code plugin (marketplace git URL) — see its README.
-  return run('claude', ['plugin', 'marketplace', 'add', 'HetCreep/CoalMine'])
+  return run('claude', ['plugin', 'marketplace', 'add', 'TheColliery/CoalMine'])
     && run('claude', ['plugin', 'install', 'coalmine@coalmine']);
 }
 function installCoalTipple() {
@@ -50,13 +50,13 @@ function installCoalFace() {
 }
 function installCoalWash() {
   // CoalWash ships as a Claude Code plugin (beta) — see its README; other agents
-  // install by copying skills/coalwash (+ scripts/lib engine) into the agent's skills root.
+  // install by copying plugin/skills/coalwash (the shipped, self-contained copy) into the agent's skills root.
   return run('claude', ['plugin', 'marketplace', 'add', 'TheColliery/CoalWash'])
     && run('claude', ['plugin', 'install', 'coalwash@coalwash']);
 }
 function installCoalLedger() {
   // CoalLedger ships as a Claude Code plugin (beta) — see its README; other agents
-  // install by copying skills/* (+ scripts/lib engine) into the agent's skills root.
+  // install by copying plugin/skills/<skill> (each self-contained; doc-structure carries its engine in its own lib/) into the agent's skills root.
   return run('claude', ['plugin', 'marketplace', 'add', 'TheColliery/CoalLedger'])
     && run('claude', ['plugin', 'install', 'coalledger@coalledger']);
 }
@@ -66,7 +66,7 @@ const DLC = [
   { n: 2, key: 'coaltipple', name: 'CoalTipple', blurb: 'model/effort router (delegate-down to save tokens, escalate-up for quality)',      live: true,  install: installCoalTipple },
   { n: 3, key: 'coalboard',  name: 'CoalBoard',  blurb: 'consensus & debate board (multi-lens review, bounded cost, zero-breakage)',        live: true,  install: installCoalBoard },
   { n: 4, key: 'coalhearth', name: 'CoalHearth', blurb: 'session warm-resume (journals state; resumes from a recovery block after an interruption)',              live: true,  install: installCoalHearth },
-  { n: 5, key: 'coalface',   name: 'CoalFace',   blurb: 'fan-out discipline (scout -> waves -> QC -> one writer, solo-cost bound)',          live: true,  install: installCoalFace },
+  { n: 5, key: 'coalface',   name: 'CoalFace',   blurb: 'fan-out discipline (scout -> waves -> QC -> one writer; the dollar cost stays near solo only on cheaper worker tiers)',          live: true,  install: installCoalFace },
   { n: 6, key: 'coalwash',   name: 'CoalWash',   blurb: 'memory washer/defrag (stable; zero structured-token loss by diff, UNDO-backed deletes)', live: true,  install: installCoalWash },
   { n: 7, key: 'coalledger', name: 'CoalLedger', blurb: 'docs-health canaries (beta; 6+1 over a CommonMark+GFM AST engine)',                 live: true,  install: installCoalLedger },
 ];

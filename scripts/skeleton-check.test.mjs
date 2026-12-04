@@ -3,10 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { sandboxEnv } from './lib/sandbox-env.mjs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   classify, hasAnyKindMarker, findRepos, SKELETON_FILES,
+  detailsKind, detailsVerdict, formatDetailsTable,
   ARTICLE_PRIVATE_MARKER, ARTICLE_CHANGEREQUEST_MARKER, PRIVATE_WORKING_MARKER,
-  TEMPLATE_DIR_FOR_KIND,
+  TEMPLATE_DIR_FOR_KIND, parseGithubOrigin, matchesWithPlaceholders,
+  ORG_DEFAULT_FILES, liveFileVerdict, gitRemoteState, noRemoteVerdict,
+  hasTopLevelConcurrency, workflowsMissingConcurrency, placeholderVerdict,
 } from './lib/skeleton-check-lib.mjs';
 
 // A scratch zones-root, one fixture per test to keep each hermetic. Every fixture is
@@ -321,4 +327,780 @@ test('SKELETON_FILES: CHANGELOG.md is absent from published-code/private-working
   // Gacha exhibit only needs CHANGELOG.md to be OUTSIDE the two non-article kinds.
   assert.equal(SKELETON_FILES.article.includes('CHANGELOG.md'), true);
   assert.equal(SKELETON_FILES['article (private)'].includes('CHANGELOG.md'), true);
+});
+
+// --- UMB-177: the org-default community files ---
+
+test('SKELETON_FILES: the PR template is skeleton-owned by published-code and the public article kinds, never by the private kinds', () => {
+  const pr = '.github/PULL_REQUEST_TEMPLATE.md';
+  for (const kind of ['published-code', 'article', 'article (change-request)']) assert.ok(SKELETON_FILES[kind].includes(pr), kind);
+  for (const kind of ['private-working', 'article (private)']) assert.ok(!SKELETON_FILES[kind].includes(pr), kind);
+});
+
+test('liveFileVerdict: a live room WITHOUT an org-default file inherits it (not a gap); one WITH a different file is a NAMED divergence; every other file keeps its plain verdict', () => {
+  assert.deepEqual([...ORG_DEFAULT_FILES].sort(), ['.github/PULL_REQUEST_TEMPLATE.md', 'ACCESSIBILITY.md', 'CODE_OF_CONDUCT.md', 'GOVERNANCE.md']);
+  assert.match(liveFileVerdict('CODE_OF_CONDUCT.md', 'ABSENT'), /inherits the org default/);
+  assert.match(liveFileVerdict('GOVERNANCE.md', 'ABSENT'), /inherits the org default/); // UMB-216: the sixth org default
+  assert.match(liveFileVerdict('.github/PULL_REQUEST_TEMPLATE.md', 'ABSENT'), /inherits the org default/);
+  assert.match(liveFileVerdict('CODE_OF_CONDUCT.md', 'DIFFERS (template 5L vs live 9L)'), /NAMED DIVERGENCE/);
+  assert.equal(liveFileVerdict('CODE_OF_CONDUCT.md', 'identical'), 'identical');
+  assert.equal(liveFileVerdict('SECURITY.md', 'ABSENT'), 'ABSENT'); // a room ships its own SECURITY.md: absent stays a finding
+  assert.equal(liveFileVerdict('CONTRIBUTING.md', 'ABSENT'), 'ABSENT');
+  assert.match(liveFileVerdict('SECURITY.md', 'DIFFERS (template 3L vs live 4L)'), /^DIFFERS/);
+});
+
+// --- parseGithubOrigin (code-scanning #6: .git/config data must not steer the API path) ---
+
+test('parseGithubOrigin: the https, .git-suffixed, ssh and credentialed forms all parse', () => {
+  assert.deepEqual(parseGithubOrigin('https://github.com/TheColliery/CoalMine'), { owner: 'TheColliery', repo: 'CoalMine' });
+  assert.deepEqual(parseGithubOrigin('https://github.com/TheColliery/CoalMine.git'), { owner: 'TheColliery', repo: 'CoalMine' });
+  assert.deepEqual(parseGithubOrigin('git@github.com:HetCreep/CoalMine.git'), { owner: 'HetCreep', repo: 'CoalMine' });
+  assert.deepEqual(parseGithubOrigin('https://user:tok@github.com/Some-Org/a_b-c.git'), { owner: 'Some-Org', repo: 'a_b-c' });
+});
+
+test('parseGithubOrigin: an owner or repo that is a dot-segment (literal or percent-encoded) is REFUSED -- RED against the permissive [^/]+ regex', () => {
+  for (const evil of [
+    'https://github.com/%2e%2e/user',
+    'https://github.com/%2E%2E/user',
+    'https://github.com/../user',
+    'https://github.com/TheColliery/%2e%2e',
+    'https://github.com/TheColliery/..',
+  ]) {
+    assert.equal(parseGithubOrigin(evil), null, evil);
+  }
+});
+
+test('parseGithubOrigin: query/fragment/space/percent smuggling in owner or repo is REFUSED', () => {
+  for (const evil of [
+    'https://github.com/own?x=1/repo',
+    'https://github.com/owner/repo?x=1',
+    'https://github.com/owner/repo#frag',
+    'https://github.com/own%2Fer/repo',
+    'https://github.com/owner/re po',
+  ]) {
+    assert.equal(parseGithubOrigin(evil), null, evil);
+  }
+});
+
+test('parseGithubOrigin: a dotted repo name stays a SKIP (null), unchanged from the old [^/.] rule', () => {
+  assert.equal(parseGithubOrigin('https://github.com/TheColliery/.github'), null);
+  assert.equal(parseGithubOrigin('https://github.com/owner/foo.bar.git'), null);
+});
+
+// --- matchesWithPlaceholders (UMB-123): a TEMPLATE repo's file is the source with its
+// {{TOKENS}} filled or left; only a placeholder slot may differ, never the text around it ---
+
+const NOTICE_SOURCE = '{{REPO_NAME}}\nCopyright {{YEAR}} {{COPYRIGHT_HOLDER}}\n\nThis product is part of the TheColliery series (https://github.com/TheColliery)\nand is licensed under {{LICENSE_BADGE}}.\n';
+
+test('matchesWithPlaceholders: the real NOTICE shape -- one token slot filled with prose, the rest untouched -- matches', () => {
+  const live = '{{REPO_NAME}}\nCopyright {{YEAR}} {{COPYRIGHT_HOLDER}}\n\nThis product is part of the TheColliery series (https://github.com/TheColliery)\nand is licensed under the Apache License, Version 2.0.\n';
+  assert.equal(matchesWithPlaceholders(NOTICE_SOURCE, live), true);
+});
+
+test('matchesWithPlaceholders: every slot filled (a scaffolded file) matches too', () => {
+  const live = 'CoalX\nCopyright 2026 HetCreep\n\nThis product is part of the TheColliery series (https://github.com/TheColliery)\nand is licensed under Apache-2.0.\n';
+  assert.equal(matchesWithPlaceholders(NOTICE_SOURCE, live), true);
+});
+
+test('matchesWithPlaceholders: a change in the text AROUND a slot is real drift -- RED against a compare that ignored the whole line', () => {
+  const live = 'CoalX\nCopyright 2026 HetCreep\n\nThis product belongs to somebody else (https://example.com)\nand is licensed under Apache-2.0.\n';
+  assert.equal(matchesWithPlaceholders(NOTICE_SOURCE, live), false);
+});
+
+test('matchesWithPlaceholders: a slot cannot swallow extra lines, and cannot be empty', () => {
+  const extra = 'CoalX\nCopyright 2026 HetCreep\nINJECTED LINE\n\nThis product is part of the TheColliery series (https://github.com/TheColliery)\nand is licensed under Apache-2.0.\n';
+  assert.equal(matchesWithPlaceholders(NOTICE_SOURCE, extra), false);
+  const empty = '\nCopyright 2026 HetCreep\n\nThis product is part of the TheColliery series (https://github.com/TheColliery)\nand is licensed under Apache-2.0.\n';
+  assert.equal(matchesWithPlaceholders(NOTICE_SOURCE, empty), false);
+});
+
+test('matchesWithPlaceholders: a template with no tokens is an exact compare (CRLF-normalized), never a wildcard', () => {
+  assert.equal(matchesWithPlaceholders('a\nb\n', 'a\r\nb\r\n'), true);
+  assert.equal(matchesWithPlaceholders('a\nb\n', 'a\nc\n'), false);
+});
+
+test('matchesWithPlaceholders: regex metacharacters in the template text are literal, not patterns', () => {
+  assert.equal(matchesWithPlaceholders('cost (a+b)* {{X}}.\n', 'cost (a+b)* 5.\n'), true);
+  assert.equal(matchesWithPlaceholders('cost (a+b)* {{X}}.\n', 'cost aab 5.\n'), false);
+});
+
+// ---------------------------------------------------------------------------------
+// UMB-128: `--details` -- the REPO DETAILS surface (About description · website · topics)
+// measured for every org repo against DOC-PATTERN.md §"Repo details". Pure logic in the lib;
+// the CLI is spawned below with a fetch stub and must never send a write.
+
+const BASE = ['claude-code', 'claude', 'ai-agents', 'agent-skills', 'ai-coding', 'developer-tools'];
+const LANDING = 'https://github.com/TheColliery';
+
+// A repo object as `GET /orgs/{org}/repos` returns it -- only the fields the instrument reads.
+function repoObj(name, over = {}) {
+  return { name, private: false, archived: false, is_template: false, description: 'A real description.', homepage: LANDING, topics: [...BASE, 'extra'], ...over };
+}
+
+test('detailsKind: a public Coal* repo is a room; any other public repo is public-other', () => {
+  assert.equal(detailsKind(repoObj('CoalMine')), 'room');
+  assert.equal(detailsKind(repoObj('.github')), 'public-other');
+  assert.equal(detailsKind(repoObj('Kolwen')), 'public-other');
+});
+
+test('detailsKind: archived, template (either visibility) and private come out BEFORE room/public-other', () => {
+  assert.equal(detailsKind(repoObj('CoalOld', { archived: true })), 'archived');
+  assert.equal(detailsKind(repoObj('template-published-code', { is_template: true })), 'template');
+  assert.equal(detailsKind(repoObj('template-private-working', { is_template: true, private: true })), 'template');
+  assert.equal(detailsKind(repoObj('CoalGob', { private: true })), 'private', 'a private Coal* repo is not a public room');
+  assert.equal(detailsKind(repoObj('Bankfire', { private: true })), 'private');
+});
+
+test('detailsVerdict (room): the full floor -- description, website, all six base topics -- is OK', () => {
+  const v = detailsVerdict(repoObj('CoalMine'));
+  assert.equal(v.status, 'OK');
+  assert.deepEqual(v.reasons, []);
+});
+
+test('detailsVerdict (room): each missing base topic is named -- and only the missing ones', () => {
+  const v = detailsVerdict(repoObj('CoalWash', { topics: ['claude-code', 'ai-agents', 'agent-skills', 'developer-tools', 'memory-management'] }));
+  assert.equal(v.status, 'FAIL');
+  assert.equal(v.reasons.length, 1);
+  assert.match(v.reasons[0], /topics missing the base floor: claude, ai-coding$/);
+});
+
+test('detailsVerdict (room): the OLD base token `skills` does not satisfy `agent-skills` (DOC-PATTERN amended 2026-07-25)', () => {
+  const v = detailsVerdict(repoObj('CoalMine', { topics: ['claude-code', 'claude', 'ai-agents', 'skills', 'ai-coding', 'developer-tools'] }));
+  assert.equal(v.status, 'FAIL');
+  assert.match(v.reasons[0], /missing the base floor: agent-skills$/);
+});
+
+test('detailsVerdict: an empty or whitespace-only description FAILS, for a room and for public-other', () => {
+  for (const name of ['CoalMine', 'Kolwen']) {
+    for (const description of [null, '', '   ']) {
+      const v = detailsVerdict(repoObj(name, { description }));
+      assert.equal(v.status, 'FAIL', `${name} ${JSON.stringify(description)}`);
+      assert.ok(v.reasons.some((r) => /description is empty/.test(r)), name);
+    }
+  }
+});
+
+test('detailsVerdict: an empty website FAILS; a website that is NOT the org landing is fine (a better front door is allowed)', () => {
+  const none = detailsVerdict(repoObj('CoalMine', { homepage: '' }));
+  assert.equal(none.status, 'FAIL');
+  assert.ok(none.reasons.some((r) => /website is empty/.test(r)));
+  assert.equal(detailsVerdict(repoObj('.github', { homepage: 'https://thecolliery.org/docs' })).status, 'OK');
+  assert.equal(detailsVerdict(repoObj('CoalMine', { homepage: null })).status, 'FAIL');
+});
+
+test('detailsVerdict: a website that names a GitBook docs host FAILS (the stable link is https://thecolliery.org/docs); the stable link and the org landing are fine (UMB-178 step 4, RED before the rule)', () => {
+  for (const homepage of ['https://thecolliery.gitbook.io/thecolliery-docs/', 'https://docs.thecolliery.org/', 'http://DOCS.thecolliery.org/anything']) {
+    const v = detailsVerdict(repoObj('.github', { homepage }));
+    assert.equal(v.status, 'FAIL', homepage);
+    assert.ok(v.reasons.some((r) => /GitBook host/.test(r) && /thecolliery\.org\/docs/.test(r)), homepage + ': ' + v.reasons.join(' | '));
+  }
+  for (const homepage of ['https://thecolliery.org/docs', 'https://github.com/TheColliery', 'https://kolwen.com/', 'https://docs.thecolliery.org.example.com/']) {
+    assert.equal(detailsVerdict(repoObj('.github', { homepage })).status, 'OK', homepage);
+  }
+});
+
+test('detailsVerdict (public-other, the Kolwen shape 2026-09-20: no topics, no website): FAILS on both, and NEVER demands the Coal* skill-suite base set', () => {
+  const v = detailsVerdict(repoObj('Kolwen', { topics: [], homepage: '' }));
+  assert.equal(v.status, 'FAIL');
+  assert.equal(v.reasons.length, 2);
+  assert.ok(v.reasons.some((r) => /no topics/.test(r)));
+  assert.ok(v.reasons.some((r) => /website is empty/.test(r)));
+  assert.ok(!v.reasons.some((r) => /base floor/.test(r)), 'the base set is the skill-suite floor -- demanding agent-skills of a model repo would be an off-target topic');
+  assert.equal(detailsVerdict(repoObj('Kolwen', { topics: ['llm'], homepage: 'https://kolwen.com' })).status, 'OK');
+});
+
+test('detailsVerdict: template, private and archived repos are N/A even when EMPTY -- no floor is invented for a kind DOC-PATTERN does not define', () => {
+  const empty = { description: null, homepage: null, topics: [] };
+  for (const [kind, over] of [['template', { is_template: true }], ['private', { private: true }], ['archived', { archived: true }]]) {
+    const v = detailsVerdict(repoObj('X', { ...over, ...empty }));
+    assert.equal(v.status, 'N/A', kind);
+    assert.equal(v.kind, kind);
+    assert.equal(v.reasons.length, 1, kind);
+  }
+});
+
+// The org as read at the API 2026-09-20 (`GET /orgs/TheColliery/repos`, 16 repos), reduced to
+// the fields the instrument reads. Rooms carry the base set; Kolwen has no topics / website.
+function liveOrg() {
+  const room = (name) => repoObj(name, { topics: [...BASE, 'code-quality'] });
+  return [
+    repoObj('.github', { homepage: 'https://thecolliery.org/docs' }),
+    repoObj('Bankfire', { private: true, homepage: '', topics: [] }),
+    repoObj('Bankfire-gate', { private: true, homepage: '', topics: [] }),
+    repoObj('Chotmeter', { private: true, homepage: '', topics: [] }),
+    repoObj('ChotUnitDatum', { private: true, homepage: '', topics: [] }),
+    room('CoalBoard'), room('CoalFace'), room('CoalHearth'), room('CoalLedger'), room('CoalMine'), room('CoalTipple'), room('CoalWash'),
+    repoObj('Kolwen', { homepage: '', topics: [] }),
+    repoObj('template-article', { is_template: true, homepage: '', topics: [] }),
+    repoObj('template-private-working', { is_template: true, private: true, homepage: '', topics: [] }),
+    repoObj('template-published-code', { is_template: true, homepage: '', topics: [] }),
+  ];
+}
+
+test('formatDetailsTable: the live 16-repo org -> one row per repo, exactly the two Kolwen FAIL lines, and reconciled counts', () => {
+  const org = liveOrg();
+  const { table, fails, counts } = formatDetailsTable(org);
+  assert.equal(org.length, 16);
+  for (const r of org) assert.ok(table.some((l) => l.startsWith(r.name.padEnd(24))), `a row for ${r.name}`);
+  assert.deepEqual(fails, [
+    'FAIL Kolwen (public-other): no topics -- DOC-PATTERN §Repo details: every specific a searcher would type',
+    'FAIL Kolwen (public-other): website is empty -- DOC-PATTERN §Repo details: the org landing unless the tool has a better front door',
+  ]);
+  assert.deepEqual(counts, { ok: 8, fail: 1, na: 7 }, 'OK = 7 rooms + .github; FAIL = Kolwen; N/A = 4 private + 3 templates');
+  assert.equal(counts.ok + counts.fail + counts.na, org.length);
+});
+
+test('formatDetailsTable: a long description is truncated in the table (never the verdict) and the input is not mutated', () => {
+  const long = 'x'.repeat(300);
+  const org = [repoObj('CoalMine', { description: long })];
+  const before = JSON.stringify(org);
+  const { table } = formatDetailsTable(org);
+  const row = table.find((l) => l.startsWith('CoalMine'));
+  assert.ok(row.length < 200, row.length);
+  assert.ok(row.includes('...'));
+  assert.equal(JSON.stringify(org), before);
+});
+
+// ---- the CLI, spawned with a fetch stub preloaded (NODE_OPTIONS=--import) ---------------
+
+const SKELETON_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'skeleton-check.mjs');
+const DETAILS_STUB = `
+import fs from 'node:fs';
+const S = JSON.parse(process.env.STUB_STATE);
+globalThis.fetch = async (url, init = {}) => {
+  const p = String(url).replace('https://api.github.com', '');
+  fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ method: init.method || 'GET', path: p }) + '\\n');
+  if (p.startsWith('/orgs/TheColliery/repos')) {
+    const page = Number(new URL(String(url)).searchParams.get('page') || '1');
+    const headers = page < S.pages.length ? { link: '<https://api.github.com/orgs/TheColliery/repos?per_page=100&type=all&page=' + (page + 1) + '>; rel="next"' } : {};
+    return new Response(JSON.stringify(S.pages[page - 1]), { status: S.status || 200, headers });
+  }
+  return new Response('{}', { status: 404 });
+};
+`;
+
+function runDetails(pages, { token = 'stub-token', status } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'details-test-'));
+  const stubFile = path.join(dir, 'stub.mjs');
+  const logFile = path.join(dir, 'calls.jsonl');
+  fs.writeFileSync(stubFile, DETAILS_STUB);
+  fs.writeFileSync(logFile, '');
+  const env = sandboxEnv(dir, { NODE_OPTIONS: `--import=${pathToFileURL(stubFile).href}`, STUB_LOG: logFile, STUB_STATE: JSON.stringify({ pages, status }) });
+  if (token === null) delete env.GITHUB_TOKEN; else env.GITHUB_TOKEN = token;
+  const res = spawnSync(process.execPath, ['--max-old-space-size=512', SKELETON_SCRIPT, '--details'], { encoding: 'utf8', timeout: 60000, env });
+  const calls = fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  fs.rmSync(dir, { recursive: true, force: true });
+  return { res, calls };
+}
+
+test('skeleton-check.mjs --details (the live org shape): prints a row per repo, the Kolwen FAIL lines, exits 1 -- and sends ONLY reads (READ-ONLY rail)', () => {
+  const { res, calls } = runDetails([liveOrg()]);
+  assert.equal(res.status, 1, res.stdout + res.stderr);
+  assert.match(res.stdout, /FAIL Kolwen \(public-other\): no topics/);
+  assert.match(res.stdout, /FAIL Kolwen \(public-other\): website is empty/);
+  assert.match(res.stdout, /16 repos: 8 OK · 1 FAIL · 7 N\/A/);
+  assert.ok(calls.length >= 1);
+  assert.deepEqual(calls.filter((c) => c.method !== 'GET'), [], '--details must never write: no description, website, topic or visibility');
+});
+
+test('skeleton-check.mjs --details follows the Link: rel="next" header -- a repo on page 2 is judged, not silently dropped', () => {
+  const org = liveOrg();
+  const { res, calls } = runDetails([org.slice(0, 8), org.slice(8)]);
+  assert.match(res.stdout, /16 repos:/, res.stdout + res.stderr);
+  assert.match(res.stdout, /Kolwen/);
+  assert.equal(calls.filter((c) => c.path.startsWith('/orgs/TheColliery/repos')).length, 2);
+});
+
+test('skeleton-check.mjs --details with every repo at the floor: exit 0', () => {
+  const { res } = runDetails([[repoObj('CoalMine'), repoObj('template-x', { is_template: true, topics: [] })]]);
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.match(res.stdout, /2 repos: 1 OK · 0 FAIL · 1 N\/A/);
+});
+
+test('skeleton-check.mjs --details without GITHUB_TOKEN: FAILS loudly (the private repos would silently vanish from the table) and makes no call', () => {
+  const { res, calls } = runDetails([liveOrg()], { token: null });
+  assert.equal(res.status, 1);
+  assert.match(res.stderr + res.stdout, /GITHUB_TOKEN/);
+  assert.deepEqual(calls, []);
+});
+
+test('skeleton-check.mjs --details when the list call fails: exit 1 naming the HTTP status, never an empty "clean" table', () => {
+  const { res } = runDetails([[]], { status: 500 });
+  assert.equal(res.status, 1);
+  assert.match(res.stderr + res.stdout, /HTTP 500/);
+  assert.doesNotMatch(res.stdout, /0 repos: 0 OK/);
+});
+
+// UMB-112 row 22: diffSettings never looked at the repository GET's status, so a 403/404/5xx made every
+// repoPatch/secretScanning line read as ordinary DRIFT (exit 0) instead of a failed read.
+function scratchUmbrellaWithRoom(origin = 'TheColliery/Demo') {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skel-settings-'));
+  const SRC = path.dirname(SKELETON_SCRIPT);
+  const gh = path.join(root, '.github');
+  fs.mkdirSync(path.join(gh, 'scripts', 'lib'), { recursive: true });
+  fs.copyFileSync(SKELETON_SCRIPT, path.join(gh, 'scripts', 'skeleton-check.mjs'));
+  for (const f of fs.readdirSync(path.join(SRC, 'lib'))) fs.copyFileSync(path.join(SRC, 'lib', f), path.join(gh, 'scripts', 'lib', f));
+  fs.mkdirSync(path.join(gh, 'templates'), { recursive: true });
+  fs.copyFileSync(path.join(SRC, '..', 'templates', 'repo-settings.published-code.json'), path.join(gh, 'templates', 'repo-settings.published-code.json'));
+  const room = path.join(root, 'CoalWorks', 'Demo');
+  write(path.join(room, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/' + origin + '.git\n');
+  write(path.join(room, '.github', 'workflows', 'ci.yml'), 'x');
+  write(path.join(room, '.github', 'workflows', 'codeql.yml'), 'x');
+  return root;
+}
+function runSettingsWithStubStatus(status) {
+  const root = scratchUmbrellaWithRoom();
+  const stub = path.join(root, 'stub.mjs');
+  // a ruleset list is a list: an empty one, so the control below reaches the per-field verdicts (a bare {} is an answer that is not a list, a FAIL since UMB3-006)
+  fs.writeFileSync(stub, "globalThis.fetch = async (url) => new Response(String(url).includes('/rulesets') ? '[]' : '{}', { status: " + status + " });\n");
+  const res = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(root, '.github', 'scripts', 'skeleton-check.mjs'), '--settings'], {
+    encoding: 'utf8',
+    timeout: 60000,
+    env: sandboxEnv(root, { GITHUB_TOKEN: 'stub-token', NODE_OPTIONS: '--import=' + pathToFileURL(stub).href }),
+  });
+  fs.rmSync(root, { recursive: true, force: true });
+  return res;
+}
+
+test('skeleton-check.mjs --settings: a non-2xx repository GET is a FAIL naming the path and status, exit 1 -- never ordinary drift (UMB-112 row 22)', () => {
+  const res = runSettingsWithStubStatus(403);
+  assert.equal(res.status, 1, res.stdout + res.stderr);
+  assert.match(res.stdout, /\[settings\]: FAIL \(GET \/repos\/TheColliery\/Demo -> HTTP 403/);
+  assert.doesNotMatch(res.stdout, /repoPatch\.[A-Za-z_]+: DIFFERS/, 'no per-field verdict may be printed off a failed read');
+});
+
+test('skeleton-check.mjs --settings: a 200 repository GET still prints the per-field verdicts and no settings FAIL (UMB-112 row 22 control)', () => {
+  const res = runSettingsWithRoutes({ '/repos/TheColliery/Demo': { status: 200, json: { default_branch: 'main', has_wiki: true } }, '/repos/TheColliery/Demo/rulesets': { status: 200, json: [] } });
+  assert.doesNotMatch(res.stdout, /\[settings\]: FAIL/, res.stdout);
+  assert.match(res.stdout, /repoPatch\.has_wiki: DIFFERS \(want false, live true\)/);
+  assert.match(res.stdout, /repoPatch\.has_issues: UNREAD \(the answer omits the field; want true\)/);
+});
+
+// ---- 14h, UMB3-006 (CodeRabbit on skeleton-check.mjs: the workflow-token read, the ruleset list and its details) ----
+// A stub that answers each path (query string dropped) from a table: { status, json } or { pages: [...] } for a list read page by page.
+function runSettingsWithRoutes(routes, origin) {
+  const root = scratchUmbrellaWithRoom(origin);
+  const stub = path.join(root, 'stub.mjs');
+  fs.writeFileSync(stub, [
+    "import fs from 'node:fs';",
+    "const R = JSON.parse(process.env.STUB_ROUTES);",
+    "globalThis.fetch = async (url) => {",
+    "  const u = new URL(String(url));",
+    "  fs.appendFileSync(process.env.STUB_LOG, u.pathname + u.search + '\\n');",
+    "  const hit = R[u.pathname];",
+    "  if (!hit) return new Response('{}', { status: 200 });",
+    "  if (hit.pages) return new Response(JSON.stringify(hit.pages[Number(u.searchParams.get('page') || 1) - 1] ?? []), { status: 200 });",
+    "  if (hit.status === 204) return new Response(null, { status: 204 });",
+    "  return new Response(hit.json === undefined ? '{}' : JSON.stringify(hit.json), { status: hit.status });",
+    "};",
+    "",
+  ].join('\n'));
+  const res = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(root, '.github', 'scripts', 'skeleton-check.mjs'), '--settings'], {
+    encoding: 'utf8', timeout: 60000,
+    env: sandboxEnv(root, { GITHUB_TOKEN: 'stub-token', NODE_OPTIONS: '--import=' + pathToFileURL(stub).href, STUB_LOG: path.join(root, 'calls.txt'), STUB_ROUTES: JSON.stringify({ '/repos/TheColliery/Demo': { status: 200, json: { default_branch: 'main' } }, ...routes }) }),
+  });
+  res.calls = fs.existsSync(path.join(root, 'calls.txt')) ? fs.readFileSync(path.join(root, 'calls.txt'), 'utf8').split('\n').filter(Boolean) : [];
+  fs.rmSync(root, { recursive: true, force: true });
+  return res;
+}
+const SETTINGS_RULESET = JSON.parse(fs.readFileSync(path.join(path.dirname(SKELETON_SCRIPT), '..', 'templates', 'repo-settings.published-code.json'), 'utf8')).ruleset;
+
+test('skeleton-check.mjs --settings: a workflow-token read that is not 2xx is a FAIL naming the path and status, never per-field drift off an empty body (UMB3-006)', () => {
+  const bad = runSettingsWithRoutes({ '/repos/TheColliery/Demo/actions/permissions/workflow': { status: 403 }, '/repos/TheColliery/Demo/rulesets': { status: 200, json: [] } });
+  assert.equal(bad.status, 1, bad.stdout + bad.stderr);
+  assert.match(bad.stdout, /\[settings\]: FAIL \(GET \/repos\/TheColliery\/Demo\/actions\/permissions\/workflow -> HTTP 403/);
+  assert.doesNotMatch(bad.stdout, /actionsWorkflowToken\.[A-Za-z_]+: DIFFERS/);
+  const ok = runSettingsWithRoutes({ '/repos/TheColliery/Demo/actions/permissions/workflow': { status: 200, json: { default_workflow_permissions: 'read', can_approve_pull_request_reviews: false } }, '/repos/TheColliery/Demo/rulesets': { status: 200, json: [] } });
+  assert.doesNotMatch(ok.stdout, /\[settings\]: FAIL/, ok.stdout);
+  assert.match(ok.stdout, /actionsWorkflowToken\.default_workflow_permissions: identical/);
+});
+
+test('skeleton-check.mjs --settings: a ruleset list that fails or is not a list, and a ruleset detail that fails, are each a FAIL naming the path and status, never an empty or shorter set (UMB3-006)', () => {
+  const list500 = runSettingsWithRoutes({ '/repos/TheColliery/Demo/rulesets': { status: 500 } });
+  assert.equal(list500.status, 1, list500.stdout + list500.stderr);
+  assert.match(list500.stdout, /\[settings\]: FAIL \(GET \/repos\/TheColliery\/Demo\/rulesets -> HTTP 500/);
+  const notList = runSettingsWithRoutes({ '/repos/TheColliery/Demo/rulesets': { status: 200, json: { message: 'x' } } });
+  assert.equal(notList.status, 1);
+  assert.match(notList.stdout, /rulesets -> an answer that is not a list/);
+  const detail = runSettingsWithRoutes({ '/repos/TheColliery/Demo/rulesets': { status: 200, json: [{ id: 7 }] }, '/repos/TheColliery/Demo/rulesets/7': { status: 502 } });
+  assert.equal(detail.status, 1);
+  assert.match(detail.stdout, /\[settings\]: FAIL \(GET \/repos\/TheColliery\/Demo\/rulesets\/7 -> HTTP 502/);
+  assert.doesNotMatch(detail.stdout, /ruleset \(rules:/, 'no ruleset verdict is printed off a partial read');
+});
+
+test('skeleton-check.mjs --settings: the ruleset list follows its pages -- the canon main-guard on page 2 is found, not reported missing (UMB3-006)', () => {
+  const filler = Array.from({ length: 100 }, () => ({ id: 7 }));
+  const r = runSettingsWithRoutes({
+    '/repos/TheColliery/Demo/rulesets': { pages: [filler, [{ id: 8 }]] },
+    '/repos/TheColliery/Demo/rulesets/7': { status: 200, json: { id: 7, name: 'other', target: 'branch', enforcement: 'disabled', conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } }, rules: [], bypass_actors: [] } },
+    '/repos/TheColliery/Demo/rulesets/8': { status: 200, json: { id: 8, ...SETTINGS_RULESET } },
+  });
+  assert.doesNotMatch(r.stdout, /\[settings\]: FAIL/, r.stdout);
+  assert.match(r.stdout, /ruleset \(rules: [^)]*\): identical/, r.stdout);
+  assert.ok(r.calls.includes('/repos/TheColliery/Demo/rulesets?per_page=100&page=1'), 'page 1 is read with the parents (a ruleset inherited from the organization protects the repository too): ' + r.calls.join(' | '));
+  assert.ok(r.calls.includes('/repos/TheColliery/Demo/rulesets?per_page=100&page=2'), 'page 2 was requested');
+});
+
+// --- UMB-226: a no-remote change-request article cannot run a workflow ---
+// Gacha (Articles/GachaRateDesignDatum) is a folder inside the umbrella repo, which has zero remotes by rule:
+// a check.yml placed there would never execute, so ABSENT was a demand the room could only meet with a
+// workflow that never runs. N/A, with the reason, is the honest cell; a real remote keeps the demand.
+
+test('gitRemoteState: no .git of its own is "none" (a workflow in a subfolder never runs, remote or not)', () => {
+  const dir = makeScratch();
+  assert.equal(gitRemoteState(dir).state, 'none');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('gitRemoteState: a .git/config with no [remote] section is "none"; with one it is "present"', () => {
+  const dir = makeScratch();
+  write(path.join(dir, '.git', 'config'), '[core]\n\tbare = false\n');
+  assert.equal(gitRemoteState(dir).state, 'none');
+  write(path.join(dir, '.git', 'config'), '[core]\n\tbare = false\n[remote "origin"]\n\turl = https://github.com/TheColliery/X.git\n');
+  assert.equal(gitRemoteState(dir).state, 'present');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('gitRemoteState: a .git FILE (worktree or submodule) is "unknown" -- never claimed remote-less', () => {
+  const dir = makeScratch();
+  write(path.join(dir, '.git'), 'gitdir: ../elsewhere/.git/worktrees/x\n');
+  assert.equal(gitRemoteState(dir).state, 'unknown');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('noRemoteVerdict: only the change-request kind, only its two workflows, only when the remote is proven absent', () => {
+  const none = { state: 'none', reason: 'no .git of its own' };
+  assert.match(noRemoteVerdict('article (change-request)', '.github/workflows/check.yml', none), /^N\/A \(no git remote: no \.git of its own/);
+  assert.match(noRemoteVerdict('article (change-request)', '.github/workflows/watch-sources.yml', none), /^N\/A/);
+  assert.equal(noRemoteVerdict('article (change-request)', 'CONTRIBUTING.md', none), null);
+  assert.equal(noRemoteVerdict('article', '.github/workflows/check.yml', none), null);
+  assert.equal(noRemoteVerdict('article (change-request)', '.github/workflows/check.yml', { state: 'present' }), null);
+  assert.equal(noRemoteVerdict('article (change-request)', '.github/workflows/check.yml', { state: 'unknown' }), null);
+});
+
+function runWalkOnChangeRequestRoom(gitConfig) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skel-cr-'));
+  const SRC = path.dirname(SKELETON_SCRIPT);
+  const gh = path.join(root, '.github');
+  fs.mkdirSync(path.join(gh, 'scripts', 'lib'), { recursive: true });
+  fs.copyFileSync(SKELETON_SCRIPT, path.join(gh, 'scripts', 'skeleton-check.mjs'));
+  for (const f of fs.readdirSync(path.join(SRC, 'lib'))) fs.copyFileSync(path.join(SRC, 'lib', f), path.join(gh, 'scripts', 'lib', f));
+  fs.cpSync(path.join(SRC, '..', 'templates', 'article'), path.join(gh, 'templates', 'article'), { recursive: true });
+  const room = path.join(root, 'Articles', 'Demo');
+  write(path.join(room, ARTICLE_CHANGEREQUEST_MARKER), '');
+  if (gitConfig !== null) write(path.join(room, '.git', 'config'), gitConfig);
+  const res = spawnSync(process.execPath, ['--max-old-space-size=2048', path.join(gh, 'scripts', 'skeleton-check.mjs')], { encoding: 'utf8', env: sandboxEnv(root), timeout: 60000 });
+  fs.rmSync(root, { recursive: true, force: true });
+  return res;
+}
+
+test('skeleton-check.mjs: a no-remote change-request room reads check.yml + watch-sources.yml N/A with the reason -- RED before UMB-226 (both read ABSENT)', () => {
+  const res = runWalkOnChangeRequestRoom(null);
+  assert.match(res.stdout, /\.github\/workflows\/check\.yml: N\/A \(no git remote/, res.stdout);
+  assert.match(res.stdout, /\.github\/workflows\/watch-sources\.yml: N\/A \(no git remote/, res.stdout);
+  assert.match(res.stdout, /CONTRIBUTING\.md: ABSENT/, 'every other cell keeps its plain verdict');
+});
+
+test('skeleton-check.mjs: the same room WITH a remote still reads both workflows ABSENT (control)', () => {
+  const res = runWalkOnChangeRequestRoom('[remote "origin"]\n\turl = https://github.com/TheColliery/Demo.git\n');
+  assert.match(res.stdout, /\.github\/workflows\/check\.yml: ABSENT/, res.stdout);
+  assert.match(res.stdout, /\.github\/workflows\/watch-sources\.yml: ABSENT/, res.stdout);
+});
+
+// --- UMB-216: .coalboard/ is ignored in this repo and in every template ---
+// A board's output (.coalboard/proposed/, .coalboard/reports/) lands inside the scanned repo by rule;
+// `git check-ignore .coalboard/x` answered exit 1 on this public repo on 2026-09-25.
+test('.coalboard/ is an ignore line in this repo\'s .gitignore and in every template\'s (RED before UMB-216)', () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const files = ['.gitignore', 'templates/published-code/.gitignore', 'templates/private-working/.gitignore', 'templates/article/.gitignore'];
+  const missing = files.filter((f) => !fs.existsSync(path.join(root, f)) || !fs.readFileSync(path.join(root, f), 'utf8').split(/\r?\n/).includes('.coalboard/'));
+  assert.deepEqual(missing, []);
+});
+
+// Measured 2026-09-25 on the live tree: seven Coal* rooms read `kind: article` because each gained a
+// `.gitbook.yaml` (the GitBook contract, UMB-169) and classify() tested that file before the
+// published-code signature. A code repo that is ALSO GitBook-synced is still a code repo
+// (SERIES-CANON: the published-code row's publishing dialect is "N/A unless the repo also publishes
+// to GitBook"); the signature order decides, and it was wrong.
+test('classify: ci.yml + codeql.yml + .gitbook.yaml is published-code, not article -- a synced code repo (RED against the .gitbook.yaml-first order)', () => {
+  const dir = makeScratch();
+  write(path.join(dir, '.github', 'workflows', 'ci.yml'), 'x');
+  write(path.join(dir, '.github', 'workflows', 'codeql.yml'), 'x');
+  write(path.join(dir, '.gitbook.yaml'), 'root: ./docs');
+  assert.equal(classify(dir), 'published-code');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('SKELETON_FILES: every kind, the three article variants included, owns a .gitignore (RED before UMB-216)', () => {
+  for (const kind of Object.keys(SKELETON_FILES)) assert.ok(SKELETON_FILES[kind].includes('.gitignore'), `${kind} lists .gitignore`);
+});
+
+// UMB-380: a room whose .gitignore lacks scratchpad/ shows its agent scratch as untracked, and one broad `git add` publishes it
+// (measured 2026-10-03: two public rooms held 341 and 272 untracked scratch files). The article template already carried the line;
+// the published-code and private-working templates did not.
+test('scratchpad/ is an ignore line in every kind of template .gitignore (RED before UMB-380)', () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const files = ['templates/published-code/.gitignore', 'templates/private-working/.gitignore', 'templates/article/.gitignore'];
+  const missing = files.filter((f) => !fs.readFileSync(path.join(root, f), 'utf8').split(/\r?\n/).includes('scratchpad/'));
+  assert.deepEqual(missing, []);
+});
+
+// --- concurrency (UMB4-023): a workflow with no top-level `concurrency:` block is a finding ---
+
+const WF_WITH = 'name: X\non:\n  pull_request:\nconcurrency:\n  group: x-${{ github.ref }}\n  cancel-in-progress: true\njobs:\n  a:\n    runs-on: ubuntu-latest\n';
+const WF_WITHOUT = 'name: X\non:\n  pull_request:\njobs:\n  a:\n    runs-on: ubuntu-latest\n';
+
+test('hasTopLevelConcurrency: true for a top-level block, a string group, and CRLF', () => {
+  assert.equal(hasTopLevelConcurrency(WF_WITH), true);
+  assert.equal(hasTopLevelConcurrency('on: push\nconcurrency: ci-${{ github.ref }}\njobs: {}\n'), true);
+  assert.equal(hasTopLevelConcurrency(WF_WITH.replace(/\n/g, '\r\n')), true);
+});
+
+test('hasTopLevelConcurrency: false when absent, job-level only, or only in a comment', () => {
+  assert.equal(hasTopLevelConcurrency(WF_WITHOUT), false);
+  assert.equal(hasTopLevelConcurrency('jobs:\n  a:\n    concurrency: a\n    runs-on: x\n'), false);
+  assert.equal(hasTopLevelConcurrency('# concurrency: x\non: push\njobs: {}\n'), false);
+  assert.equal(hasTopLevelConcurrency('on: push\nconcurrency_note: x\njobs: {}\n'), false);
+});
+
+test('workflowsMissingConcurrency: names only the workflow without the group, sorted, .yml and .yaml alike', () => {
+  const root = makeScratch();
+  const wf = path.join(root, 'r', '.github', 'workflows');
+  write(path.join(wf, 'ci.yml'), WF_WITH);
+  write(path.join(wf, 'skill-checks.yml'), WF_WITHOUT);
+  write(path.join(wf, 'a.yaml'), WF_WITHOUT);
+  write(path.join(wf, 'README.md'), 'not a workflow');
+  write(path.join(wf, 'sub', 'nested.yml'), WF_WITHOUT);
+  write(path.join(wf, 'dir.yml', 'x'), ''); // a folder named like a workflow is no workflow
+  assert.deepEqual(workflowsMissingConcurrency(path.join(root, 'r')), ['a.yaml', 'skill-checks.yml']);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('workflowsMissingConcurrency: a repo with no workflows folder has nothing to report', () => {
+  const root = makeScratch();
+  fs.mkdirSync(path.join(root, 'r'));
+  assert.deepEqual(workflowsMissingConcurrency(path.join(root, 'r')), []);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('every canon workflow template carries a top-level concurrency group (SERIES-CANON item 1)', () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const dirs = [];
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (!e.isDirectory()) continue;
+      if (p.endsWith(path.join('.github', 'workflows'))) dirs.push(p); else walk(p);
+    }
+  };
+  walk(path.join(root, 'templates'));
+  assert.ok(dirs.length >= 3, `expected the template workflow folders, found ${dirs.length}`);
+  const missing = dirs.flatMap((d) => workflowsMissingConcurrency(path.dirname(path.dirname(d))).map((f) => path.relative(root, path.join(d, f))));
+  assert.deepEqual(missing, []);
+});
+
+// 15i (the reviewer's LOW on 15c/15d): a licence-family file a template SHIPS is a file skeleton-check must flag when a live room of that kind lacks it.
+// templates/private-working gained a NOTICE (the holder and year) while its SKELETON_FILES row did not, so a private room without one went unflagged.
+test('SKELETON_FILES: every LICENSE and NOTICE a template ships is skeleton-owned for that kind', () => {
+  const templates = path.join(path.dirname(SKELETON_SCRIPT), '..', 'templates');
+  for (const kind of ['published-code', 'private-working', 'article']) {
+    for (const name of ['LICENSE', 'NOTICE']) {
+      if (fs.existsSync(path.join(templates, kind, name))) assert.ok(SKELETON_FILES[kind].includes(name), `${kind} ships ${name} but does not own it`);
+    }
+  }
+});
+
+// 16a (15i LOW-1, CodeRabbit t339): a live room fills a template's {{TOKEN}} slots, so a byte compare read every room's NOTICE as DIFFERS forever.
+// Filled slots are the template; a slot line kept word for word is not filled (the slot match alone would pass it); a line that only mentions a
+// token is not a slot; a different shape stays drift.
+test('placeholderVerdict: a filled NOTICE is the template, a slot left unfilled is a finding, a mention of a token is not, another shape is drift', () => {
+  const filled = 'CoalMine\nCopyright 2026 HetCreep\n\nThis product is part of the TheColliery series (https://github.com/TheColliery)\nand is licensed under Apache-2.0.\n';
+  assert.equal(placeholderVerdict(NOTICE_SOURCE, filled), 'filled');
+  assert.equal(placeholderVerdict(NOTICE_SOURCE, filled.replace(/\n/g, '\r\n')), 'filled', 'CRLF is the same text');
+  assert.equal(placeholderVerdict(NOTICE_SOURCE, NOTICE_SOURCE), 'unfilled');
+  assert.equal(placeholderVerdict(NOTICE_SOURCE, filled.replace('CoalMine', '{{REPO_NAME}}')), 'unfilled');
+  assert.equal(placeholderVerdict('# {{REPO_NAME}} fence.\nrun\n', '# Bankfire fence (the template\'s {{REPO_NAME}} filled).\nrun\n'), null, 'a mention is not a slot, and the shape differs');
+  assert.equal(placeholderVerdict(NOTICE_SOURCE, 'Bankfire\nCopyright (c) 2026 HetCreep\n\nPortions generated with AI assistance.\n'), null);
+  assert.equal(placeholderVerdict('no slot here\n', 'no slot here\n'), null);
+});
+
+// 16b (the review of 4be36a3, A-M1 and A-L1): a slot line with one slot filled and another left as {{TOKEN}} is not filled (the slot match alone
+// lets a slot's fill be the token itself), and a raw copy with CRLF line ends is a slot left unfilled, as its LF copy is.
+test('placeholderVerdict: a line with one slot filled and one left, or a slot filled with a token, is unfilled; a raw CRLF copy is unfilled', () => {
+  const filled = 'CoalMine\nCopyright 2026 HetCreep\n\nThis product is part of the TheColliery series (https://github.com/TheColliery)\nand is licensed under Apache-2.0.\n';
+  assert.equal(placeholderVerdict(NOTICE_SOURCE, filled.replace('HetCreep', '{{COPYRIGHT_HOLDER}}')), 'unfilled', 'holder left');
+  assert.equal(placeholderVerdict(NOTICE_SOURCE, filled.replace('Apache-2.0.', 'the {{LICENSE_BADGE}} licence.')), 'unfilled', 'a fill that holds a token');
+  assert.equal(placeholderVerdict(NOTICE_SOURCE, NOTICE_SOURCE.replace(/\n/g, '\r\n')), 'unfilled', 'a raw CRLF copy');
+  assert.equal(placeholderVerdict(NOTICE_SOURCE, filled), 'filled', 'every slot filled stays filled');
+});
+
+// 2026-12-03: --settings judges a gate the canon states differently against what the row states, and every other repository's gate as before.
+test('skeleton-check.mjs --settings: the named repository\'s gate (pull_request rule, empty bypass) reads as a named divergence, a removed rule reads DIFFERS, and the same shape elsewhere still DIFFERS -- RED before 03g', () => {
+  const pull = { required_approving_review_count: 0, dismiss_stale_reviews_on_push: false, required_reviewers: [], require_code_owner_review: false, dismissal_restriction: { enabled: false, allowed_actors: [] }, require_last_push_approval: false, required_review_thread_resolution: false, require_extra_approval_for_unattributed_changes: true, allowed_merge_methods: ['merge', 'squash', 'rebase'] };
+  const gate = (rules) => ({ id: 9, name: 'dependabot-auto-merge-gate', target: 'branch', enforcement: 'active', conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } }, bypass_actors: [], rules: [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'all-green', integration_id: 15368 }] } }, ...rules] });
+  const run = (origin, rules) => runSettingsWithRoutes({ ['/repos/' + origin]: { status: 200, json: { default_branch: 'main' } }, ['/repos/' + origin + '/rulesets']: { status: 200, json: [{ id: 9 }] }, ['/repos/' + origin + '/rulesets/9']: { status: 200, json: gate(rules) } }, origin).stdout;
+  const named = run('Kolwen-AI/Kolwen', [{ type: 'pull_request', parameters: pull }]);
+  assert.match(named, /ruleset "dependabot-auto-merge-gate" bypass_actors: identical[^\n]*NAMED DIVERGENCE/);
+  assert.match(named, /ruleset "dependabot-auto-merge-gate" pull_request rule: identical[^\n]*NAMED DIVERGENCE/);
+  assert.doesNotMatch(named, /bypass_actors: DIFFERS/);
+  assert.match(run('Kolwen-AI/Kolwen', []), /pull_request rule: DIFFERS \(no pull_request rule on the gate/);
+  const other = run('TheColliery/Demo', [{ type: 'pull_request', parameters: pull }]);
+  assert.match(other, /bypass_actors: DIFFERS \(want \[\{"actor_id":5/, 'every other repository: as before');
+  assert.doesNotMatch(other, /NAMED DIVERGENCE|pull_request rule:/);
+});
+
+// ---- UMB4-171: what --settings counts. A field the answer omits is UNREAD (never DIFFERS, never counted); a real DIFFERS and a failed read raise the exit.
+// The fixture of record is the count of 2026-12-03 on a read token: 80 lines then printed DIFFERS, 79 of them merge-setting fields that token cannot see, and one real.
+const PUBLISHED_ROOMS = ['CoalBoard', 'CoalFace', 'CoalGob', 'CoalHearth', 'CoalLedger', 'CoalMine', 'CoalTipple', 'CoalWash', 'Kolwen'];
+const PRIVATE_ROOMS = ['Bankfire', 'Bankfire-gate', 'Chotmeter', 'ci-evidence', 'Pithead'];
+const settingsSpec = (kind) => JSON.parse(fs.readFileSync(path.join(path.dirname(SKELETON_SCRIPT), '..', 'templates', `repo-settings.${kind}.json`), 'utf8'));
+function runFleet({ realDifference, plant = '' }) {
+  const root = scratchUmbrellaWithRoom();
+  const SRC = path.dirname(SKELETON_SCRIPT);
+  fs.rmSync(path.join(root, 'CoalWorks', 'Demo'), { recursive: true, force: true });
+  fs.copyFileSync(path.join(SRC, '..', 'templates', 'repo-settings.private-working.json'), path.join(root, '.github', 'templates', 'repo-settings.private-working.json'));
+  const group = 'concurrency:\n  group: g\n';
+  for (const name of [...PUBLISHED_ROOMS, ...PRIVATE_ROOMS]) {
+    const room = path.join(root, 'CoalWorks', name);
+    write(path.join(room, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/TheColliery/' + name + '.git\n');
+    if (PRIVATE_ROOMS.includes(name)) write(path.join(room, '.private-working'), '');
+    else for (const wf of ['ci.yml', 'codeql.yml']) write(path.join(room, '.github', 'workflows', wf), group);
+  }
+  const spec = settingsSpec('published-code');
+  const rulesets = [
+    { id: 1, ...spec.ruleset },
+    { id: 2, ...spec.tagRuleset },
+    { id: 3, name: 'dependabot-auto-merge-gate', target: 'branch', enforcement: 'active', conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } }, bypass_actors: [{ actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'always' }], rules: [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'all-green', integration_id: 15368 }] } }] },
+  ];
+  const leftover = { id: 9, name: 'Code Quality Copilot review for default branch', target: 'branch', enforcement: 'disabled', rules: [{ type: 'copilot_code_review' }] };
+  const stub = path.join(root, 'stub.mjs');
+  fs.writeFileSync(stub, [
+    'const SETS = ' + JSON.stringify(rulesets) + ';',
+    'const LEFT = ' + JSON.stringify(leftover) + ';',
+    'globalThis.fetch = async (url) => {',
+    '  const u = new URL(String(url));',
+    "  const [, , , name, ...rest] = u.pathname.split('/');",
+    "  const tail = rest.join('/');",
+    '  const say = (json) => new Response(JSON.stringify(json), { status: 200 });',
+    // one planted violation, in one room
+    "  const plant = name === 'CoalMine' ? process.env.PLANT : '';",
+    "  const refused = { repo403: '', alerts403: 'vulnerability-alerts', pvr403: 'private-vulnerability-reporting', token403: 'actions/permissions/workflow', rulesets403: 'rulesets' };",
+    "  if (refused[plant] === tail) return new Response('{}', { status: 403 });",
+    '  let sets = SETS;',
+    "  if (plant === 'guardMissing') sets = SETS.filter((s) => s.id !== 1);",
+    "  if (plant === 'tagMissing') sets = SETS.filter((s) => s.id !== 2);",
+    "  if (plant === 'guardBypass') sets = SETS.map((s) => (s.id === 1 ? { ...s, bypass_actors: [{ actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'always' }] } : s));",
+    "  if (plant === 'tagBypass') sets = SETS.map((s) => (s.id === 2 ? { ...s, bypass_actors: [{ actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'always' }] } : s));",
+    "  if (plant === 'gateBypass') sets = SETS.map((s) => (s.id === 3 ? { ...s, bypass_actors: [] } : s));",
+    "  if (plant === 'gateSource') sets = SETS.map((s) => (s.id === 3 ? { ...s, rules: [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'all-green' }] } }] } : s));",
+    "  if (plant === 'leftover') sets = [...SETS, LEFT];",
+    // the repository answer carries every non-merge field, and no merge field: that is what the read token sees
+    "  if (tail === '') return say({ default_branch: 'main', security_and_analysis: { secret_scanning: { status: plant === 'secret' ? 'disabled' : 'enabled' } }, is_template: false, has_issues: !(name === 'Bankfire-gate' && process.env.REAL === '1'), has_wiki: false, has_projects: false, has_discussions: false });",
+    "  if (tail === 'vulnerability-alerts') return new Response(null, { status: plant === 'alerts404' ? 404 : 204 });",
+    "  if (tail === 'private-vulnerability-reporting') return say({ enabled: plant !== 'pvrOff' });",
+    "  if (tail === 'actions/permissions/workflow') return say({ default_workflow_permissions: 'read', can_approve_pull_request_reviews: false });",
+    "  if (tail === 'rulesets') return say(Number(u.searchParams.get('page') || 1) === 1 ? sets.map((s) => ({ id: s.id })) : []);",
+    "  return say(sets.find((s) => 'rulesets/' + s.id === tail) ?? {});",
+    '};',
+    '',
+  ].join('\n'));
+  const res = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(root, '.github', 'scripts', 'skeleton-check.mjs'), '--settings'], {
+    encoding: 'utf8', timeout: 60000, env: sandboxEnv(root, { GITHUB_TOKEN: 'stub-token', REAL: realDifference ? '1' : '0', PLANT: plant, NODE_OPTIONS: '--import=' + pathToFileURL(stub).href }),
+  });
+  fs.rmSync(root, { recursive: true, force: true });
+  return res;
+}
+const lines = (text, re) => text.split('\n').filter((l) => re.test(l)).length;
+
+test('skeleton-check.mjs --settings on the fleet of record: 79 omitted fields read UNREAD, the one real difference reads DIFFERS and is the exit, and both counts are in the summary -- RED before UMB4-171', () => {
+  const r = runFleet({ realDifference: true });
+  assert.equal(lines(r.stdout, /^    \S.*: UNREAD \(/), 79, r.stdout);
+  assert.equal(lines(r.stdout, /^    \S.*: DIFFERS/), 1, r.stdout);
+  assert.match(r.stdout, /repoPatch\.has_issues: DIFFERS \(want true, live false\)/);
+  assert.match(r.stdout, /^--settings: 1 DIFFERS, 0 failed read\(s\), 79 UNREAD \(the answer omits the field: not counted\), 0 repositor\(ies\) skipped$/m);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /^FAIL: 1 counted -- 0 read or compare error\(s\), 0 LICENSE finding\(s\), 0 workflow\(s\) with no concurrency group, 1 --settings DIFFERS, 0 failed --settings read\(s\)\./m);
+});
+
+// Every place that counts into the exit has its own planted violation: a count dropped at any one of them turns that row red.
+for (const [plant, differs, failedReads, named] of [
+  ['secret', 1, 0, /secretScanning: DIFFERS \(want enabled, live disabled\)/],
+  ['alerts404', 1, 0, /vulnerabilityAlerts: DIFFERS \(HTTP 404/],
+  ['pvrOff', 1, 0, /privateVulnerabilityReporting: DIFFERS/],
+  ['guardMissing', 1, 0, /ruleset \(rules: deletion\+non_fast_forward, empty bypass\): DIFFERS \(no active branch ruleset/],
+  ['tagMissing', 1, 0, /tagRuleset \([^\n]*\): DIFFERS \(no active tag ruleset/],
+  ['guardBypass', 1, 0, /ruleset \(rules: deletion\+non_fast_forward, empty bypass\): DIFFERS \(an active ruleset covers deletion\+non_fast_forward but its bypass list is not empty/],
+  // the tag line's reason is not pinned: for a bypassed tag ruleset it still reads "no active tag ruleset covers it"
+  ['tagBypass', 1, 0, /tagRuleset \([^\n]*empty bypass\): DIFFERS \(/],
+  ['gateBypass', 1, 0, /"dependabot-auto-merge-gate" bypass_actors: DIFFERS/],
+  ['gateSource', 1, 0, /"dependabot-auto-merge-gate" check source: DIFFERS/],
+  ['leftover', 1, 0, /leftoverRuleset "Code Quality Copilot review for default branch" \(id 9\): DIFFERS/],
+  ['repo403', 0, 1, /\[settings\]: FAIL \(GET \/repos\/TheColliery\/CoalMine -> HTTP 403\)/],
+  ['alerts403', 0, 1, /\[settings\]: FAIL \(GET [^ ]*\/vulnerability-alerts -> HTTP 403\)/],
+  ['pvr403', 0, 1, /\[settings\]: FAIL \(GET [^ ]*\/private-vulnerability-reporting -> HTTP 403\)/],
+  ['token403', 0, 1, /\[settings\]: FAIL \(GET [^ ]*\/actions\/permissions\/workflow -> HTTP 403\)/],
+  ['rulesets403', 0, 1, /\[settings\]: FAIL \(GET [^ ]*\/rulesets[^ ]* -> HTTP 403\)/],
+]) {
+  test(`skeleton-check.mjs --settings counts the planted violation "${plant}" into the exit, alone`, () => {
+    const r = runFleet({ realDifference: false, plant });
+    assert.match(r.stdout, named, r.stdout.slice(-6000));
+    assert.match(r.stdout, new RegExp(`^--settings: ${differs} DIFFERS, ${failedReads} failed read\\(s\\), \\d+ UNREAD `, 'm'));
+    assert.match(r.stderr, /^FAIL: 1 counted -- /m);
+    assert.equal(r.status, 1, r.stdout.slice(-4000) + r.stderr);
+  });
+}
+
+test('skeleton-check.mjs --settings: the same fleet with nothing really different exits 0 and still names the 79 UNREAD -- RED before UMB4-171', () => {
+  const r = runFleet({ realDifference: false });
+  assert.equal(r.status, 0, r.stdout.slice(-4000) + r.stderr);
+  assert.match(r.stdout, /^--settings: 0 DIFFERS, 0 failed read\(s\), 79 UNREAD /m);
+  assert.doesNotMatch(r.stderr, /FAIL:/);
+});
+
+test('skeleton-check.mjs --settings: an alerts or private-reporting read that is refused is a failed read, never a difference; a 404 on alerts is the feature off -- RED before UMB4-171', () => {
+  const base = '/repos/TheColliery/Demo';
+  const rules = { [base + '/rulesets']: { status: 200, json: [] } };
+  for (const tail of ['/vulnerability-alerts', '/private-vulnerability-reporting']) {
+    const routes = { ...rules, [base + '/vulnerability-alerts']: { status: 204 }, [base + tail]: { status: 403 } };
+    const r = runSettingsWithRoutes(routes);
+    assert.match(r.stdout, new RegExp(`\\[settings\\]: FAIL \\(GET ${base}${tail} -> HTTP 403\\)`), r.stdout);
+    assert.match(r.stdout, /, 1 failed read\(s\), /);
+    const after = r.stdout.slice(r.stdout.indexOf('[settings]: FAIL'));
+    assert.match(after, /actionsWorkflowToken\.default_workflow_permissions: /, 'a refused read costs its own lines only: the reads after it are still judged');
+    assert.match(after, /ruleset \(rules: /);
+    assert.equal(r.status, 1);
+  }
+  const off = runSettingsWithRoutes({ ...rules, [base + '/vulnerability-alerts']: { status: 404 } });
+  assert.match(off.stdout, /vulnerabilityAlerts: DIFFERS \(HTTP 404, expected 204 enabled\)/);
+  assert.match(off.stdout, /privateVulnerabilityReporting: UNREAD \(/, 'an answer with no enabled field says nothing');
+  assert.match(off.stdout, /secretScanning: UNREAD \(/);
+});
+
+test('skeleton-check.mjs --settings: a 2xx repository or workflow-token answer that is not an object is a failed read, never a page of UNREAD -- RED before UMB4-171', () => {
+  const base = '/repos/TheColliery/Demo';
+  const repo = runSettingsWithRoutes({ [base]: { status: 200, json: 'x' } });
+  assert.match(repo.stdout, /\[settings\]: FAIL \(GET \/repos\/TheColliery\/Demo -> an answer that is not an object\)/, repo.stdout);
+  assert.equal(lines(repo.stdout, /^    \S.*: UNREAD \(/), 0, 'no settings line is printed off it');
+  const token = runSettingsWithRoutes({ [base + '/vulnerability-alerts']: { status: 204 }, [base + '/actions/permissions/workflow']: { status: 200, json: null } });
+  assert.match(token.stdout, /actions\/permissions\/workflow -> an answer that is not an object/, token.stdout);
+  // an array is an object to `typeof`, and none of these two endpoints answers one
+  const list = runSettingsWithRoutes({ [base]: { status: 200, json: [] } });
+  assert.match(list.stdout, /\[settings\]: FAIL \(GET \/repos\/TheColliery\/Demo -> an answer that is not an object\)/, list.stdout);
+  assert.equal(lines(list.stdout, /^    \S.*: UNREAD \(/), 0, 'no settings line is printed off an array');
+  const tokenList = runSettingsWithRoutes({ [base + '/vulnerability-alerts']: { status: 204 }, [base + '/actions/permissions/workflow']: { status: 200, json: [] } });
+  assert.match(tokenList.stdout, /actions\/permissions\/workflow -> an answer that is not an object/, tokenList.stdout);
+});
+
+test('skeleton-check.mjs --settings: a ruleset answer with no bypass list shows neither an empty list nor a full one: UNREAD, where it used to read identical -- RED before UMB4-171', () => {
+  const base = '/repos/TheColliery/Demo';
+  const spec = settingsSpec('published-code');
+  const bare = (rs) => { const { bypass_actors: dropped, ...rest } = rs; return rest; };
+  const r = runSettingsWithRoutes({
+    [base + '/vulnerability-alerts']: { status: 204 },
+    [base + '/rulesets']: { status: 200, json: [{ id: 1 }, { id: 2 }] },
+    [base + '/rulesets/1']: { status: 200, json: { id: 1, ...bare(spec.ruleset) } },
+    [base + '/rulesets/2']: { status: 200, json: { id: 2, ...bare(spec.tagRuleset) } },
+  });
+  assert.match(r.stdout, /ruleset \(rules: deletion\+non_fast_forward, empty bypass\): UNREAD \(/, r.stdout);
+  assert.match(r.stdout, /tagRuleset \([^\n]*\): UNREAD \(/, r.stdout);
 });

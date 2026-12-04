@@ -3,6 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'node:url';
+import os from 'node:os';
+import { sandboxEnv } from './lib/sandbox-env.mjs';
+
+// the folder a child of these tests takes for its home and temp folder when a test has none of its own
+const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'license-box-'));
+test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
+import { createHash } from 'node:crypto';
 import { isLicenseStub, STUB_MAX_LINES, identifyLicense, normalizeLicenseId, licenseIdentityMismatches } from './lib/license-check-lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -39,9 +46,18 @@ test('isLicenseStub: a real MIT LICENSE (short but substantive) is NOT a stub --
   assert.equal(isLicenseStub(MIT_TEXT), false);
 });
 
-test('isLicenseStub: the actual measured templates/article/LICENSE stub IS a stub', () => {
-  const content = fs.readFileSync(path.join(HERE, '..', 'templates', 'article', 'LICENSE'), 'utf8');
-  assert.equal(isLicenseStub(content), true);
+// UMB-112 row 13: the measured UMB-054 defect (a 19-line pointer to the CC BY-NC-ND 4.0
+// legalcode) is CLOSED -- the template now carries the legalcode itself. The verbatim
+// property is pinned by content, no network: the LAST 19,127 bytes of the file are
+// creativecommons.org's legalcode.txt (fetched twice, byte-equal, sha256 below, and equal to
+// the pinned copy Articles/GachaRateDesignDatum/LICENSE already carries).
+test('templates/article/LICENSE carries the FULL CC BY-NC-ND 4.0 legalcode: not a stub, identified, and its legalcode block is byte-identical to the pinned upstream text', () => {
+  const buf = fs.readFileSync(path.join(HERE, '..', 'templates', 'article', 'LICENSE'));
+  const content = buf.toString('utf8');
+  assert.equal(isLicenseStub(content), false, 'the article template LICENSE must not be a pointer stub');
+  assert.equal(identifyLicense(content), 'CC-BY-NC-ND-4.0');
+  assert.ok(buf.length > 19127, 'header + legalcode must be longer than the legalcode alone');
+  assert.equal(createHash('sha256').update(buf.subarray(buf.length - 19127)).digest('hex'), '38762e3777f4ec00a6f769062a7c3f704fb78ce08303ecff88558da4c49cf9ea');
 });
 
 test('isLicenseStub: the actual templates/published-code/LICENSE (full Apache-2.0) is NOT a stub', () => {
@@ -200,6 +216,158 @@ test('licenseIdentityMismatches: an unidentifiable body (the real Kolwen/CoalKil
   assert.deepEqual(licenseIdentityMismatches(bespoke, REAL_README_BADGE_MIT, REAL_NOTICE_MIT), []);
 });
 
-test('licenseIdentityMismatches: absent README/NOTICE (empty strings, the real private-working shape -- no NOTICE shipped) -> no mismatches, an absent surface has nothing to contradict', () => {
+test('licenseIdentityMismatches: absent README/NOTICE (empty strings, a repo that ships neither) -> no mismatches, an absent surface has nothing to contradict', () => {
   assert.deepEqual(licenseIdentityMismatches(REAL_APACHE_TEXT, '', ''), []);
+});
+
+// ---------------------------------------------------------------------------------
+// UMB-123 -- the two false positives `skeleton-check --clone` carried against the
+// template repo itself (measured 2026-09-19): (1) its README keeps the deliberate
+// `{{LICENSE_BADGE}}` placeholder a scaffold fills; (2) its NOTICE spells the licence by
+// its official long name, "the Apache License, Version 2.0", not by SPDX id.
+
+const TEMPLATE_README_BADGE = '![license](https://img.shields.io/badge/license-{{LICENSE_BADGE}}-blue)\n';
+const TEMPLATE_REPO_NOTICE = '{{REPO_NAME}}\nCopyright {{YEAR}} {{COPYRIGHT_HOLDER}}\n\nThis product is part of the TheColliery series (https://github.com/TheColliery)\nand is licensed under the Apache License, Version 2.0.\n';
+
+test('normalizeLicenseId: the official long name of Apache-2.0 (with or without a leading "the") equals the SPDX id -- RED before the alias', () => {
+  assert.equal(normalizeLicenseId('the Apache License, Version 2.0'), normalizeLicenseId('Apache-2.0'));
+  assert.equal(normalizeLicenseId('Apache License, Version 2.0'), normalizeLicenseId('Apache-2.0'));
+  assert.equal(normalizeLicenseId('Apache License 2.0'), normalizeLicenseId('Apache-2.0'));
+});
+
+test('normalizeLicenseId: the long-name alias does not widen into other licences or versions', () => {
+  assert.notEqual(normalizeLicenseId('the Apache License, Version 1.1'), normalizeLicenseId('Apache-2.0'));
+  assert.notEqual(normalizeLicenseId('the MIT License'), normalizeLicenseId('Apache-2.0'));
+  assert.notEqual(normalizeLicenseId('the Apache License, Version 2.0 with exceptions'), normalizeLicenseId('Apache-2.0'));
+});
+
+test('licenseIdentityMismatches: a NOTICE that names Apache-2.0 by its long name is NOT a mismatch (any repo, not only a template)', () => {
+  assert.deepEqual(licenseIdentityMismatches(REAL_APACHE_TEXT, REAL_README_BADGE_MATCHING, TEMPLATE_REPO_NOTICE), []);
+});
+
+test('licenseIdentityMismatches: a long-name NOTICE for a DIFFERENT licence is still a mismatch', () => {
+  const notice = 'x\nand is licensed under the MIT License.\n';
+  const result = licenseIdentityMismatches(REAL_APACHE_TEXT, REAL_README_BADGE_MATCHING, notice);
+  assert.equal(result.length, 1);
+  assert.match(result[0], /NOTICE says "the MIT License"/);
+});
+
+test('licenseIdentityMismatches: a REAL repo whose README badge is still the {{LICENSE_BADGE}} placeholder IS flagged -- the default mode is unchanged', () => {
+  const result = licenseIdentityMismatches(REAL_APACHE_TEXT, TEMPLATE_README_BADGE, '');
+  assert.equal(result.length, 1);
+  assert.match(result[0], /README badge says "\{\{LICENSE_BADGE\}\}"/);
+});
+
+test('licenseIdentityMismatches: { templateRepo: true } accepts the {{...}} placeholder badge AND NOTICE token -- RED before the option', () => {
+  assert.deepEqual(licenseIdentityMismatches(REAL_APACHE_TEXT, TEMPLATE_README_BADGE, '', { templateRepo: true }), []);
+  const tokenNotice = 'x\nand is licensed under {{LICENSE_BADGE}}.\n';
+  assert.deepEqual(licenseIdentityMismatches(REAL_APACHE_TEXT, REAL_README_BADGE_MATCHING, tokenNotice, { templateRepo: true }), []);
+});
+
+test('licenseIdentityMismatches: { templateRepo: true } skips ONLY placeholders -- a real wrong badge in a template repo is still flagged', () => {
+  const result = licenseIdentityMismatches(REAL_APACHE_TEXT, REAL_README_BADGE_MIT, '', { templateRepo: true });
+  assert.equal(result.length, 1);
+  assert.match(result[0], /README badge says "MIT"/);
+});
+
+// UMB-112 row 8: warranty/indemnity words ALONE made a short pointer read as a full licence.
+test('isLicenseStub: a short DISCLAIMER-only body (warranty and indemnity words, no GRANT) is a STUB (UMB-112 row 8)', () => {
+  const disclaimerOnly = [
+    'Example Article', '',
+    'Provided AS IS, WITHOUT WARRANTY OF ANY KIND. The author disclaims all',
+    'warranties and offers no indemnification.', '',
+    'See https://example.org/licence for the terms.', '',
+  ].join('\n');
+  assert.equal(isLicenseStub(disclaimerOnly), true);
+});
+
+test('isLicenseStub: a short body carrying a GRANT idiom is NOT a stub, with or without a disclaimer -- ISC / BSD / Apache-style openings (UMB-112 row 8)', () => {
+  const isc = 'ISC License\n\nCopyright (c) 2026 Example\n\nPermission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted.\n';
+  const bsd = 'BSD 2-Clause\n\nCopyright (c) 2026 Example\n\nRedistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met.\n';
+  const apache = 'Apache License 2.0\n\nSubject to the terms of this License, each Contributor hereby grants to You a perpetual, worldwide licence.\n';
+  for (const body of [isc, bsd, apache]) assert.equal(isLicenseStub(body), false, body.split('\n')[0]);
+});
+
+// The grant-only reading of row 8 would have called these REAL files stubs (measured on the live
+// Bankfire and Kolwen LICENSE files, 2026-09-21): a proprietary licence grants nothing and reserves
+// everything, so "All rights reserved" + "prior written permission" are its terms.
+test('isLicenseStub: a short PROPRIETARY licence (all rights reserved, prior written permission, no grant) is NOT a stub (UMB-112 row 8 control)', () => {
+  const proprietary = [
+    'Example — Repository License', '',
+    'Copyright (c) 2026 Example. All rights reserved.', '',
+    'The contents of this repository are proprietary and confidential. No part of it may be',
+    'reproduced, distributed, or transmitted in any form without prior written permission',
+    'from the copyright holder.', '',
+    'THIS SOFTWARE IS PROVIDED WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.', '',
+  ].join('\n');
+  assert.equal(isLicenseStub(proprietary), false);
+});
+
+// UMB-112 residue (5): new-repo.mjs copies the WORKING-TREE bytes of a template LICENSE. On a Windows
+// checkout core.autocrlf=true rewrites an unpinned file to CRLF, so the same template would scaffold
+// different legal-text bytes per platform. Every template LICENSE must therefore have platform-
+// independent bytes: either text UNSET (article, private-working: root .gitattributes) or eol pinned
+// to lf (published-code: its own nested .gitattributes, which BEATS a root line for that path --
+// measured with git check-attr, so a root '-text' for it would be a dead line).
+test('every templates/*/LICENSE has platform-independent bytes (text unset, or eol=lf)', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const nodeFs = await import('node:fs');
+  const nodePath = await import('node:path');
+  const repo = nodePath.resolve(nodePath.dirname(fileURLToPath(import.meta.url)), '..');
+  const dirs = nodeFs.readdirSync(nodePath.join(repo, 'templates'), { withFileTypes: true }).filter((d) => d.isDirectory());
+  const licenses = dirs.map((d) => 'templates/' + d.name + '/LICENSE').filter((p) => nodeFs.existsSync(nodePath.join(repo, p)));
+  assert.ok(licenses.length >= 3, 'templates with a LICENSE found: ' + licenses.join(','));
+  const bad = [];
+  for (const p of licenses) {
+    const r = spawnSync('git', ['check-attr', 'text', 'eol', '--', p], { cwd: repo, encoding: 'utf8', env: sandboxEnv(BOX), timeout: 30000 });
+    assert.equal(r.status, 0, 'git check-attr failed for ' + p + ': ' + r.stderr);
+    const text = (r.stdout.match(/: text: (\S+)/) || [])[1];
+    const eol = (r.stdout.match(/: eol: (\S+)/) || [])[1];
+    if (!(text === 'unset' || eol === 'lf')) bad.push(p + ' (text=' + text + ', eol=' + eol + ')');
+  }
+  assert.deepEqual(bad, [], 'these template LICENSE files would scaffold different bytes on a CRLF checkout');
+});
+
+// ---- 14h, UMB3-006 (CodeRabbit on license-check-lib.mjs: L61, L100, the MIT alias, L105) ----
+
+test('identifyLicense: FSL-1.1-Apache-2.0 is the ALv2 / Apache future-licence header only -- the MIT future-licence variant is unrecognized (null), never read as Apache (UMB3-006)', () => {
+  assert.equal(identifyLicense('# Functional Source License, Version 1.1, ALv2 Future License\n'), 'FSL-1.1-Apache-2.0');
+  assert.equal(identifyLicense('# Functional Source License, Version 1.1, Apache 2.0 Future License\n'), 'FSL-1.1-Apache-2.0');
+  assert.equal(identifyLicense('# Functional Source License, Version 1.1, MIT Future License\n'), null);
+  assert.equal(identifyLicense(FSL_WITH_EMBEDDED_APACHE), 'FSL-1.1-Apache-2.0', 'the real shape still identifies');
+});
+
+test('licenseIdentityMismatches: a README badge of ANY colour is read, and only the licence value is compared (UMB3-006)', () => {
+  for (const colour of ['blue', 'green', 'brightgreen', 'lightgrey', 'yellow', 'orange', 'red', 'success', 'informational', 'important', 'critical', 'inactive', '2ea44f']) {
+    for (const tail of ['', '.svg', '.svg?style=flat', '?style=flat']) {
+      const wrong = `![license](https://img.shields.io/badge/license-MIT-${colour}${tail})\n`;
+      const mm = licenseIdentityMismatches(REAL_APACHE_TEXT, wrong, '');
+      assert.equal(mm.length, 1, `${colour}${tail}: ${JSON.stringify(mm)}`);
+      assert.match(mm[0], /README badge says "MIT", body identifies as Apache-2\.0/, colour + tail);
+      assert.deepEqual(licenseIdentityMismatches(REAL_APACHE_TEXT, `![license](https://img.shields.io/badge/license-Apache_2.0-${colour}${tail})\n`, ''), [], 'the right badge, any colour: ' + colour + tail);
+    }
+  }
+  // a shields.io escaped hyphen (two hyphens) inside the value, and an HTML img tag, still parse to the whole value
+  assert.deepEqual(licenseIdentityMismatches(FSL_WITH_EMBEDDED_APACHE, '![l](https://img.shields.io/badge/license-FSL--1.1--Apache--2.0-green.svg)\n', ''), []);
+  assert.equal(licenseIdentityMismatches(REAL_APACHE_TEXT, '<img src="https://img.shields.io/badge/license-MIT-orange.svg">\n', '').length, 1);
+  // control: a line that is not a licence badge is not read as one
+  assert.deepEqual(licenseIdentityMismatches(REAL_APACHE_TEXT, '![build](https://img.shields.io/badge/build-passing-green)\n', ''), []);
+});
+
+test('normalizeLicenseId: "MIT License" (with or without "the") is the same licence as "MIT", and the alias does not widen (UMB3-006)', () => {
+  for (const s of ['MIT', 'the MIT', 'MIT License', 'the MIT License', 'The MIT License', 'mit license', ' the  MIT   License '])assert.equal(normalizeLicenseId(s), normalizeLicenseId('MIT'), s);
+  for (const s of ['MIT-0', 'MIT License 2.0', 'the MIT Licensed', 'Apache MIT', 'MITLicenses']) assert.notEqual(normalizeLicenseId(s), normalizeLicenseId('MIT'), s);
+  assert.equal(normalizeLicenseId('the Apache License, Version 2.0'), normalizeLicenseId('Apache-2.0'), 'the existing alias is kept');
+  assert.deepEqual(licenseIdentityMismatches(MIT_TEXT, '', 'x\nand is licensed under the MIT License.\n'), []);
+  assert.equal(licenseIdentityMismatches(REAL_APACHE_TEXT, '', 'x\nand is licensed under the MIT License.\n').length, 1);
+});
+
+test('licenseIdentityMismatches: the NOTICE licence value stops at the first period that ends a sentence, and keeps the periods inside an id (UMB3-006)', () => {
+  assert.deepEqual(licenseIdentityMismatches(REAL_APACHE_TEXT, '', 'x\nThis product is licensed under Apache-2.0. See LICENSE for the full text.\n'), []);
+  assert.deepEqual(licenseIdentityMismatches(REAL_APACHE_TEXT, '', 'x\nThis product is licensed under Apache-2.0.\n'), []);
+  assert.deepEqual(licenseIdentityMismatches(REAL_APACHE_TEXT, '', 'x\nThis product is licensed under the Apache License, Version 2.0. Other text follows.\n'), []);
+  const mm = licenseIdentityMismatches(REAL_APACHE_TEXT, '', 'x\nThis product is licensed under MIT. See LICENSE for the full text.\n');
+  assert.equal(mm.length, 1);
+  assert.match(mm[0], /NOTICE says "MIT"/);
 });

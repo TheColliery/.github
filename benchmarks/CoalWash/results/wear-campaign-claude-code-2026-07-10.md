@@ -110,4 +110,4 @@ The retirement full sweep (ALL 72 tripwires + ALL 36 M-keys, no sampling) vindic
 - Zero-event claims use rule of three: 0 in N → UFER < 3/N @95%.
 - Mapping heuristics narrow only; judgment closes (an opus loss-adjudicator on the residue).
 
-*(Campaign continues: round 3+, arm-4 workability probe, corpus rotation on dry—this file will gain rounds or a successor record.)*
+(Campaign continues: round 3+, arm-4 workability probe, corpus rotation on dry—this file will gain rounds or a successor record.)

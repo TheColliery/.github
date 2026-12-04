@@ -1,35 +1,100 @@
 // skeleton-check-lib.mjs — pure repo-discovery + classification logic for
 // skeleton-check.mjs, split out for unit testing (UMB-054 item 1's red-first test).
 // No network, no file-comparison — just "what repos exist under these zone dirs, and
-// what kind (if any) is each one." skeleton-check.mjs is a plain CLI tool, not a GATE
+// what kind (if any) is each one" (+ the `--details` verdicts on a repo's About, UMB-128). skeleton-check.mjs is a plain CLI tool, not a GATE
 // under node/runtime.md §1's scope (no enumerate-and-report contract needing dynamic
 // lib imports) — this file is imported statically, top-level, by design.
 
 import fs from 'fs';
 import path from 'path';
+import { isCoalRoomName } from './coal-team.mjs';
+
+// origin URL (read from a repo's own .git/config -- FILE data) -> { owner, repo } | null.
+// The pair is spliced into an API request PATH that carries the operator's token, so it
+// is parsed by ALLOWLIST, never `[^/]+`: fetch() collapses `..` AND its percent-encoded
+// spelling `%2e%2e` (WHATWG dot-segment), so a permissive owner such as `%2e%2e` would
+// retarget the request to another API endpoint (`/repos/%2e%2e/user/x` -> `/user/x`).
+// GitHub owner names are alphanumerics + hyphens; repo names here stay dot-free, exactly
+// as before -- a dotted repo is a SKIP, never a guess.
+export function parseGithubOrigin(url) {
+  const m = String(url).match(/github\.com[:/]([A-Za-z0-9-]+)\/([A-Za-z0-9_-]+?)(?:\.git)?$/);
+  return m ? { owner: m[1], repo: m[2] } : null;
+}
+
+// A GitHub TEMPLATE repo's copy of a skeleton file is the source with its `{{TOKEN}}`
+// slots filled (or left) -- NOTICE reads "licensed under the Apache License, Version 2.0."
+// where the source reads "licensed under {{LICENSE_BADGE}}.". True when `liveText` is
+// `templateText` with each token replaced by some non-empty text on ONE line: only a slot
+// may differ, never the text around it, and a slot cannot swallow a line. A template
+// with no tokens is an exact (CRLF-normalized) compare. A slot's fill here may be any text,
+// a token included: a template-repo clone keeps its slots on purpose. A real room's file is
+// judged by placeholderVerdict (below), where a token left in a slot is a finding.
+export function matchesWithPlaceholders(templateText, liveText) {
+  const norm = (s) => String(s).replace(/\r\n/g, '\n');
+  const parts = norm(templateText).split(/\{\{[A-Z0-9_]+\}\}/);
+  if (parts.length === 1) return norm(templateText) === norm(liveText);
+  const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^${parts.map(escape).join('[^\\n]+')}$`).test(norm(liveText));
+}
+
+// A skeleton file with {{TOKEN}} slots (NOTICE, SECURITY.md, a hook) is filled in by every room, so a byte compare reads DIFFERS forever (15i
+// LOW-1). 'unfilled': a template line that holds a slot is still in the live text word for word (the slot never filled), or a slot's fill
+// itself holds a {{TOKEN}} (one slot of a line filled and another left: the 4be36a3 review's A-M1); 'filled': the live text is the template with
+// each slot filled by text that holds no token; null: the template has no slot, or the live text differs outside its slots (real drift). A live
+// line that only MENTIONS a {{TOKEN}} outside a slot (a comment explaining the fill) is not a slot left unfilled.
+const SLOT = /\{\{[A-Z0-9_]+\}\}/;
+export function placeholderVerdict(templateText, liveText) {
+  const norm = (s) => String(s).replace(/\r\n/g, '\n');
+  const slotLines = norm(templateText).split('\n').filter((l) => SLOT.test(l));
+  if (!slotLines.length) return null;
+  const live = new Set(norm(liveText).split('\n'));
+  if (slotLines.some((l) => live.has(l))) return 'unfilled';
+  const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const fill = '(?:(?!\\{\\{[A-Z0-9_]+\\}\\})[^\\n])+';
+  if (new RegExp(`^${norm(templateText).split(SLOT).map(escape).join(fill)}$`).test(norm(liveText))) return 'filled';
+  return matchesWithPlaceholders(templateText, liveText) ? 'unfilled' : null;
+}
 
 // Skeleton-owned files per kind, relative to templates/<kind>/. A room may carry more
 // files than this (its own README body, its own SOURCES.md, ...) — those are not
-// skeleton-owned and are out of this instrument's scope by design.
+// skeleton-owned and are out of this instrument's scope by design. The same holds for a GitHub template
+// repo: its `README.md` (blob 23018764906e on template-private-working at c24090c) describes the template
+// itself and has no counterpart under templates/<kind>/ on purpose, because a repo scaffolded from the
+// skeleton (new-repo.mjs) must not be born carrying a README that says it is a template (UMB-257 D).
 export const SKELETON_FILES = {
   'published-code': [
-    'LICENSE', 'NOTICE', 'SECURITY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'PRIVACY.md',
+    'LICENSE', 'NOTICE', 'SECURITY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'PRIVACY.md', 'GOVERNANCE.md',
     '.gitattributes', '.gitignore', '.markdownlint.json',
     '.githooks/pre-commit', '.githooks/pre-push',
     '.github/dependabot.yml',
     '.github/workflows/ci.yml', '.github/workflows/codeql.yml',
     '.github/workflows/dependabot-auto-merge.yml', '.github/workflows/markdownlint.yml',
     '.github/workflows/scorecard.yml',
+    '.github/workflows/coverage.yml', '.github/scripts/lcov-to-cobertura.mjs',
     '.github/ISSUE_TEMPLATE/bug-report.yml', '.github/ISSUE_TEMPLATE/config.yml',
+    '.github/PULL_REQUEST_TEMPLATE.md',
+    'ACCESSIBILITY.md', // GitHub's Accessibility tab; an org default (ORG_DEFAULT_FILES), so a live room without one inherits it
+    // UMB-282 (a): the house secret scan. The lib and its test are byte-equal in every carrier (the umbrella's
+    // scanner-parity.mjs); the gate is the caller, and the hook pair above carries the call.
+    'scripts/lib/secret-scan.mjs', 'scripts/secret-scan.test.mjs', 'scripts/secret-gate.mjs', 'scripts/secret-gate.test.mjs',
+    // UMB3-035 row C9 (16i): the outward links of the front doors, checked on change and weekly; the engine and its test are copied by blob.
+    '.github/workflows/front-door-links.yml', 'scripts/front-door-links.mjs', 'scripts/lib/front-door-links.mjs', 'scripts/front-door-links.test.mjs',
   ],
   'private-working': [
-    'LICENSE', '.gitignore',
+    'LICENSE', 'NOTICE', '.gitignore', '.gitattributes',
     '.githooks/pre-push',
     '.github/workflows/gate.yml',
   ],
   article: [
-    'LICENSE', 'CONTRIBUTING.md', 'CHANGELOG.md', '.gitbook.yaml',
+    'LICENSE', 'scripts/LICENSE', 'CONTRIBUTING.md', 'SECURITY.md', 'CHANGELOG.md', '.gitbook.yaml', '.gitignore',
     '.github/workflows/check.yml', '.github/workflows/watch-sources.yml',
+    '.github/PULL_REQUEST_TEMPLATE.md',
+    'ACCESSIBILITY.md', // GitHub's Accessibility tab; an org default (ORG_DEFAULT_FILES), so a live room without one inherits it
+    // UMB-282 (a): the house secret scan and the hook pair that runs it (see the published-code row).
+    '.gitattributes', '.githooks/pre-commit', '.githooks/pre-push',
+    'scripts/lib/secret-scan.mjs', 'scripts/secret-scan.test.mjs', 'scripts/secret-gate.mjs', 'scripts/secret-gate.test.mjs',
+    // BB-19: the Release by the machine, the overlay's bare create-release.yml and the three scripts it runs, byte-identical to the overlay's.
+    '.github/workflows/create-release.yml', 'scripts/release-notes.mjs', 'scripts/verify-release-shape.mjs', 'scripts/lib/release-shape.mjs',
   ],
   // UMB-055 item 1 (main's Option-A-amended ruling): a private, unpublished article --
   // never GitBook-synced, cuts no public Release -- declares this with a repo-root
@@ -41,7 +106,7 @@ export const SKELETON_FILES = {
   // watch-sources.yml-shaped staleness checking (SERIES-CANON.md states why), and the
   // LICENSE law binds regardless of visibility.
   'article (private)': [
-    'LICENSE', 'CHANGELOG.md',
+    'LICENSE', 'CHANGELOG.md', '.gitignore',
     '.github/workflows/check.yml', '.github/workflows/watch-sources.yml',
   ],
   // UMB-060 (Articles head's ARK-042 D-6 residue, main's ruling): a PUBLIC article that
@@ -60,10 +125,29 @@ export const SKELETON_FILES = {
   // staleness-watching, so their absence is a real, actionable gap for that room to
   // close, never an instrument artifact to silence.
   'article (change-request)': [
-    'LICENSE', 'CONTRIBUTING.md', 'CHANGELOG.md',
+    'LICENSE', 'scripts/LICENSE', 'CONTRIBUTING.md', 'CHANGELOG.md', '.gitignore',
     '.github/workflows/check.yml', '.github/workflows/watch-sources.yml',
+    '.github/PULL_REQUEST_TEMPLATE.md',
+    'ACCESSIBILITY.md', // GitHub's Accessibility tab; an org default (ORG_DEFAULT_FILES), so a live room without one inherits it
+    // BB-19: as the public article row.
+    '.github/workflows/create-release.yml', 'scripts/release-notes.mjs', 'scripts/verify-release-shape.mjs', 'scripts/lib/release-shape.mjs',
   ],
 };
+
+// UMB-177. Files the org's public `.github` repository serves as DEFAULTS to every repo that ships none of its
+// own (docs.github.com, "Creating a default community health file"). For a LIVE room, absence is the intended
+// state (it inherits) and a differing file is a deliberate override: a NAMED divergence, never silence. Everything
+// else in a skeleton keeps its plain verdict, and a template-repo clone (--clone) is judged by the plain verdict
+// too, since a repo born from a template should carry the file.
+export const ORG_DEFAULT_FILES = new Set(['CODE_OF_CONDUCT.md', '.github/PULL_REQUEST_TEMPLATE.md', 'GOVERNANCE.md', 'ACCESSIBILITY.md']);
+
+/** The printed verdict for one skeleton file of a LIVE room: compareFile's verdict, restated for org-default files. */
+export function liveFileVerdict(rel, verdict) {
+  if (!ORG_DEFAULT_FILES.has(rel)) return verdict;
+  if (verdict === 'ABSENT') return 'absent: inherits the org default (the .github repo)';
+  if (verdict.startsWith('DIFFERS')) return verdict + ' -- NAMED DIVERGENCE: this room overrides the org default';
+  return verdict;
+}
 
 // The repo-root marker declaring a private, unpublished `article` (UMB-055 item 1).
 // An empty sentinel file -- presence is the whole signal, since classify() reads only
@@ -113,6 +197,35 @@ export const TEMPLATE_DIR_FOR_KIND = {
   'article (change-request)': 'article',
 };
 
+// UMB-226: a workflow runs only from the root of a repo that has a remote. For a no-remote
+// change-request article (Articles/GachaRateDesignDatum: a folder inside the umbrella repo,
+// which has zero remotes by rule) these three cells (create-release.yml joined them in BB-19) would demand files that can never execute,
+// and placing them would turn an honest ABSENT into a green cell for a workflow that never runs.
+export const NO_REMOTE_NA_FILES = {
+  'article (change-request)': ['.github/workflows/check.yml', '.github/workflows/watch-sources.yml', '.github/workflows/create-release.yml'],
+};
+
+// { state: 'none' | 'present' | 'unknown', reason } read from the folder's own files, offline.
+// No `.git` of its own = none: GitHub never runs a workflow from a subfolder, whatever the
+// enclosing repo's remotes. A `.git` FILE (worktree, submodule) points elsewhere; it is
+// 'unknown', never claimed remote-less, so the plain verdict stays.
+export function gitRemoteState(repoDir) {
+  const gitPath = path.join(repoDir, '.git');
+  if (!fs.existsSync(gitPath)) return { state: 'none', reason: 'no .git of its own, so a workflow here can never run' };
+  if (!fs.statSync(gitPath).isDirectory()) return { state: 'unknown', reason: '.git is a file (worktree or submodule)' };
+  const cfgPath = path.join(gitPath, 'config');
+  const cfg = fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, 'utf8') : '';
+  if (/^\s*\[remote\s+"/m.test(cfg)) return { state: 'present', reason: '' };
+  return { state: 'none', reason: 'no [remote] section in .git/config, so a workflow here can never run' };
+}
+
+/** The N/A cell for a no-remote repo's workflow, or null when the plain verdict applies. */
+export function noRemoteVerdict(kind, rel, remote) {
+  if (remote?.state !== 'none') return null;
+  if (!(NO_REMOTE_NA_FILES[kind] || []).includes(rel)) return null;
+  return `N/A (no git remote: ${remote.reason})`;
+}
+
 const ALL_SKELETON_FILE_NAMES = [...new Set(Object.values(SKELETON_FILES).flat())];
 
 // Classification signature per kind — the file whose presence is decisive. Checked in
@@ -134,9 +247,13 @@ export function classify(repoDir) {
   // ALREADY adopted gate.yml does not need the marker at all (the structural check
   // still classifies it correctly on its own, unchanged).
   if (has(PRIVATE_WORKING_MARKER)) return 'private-working';
+  // The published-code signature is tested BEFORE the bare .gitbook.yaml one (2026-09-25): a code repo
+  // that is also GitBook-synced (every Coal* room since the UMB-169 contract) is still a code repo --
+  // SERIES-CANON's published-code row carries GitBook as its publishing dialect, not as its kind. With
+  // the old order seven rooms read `article` and were diffed against the wrong skeleton.
+  if (has('.github/workflows/ci.yml') && has('.github/workflows/codeql.yml')) return 'published-code';
   if (has('.gitbook.yaml')) return 'article';
   if (has('.github/workflows/gate.yml') && !has('.github/workflows/ci.yml')) return 'private-working';
-  if (has('.github/workflows/ci.yml') && has('.github/workflows/codeql.yml')) return 'published-code';
   return null;
 }
 
@@ -191,4 +308,95 @@ export function findRepos(zonesRoot, zones) {
     }
   }
   return repos;
+}
+
+// UMB4-023 -- the canon's `concurrency:` MUST (SKILL-REPO-PATTERN.md, "one per workflow"; SERIES-CANON item 1): a workflow file
+// in a repo's .github/workflows/ with no TOP-LEVEL `concurrency:` key is a finding. Top-level = the key at column 0;
+// a job-level key is indented, and a comment line starts with `#`, so neither counts. A string group
+// (`concurrency: ci-${{ github.ref }}`) is a group too. Only the folder's own files: GitHub reads no subfolder.
+export function hasTopLevelConcurrency(text) {
+  return /^["']?concurrency["']?[ \t]*:/m.test(text.replace(/\r\n/g, '\n'));
+}
+
+// The workflow file names in <repoDir>/.github/workflows/ that lack the group, sorted (node/runtime.md §9).
+export function workflowsMissingConcurrency(repoDir) {
+  const dir = path.join(repoDir, '.github', 'workflows');
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir, { withFileTypes: true })
+    .filter((e) => e.isFile() && /\.ya?ml$/.test(e.name))
+    .map((e) => e.name)
+    .filter((name) => !hasTopLevelConcurrency(fs.readFileSync(path.join(dir, name), 'utf8')))
+    .sort();
+}
+
+// UMB-128 -- `--details`: the REPO DETAILS surface (About description · website · topics)
+// judged against DOC-PATTERN.md §"Repo details". Pure: the caller fetches the org's repo
+// list (`GET /orgs/{org}/repos`) and hands the objects here. The instrument REPORTS; it never
+// writes a value -- the room's reviewer holds its own (REPO-DETAILS OWNERSHIP).
+//
+// DOC-PATTERN defines the floor only for a public Coal* skill room ("the flock base set ...
+// the floor--present on every sibling"); for any other kind the section is silent, so no
+// floor is invented for it:
+//   room          description + website + the six base topics.
+//   public-other  description + website + at least one topic. The Website and Topics rows
+//                 bind any public front door; the six-token base is the SKILL-SUITE floor
+//                 and would be an off-target topic on, say, a model repo -- never demanded.
+//   template / private / archived  N/A (reported as a pending decision, not a floor).
+export const ORG_LANDING = 'https://github.com/TheColliery';
+export const BASE_TOPICS = Object.freeze(['claude-code', 'claude', 'ai-agents', 'agent-skills', 'ai-coding', 'developer-tools']);
+
+// UMB-178 step 4: the docs site is published through the stable link, never through the GitBook host behind it.
+const GITBOOK_DOCS_HOST = /^https?:\/\/(thecolliery\.gitbook\.io|docs\.thecolliery\.org)(?:[/:?#]|$)/i;
+
+const DETAILS_NA = {
+  archived: 'archived -- not a live front door',
+  template: 'template repo -- DOC-PATTERN §Repo details defines no floor for one (decision pending)',
+  private: 'private -- no visitor reads its About; DOC-PATTERN §Repo details binds the public card',
+};
+
+/** 'archived' | 'template' | 'private' | 'room' | 'public-other' -- first match wins. */
+export function detailsKind(repo) {
+  if (repo.archived) return 'archived';
+  if (repo.is_template) return 'template';
+  if (repo.private) return 'private';
+  return isCoalRoomName(repo.name) ? 'room' : 'public-other';
+}
+
+/** { kind, status: 'OK' | 'FAIL' | 'N/A', reasons: string[] } for one org repo object. */
+export function detailsVerdict(repo) {
+  const kind = detailsKind(repo);
+  if (kind in DETAILS_NA) return { kind, status: 'N/A', reasons: [DETAILS_NA[kind]] };
+  const topics = Array.isArray(repo.topics) ? repo.topics : [];
+  const reasons = [];
+  if (!(repo.description ?? '').trim()) reasons.push('description is empty -- DOC-PATTERN §Repo details: ONE clear About that is accurate and non-stale');
+  if (kind === 'room') {
+    const missing = BASE_TOPICS.filter((t) => !topics.includes(t));
+    if (missing.length) reasons.push(`topics missing the base floor: ${missing.join(', ')}`);
+  } else if (topics.length === 0) {
+    reasons.push('no topics -- DOC-PATTERN §Repo details: every specific a searcher would type');
+  }
+  if (!(repo.homepage ?? '').trim()) reasons.push('website is empty -- DOC-PATTERN §Repo details: the org landing unless the tool has a better front door');
+  else if (GITBOOK_DOCS_HOST.test(repo.homepage.trim())) reasons.push('website names a GitBook host (a trial-bound custom domain, or a URL that redirects to it) -- publish the stable link https://thecolliery.org/docs (UMB-178 step 4)');
+  return { kind, status: reasons.length ? 'FAIL' : 'OK', reasons };
+}
+
+const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 3)}...` : s);
+const sameUrl = (a, b) => a.replace(/\/+$/, '').toLowerCase() === b.replace(/\/+$/, '').toLowerCase();
+
+/** One table row per repo (sorted by name), the FAIL lines, and reconciled counts. Does not mutate `repos`. */
+export function formatDetailsTable(repos) {
+  const rows = [...repos].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase())).map((r) => ({ r, v: detailsVerdict(r) }));
+  const w = Math.max(24, ...rows.map(({ r }) => r.name.length));
+  const table = [`${'REPO'.padEnd(w)} ${'VISIBILITY'.padEnd(10)} ${'KIND'.padEnd(12)} ${'TOPICS'.padEnd(6)} ${'WEBSITE'.padEnd(28)} ${'VERDICT'.padEnd(7)} DESCRIPTION`];
+  const fails = [];
+  const counts = { ok: 0, fail: 0, na: 0 };
+  for (const { r, v } of rows) {
+    const site = (r.homepage ?? '').trim();
+    const siteCell = !site ? '-' : sameUrl(site, ORG_LANDING) ? 'org landing' : clip(site, 28);
+    const desc = (r.description ?? '').trim();
+    table.push(`${r.name.padEnd(w)} ${(r.private ? 'private' : 'public').padEnd(10)} ${v.kind.padEnd(12)} ${String((r.topics ?? []).length).padEnd(6)} ${siteCell.padEnd(28)} ${v.status.padEnd(7)} ${desc ? clip(desc, 60) : '-'}`);
+    if (v.status === 'FAIL') for (const reason of v.reasons) fails.push(`FAIL ${r.name} (${v.kind}): ${reason}`);
+    counts[v.status === 'OK' ? 'ok' : v.status === 'FAIL' ? 'fail' : 'na']++;
+  }
+  return { table, fails, counts, summary: `${rows.length} repos: ${counts.ok} OK · ${counts.fail} FAIL · ${counts.na} N/A` };
 }

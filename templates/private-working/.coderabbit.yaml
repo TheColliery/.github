@@ -1,0 +1,20 @@
+# CodeRabbit configuration for the private-working repo kind.
+#
+# A private repository keeps CodeRabbit's knowledge base OFF: opt_out: true disables every feature that needs the
+# vendor to retain data about this repository and removes any data already stored (docs.coderabbit.ai/reference/
+# configuration, knowledge_base.opt_out). The explicit layer, path instructions that restate a written contract,
+# is the only teaching here; none is written until the room has a contract to restate. Inheritance stays on so the
+# organization's other settings still apply (docs.coderabbit.ai/configuration/configuration-inheritance).
+# THE OWNER'S LAW ON TEACHING, 2026-10-08, verbatim: ถ้าจะสอน CodeRabbit อย่าสอนให้เข้าพวก เพราะตัวตรวจจับ จะไม่เป็นตัวตรวจจับอีกต่อไป
+# -- an instruction or a learning encodes a fact or a contract, never a suppression and never our conclusion.
+inheritance: true
+knowledge_base:
+  opt_out: true
+  code_guidelines:
+    # Off, on the owner's law of 2026-10-08 (the header above): CodeRabbit reads a repository's agent files as code guidelines,
+    # so the product under review can become the reviewer's own rule. The vendor's page (docs.coderabbit.ai/knowledge-base/
+    # code-guidelines, read 2026-12-02): a SKILL.md in its own folder under .agents, .claude, .codex, .cursor, .gemini or .github
+    # skills/ at the repository root is read with no configuration; a plain skills/<name>/SKILL.md is not, until an AGENTS.md links
+    # it or filePatterns names it. filePatterns adds to the defaults and never replaces them (an empty list keeps them), so this
+    # switch is the only way to stop them.
+    enabled: false

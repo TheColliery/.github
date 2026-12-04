@@ -11,16 +11,12 @@ on:
       - 'PRIVACY.md'
       - 'SECURITY.md'
       - 'LICENSE'
+      - 'NOTICE'
+  # NO path filter on pull_request, MUST: the gate ruleset requires `all-green`, and GitHub leaves the check of a workflow a path
+  # filter skipped "Pending", blocking the merge (troubleshooting required status checks, read 2026-11-27). A room that skips
+  # work on a doc-only pull request does it inside the run, in a job-level gate (SKILL-REPO-PATTERN.md).
   pull_request:
     branches: [main]
-    paths-ignore:
-      # skip verify/test only for NON-shipped docs — a SHIPPED markdown artifact (skills/**/SKILL.md, commands/*.md) MUST run CI (verify checks dist-sync)
-      - 'README.md'
-      - 'CHANGELOG.md'
-      - 'CONTRIBUTING.md'
-      - 'PRIVACY.md'
-      - 'SECURITY.md'
-      - 'LICENSE'
 
 permissions:
   contents: read
@@ -38,11 +34,15 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        node: [22, 24]  # supported LTS only (24 Active, 22 Maintenance); 18/20 are EOL — bump as the Node LTS schedule moves
+        node: [22, 24, 26]  # supported LTS only (26 Active, 24 and 22 Maintenance; Release WG schedule.json, read 2026-11-29); 18/20 are EOL — bump as the Node LTS schedule moves
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20 # testing.md: every run has a finite clock; a room re-sizes this from its own measured suite time
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # This job pushes nothing, so the workflow token has no business staying in .git/config for the
+          # rest of the job, readable by every later step (SKILL-REPO-PATTERN.md, Layer 5).
+          persist-credentials: false
           # 0 = all history for ALL branches AND tags (action.yml @ this pinned tag: "0
           # indicates all history for all branches and tags") — without this, git's
           # shallow default leaves no tag reachable, so task #38's dist-changelog gate
@@ -50,7 +50,7 @@ jobs:
           # needed alongside this: its own description scopes it to "even if
           # fetch-depth > 0" — the shallow case — which fetch-depth: 0 isn't.
           fetch-depth: 0
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ matrix.node }}
       # Zero-dependency: no install step. Run the same fail-loud gate as a local pre-push,
@@ -93,6 +93,7 @@ jobs:
     needs: gate
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 20 # testing.md: every run has a finite clock; a room re-sizes this from its own measured suite time
     steps:
       - name: gate result
         run: |

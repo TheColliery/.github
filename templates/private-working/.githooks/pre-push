@@ -1,23 +1,44 @@
 #!/bin/sh
 # {{REPO_NAME}} pre-push fence.
 #
-# THIS IS THE REAL FENCE, not CI. A private repo on a Free plan has no branch protection
-# and no required status checks — a red CI run cannot block anything, it can only report
-# after the fact. This hook runs BEFORE the push, on the one machine that exists, at zero
-# Actions minutes. CI is the second opinion.
+# THIS IS THE REAL FENCE, not CI. A private repo of this org has no required status checks
+# (the org ruleset private-main-guard blocks deletion and force-push only, SERIES-CANON.md) —
+# a red CI run cannot block anything, it can only report after the fact. This hook runs
+# BEFORE the push, on the one machine that exists, at no Actions cost. CI is the second opinion.
+#
+# Fails CLOSED, like the published-code gate: a fence that skips itself when it cannot run
+# is no fence, so a missing node or a missing scripts/gate.mjs REFUSES the push with a
+# message that says why (hooks-safety.md 1.0 — a git pre-* hook MUST be able to abort).
 #
 # ENABLE (once per clone):  git config core.hooksPath .githooks
+#   This file must be committed executable (mode 100755): git silently SKIPS a hook that is
+#   not, on Linux and macOS, so the fence would simply not exist there.
 # BYPASS (and it is a real hole, named rather than hidden): git push --no-verify
-#   Nothing available on a Free private repo can close that. The fence is a discipline
-#   with a machine behind it, not a wall.
+#   Nothing the org sets on a private repo closes that: its ruleset (private-main-guard, GitHub Team)
+#   blocks deletion and force-push of the default branch and requires no status check, because a private
+#   repo's CI stops when the plan's monthly Actions allowance (dollars) is spent and the organization's Actions budget permits no overage, and a required check would
+#   freeze every room (SERIES-CANON.md). The fence is a discipline with a machine behind it, not a wall.
 
 if ! command -v node >/dev/null 2>&1; then
-  echo "pre-push: node not found — gate SKIPPED (visible skip, never a silent pass)" >&2
-  exit 0
+  echo "pre-push: node not found — push refused (this fence fails CLOSED). Install node, or --no-verify if you mean it." >&2
+  exit 1
 fi
 
+gate="$(git rev-parse --show-toplevel)/scripts/gate.mjs"
+if [ ! -f "$gate" ]; then
+  echo "pre-push: scripts/gate.mjs not found — push refused. The scaffold ships this fence, not the gate it runs: write scripts/gate.mjs (the same script gate.yml runs), or --no-verify if you mean it." >&2
+  exit 1
+fi
+
+# THE GATE CONTRACT: the gate
+# is run with --pre-push and --remote=<name>. git hands this hook the remote's NAME (or its URL for a
+# push to a bare URL) as $1 and, on stdin, one "<local ref> <local sha> <remote ref> <remote sha>"
+# line per ref being pushed; node INHERITS that stdin. A gate that reads them can scan the ADDED lines
+# of every pushed commit (a secret scan, on a private repo with no server-side one) and measure a new
+# branch against THAT remote's tracking refs instead of every remote's. scripts/gate.mjs therefore
+# accepts both flags (and gate.yml's --verbose); a gate that ignores them still runs, it only scans less.
 echo "pre-push: running scripts/gate.mjs"
-node "$(git rev-parse --show-toplevel)/scripts/gate.mjs" || {
+node "$gate" --pre-push "--remote=$1" || {
   echo "" >&2
   echo "pre-push: gate FAILED — push refused. Fix, or --no-verify if you mean it." >&2
   exit 1

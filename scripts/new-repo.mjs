@@ -11,6 +11,11 @@
 // re-applied by running this — the PATCH/PUT calls below are naturally idempotent, they
 // set a value rather than toggling one).
 //
+// --dry-run (UMB-127) makes the WHOLE apply write-free: every GET still runs, every
+// PATCH/PUT is reported as DRY-RUN and never sent. For a published-code PUBLIC Coal*
+// room the apply also keeps the GitHub `Coal*` team (lib/coal-team.mjs): the room's
+// membership at Read, and the team description regenerated from the team's own repo list.
+//
 // Zero-dependency (Phoenix #2) — uses Node's built-in global `fetch`, never a library;
 // fail-loud CLI (scripts-quality.md §1). GITHUB_TOKEN is read from the environment; per
 // house rule the `gh` CLI is never invoked (it belongs to a separate session on this
@@ -21,7 +26,17 @@
 //     --name <repo> --license <spdx-or-a-file-path> [--license-id <spdx-or-name>] \
 //     [--org TheColliery] [--holder "Name"] [--year 2026] <target-dir>
 //
-//   node scripts/new-repo.mjs --apply-settings <kind> --repo <owner>/<name>
+//   node scripts/new-repo.mjs --apply-settings <kind> --repo <owner>/<name> --zone <zone> [--dry-run] [--only rulesets]
+//
+// --zone (2026-10-21, the org custom properties): a full apply also sets the repository's two org
+// custom properties, repo-kind = <kind> and zone = <zone> (CoalWorks | LLMWorks | Articles | org),
+// through PATCH /orgs/{org}/properties/values, and reads them back. Both properties are required with
+// a default, so a repo created without them carries private-working / org until this run sets the
+// real values; a full apply without --zone, or with an unknown one, refuses before any request.
+//
+// --only rulesets (rulesets canon, 2026-09-24) applies ONLY the ruleset surfaces (main-guard,
+// tag-immutable, the leftover deletion) to an EXISTING repo, leaving its repo settings, security
+// features, workflow-token permissions and team membership untouched.
 //
 // <kind> is one of: published-code | private-working | article
 //
@@ -49,11 +64,15 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'node:url';
 import { isLicenseStub, identifyLicense, normalizeLicenseId } from './lib/license-check-lib.mjs';
-import { anyRulesetCovers } from './lib/ruleset-match.mjs';
+import { planRulesetSpec, rulesetWriteBody, rulesetMatchesSpec, leftoverRulesets } from './lib/ruleset-match.mjs';
+import { readRulesetDetails } from './lib/ruleset-read.mjs';
+import { syncCoalTeam } from './lib/coal-team.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const templatesRoot = path.join(scriptDir, '..', 'templates');
 const KINDS = ['published-code', 'private-working', 'article'];
+// The org custom property zone's allowed values (main created them 2026-10-21; re-derive: GET /orgs/TheColliery/properties/schema).
+const ZONES = ['CoalWorks', 'LLMWorks', 'Articles', 'org'];
 const OVERLAYS = ['coal-skill', 'llm-deploy'];
 const GITHUB_API = 'https://api.github.com';
 
@@ -147,7 +166,7 @@ async function ghRequest(token, method, urlPath, body) {
 // endpoint (private_vulnerability_reporting on a private repo, a ruleset without a paid
 // org plan) is an EXPECTED outcome for some kinds, per repo-settings.<kind>.json's own
 // "n/a" entries, and must read as a named skip, never as a script crash.
-async function applySettings(kind, ownerRepo) {
+async function applySettings(kind, ownerRepo, dry, only, zone) {
   const token = process.env.GITHUB_TOKEN;
   if (!token) {
     console.error('FAIL: GITHUB_TOKEN is not set in the environment.');
@@ -172,9 +191,16 @@ async function applySettings(kind, ownerRepo) {
 
   const results = [];
   const base = `/repos/${owner}/${repo}`;
+  // --dry-run: a read goes out, a write is reported and never sent (one choke point, so no
+  // surface below can forget the flag).
+  const req = (method, urlPath, body) => (dry && method !== 'GET'
+    ? Promise.resolve({ ok: true, status: 'DRY-RUN', json: null })
+    : ghRequest(token, method, urlPath, body));
 
+  const rulesetsOnly = only === 'rulesets';
+  if (!rulesetsOnly) {
   if (settings.repoPatch) {
-    const r = await ghRequest(token, 'PATCH', base, settings.repoPatch);
+    const r = await req('PATCH', base, settings.repoPatch);
     results.push({ surface: 'repoPatch', ok: r.ok, status: r.status });
   }
 
@@ -188,19 +214,19 @@ async function applySettings(kind, ownerRepo) {
   }
 
   if (settings.vulnerabilityAlerts?.enable) {
-    const r = await ghRequest(token, 'PUT', `${base}/vulnerability-alerts`);
+    const r = await req('PUT', `${base}/vulnerability-alerts`);
     results.push({ surface: 'vulnerabilityAlerts', ok: r.ok, status: r.status });
   }
 
   if (settings.automatedSecurityFixes?.enable) {
-    const r = await ghRequest(token, 'PUT', `${base}/automated-security-fixes`);
+    const r = await req('PUT', `${base}/automated-security-fixes`);
     results.push({ surface: 'automatedSecurityFixes', ok: r.ok, status: r.status });
   }
 
   if (settings.secretScanning?.status === 'enabled') {
     // Secret scanning + push protection are toggled through the repo PATCH endpoint's
     // own security_and_analysis object — not a separate PUT/POST endpoint.
-    const r = await ghRequest(token, 'PATCH', base, {
+    const r = await req('PATCH', base, {
       security_and_analysis: {
         secret_scanning: { status: 'enabled' },
         secret_scanning_push_protection: { status: settings.secretScanning.pushProtection === 'enabled' ? 'enabled' : 'disabled' },
@@ -212,44 +238,52 @@ async function applySettings(kind, ownerRepo) {
   }
 
   if (settings.privateVulnerabilityReporting?.enable) {
-    const r = await ghRequest(token, 'PUT', `${base}/private-vulnerability-reporting`);
+    const r = await req('PUT', `${base}/private-vulnerability-reporting`);
     results.push({ surface: 'privateVulnerabilityReporting', ok: r.ok, status: r.status });
   } else {
     results.push({ surface: 'privateVulnerabilityReporting', ok: true, status: 'N/A', reason: settings.privateVulnerabilityReporting?.reason });
   }
 
   if (settings.actionsWorkflowToken) {
-    const r = await ghRequest(token, 'PUT', `${base}/actions/permissions/workflow`, settings.actionsWorkflowToken);
+    const r = await req('PUT', `${base}/actions/permissions/workflow`, settings.actionsWorkflowToken);
     results.push({ surface: 'actionsWorkflowToken', ok: r.ok, status: r.status });
   }
 
-  if (settings.ruleset && settings.ruleset.name) {
-    // CWK-069/UMB-072: matched by RULES, never by NAME (same reasoning as
-    // skeleton-check.mjs's own diff, cited not restated) -- AND, load-bearing here on
-    // the WRITE side specifically: an uncovered room is NEVER auto-created into. The
-    // shipped convention's own ruleset carries no `bypass_actors` -- creating it blind
-    // on a room whose maintainer pushes directly to the default branch could block the
-    // maintainer's own next push. That is the owner's press, not this script's; an
-    // uncovered room is reported PENDING, never applied.
-    const wantedTypes = (settings.ruleset.rules || []).map((rule) => rule.type);
-    const list = await ghRequest(token, 'GET', `${base}/rulesets`);
-    const candidates = Array.isArray(list.json) ? list.json.filter((rs) => rs.enforcement === 'active' && rs.target === 'branch') : [];
-    const details = [];
-    for (const c of candidates) {
-      const d = await ghRequest(token, 'GET', `${base}/rulesets/${c.id}`);
-      if (d.json) details.push(d.json);
-    }
-    const covered = anyRulesetCovers(details, wantedTypes);
-    if (covered) {
-      results.push({ surface: 'ruleset', ok: true, status: 'N/A', reason: `already covered by an existing active branch ruleset (matched by rules ${wantedTypes.join('+')}, not name "${settings.ruleset.name}") -- no new ruleset created` });
+  // The org custom properties (2026-10-21): written for this one repository, then read back whole; a 2xx is not the artefact (UMB-050).
+  {
+    const want = { 'repo-kind': kind, zone };
+    const w = await req('PATCH', `/orgs/${owner}/properties/values`, { repository_names: [repo], properties: Object.entries(want).map(([property_name, value]) => ({ property_name, value })) });
+    if (w.status === 'DRY-RUN') {
+      results.push({ surface: 'customProperties', ok: true, status: 'DRY-RUN', reason: `would set repo-kind=${kind} zone=${zone}` });
+    } else if (!w.ok) {
+      results.push({ surface: 'customProperties', ok: false, status: w.status, reason: `PATCH /orgs/${owner}/properties/values refused: ${w.json?.message || 'no message'}` });
     } else {
-      results.push({ surface: 'ruleset', ok: true, status: 'PENDING', reason: `no active branch ruleset on the default branch covers ${wantedTypes.join('+')} -- creating "${settings.ruleset.name}" is NOT applied here: the shipped convention carries no bypass_actors, and a ruleset that could block the maintainer's own direct pushes is the owner's press, never auto-applied` });
+      const rb = await req('GET', `${base}/properties/values`);
+      const got = Object.fromEntries((Array.isArray(rb.json) ? rb.json : []).map((p) => [p.property_name, p.value]));
+      const held = rb.ok && Object.entries(want).every(([k, v]) => got[k] === v);
+      results.push({ surface: 'customProperties', ok: held, status: w.status, note: held ? `repo-kind=${kind} zone=${zone}, read back identical` : `sent, but the read-back holds ${JSON.stringify(got)}` });
     }
-  } else if (settings.ruleset) {
-    results.push({ surface: 'ruleset', ok: true, status: 'N/A', reason: settings.ruleset.reason });
   }
 
-  console.log(`applySettings: ${kind} -> ${owner}/${repo}`);
+  }
+
+  // Rulesets canon (owner 2026-09-24, "setup Repository policies"): main-guard and tag-immutable
+  // are APPLIED, not withheld. The earlier rule (UMB-072: an uncovered room is reported PENDING,
+  // never created into) guarded a ruleset that could block the maintainer's own direct pushes;
+  // the canon's two rulesets block only deletion, force-push and tag rewriting, so they cannot.
+  // The required-status-check gate (which CAN make a direct push wait) is NOT in the spec and
+  // this script never touches it. Matched by RULES, never by NAME (CWK-069), and now also by the
+  // BYPASS list: an admin-bypass main-guard is not the canon and is converged.
+  results.push(...await applyRulesetSurfaces(settings, req, base));
+
+  // UMB-127: the GitHub `Coal*` team -- a new-sibling enumeration surface. Only a
+  // published-code room can be on it; syncCoalTeam itself declines a private / non-Coal repo.
+  if (kind === 'published-code' && !rulesetsOnly) {
+    const t = await syncCoalTeam({ call: req, owner, repoName: repo, dry });
+    results.push({ surface: 'coalTeam', ...t });
+  }
+
+  console.log(`applySettings: ${kind} -> ${owner}/${repo}${dry ? ' (DRY-RUN: no write is sent)' : ''}`);
   for (const r of results) {
     // PENDING (CWK-069/UMB-072): a surface this script deliberately did NOT apply and
     // is returning to the human as a decision -- same reporting tier as N/A (never an
@@ -258,10 +292,73 @@ async function applySettings(kind, ownerRepo) {
     let line;
     if (r.status === 'N/A') line = `  ${r.surface}: N/A (${r.reason || 'no reason recorded'})`;
     else if (r.status === 'PENDING') line = `  ${r.surface}: PENDING (${r.reason || 'no reason recorded'})`;
+    else if (r.status === 'DRY-RUN' || r.status === 'IN-SYNC') line = `  ${r.surface}: ${r.status} (${r.reason || 'no write made'})`;
+    else if (r.reason) line = `  ${r.surface}: ${r.ok ? 'ok' : 'FAIL'} (${r.status === 'FAIL' ? '' : 'HTTP ' + r.status + ', '}${r.reason})`;
     else line = `  ${r.surface}: ${r.ok ? 'ok' : 'FAIL'} (HTTP ${r.status}${r.note ? ', ' + r.note : ''})`;
     console.log(line);
-    if (!r.ok && r.status !== 'N/A' && r.status !== 'PENDING') process.exitCode = 1;
+    if (!r.ok) process.exitCode = 1;
   }
+}
+
+// One repo's ruleset surfaces: the branch spec (`ruleset`), the tag spec (`tagRuleset`), and the
+// GitHub-created leftovers to delete. Every write is read back and compared to the spec (UMB-050's
+// rule: the API's 2xx is not the artefact). Under --dry-run `req` sends no write, and the plan is
+// reported as DRY-RUN.
+async function applyRulesetSurfaces(settings, req, base) {
+  const out = [];
+  if (!settings.ruleset && !settings.tagRuleset && !settings.leftoverRulesets) return out;
+  const repoInfo = await req('GET', base);
+  const defaultBranch = repoInfo.ok ? repoInfo.json?.default_branch : undefined;
+  const specs = [['ruleset', settings.ruleset], ['tagRuleset', settings.tagRuleset]];
+  for (const [surface, s] of specs) if (s?.status === 'n/a') out.push({ surface, ok: true, status: 'N/A', reason: s.reason });
+  // a PRIVATE repo of any kind takes the organization ruleset for its default branch and sets no tag ruleset of its own (SERIES-CANON.md, Repository rulesets), so a private article does not get the article canon's tag-immutable; its main-guard is read as held by the organization ruleset (readRulesetDetails includes inherited rulesets)
+  const isPrivate = repoInfo.ok && repoInfo.json?.private === true;
+  // a repo read that failed leaves visibility UNKNOWN, which must not read as public (a private article would get tag-immutable): the tag ruleset fails closed and nothing is written for it
+  const visibilityUnknown = !repoInfo.ok;
+  if (visibilityUnknown && specs[1][1]?.name) out.push({ surface: 'tagRuleset', ok: false, status: 'FAIL', reason: `could not read the repository (HTTP ${repoInfo.status}), so whether it is private is unknown and no tag ruleset was planned` });
+  if (isPrivate && specs[1][1]?.name) out.push({ surface: 'tagRuleset', ok: true, status: 'N/A', reason: 'a private repo sets no tag ruleset of its own: the private canon is the organization ruleset on the default branch (SERIES-CANON.md, Repository rulesets)' });
+  const live = specs.filter(([surface, s]) => s?.name && !((isPrivate || visibilityUnknown) && surface === 'tagRuleset'));
+  if (live.length === 0 && !settings.leftoverRulesets) return out;
+  // every page of the list and every detail, or a named failure: a ruleset dropped from the picture could make the planner create a duplicate beside it (UMB3-006)
+  let details;
+  try { details = await readRulesetDetails((p) => req('GET', p), base); } catch (e) {
+    out.push({ surface: 'ruleset', ok: false, status: 'FAIL', reason: `could not read the repo rulesets whole (${e.message})` });
+    return out;
+  }
+  for (const [surface, spec] of live) {
+    // coverage of a ruleset that excludes a ref is judged against the default branch's name; without it, and with such a ruleset on the repo, nothing is planned (UMB3-006)
+    if (!defaultBranch && details.some((rs) => (rs.conditions?.ref_name?.exclude || []).length > 0)) { out.push({ surface, ok: false, status: repoInfo.status, reason: 'the repository read returned no default branch, so no ruleset was planned' }); continue; }
+    const plan = planRulesetSpec(details, spec, defaultBranch);
+    if (plan.action === 'in-sync') {
+      out.push({ surface, ok: true, status: 'IN-SYNC', reason: `"${spec.name}" canon already held (matched by rules ${spec.rules.map((r) => r.type).join('+')} and an empty bypass list)` });
+    } else if (plan.action === 'conflict') {
+      out.push({ surface, ok: true, status: 'PENDING', reason: `${plan.reason} -- the owner's decision, not overwritten` });
+    } else {
+      const method = plan.action === 'update' ? 'PUT' : 'POST';
+      const url = plan.action === 'update' ? `${base}/rulesets/${plan.id}` : `${base}/rulesets`;
+      const w = await req(method, url, rulesetWriteBody(spec));
+      if (w.status === 'DRY-RUN') {
+        out.push({ surface, ok: true, status: 'DRY-RUN', reason: `would ${method} ${url} (${plan.action} "${spec.name}", bypass list emptied)` });
+      } else if (!w.ok) {
+        out.push({ surface, ok: false, status: w.status, reason: `${method} ${url} refused: ${w.json?.message || 'no message'}` });
+      } else {
+        const rb = await req('GET', `${base}/rulesets/${w.json?.id ?? plan.id}`);
+        const held = rb.ok && rulesetMatchesSpec(rb.json, spec, defaultBranch);
+        out.push({ surface, ok: held, status: w.status, note: held ? `${plan.action === 'update' ? 'converged' : 'created'} "${spec.name}", read back identical` : `${plan.action} sent but the read-back does NOT match the spec` });
+      }
+    }
+  }
+  if (settings.leftoverRulesets) {
+    const gone = leftoverRulesets(details, settings.leftoverRulesets);
+    if (gone.length === 0) out.push({ surface: 'leftoverRulesets', ok: true, status: 'IN-SYNC', reason: 'none present' });
+    for (const rs of gone) {
+      const w = await req('DELETE', `${base}/rulesets/${rs.id}`);
+      out.push(w.status === 'DRY-RUN'
+        ? { surface: 'leftoverRulesets', ok: true, status: 'DRY-RUN', reason: `would DELETE ${base}/rulesets/${rs.id} ("${rs.name}", disabled, copilot_code_review only)` }
+        : { surface: 'leftoverRulesets', ok: w.ok, status: w.status, note: `deleted "${rs.name}" (id ${rs.id})` });
+    }
+  }
+  return out;
 }
 
 async function main() {
@@ -282,7 +379,24 @@ async function main() {
       process.exitCode = 1;
       return;
     }
-    await applySettings(kind, args.repo);
+    if (args.only !== undefined && args.only !== 'rulesets') {
+      console.error(`FAIL: --only takes "rulesets" (got ${JSON.stringify(args.only)})`);
+      process.exitCode = 1;
+      return;
+    }
+    // --dry-run takes no value: `--dry-run yes` parsed to a string, read as NOT a dry run, and the apply went live (UMB3-032 L7567785f2735, 16j)
+    if (args['dry-run'] !== undefined && args['dry-run'] !== true) {
+      console.error(`FAIL: --dry-run takes no value (got ${JSON.stringify(args['dry-run'])}); a stray value would turn a dry run into a live apply`);
+      process.exitCode = 1;
+      return;
+    }
+    // the two org custom properties are required on every repository, so a full apply names the zone; a rulesets-only run touches no property
+    if (args.only !== 'rulesets' && !ZONES.includes(args.zone)) {
+      console.error(`FAIL: --apply-settings needs --zone <${ZONES.join('|')}> (got ${JSON.stringify(args.zone)}); it sets the org custom property zone beside repo-kind`);
+      process.exitCode = 1;
+      return;
+    }
+    await applySettings(kind, args.repo, args['dry-run'] === true, args.only, args.zone);
     return;
   }
 
@@ -291,6 +405,12 @@ async function main() {
 
   if (!kind || !KINDS.includes(kind)) {
     console.error(`FAIL: <kind> must be one of ${KINDS.join(', ')} (got ${JSON.stringify(kind)})`);
+    process.exitCode = 1;
+    return;
+  }
+  // --license is a file OR an SPDX-shaped string; a string with a path separator or a leading dot is a path, and a path that names no file is a typo, refused before anything is scaffolded (UMB3-032)
+  if (typeof args.license === 'string' && /[\\/]|^\./.test(args.license) && !(fs.existsSync(args.license) && fs.statSync(args.license).isFile())) {
+    console.error(`FAIL: --license looks like a path but no such file exists: ${JSON.stringify(args.license)}. Give an existing file, or an SPDX identifier such as Apache-2.0.`);
     process.exitCode = 1;
     return;
   }
@@ -390,9 +510,13 @@ async function main() {
       return;
     }
   } else {
-    licenseBadge = asString(args.license) || 'Apache-2.0';
     const identifiedFromBody = identifyLicense(licenseContent);
-    if (identifiedFromBody && normalizeLicenseId(identifiedFromBody) !== normalizeLicenseId(licenseBadge)) {
+    const explicitBadge = asString(args.license);
+    // No --license: the badge follows the shipped body's own identified licence (the article scaffold ships
+    // CC BY-NC-ND 4.0, not Apache -- UMB-112 row 13 made that body real, and the hardcoded default then
+    // contradicted it); the flock default only backs an unidentifiable body.
+    licenseBadge = explicitBadge || identifiedFromBody || 'Apache-2.0';
+    if (explicitBadge && identifiedFromBody && normalizeLicenseId(identifiedFromBody) !== normalizeLicenseId(licenseBadge)) {
       console.error(`FAIL: --license ${JSON.stringify(licenseBadge)} contradicts ${licensePath}'s own body, identified as ${identifiedFromBody}.`);
       console.error('The README badge and NOTICE would claim one licence while the legalcode says another. Pass --license matching the body, or supply the body as a FILE (--license <path>) so all three agree.');
       process.exitCode = 1;

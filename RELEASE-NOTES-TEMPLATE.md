@@ -6,7 +6,10 @@
 > automatically. If a room is writing release notes at all, it fills THIS shape.
 > Who fills it: **that room's own doc-writer**—drafted deliberately by a doc-writer and not
 > by main, so the voice stays the room's own and does not collapse into main's. **Who presses:
-> main**—final check, tag, and the GitHub Release publish stay main's action.
+> the room's department head** signs the version bump after reading the result; **the tag-push
+> workflow posts** the Release (`claude-ai-zips.yml`, or `create-release.yml` for a room with no
+> ZIPs), deriving 1b from 1a. A head's hand-filled 1b is a named interim for a room that carries
+> neither workflow.
 > Companion to [RELEASE-PATTERN.md](./RELEASE-PATTERN.md) (the rules this skeleton implements —
 > read that file for the WHY; this file is the fill-in HOW), [DOC-PATTERN.md](./DOC-PATTERN.md)
 > (CHANGELOG's own format rules), and [scripts-quality.md](./scripts-quality.md) §3 (bump
@@ -23,8 +26,13 @@ CHANGELOG entry does not already make.
 ```markdown
 ## [X.Y.Z] - YYYY-MM-DD
 
-<Optional one-line bump-size + theme summary, bold or plain — only if the entry needs more
-than its own section headings to orient a reader. Many entries skip this line entirely.>
+<REQUIRED one-line summary, one plain sentence: what changed and why it matters. Aim for 60
+characters (45 to 75 passes clean). It becomes the Release title's summary and the body's lead,
+verbatim (RELEASE-PATTERN.md "Write once, derive everything"); the workflow refuses an entry
+without it.>
+
+<OPTIONAL lead paragraph: a longer explanation goes here, directly under the summary line and
+before the first ### heading. It is carried into the Release body right after the lead.>
 
 ### Added
 - <a new backward-compatible capability>
@@ -49,6 +57,11 @@ Use only the section headings you need—most entries carry one or two, not all 
 choice is not decoration: it is what sizes the SemVer bump (§3).
 
 ### 1b. GitHub Release (title + body)
+
+Where the repo carries a tag-push workflow, this part is DERIVED from 1a, never hand-filled: the
+title is `vX.Y.Z - <summary line>`, and the body is the summary line, then the lead paragraph if
+the entry has one, then 1a's own sections unchanged. Parts 3–5 below ride through only if written into the entry itself. The skeleton below
+is the shape a head fills by hand in the named interim.
 
 ```text
 TITLE:
@@ -128,7 +141,8 @@ Filled from the actual shipped CHANGELOG entry
 Check it yourself: `github.com/TheColliery/CoalHearth/blob/main/CHANGELOG.md` and
 `github.com/TheColliery/CoalHearth/releases/tag/v2.1.1`. **This is the skeleton filled
 correctly**—see §5 for exactly how the Release actually published for this tag differs
-from what follows.
+from what follows. It predates the 2026-09-21 derive rule, so its Release was hand-condensed;
+under that rule the entry's first line below would become the title summary and the lead verbatim.
 
 ### CHANGELOG entry (real, condensed for space—full text is longer in the shipped file)
 
@@ -221,9 +235,11 @@ These are settled elsewhere in `.github/` and this template does not reopen them
 room's doc-writer follows them; a room disagreeing with one of them is a conversation with
 main, not a local variance in the release notes.
 
-- **Stable tags get a GitHub Release; beta/pre-release tags are history only.** Tags = beta
-  + stable, Releases = stable-only. An all-beta repo's empty Releases panel is correct, not
-  a gap. (RELEASE-PATTERN.md "Which tags get a Release".)
+- **Stable tags get a GitHub Release; beta/pre-release tags are history only—except the
+  ONE launch-form Release** a repo whose first public version is a pre-release gets
+  (`prerelease: true`, same title and body rules as any Release; posted by the workflow's dispatch path with `launch_form`). Tags = beta + stable,
+  Releases = stable-only plus that launch Release; an all-beta repo's Releases panel shows
+  exactly one Release, never one per beta tag. (RELEASE-PATTERN.md "Which tags get a Release".)
 - **A change that does not reach the shipped `plugin/` dist gets NO version, NO tag, NO
   CHANGELOG entry, and NO `[Unreleased]` heading either.** A doc-only edit (README,
   CONTRIBUTING, etc.) is recorded in the commit and the room's `MEMORY.md`, never in the
@@ -261,10 +277,14 @@ Naming these so nobody reads the skeleton as covering more ground than it does:
   pin, the repo About description, the org landing suite table, a README status line). That
   checklist is scripts-quality.md §3's own, runs at the same time as a release, and is not
   restated here—filling this skeleton does not substitute for running that sweep.
-- **It does not mechanically enforce itself.** No gate script in any room's `scripts/`
-  checks a Release title or body against this shape today—this is a fourth-tense gap
-  (named, not covered): a Release that violates §1's shape currently ships without any
-  script noticing. §5 below is live evidence of exactly that.
+- **It is enforced by three scripts, and the rest stays a named gap.** `release-notes.mjs`
+  (the overlay) refuses a CHANGELOG entry without its heading, summary or matching tag; the
+  tag-push workflows derive the title and body from it and `verify-release-shape.mjs`
+  re-reads the published Release byte for byte against them; `scripts/release-conform.mjs`
+  (the canon repo) audits every published Release for the title shape, the prerelease flag,
+  an empty body and an emoji heading. Still unchecked by any script (the fourth-tense gap):
+  Parts 3 to 5 of the body (What you need to do · Gate · Provenance), the Lead's register, and
+  CHANGELOG 1:1 fidelity. §5 below is live evidence from before the first of the three existed.
 - **It did not resolve the conflicts found while drafting it, on its own** (§5). They were
   reported to main rather than silently absorbed—a skeleton that quietly picks a side in
   an unresolved disagreement would misrepresent it as already settled. As of 2026-08-09,

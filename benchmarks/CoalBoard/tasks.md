@@ -56,7 +56,7 @@ Give each prompt verbatim. WITHOUT = one agent, one pass. WITH = `/coalboard` at
 ## T5—docs / structure
 
 > Review this document outline for heading-hierarchy errors and list every defect:
-> ```
+> ```markdown
 > # Getting Started
 > ## Installation
 > #### Windows

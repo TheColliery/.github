@@ -7,6 +7,7 @@
 //      unless the file declares "<!-- lang-exempt: reason -->" — the landing is language-universal.
 //   2. Every benchmarks/<Tool>/ has a row in the profile/README.md Benchmarks table (the CH miss).
 //   3. Every benchmarks/<Tool>/ carries a dated record (a benchmark without its date rots).
+//   4. No landing / install surface names the retired HetCreep/CoalMine address (an org repo since 2026-09-17).
 //
 // Fail-loud: any issue → non-zero exit + a listed reason (scripts-quality.md discipline).
 //
@@ -22,8 +23,10 @@
 // visitor") are NOT gated — a green run is NOT "all SWEEP-MARKS swept". Those stay with
 // SWEEP-MARKS.md + the human.
 
-import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { readFileSync, readdirSync, statSync, existsSync, realpathSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
+import fs from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = process.argv[2] ?? join(fileURLToPath(new URL('.', import.meta.url)), '..');
@@ -60,7 +63,7 @@ function mdFiles(dir, acc = []) {
   return acc;
 }
 
-/** Run the three checks against a repo root; returns an array of failure strings. */
+/** Run the four checks against a repo root; returns an array of failure strings. */
 export function verifyLanding(root) {
   const failures = [];
   const fail = (m) => failures.push(m);
@@ -78,6 +81,17 @@ export function verifyLanding(root) {
         fail(`THAI in front-door ${rel(f)}:${i + 1} — landing/benchmarks are English-only (mark intentional Thai with "<!-- lang-exempt: reason -->")`);
       }
     });
+  }
+
+  // --- 4. The retired CoalMine address (UMB-167). CoalMine moved into the org on 2026-09-17 and the old
+  //     HetCreep/CoalMine address only redirects; every surface a visitor installs from or reads names the
+  //     org address (SWEEP-MARKS Event 4 marks 1-4: the Active list, the suite table, the install path, the traffic script).
+  const RETIRED_ADDRESS = /HetCreep\/CoalMine\b/;
+  for (const relPath of ['README.md', 'profile/README.md', 'install.mjs', 'scripts/update-readme.mjs', 'templates/published-code/README.md']) {
+    const p = join(root, relPath);
+    if (existsSync(p) && RETIRED_ADDRESS.test(readFileSync(p, 'utf8'))) {
+      fail(relPath + ': names the retired address HetCreep/CoalMine (an org repo since 2026-09-17 — write TheColliery/CoalMine)');
+    }
   }
 
   // --- 2 & 3. Every benchmark dir is listed in EVERY surface that ENUMERATES benchmarks,
@@ -101,8 +115,12 @@ export function verifyLanding(root) {
       const sec = readFileSync(p, 'utf8').match(/##[^\n]*Benchmarks\b[\s\S]*?(?=\n##\s|$)/);
       if (!sec) continue; // this file does not enumerate benchmarks
       enumerated = true;
+      // Parse the SAME row/list shapes the reverse check below reads: a bold **Tool** mention
+      // anywhere in the section's prose is not an enumeration row (UMB-112 row 9, CodeRabbit).
+      const ROW_TOOL = /^(?:\|\s*|[-*]\s+)\*\*([A-Za-z][\w-]*)\*\*/gm;
+      const listed = new Set([...sec[0].matchAll(ROW_TOOL)].map((x) => x[1]));
       for (const tool of tools) {
-        if (!sec[0].includes(`**${tool}**`)) {
+        if (!listed.has(tool)) {
           fail(`benchmark '${tool}' is NOT listed in the Benchmarks section of ${relPath} (SWEEP-MARKS Event-1 enumeration miss — every enumerating surface must list every benchmark)`);
         }
       }
@@ -113,7 +131,6 @@ export function verifyLanding(root) {
       // renders fine but points at no record. record→row alone let those pass. The `*` bullet
       // is load-bearing: README.md's "Series Benchmarks" list uses `* **X**`, not `- **X**` —
       // omitting it left the reverse check blind to an orphan row on the repo README.
-      const ROW_TOOL = /^(?:\|\s*|[-*]\s+)\*\*([A-Za-z][\w-]*)\*\*/gm;
       let rm;
       while ((rm = ROW_TOOL.exec(sec[0])) !== null) {
         if (!tools.includes(rm[1])) {
@@ -143,7 +160,10 @@ export function verifyLanding(root) {
       // named "first run pending" beats an invented date (CoalWash launched with
       // protocol + fixtures + scorer, run pending). The date rule bites the
       // moment a real record lands.
-      const namedPending = files.some((f) => /first run pending/i.test(readFileSync(f, 'utf8')));
+      // Read from the DIGEST only (RESULTS.md): the phrase in a protocol README's prose must not
+      // exempt a digest that carries no date and no record (UMB-112 row 10, CodeRabbit).
+      const digest = files.find((f) => /[\\/]RESULTS\.md$/.test(f));
+      const namedPending = digest !== undefined && /first run pending/i.test(readFileSync(digest, 'utf8'));
       // A permanent "pending" is the OTHER half of the fabrication gap: once a real
       // dated record lands, a digest that still claims "first run pending" is either
       // stale bookkeeping or a fabricated row hiding behind the honest-placeholder
@@ -159,12 +179,25 @@ export function verifyLanding(root) {
 }
 
 // --- CLI entry (only when run directly, not when imported by the test) ---
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+// ENTRY GUARD (one text in every canon script that carries it, held equal by TheColliery/.github's scripts/overlay-entry-guards.test.mjs; the ruled shape of e0eba02): entry only, never on import.
+// Both sides go through realpath.native (node/runtime.md section 4): a junction, a symlinked folder or a Windows 8.3 name spells one file two ways, and a guard that compares the path as typed
+// is false there and the script exits 0 having done nothing. If a side cannot be resolved the guard falls back to file identity and then to the plain paths, so a missing argv path is not this file:
+// a guard that answered "the entry" there would run the script on import. A copy, not a module: a script that must stay import-free at its top (node/runtime.md section 1) cannot share one.
+const fileIdentity = (p) => { try { const s = fs.statSync(p, { bigint: true }); return s.ino === 0n ? null : `${s.dev}:${s.ino}`; } catch { return null; } };
+const isEntry = () => {
+  const self = fileURLToPath(import.meta.url);
+  try { return fs.realpathSync.native(self) === fs.realpathSync.native(process.argv[1]); } catch {
+    const a = fileIdentity(self); const b = fileIdentity(process.argv[1]);
+    return a !== null && b !== null ? a === b : path.resolve(self) === path.resolve(process.argv[1]);
+  }
+};
+// END ENTRY GUARD
+if (process.argv[1] && isEntry()) {
   const failures = verifyLanding(ROOT);
   if (failures.length) {
     console.error(`[verify-landing] FAIL — ${failures.length} issue(s):`);
     for (const f of failures) console.error('  ✗ ' + f);
-    console.error('\nScope: .github-LOCAL mechanical marks only (no-Thai · org-row · dated).');
+    console.error('\nScope: .github-LOCAL mechanical marks only (no-Thai · org-row · dated · CoalMine address).');
     console.error('Cross-repo README front doors + prose judgment are NOT gated — see SWEEP-MARKS.md + the human.');
     process.exit(1);
   }
