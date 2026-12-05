@@ -1,6 +1,6 @@
 // child-env-census.mjs -- zero-dependency, node builtins only (it imports the canon lexer beside it).
 //
-// ponytail: 959 lines at declaration -- one census in one file: a room adopts it by blob id beside its lexer, and a split would be one more file for every room to carry and pin.
+// ponytail: 972 lines at declaration -- one census in one file: a room adopts it by blob id beside its lexer, and a split would be one more file for every room to carry and pin.
 //
 // THE CANON CHILD-ENV CENSUS (2026-11-09; rebuilt 2026-12-03 around its question). The rule: a TEST that starts a child process must not leave that child able to resolve the OPERATOR'S
 // home or temp folder. A child that holds the operator's HOME, USERPROFILE, TEMP, TMP or TMPDIR can read and write the operator's profile and temp folder, and a fixture that does so
@@ -23,8 +23,9 @@
 // A MADE FOLDER is one the file's own text shows it made: a non-empty string; `mkdtempSync` of the fs module (imported from `fs` or `node:fs`, by the name in braces or as the module, or the name
 // holding `require` of it, bound once in the file), or an AWAITED `mkdtemp` of the fs/promises module (the same ways, from `fs/promises` or `node:fs/promises`: a Promise not awaited is no folder, and the callback `mkdtemp` of `fs` never is one); `realpathSync` (or its `.native`) of a made folder; `path.join` (the path module, bound once) of a made folder and then plain strings that climb nowhere
 // (no `..`); or a name whose one visible declaration, the innermost and never reassigned, holds such an expression whole. A parameter, a destructured name, a name a helper of the file returns, a member, a
-// template and `path.resolve` are not one, and a call that rests on one reads `unread`. The module handle (`fs`, `path`) is read only while the file never changes it: a name given a new value, or a member written on it
-// (`fs.mkdtempSync = …`, `fs.realpathSync.native = …`, `Object.assign(fs, …)`, `Object.assign(fs.realpathSync, …)`: a write anywhere down a member chain counts as a write on its root name), shows nothing made, and the call reads `unread`. A name bound in braces is the module only as `default`: `{ promises as fs }` is not it. The named `realpathSync` is followed by `.native` (alias included) on the same terms: no new value, no member written.
+// template and `path.resolve` are not one, and a call that rests on one reads `unread`. The module handle (`fs`, `path`) is read BY POLARITY, from the side that can be proved: only while every mention of its name outside its own binding is a call down a member chain
+// (`fs.mkdtempSync(…)`, `fs.realpathSync.native(…)`), and the name is given no new value. A handle written in any spelling (`fs.mkdtempSync = …`, `(fs).x = …`, `Object.assign(fs, …)`), aliased, parenthesized, destructured,
+// read without a call, or passed to another function shows nothing made, and the call reads `unread`: no list of the ways to change a handle is kept, so a spelling nobody named reads `unread` too. A name bound in braces is the module only as `default`: `{ promises as fs }` is not it. The named `realpathSync`, `mkdtempSync`, `mkdtemp` and `join` are read on the same terms: a name the file uses for nothing but calling it (`realpathSync.native(…)` included), no new value.
 // THE MODULE SIDE: every mention of child_process the census did not judge is counted `unread` too, one per mention: the specifier of a statement whose every binding it did not read (`{ default as cp }`, a rest,
 // a re-export, a property of the require that is no spawner, `process.getBuiltinModule`, `createRequire(...)`, a require wrapped in another call), and every use of a name bound to it that is no call it judged,
 // no binding it wrote and no key or property of that spelling (`name.call(`, `Reflect.apply(name`, `ns['x'](`, `const { x } = ns`, `name?.(`). A name bound to two spawners is read as each, and the worst
@@ -66,7 +67,7 @@
 //   6. the lexer is git-env-census.mjs's, with its own ceiling (regex against division, templates); this census reads the same tokens and inherits it;
 //   7. a call whose arguments take more alternatives than the census follows reads `unread`, an exposure among them included;
 //   8. `require` and `import` are taken as Node's own, and the module they return as unchanged: a rewrite of it through a second handle (`require('child_process').spawnSync = x`,
-//      a mock set up in another file) is outside the reading, and so is a write to the handle, or to a named import of the module, through `Object.defineProperty`, `Reflect.set` or a function it is passed to.
+//      a mock set up in another file) is outside the reading. Inside the file a handle is read by polarity (the made-folder sentence above), so a write through `Object.defineProperty`, `Reflect.set`, an alias or a function the handle is passed to reads `unread`, and is no ceiling.
 //      The named import `realpathSync` and the module handle `fs.realpathSync` are two handles of one object: a member written through one is not seen through the other, and the census reads each as the file shows it.
 import { lex, gitBlobId } from './git-env-census.mjs';
 
@@ -707,6 +708,18 @@ const FS_MODULE = /^(?:node:)?fs(?:\/promises)?$/;
 const FS_SYNC_MODULE = /^(?:node:)?fs$/;
 const FSP_MODULE = /^(?:node:)?fs\/promises$/;
 const PATH_MODULE = /^(?:node:)?path(?:\/posix|\/win32)?$/;
+// true when every mention of `name` outside its own binding is a CALL, `name(...)` or a call down a member chain, `name.a.b(...)` (a property of something else, `x.name`, is no mention of it).
+// A handle written (in any spelling), aliased, parenthesized, destructured, read without a call, or passed to another function is none of those: it is read from the side that can be proved, never
+// from a list of the ways to change it, so the next spelling of a write reads `unread` without being named. `b` is the name's one binding.
+function onlyCalledDown(ctx, name, b) {
+  const { toks } = ctx;
+  const own = b.to !== undefined ? [b.at, b.to] : b.init ? [b.at, b.init[0]] : null; // the tokens of its own binding: the import statement, or `const name =`
+  if (!own) return false;
+  return toks.every((t, i) => {
+    if (!isId(t, name) || isP(toks[i - 1], '.') || isP(toks[i - 1], '?.') || (i >= own[0] && i < own[1])) return true;
+    return isP(toks[memberChain(toks, i + 1).end], '(');
+  });
+}
 // true when the name is bound once in the file, as the node module `spec` names: imported from it, or `const name = require('<it>')`, and the file never changed what it holds:
 // not given a new value (`fs = …`, `({ fs } = …)`), and no member written on it (`fs.mkdtempSync = …`, `Object.assign(fs, …)`)
 function moduleHandle(ctx, name, spec) {
@@ -715,7 +728,7 @@ function moduleHandle(ctx, name, spec) {
   const held = ctx.names.get(name) || [];
   if (held.length !== 1) return false;
   const b = held[0];
-  if (b.writes.length > 0) return false;
+  if (b.writes.length > 0 || !onlyCalledDown(ctx, name, b)) return false;
   if (b.kind === 'opaque' && b.to !== undefined) return (!b.braced || b.imported === 'default') && spec.test(toks[b.to].v);
   const [s, e] = b.init ?? [0, 0];
   return b.kind === 'init' && e - s === 4 && isId(toks[s], 'require') && isP(toks[s + 1], '(') && toks[s + 2].k === 'str' && spec.test(toks[s + 2].v) && isP(toks[s + 3], ')');
@@ -723,7 +736,7 @@ function moduleHandle(ctx, name, spec) {
 // true when the name is bound once in the file, by an import in braces of `imported` from the node module `spec` names, and never given a new value
 const importedFrom = (ctx, name, imported, spec) => {
   const held = ctx.names.get(name) || [];
-  return !ctx.assigned.has(name) && held.length === 1 && held[0].kind === 'opaque' && held[0].braced && held[0].to !== undefined && held[0].imported === imported && spec.test(ctx.toks[held[0].to].v);
+  return !ctx.assigned.has(name) && held.length === 1 && held[0].kind === 'opaque' && held[0].braced && held[0].to !== undefined && held[0].imported === imported && spec.test(ctx.toks[held[0].to].v) && onlyCalledDown(ctx, name, held[0]);
 };
 // `a.b.c(...)` over [s, e): { names: ['a', 'b', 'c'], open }, or null
 function dotted(toks, s, e) {

@@ -674,3 +674,63 @@ test('child-env census, 313.9, .native on another named import of fs is no realp
   const r = asked(`${IMPORT}${NAMED_FS}const d = mkdtempSync.native(mkdtempSync('x-'));\n${KEYS_D}`);
   assert.ok(r.calls === 1 && r.ok === 0 && r.unread === 1 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
 });
+
+// 313.13: a module handle is read by POLARITY, never by a list of the spellings of a write. `fs`, `path` and the named imports of them show a made folder only while every mention of the
+// name in the file is its own binding or a call down a member chain (`fs.mkdtempSync(...)`, `fs.realpathSync.native(...)`, a bare `join(...)`); a mention that is anything else (a write in any spelling,
+// an alias, a parenthesis, a comma expression, a for-of target, a function the handle is passed to, Object.defineProperty, Reflect.set) shows nothing made, and the call reads `unread`. Rows K1 to K19 and
+// L1 to L6 are the umbrella auditor's, each a fixture that ends in a spawn with all five keys from `d`.
+const FAKE_FN = '() => process.env.HOME';
+const FS_ONLY = "import fs from 'node:fs';\n";
+const MK = "const d = fs.mkdtempSync('x-');\n";
+const NATIVE_CALL = "const d = fs.realpathSync.native(fs.mkdtempSync('x-'));\n";
+const HANDLE_SPELLINGS = [
+  ['K1 (fs).mkdtempSync = ...', `${IMPORT}${FS_ONLY}(fs).mkdtempSync = ${FAKE_FN};\n${MK}${KEYS_D}`],
+  ['K2 Object.assign((fs), {...})', `${IMPORT}${FS_ONLY}Object.assign((fs), { mkdtempSync: ${FAKE_FN} });\n${MK}${KEYS_D}`],
+  ['K3 two pairs of parentheses: ((fs)).mkdtempSync = ...', `${IMPORT}${FS_ONLY}((fs)).mkdtempSync = ${FAKE_FN};\n${MK}${KEYS_D}`],
+  ['K4 the parenthesis closes after the first member: (fs.realpathSync).native = ...', `${IMPORT}${FS_ONLY}(fs.realpathSync).native = ${FAKE_FN};\n${NATIVE_CALL}${KEYS_D}`],
+  ['K5 (fs).realpathSync.native = ...', `${IMPORT}${FS_ONLY}(fs).realpathSync.native = ${FAKE_FN};\n${NATIVE_CALL}${KEYS_D}`],
+  ['K6 the whole target in parentheses: (fs.mkdtempSync) = ...', `${IMPORT}${FS_ONLY}(fs.mkdtempSync) = ${FAKE_FN};\n${MK}${KEYS_D}`],
+  ['K7 (fs)[\'mkdtempSync\'] = ...', `${IMPORT}${FS_ONLY}(fs)['mkdtempSync'] = ${FAKE_FN};\n${MK}${KEYS_D}`],
+  ['K10 a comma expression: (0, fs).mkdtempSync = ...', `${IMPORT}${FS_ONLY}(0, fs).mkdtempSync = ${FAKE_FN};\n${MK}${KEYS_D}`],
+  ['K11 Object.assign((fs).realpathSync, {...})', `${IMPORT}${FS_ONLY}Object.assign((fs).realpathSync, { native: ${FAKE_FN} });\n${NATIVE_CALL}${KEYS_D}`],
+  ['K12 Object.assign((fs.realpathSync), {...})', `${IMPORT}${FS_ONLY}Object.assign((fs.realpathSync), { native: ${FAKE_FN} });\n${NATIVE_CALL}${KEYS_D}`],
+  ['K13 the named import: (realpathSync).native = ...', `${IMPORT}${NAMED_FS}(realpathSync).native = ${FAKE_FN};\nconst d = realpathSync.native(mkdtempSync('x-'));\n${KEYS_D}`],
+  ['K14 the named import: Object.assign((realpathSync), {...})', `${IMPORT}${NAMED_FS}Object.assign((realpathSync), { native: ${FAKE_FN} });\nconst d = realpathSync.native(mkdtempSync('x-'));\n${KEYS_D}`],
+  ['K15 the path handle: (path).join = ...', `${IMPORT}${FS_BOX}(path).join = ${FAKE_FN};\nconst d = path.join(fs.mkdtempSync('x-'), 'a');\n${KEYS_D}`],
+  ['K16 a for-of target: for (fs.mkdtempSync of [...]) ;', `${IMPORT}${FS_ONLY}for (fs.mkdtempSync of [${FAKE_FN}]) ;\n${MK}${KEYS_D}`],
+  ['K17 the require handle: (fs).mkdtempSync = ...', `${IMPORT}const fs = require('node:fs');\n(fs).mkdtempSync = ${FAKE_FN};\n${MK}${KEYS_D}`],
+  ['L1 an alias of the handle: const g = fs; g.mkdtempSync = ...', `${IMPORT}${FS_ONLY}const g = fs;\ng.mkdtempSync = ${FAKE_FN};\n${MK}${KEYS_D}`],
+  ['L2 Object.defineProperty(fs, ...)', `${IMPORT}${FS_ONLY}Object.defineProperty(fs, 'mkdtempSync', { value: ${FAKE_FN} });\n${MK}${KEYS_D}`],
+  ['L3 Reflect.set(fs, ...)', `${IMPORT}${FS_ONLY}Reflect.set(fs, 'mkdtempSync', ${FAKE_FN});\n${MK}${KEYS_D}`],
+  ['L4 a function of the file the handle is passed to', `${IMPORT}${FS_ONLY}const patch = (m) => { m.mkdtempSync = ${FAKE_FN}; };\npatch(fs);\n${MK}${KEYS_D}`],
+  ['L5 Object[\'assign\'](fs, {...}), Object.assign under another spelling', `${IMPORT}${FS_ONLY}Object['assign'](fs, { mkdtempSync: ${FAKE_FN} });\n${MK}${KEYS_D}`],
+  ['L6 globalThis.Object.assign(fs, {...})', `${IMPORT}${FS_ONLY}globalThis.Object.assign(fs, { mkdtempSync: ${FAKE_FN} });\n${MK}${KEYS_D}`],
+  ['K19 a compound operator the assignment set does not hold: fs.mkdtempSync -= 1', `${IMPORT}${FS_ONLY}fs.mkdtempSync -= 1;\n${MK}${KEYS_D}`],
+  ['P1 the handle destructured', `${IMPORT}${FS_ONLY}const { readFileSync } = fs;\n${MK}${KEYS_D}`],
+  ['P2 a member of the handle read and not called', `${IMPORT}${FS_ONLY}const p = fs.promises;\n${MK}${KEYS_D}`],
+  ['P3 the named realpathSync passed on', `${IMPORT}${NAMED_FS}use(realpathSync);\nconst d = realpathSync(mkdtempSync('x-'));\n${KEYS_D}`],
+  ['P4 the named mkdtempSync passed on', `${IMPORT}${NAMED_FS}use(mkdtempSync);\nconst d = mkdtempSync('x-');\n${KEYS_D}`],
+];
+const HANDLE_CONTROLS = [
+  ['K0 control: nothing written, the handle only called', `${IMPORT}${FS_ONLY}${MK}${KEYS_D}`],
+  ['K8 control: a destructuring target in a list', `${IMPORT}${FS_ONLY}[fs.mkdtempSync] = [${FAKE_FN}];\n${MK}${KEYS_D}`, 'unread'],
+  ['K9 control: a destructuring target in braces', `${IMPORT}${FS_ONLY}({ a: fs.mkdtempSync } = { a: ${FAKE_FN} });\n${MK}${KEYS_D}`, 'unread'],
+  ['K18 control: a line break and a comment inside Object.assign(', `${IMPORT}${FS_ONLY}Object.assign(\n  fs /* h */,\n  { mkdtempSync: ${FAKE_FN} });\n${MK}${KEYS_D}`, 'unread'],
+  ['C1 control: the handle called for other things beside the made folder', `${IMPORT}${FS_BOX}${NATIVE_CALL}fs.writeFileSync(path.join(d, 'a'), 'x');\nfs.rmSync(d, { recursive: true });\n${KEYS_D}`],
+  ['C2 control: the handle called down a chain of members (fs.promises.rm)', `${IMPORT}${FS_ONLY}${MK}await fs.promises.rm(d, { recursive: true });\n${KEYS_D}`],
+  ['C4 control: a property of something else named like the handle, written and called', `${IMPORT}${FS_ONLY}other.fs = 1;\nconst q = other?.fs;\n${MK}${KEYS_D}`],
+  ['C3 control: the named realpathSync, called bare and with .native', `${IMPORT}${NAMED_FS}const a = realpathSync(mkdtempSync('x-'));\nconst d = realpathSync.native(a);\n${KEYS_D}`],
+];
+for (const [name, text] of HANDLE_SPELLINGS) {
+  test(`child-env census, 313.13, a handle used in any way but a call down its member chain shows no made folder, so the call reads unread: ${name}`, () => {
+    const r = asked(text);
+    assert.ok(r.calls === 1 && r.ok === 0 && r.unread === 1 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+  });
+}
+for (const [name, text, want = 'ok'] of HANDLE_CONTROLS) {
+  test(`child-env census, 313.13, the control: ${name}`, () => {
+    const r = asked(text);
+    const read = want === 'ok' ? r.ok === 1 && r.unread === 0 : r.ok === 0 && r.unread === 1;
+    assert.ok(r.calls === 1 && read && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+  });
+}

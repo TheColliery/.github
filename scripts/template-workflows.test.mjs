@@ -2786,7 +2786,7 @@ test('a child-env pin holds only while the file is the pinned blob, and one adde
 test('SKILL-REPO-PATTERN.md Layer 4 carries the child-env-census row: the made folder, the module side and the two spawners of one name -- RED before 04l (UMB4-185, UMB4-192, UMB4-193)', () => {
   const row = PATTERN.split('\n').find((l) => l.startsWith('| `scripts/lib/child-env-census.mjs`'));
   assert.ok(row, 'the row exists');
-  for (const re of [/each holding one non-empty string or one name bound by its one visible declaration to a folder the file made/, /`mkdtemp` or `mkdtempSync` of the `fs` module/, /a parameter, a destructured name or a name a helper of the file returns reads `unread`/, /every mention of `child_process`[^|]*not judged as a call[^|]*counted `unread`/, /a name bound to two spawners is read as each, and the worst word is the call's/, /a string is taken as a folder the file chose, and a made folder as one that is not the operator's/]) assert.match(row, re);
+  for (const re of [/each holding one non-empty string or one name bound by its one visible declaration to a folder the file made/, /`mkdtempSync` of the `fs` module, or an awaited `mkdtemp` of the `fs\/promises` module/, /the module handle read only while every mention of its name is a call down a member chain/, /a parameter, a destructured name or a name a helper of the file returns reads `unread`/, /every mention of `child_process`[^|]*not judged as a call[^|]*counted `unread`/, /a name bound to two spawners is read as each, and the worst word is the call's/, /a string is taken as a folder the file chose, and a made folder as one that is not the operator's/]) assert.match(row, re);
   assert.equal(row.trim().split(/(?<!\\)\|/).length - 2, 3, 'the row keeps its three cells');
 });
 
