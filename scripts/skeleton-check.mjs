@@ -256,9 +256,10 @@ function mergeBypassLists(first, second) {
   let filled = 0;
   const details = first.map((rs) => {
     const other = byId.get(rs.id);
-    if (Array.isArray(rs.bypass_actors) || !other) return rs;
+    if (!other) return rs;
+    // the compare comes before the owner's list is looked at: a second read is in hand whenever any other ruleset lacks its list, and it must agree with the first on EVERY ruleset it lists
     if (!sameRevision(rs, other)) { disagreed.push({ id: rs.id, name: rs.name, fields: VERDICT_FIELDS.filter((k) => canon(rs[k]) !== canon(other[k])) }); return rs; }
-    if (!Array.isArray(other.bypass_actors)) return rs;
+    if (Array.isArray(rs.bypass_actors) || !Array.isArray(other.bypass_actors)) return rs;
     filled++;
     return { ...rs, bypass_actors: other.bypass_actors };
   });

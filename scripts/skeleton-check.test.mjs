@@ -1584,8 +1584,9 @@ const NO_VERDICT = /^    (?:ruleset \(rules:|tagRuleset|leftoverRuleset|ruleset 
 const failedRead = (res, name, id, fields) => {
   assert.match(res.stdout, new RegExp(`^    ruleset "${name}" \\(id ${id}\\): FAIL \\(the two reads disagree on ${fields}: run again\\)$`, 'm'), res.stdout + res.stderr);
   assert.deepEqual(counts(res), { differs: 0, failed: 1, unread: 0 }, res.stdout);
-  assert.notEqual(res.status, 0, 'the run exits non-zero');
+  assert.match(res.stderr, /, 1 failed --settings read\(s\)\. /, 'the failed read is in the FAIL total that makes the run exit 1: ' + res.stderr);
   assert.doesNotMatch(res.stdout, NO_VERDICT, 'no consumer prints a verdict of a ruleset read twice that disagrees with itself: ' + res.stdout);
+  assert.match(res.stdout, /^    rulesets: not judged this run \(a ruleset read twice describes two revisions\)$/m, 'the line that says why no ruleset line follows: ' + res.stdout);
 };
 
 test('skeleton-check.mjs --settings: two reads that disagree on a ruleset\'s RULES are a failed read, never identical and never unread', () => {
@@ -1677,4 +1678,56 @@ test('skeleton-check.mjs --settings: a ruleset GITHUB_TOKEN lists with no bypass
   const res = askRulesets([listed(MG), listed(TAGRS), listed(GATERS)], rulesetsOf([listed(MG), listed({ ...TAGRS, enforcement: 'disabled' }, [])]));
   assert.match(res.stdout, /asked again with GITHUB_TOKEN: it answered 0; 1 disagree between the two reads; 2 stay unread \(GITHUB_TOKEN does not list 1; GITHUB_TOKEN omits the list of 1\)$/m, res.stdout + res.stderr);
   failedRead(res, 'tag-immutable', 8, 'enforcement');
+});
+
+// --- the compare also runs for a ruleset whose list the owner's read already HOLDS: a second read is in hand whenever any other ruleset lacks its list, it lists this one under the same id, and the two
+// must agree like any other pair (a verdict printed from the owner's read alone would contradict the second read of the same run) ---
+const ANYSRC = { ...GATERS, rules: [{ type: 'required_status_checks', parameters: { strict_required_status_checks_policy: false, required_status_checks: [{ context: 'all-green' }] } }] };
+const TAG_OMITTED = [listed(MG, []), listed(TAGRS), listed(GATERS, ADMIN)];
+
+test('skeleton-check.mjs --settings: P1, main-guard held with an empty list by the owner\'s read and rules [] with an admin by the second: a failed read, not identical, not exit 0', () => {
+  failedRead(askRulesets(TAG_OMITTED, rulesetsOf([listed({ ...MG, rules: [] }, ADMIN), listed(TAGRS, []), listed(GATERS, ADMIN)])), 'main-guard', 7, 'rules');
+});
+
+test('skeleton-check.mjs --settings: P1b, the same with main-guard DISABLED in the second read: a failed read on enforcement', () => {
+  failedRead(askRulesets(TAG_OMITTED, rulesetsOf([listed({ ...MG, enforcement: 'disabled' }, []), listed(TAGRS, []), listed(GATERS, ADMIN)])), 'main-guard', 7, 'enforcement');
+});
+
+test('skeleton-check.mjs --settings: P2, the mirror: the owner\'s read holds main-guard with rules [] and the second read the conforming one: a failed read, not "no ruleset covers"', () => {
+  failedRead(askRulesets([listed({ ...MG, rules: [] }, []), listed(TAGRS), listed(GATERS, ADMIN)], rulesetsOf([listed(MG, []), listed(TAGRS, []), listed(GATERS, ADMIN)])), 'main-guard', 7, 'rules');
+});
+
+test('skeleton-check.mjs --settings: P3, the GATE the owner\'s read holds with its admin and the second read shows with rules []: a failed read, no gate line', () => {
+  failedRead(askRulesets(TAG_OMITTED, rulesetsOf([listed(MG, []), listed(TAGRS, []), listed({ ...GATERS, rules: [] }, ADMIN)])), 'dependabot-auto-merge-gate', 9, 'rules');
+});
+
+test('skeleton-check.mjs --settings: P4, the gate\'s check source: the owner\'s read names its source, main-guard\'s list is omitted, the second read shows the check from any source: a failed read, not "check source identical"', () => {
+  const res = askRulesets([listed(MG), listed(TAGRS, []), listed(GATERS, ADMIN)], rulesetsOf([listed(MG, []), listed(TAGRS, []), listed(ANYSRC, ADMIN)]));
+  failedRead(res, 'dependabot-auto-merge-gate', 9, 'rules');
+  assert.doesNotMatch(res.stdout, /check source: identical/, res.stdout);
+});
+
+test('skeleton-check.mjs --settings: P5, the TAG ruleset the owner\'s read holds and the second read shows with other rules: a failed read, no tag line', () => {
+  failedRead(askRulesets([listed(MG), listed(TAGRS, []), listed(GATERS, ADMIN)], rulesetsOf([listed(MG, []), listed({ ...TAGRS, rules: [] }, []), listed(GATERS, ADMIN)])), 'tag-immutable', 8, 'rules');
+});
+
+test('skeleton-check.mjs --settings: P6, two rulesets differ between the reads, one whose list the owner holds and one it omits: two failed reads', () => {
+  const res = askRulesets(TAG_OMITTED, rulesetsOf([listed({ ...MG, rules: [] }, ADMIN), listed({ ...TAGRS, enforcement: 'disabled' }, []), listed(GATERS, ADMIN)]));
+  assert.match(res.stdout, /^    ruleset "main-guard" \(id 7\): FAIL \(the two reads disagree on rules: run again\)$/m, res.stdout);
+  assert.match(res.stdout, /^    ruleset "tag-immutable" \(id 8\): FAIL \(the two reads disagree on enforcement: run again\)$/m, res.stdout);
+  assert.deepEqual(counts(res), { differs: 0, failed: 2, unread: 0 }, res.stdout);
+  assert.match(res.stderr, /, 2 failed --settings read\(s\)\. /, res.stderr);
+  assert.doesNotMatch(res.stdout, NO_VERDICT, res.stdout);
+});
+
+test('skeleton-check.mjs --settings: P7, the control: the owner\'s read holds every list, nothing is asked twice, whatever GITHUB_TOKEN would show, and every line reads identical with exit 0', () => {
+  const res = askRulesets([listed(MG, []), listed(TAGRS, []), listed(GATERS, ADMIN)], rulesetsOf([listed({ ...MG, rules: [] }, ADMIN), listed(TAGRS, []), listed(GATERS, ADMIN)]));
+  assert.deepEqual(counts(res), { differs: 0, failed: 0, unread: 0 }, res.stdout);
+  assert.match(res.stderr, /, 0 --settings DIFFERS, 0 failed --settings read\(s\)\. /, 'no settings line is in the FAIL total: ' + res.stderr);
+  assert.equal(res.calls.filter((c) => c.startsWith('token stub-write|') && c.includes('/rulesets')).length, 0, res.calls.join('\n'));
+  assert.match(res.stdout, /^    ruleset \(rules: [^)]*\): identical/m, res.stdout);
+  assert.match(res.stdout, /^    tagRuleset \(rules: .*\): identical$/m, res.stdout);
+  assert.match(res.stdout, /bypass_actors: identical/, res.stdout);
+  assert.match(res.stdout, /check source: identical/, res.stdout);
+  assert.doesNotMatch(res.stdout, /FAIL \(the two reads disagree/, res.stdout);
 });
