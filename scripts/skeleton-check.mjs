@@ -21,7 +21,7 @@
 //               via REST GET calls, each repository read with the token of its OWNER (lib/read-token.mjs: TheColliery with
 //               GITHUB_READ_TOKEN_THECOLLIERY, Kolwen-AI with GITHUB_READ_TOKEN_KOLWEN_AI, HetCreep and any other owner with GITHUB_TOKEN;
 //               GET only, and the repository's first settings line names the token; a read-token name that is not set falls to GITHUB_TOKEN, by name; a field the owner's
-//               read token leaves out is asked again with GITHUB_TOKEN, GET only, and its line names the token that answered (a field neither returns stays UNREAD; the rulesets' bypass lists are filled by ruleset id: a list the owner's token answered is kept);
+//               read token leaves out is asked again with GITHUB_TOKEN, GET only, and its line names the token that answered (a field neither returns stays UNREAD; the rulesets' bypass lists are filled by ruleset id: a list the owner's token answered is kept; a ruleset the two reads describe differently is a FAILED READ at every consumer, counted once, and no ruleset is judged that run);
 //               SKIPs, does not fail, when no token of the owner's row is set — an unset token is an expected local condition). A field the
 //               answer omits (the token cannot see it) reads UNREAD, never DIFFERS (a pull_request
 //               parameter a named divergence states is no such field: omitted, it DIFFERS); the last line
@@ -248,37 +248,39 @@ const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(',')}]` : v && ty
 const VERDICT_FIELDS = ['name', 'target', 'enforcement', 'conditions', 'rules'];
 const sameRevision = (a, b) => VERDICT_FIELDS.every((k) => canon(a[k]) === canon(b[k]));
 // the bypass lists of two answers, by ruleset id: every list the first answer holds is kept; from the second answer come only the lists the first left out, and only for a ruleset both reads describe alike
-// (name, target, enforcement, conditions, rules): two reads that disagree describe two revisions, and the ruleset stays unread. A ruleset only the second answer lists is kept.
+// (name, target, enforcement, conditions, rules). A ruleset the second read lists under the same id and describes DIFFERENTLY is two revisions: it is never merged, and it is returned in `disagreed`
+// with the fields that differ, for the caller to count as a failed read (a verdict printed from either read alone would contradict the other). A ruleset only the second answer lists is kept.
 function mergeBypassLists(first, second) {
   const byId = new Map(second.map((rs) => [rs.id, rs]));
+  const disagreed = [];
   let filled = 0;
   const details = first.map((rs) => {
     const other = byId.get(rs.id);
-    if (Array.isArray(rs.bypass_actors) || !Array.isArray(other?.bypass_actors) || !sameRevision(rs, other)) return rs;
+    if (!other) return rs;
+    // the compare comes before the owner's list is looked at: a second read is in hand whenever any other ruleset lacks its list, and it must agree with the first on EVERY ruleset it lists
+    if (!sameRevision(rs, other)) { disagreed.push({ id: rs.id, name: rs.name, fields: VERDICT_FIELDS.filter((k) => canon(rs[k]) !== canon(other[k])) }); return rs; }
+    if (Array.isArray(rs.bypass_actors) || !Array.isArray(other.bypass_actors)) return rs;
     filled++;
     return { ...rs, bypass_actors: other.bypass_actors };
   });
   const seen = new Set(first.map((rs) => rs.id));
   const extra = second.filter((rs) => !seen.has(rs.id));
   const all = [...details, ...extra];
-  const firstById = new Map(first.map((rs) => [rs.id, rs]));
-  const unread = { notListed: 0, omitted: 0, disagree: 0 };
-  for (const rs of all.filter((r) => !Array.isArray(r.bypass_actors))) {
-    const other = byId.get(rs.id);
-    if (!other) unread.notListed++;
-    else if (Array.isArray(other.bypass_actors) && firstById.has(rs.id) && !sameRevision(firstById.get(rs.id), other)) unread.disagree++;
-    else unread.omitted++;
+  const gone = new Set(disagreed.map((d) => d.id));
+  const unread = { notListed: 0, omitted: 0 };
+  for (const rs of all.filter((r) => !Array.isArray(r.bypass_actors) && !gone.has(r.id))) {
+    if (byId.has(rs.id)) unread.omitted++;
+    else unread.notListed++;
   }
-  return { details: all, filled, added: extra.length, firstCount: first.length, unread };
+  return { details: all, filled, added: extra.length, firstCount: first.length, unread, disagreed };
 }
 // what the bracket on the unread line says: one reason per kind of unread ruleset
 function unreadWhy(unread, secondCount) {
   if (secondCount === 0) return `${WRITE_NAME} lists no ruleset`;
-  if (unread.notListed === 0 && unread.disagree === 0) return `${WRITE_NAME} omits their lists too`;
+  if (unread.notListed === 0) return `${WRITE_NAME} omits their lists too`;
   return [
     unread.notListed ? `${WRITE_NAME} does not list ${unread.notListed}` : '',
     unread.omitted ? `${WRITE_NAME} omits the list of ${unread.omitted}` : '',
-    unread.disagree ? `the two reads disagree on ${unread.disagree}` : '',
   ].filter(Boolean).join('; ');
 }
 
@@ -382,6 +384,7 @@ async function diffSettings(counted, kind, ownerRepo, settingsPath) {
     const wantedTypes = (settings.ruleset.rules || []).map((rule) => rule.type);
     // the list follows its pages and every detail is read, or the read fails by name: an unsuccessful list read used to be an empty set and a failed detail was dropped (UMB3-006)
     let details = await readRulesetDetails(get, base);
+    let disagreed = [];
     if (wide && details.some((rs) => !Array.isArray(rs.bypass_actors))) {
       const noList = details.filter((rs) => !Array.isArray(rs.bypass_actors)).length;
       let again = [];
@@ -390,8 +393,19 @@ async function diffSettings(counted, kind, ownerRepo, settingsPath) {
       const merged = mergeBypassLists(details, again);
       const why = failed ?? unreadWhy(merged.unread, again.length);
       details = merged.details;
-      const left = details.filter((rs) => !Array.isArray(rs.bypass_actors)).length;
-      console.log(`    [settings] rulesets: ${noList} of ${merged.firstCount} ruleset(s) came back from ${token.name} with no bypass list; asked again with ${WRITE_NAME}: it answered ${merged.filled}${merged.added ? ` and lists ${merged.added} more ruleset(s)` : ''}; ${left} stay unread${left ? ` (${why})` : ''}`);
+      disagreed = merged.disagreed;
+      const left = merged.unread.notListed + merged.unread.omitted;
+      console.log(`    [settings] rulesets: ${noList} of ${merged.firstCount} ruleset(s) came back from ${token.name} with no bypass list; asked again with ${WRITE_NAME}: it answered ${merged.filled}${merged.added ? ` and lists ${merged.added} more ruleset(s)` : ''}${merged.disagreed.length ? `; ${merged.disagreed.length} disagree between the two reads` : ''}; ${left} stay unread${left ? ` (${why})` : ''}`);
+    }
+    // A ruleset the two tokens describe differently is two revisions of it, and every consumer below (the guard line, the tag line, the gate's bypass verdict and its check-source verdict) would judge
+    // one of the two reads as if it were the only one: one state at all four, a failed read, counted once per ruleset, and no ruleset is judged this run (run it again).
+    if (disagreed.length) {
+      for (const d of disagreed) {
+        console.log(`    ruleset "${d.name}" (id ${d.id}): FAIL (the two reads disagree on ${d.fields.join(', ')}: run again)`);
+        counted.read++;
+      }
+      console.log('    rulesets: not judged this run (a ruleset read twice describes two revisions)');
+      return;
     }
     const defaultBranch = live.default_branch;
     const guard = specState(details, settings.ruleset, defaultBranch);
