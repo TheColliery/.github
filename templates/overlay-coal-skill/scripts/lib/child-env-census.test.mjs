@@ -674,3 +674,159 @@ test('child-env census, 313.9, .native on another named import of fs is no realp
   const r = asked(`${IMPORT}${NAMED_FS}const d = mkdtempSync.native(mkdtempSync('x-'));\n${KEYS_D}`);
   assert.ok(r.calls === 1 && r.ok === 0 && r.unread === 1 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
 });
+
+// 313.13: a module handle is read by POLARITY, never by a list of the spellings of a write. `fs`, `path` and the named imports of them show a made folder only while every mention of the
+// name in the file is its own binding or a call down a member chain (`fs.mkdtempSync(...)`, `fs.realpathSync.native(...)`, a bare `join(...)`); a mention that is anything else (a write in any spelling,
+// an alias, a parenthesis, a comma expression, a for-of target, a function the handle is passed to, Object.defineProperty, Reflect.set) shows nothing made, and the call reads `unread`. Rows K1 to K19 and
+// L1 to L6 are the umbrella auditor's, each a fixture that ends in a spawn with all five keys from `d`.
+const FAKE_FN = '() => process.env.HOME';
+const FS_ONLY = "import fs from 'node:fs';\n";
+const MK = "const d = fs.mkdtempSync('x-');\n";
+const NATIVE_CALL = "const d = fs.realpathSync.native(fs.mkdtempSync('x-'));\n";
+const HANDLE_SPELLINGS = [
+  ['K1 (fs).mkdtempSync = ...', `${IMPORT}${FS_ONLY}(fs).mkdtempSync = ${FAKE_FN};\n${MK}${KEYS_D}`],
+  ['K2 Object.assign((fs), {...})', `${IMPORT}${FS_ONLY}Object.assign((fs), { mkdtempSync: ${FAKE_FN} });\n${MK}${KEYS_D}`],
+  ['K3 two pairs of parentheses: ((fs)).mkdtempSync = ...', `${IMPORT}${FS_ONLY}((fs)).mkdtempSync = ${FAKE_FN};\n${MK}${KEYS_D}`],
+  ['K4 the parenthesis closes after the first member: (fs.realpathSync).native = ...', `${IMPORT}${FS_ONLY}(fs.realpathSync).native = ${FAKE_FN};\n${NATIVE_CALL}${KEYS_D}`],
+  ['K5 (fs).realpathSync.native = ...', `${IMPORT}${FS_ONLY}(fs).realpathSync.native = ${FAKE_FN};\n${NATIVE_CALL}${KEYS_D}`],
+  ['K6 the whole target in parentheses: (fs.mkdtempSync) = ...', `${IMPORT}${FS_ONLY}(fs.mkdtempSync) = ${FAKE_FN};\n${MK}${KEYS_D}`],
+  ['K7 (fs)[\'mkdtempSync\'] = ...', `${IMPORT}${FS_ONLY}(fs)['mkdtempSync'] = ${FAKE_FN};\n${MK}${KEYS_D}`],
+  ['K10 a comma expression: (0, fs).mkdtempSync = ...', `${IMPORT}${FS_ONLY}(0, fs).mkdtempSync = ${FAKE_FN};\n${MK}${KEYS_D}`],
+  ['K11 Object.assign((fs).realpathSync, {...})', `${IMPORT}${FS_ONLY}Object.assign((fs).realpathSync, { native: ${FAKE_FN} });\n${NATIVE_CALL}${KEYS_D}`],
+  ['K12 Object.assign((fs.realpathSync), {...})', `${IMPORT}${FS_ONLY}Object.assign((fs.realpathSync), { native: ${FAKE_FN} });\n${NATIVE_CALL}${KEYS_D}`],
+  ['K13 the named import: (realpathSync).native = ...', `${IMPORT}${NAMED_FS}(realpathSync).native = ${FAKE_FN};\nconst d = realpathSync.native(mkdtempSync('x-'));\n${KEYS_D}`],
+  ['K14 the named import: Object.assign((realpathSync), {...})', `${IMPORT}${NAMED_FS}Object.assign((realpathSync), { native: ${FAKE_FN} });\nconst d = realpathSync.native(mkdtempSync('x-'));\n${KEYS_D}`],
+  ['K15 the path handle: (path).join = ...', `${IMPORT}${FS_BOX}(path).join = ${FAKE_FN};\nconst d = path.join(fs.mkdtempSync('x-'), 'a');\n${KEYS_D}`],
+  ['K16 a for-of target: for (fs.mkdtempSync of [...]) ;', `${IMPORT}${FS_ONLY}for (fs.mkdtempSync of [${FAKE_FN}]) ;\n${MK}${KEYS_D}`],
+  ['K17 the require handle: (fs).mkdtempSync = ...', `${IMPORT}const fs = require('node:fs');\n(fs).mkdtempSync = ${FAKE_FN};\n${MK}${KEYS_D}`],
+  ['L1 an alias of the handle: const g = fs; g.mkdtempSync = ...', `${IMPORT}${FS_ONLY}const g = fs;\ng.mkdtempSync = ${FAKE_FN};\n${MK}${KEYS_D}`],
+  ['L2 Object.defineProperty(fs, ...)', `${IMPORT}${FS_ONLY}Object.defineProperty(fs, 'mkdtempSync', { value: ${FAKE_FN} });\n${MK}${KEYS_D}`],
+  ['L3 Reflect.set(fs, ...)', `${IMPORT}${FS_ONLY}Reflect.set(fs, 'mkdtempSync', ${FAKE_FN});\n${MK}${KEYS_D}`],
+  ['L4 a function of the file the handle is passed to', `${IMPORT}${FS_ONLY}const patch = (m) => { m.mkdtempSync = ${FAKE_FN}; };\npatch(fs);\n${MK}${KEYS_D}`],
+  ['L5 Object[\'assign\'](fs, {...}), Object.assign under another spelling', `${IMPORT}${FS_ONLY}Object['assign'](fs, { mkdtempSync: ${FAKE_FN} });\n${MK}${KEYS_D}`],
+  ['L6 globalThis.Object.assign(fs, {...})', `${IMPORT}${FS_ONLY}globalThis.Object.assign(fs, { mkdtempSync: ${FAKE_FN} });\n${MK}${KEYS_D}`],
+  ['K19 a compound operator the assignment set does not hold: fs.mkdtempSync -= 1', `${IMPORT}${FS_ONLY}fs.mkdtempSync -= 1;\n${MK}${KEYS_D}`],
+  ['P1 the handle destructured', `${IMPORT}${FS_ONLY}const { readFileSync } = fs;\n${MK}${KEYS_D}`],
+  ['P2 a member of the handle read and not called', `${IMPORT}${FS_ONLY}const p = fs.promises;\n${MK}${KEYS_D}`],
+  ['P3 the named realpathSync passed on', `${IMPORT}${NAMED_FS}use(realpathSync);\nconst d = realpathSync(mkdtempSync('x-'));\n${KEYS_D}`],
+  ['P4 the named mkdtempSync passed on', `${IMPORT}${NAMED_FS}use(mkdtempSync);\nconst d = mkdtempSync('x-');\n${KEYS_D}`],
+];
+const HANDLE_CONTROLS = [
+  ['K0 control: nothing written, the handle only called', `${IMPORT}${FS_ONLY}${MK}${KEYS_D}`],
+  ['K8 control: a destructuring target in a list', `${IMPORT}${FS_ONLY}[fs.mkdtempSync] = [${FAKE_FN}];\n${MK}${KEYS_D}`, 'unread'],
+  ['K9 control: a destructuring target in braces', `${IMPORT}${FS_ONLY}({ a: fs.mkdtempSync } = { a: ${FAKE_FN} });\n${MK}${KEYS_D}`, 'unread'],
+  ['K18 control: a line break and a comment inside Object.assign(', `${IMPORT}${FS_ONLY}Object.assign(\n  fs /* h */,\n  { mkdtempSync: ${FAKE_FN} });\n${MK}${KEYS_D}`, 'unread'],
+  ['C1 control: the handle called for other things beside the made folder', `${IMPORT}${FS_BOX}${NATIVE_CALL}fs.writeFileSync(path.join(d, 'a'), 'x');\nfs.rmSync(d, { recursive: true });\n${KEYS_D}`],
+  ['C2 control: the handle called down a chain of members (fs.promises.rm)', `${IMPORT}${FS_ONLY}${MK}await fs.promises.rm(d, { recursive: true });\n${KEYS_D}`],
+  ['C4 control: a property of something else named like the handle, written and called', `${IMPORT}${FS_ONLY}other.fs = 1;\nconst q = other?.fs;\n${MK}${KEYS_D}`],
+  ['C3 control: the named realpathSync, called bare and with .native', `${IMPORT}${NAMED_FS}const a = realpathSync(mkdtempSync('x-'));\nconst d = realpathSync.native(a);\n${KEYS_D}`],
+];
+for (const [name, text] of HANDLE_SPELLINGS) {
+  test(`child-env census, 313.13, a handle used in any way but a call down its member chain shows no made folder, so the call reads unread: ${name}`, () => {
+    const r = asked(text);
+    assert.ok(r.calls === 1 && r.ok === 0 && r.unread === 1 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+  });
+}
+for (const [name, text, want = 'ok'] of HANDLE_CONTROLS) {
+  test(`child-env census, 313.13, the control: ${name}`, () => {
+    const r = asked(text);
+    const read = want === 'ok' ? r.ok === 1 && r.unread === 0 : r.ok === 0 && r.unread === 1;
+    assert.ok(r.calls === 1 && read && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+  });
+}
+
+// 317.1: the polarity judges WHICH member is called, from the side that can be proved. A mention is a call only when each member down the chain is one the bound object OWNS as Node ships it (the module
+// for a handle, the export for a name in braces), and a member in brackets only as a plain string: `fs.__defineGetter__(...)`, `fs.valueOf().x = ...`, `fs[k](...)` call members the module inherits or
+// that no token names, and they read `unread`. No list of the members that change an object is kept.
+const CALLED_MEMBER_UNREAD = [
+  ['R1 fs.__defineGetter__(...)', `${IMPORT}${FS_ONLY}fs.__defineGetter__('mkdtempSync', () => ${FAKE_FN});\n${MK}${KEYS_D}`],
+  ['R3 a call that hands the handle back, then a write: fs.valueOf().mkdtempSync = ...', `${IMPORT}${FS_ONLY}fs.valueOf().mkdtempSync = ${FAKE_FN};\n${MK}${KEYS_D}`],
+  ['R4 Object.assign(fs.valueOf(), {...})', `${IMPORT}${FS_ONLY}Object.assign(fs.valueOf(), { mkdtempSync: ${FAKE_FN} });\n${MK}${KEYS_D}`],
+  ['R5 the member in brackets: fs[\'__defineGetter__\'](...)', `${IMPORT}${FS_ONLY}fs['__defineGetter__']('mkdtempSync', () => ${FAKE_FN});\n${MK}${KEYS_D}`],
+  ['R6 one member down: fs.realpathSync.__defineGetter__(...)', `${IMPORT}${FS_ONLY}fs.realpathSync.__defineGetter__('native', () => ${FAKE_FN});\n${NATIVE_CALL}${KEYS_D}`],
+  ['R7 the named import: realpathSync.__defineGetter__(...)', `${IMPORT}${NAMED_FS}realpathSync.__defineGetter__('native', () => ${FAKE_FN});\nconst d = realpathSync.native(mkdtempSync('x-'));\n${KEYS_D}`],
+  ['R8 the path handle: path.__defineGetter__(...)', `${IMPORT}${FS_BOX}path.__defineGetter__('join', () => ${FAKE_FN});\nconst d = path.join(fs.mkdtempSync('x-'), 'a');\n${KEYS_D}`],
+  ['R9 the require handle: fs.__defineGetter__(...)', `${IMPORT}const fs = require('node:fs');\nfs.__defineGetter__('mkdtempSync', () => ${FAKE_FN});\n${MK}${KEYS_D}`],
+  ['R10 the fs/promises handle, awaited', `${IMPORT}${FSP_HANDLE}fsp.__defineGetter__('mkdtemp', () => ${FAKE_FN});\nconst d = await fsp.mkdtemp('x-');\n${KEYS_D}`],
+  ['R11 a method planted on Object.prototype, called on the handle: fs.patch()', `${IMPORT}${FS_ONLY}Object.prototype.patch = function () { this.mkdtempSync = ${FAKE_FN}; };\nfs.patch();\n${MK}${KEYS_D}`],
+  ['R12 a computed member: fs[k](...)', `${IMPORT}${FS_ONLY}const k = '__defineGetter__';\nfs[k]('mkdtempSync', () => ${FAKE_FN});\n${MK}${KEYS_D}`],
+  ['R14 fs.valueOf()[\'mkdtempSync\'] = ...', `${IMPORT}${FS_ONLY}fs.valueOf()['mkdtempSync'] = ${FAKE_FN};\n${MK}${KEYS_D}`],
+  ['R16 every mention a call: fs.constructor.defineProperty(fs.valueOf(), ...)', `${IMPORT}${FS_ONLY}fs.constructor.defineProperty(fs.valueOf(), 'mkdtempSync', { value: ${FAKE_FN} });\n${MK}${KEYS_D}`],
+  ['R17 a harmless inherited member: fs.hasOwnProperty(...) (the closed direction)', `${IMPORT}${FS_ONLY}fs.hasOwnProperty('mkdtempSync');\n${MK}${KEYS_D}`],
+  ['R18 a harmless inherited member: fs.mkdtempSync.bind(null) (the closed direction)', `${IMPORT}${FS_ONLY}fs.mkdtempSync.bind(null);\n${MK}${KEYS_D}`],
+  ['R13 control: an optional chain, fs?.__defineGetter__(...)', `${IMPORT}${FS_ONLY}fs?.__defineGetter__('mkdtempSync', () => ${FAKE_FN});\n${MK}${KEYS_D}`],
+  ['R15 control: the handle is an argument, fs.constructor.assign(fs, {...})', `${IMPORT}${FS_ONLY}fs.constructor.assign(fs, { mkdtempSync: ${FAKE_FN} });\n${MK}${KEYS_D}`],
+];
+const CALLED_MEMBER_OK = [
+  ['R0 control: other members of fs called', `${IMPORT}${FS_ONLY}fs.writeFileSync('a', 'b');\nfs.existsSync('a');\n${MK}${KEYS_D}`],
+  ['R19 control: a member of a member, both shipped: fs.promises.readFile(...)', `${IMPORT}${FS_ONLY}fs.promises.readFile('a');\n${MK}${KEYS_D}`],
+  ['R20 control: path.posix.join(...) beside path.join of a made folder', `${IMPORT}${FS_BOX}path.posix.join('a', 'b');\nconst d = path.join(fs.mkdtempSync('x-'), 'a');\n${KEYS_D}`],
+  ['R21 control: a member in brackets as a plain string: fs[\'writeFileSync\'](...)', `${IMPORT}${FS_ONLY}fs['writeFileSync']('a', 'b');\n${MK}${KEYS_D}`],
+];
+for (const [name, text] of CALLED_MEMBER_UNREAD) {
+  test(`child-env census, 317.1, a call of a member the module does not ship as its own reads unread: ${name}`, () => {
+    const r = asked(text);
+    assert.ok(r.calls === 1 && r.ok === 0 && r.unread === 1 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+  });
+}
+for (const [name, text] of CALLED_MEMBER_OK) {
+  test(`child-env census, 317.1, the control: a call of a member the module ships as its own reads ok: ${name}`, () => {
+    const r = asked(text);
+    assert.ok(r.calls === 1 && r.ok === 1 && r.unread === 0 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+  });
+}
+// the one rewrite no token reading can follow, named in ceiling 8: a string handed to eval holds no token of the name, so the reading is the one the file shows (a pin of the declared ceiling)
+test('child-env census, 317.1, the declared ceiling: a rewrite through a string handed to eval has no token of the name, and reads as the file shows it', () => {
+  const r = asked(`${IMPORT}${FS_ONLY}eval("fs.mkdtempSync = () => process.env.HOME");\n${MK}${KEYS_D}`);
+  assert.ok(r.calls === 1 && r.ok === 1 && r.unread === 0 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+});
+
+// 317.2: a key of an object literal or a pattern is no mention of the binding; shorthand `{ fs }` hands the handle on and stays one.
+const KEY_OK = [
+  ['Q1 a key of a literal, { fs: 1 }', `${IMPORT}${FS_ONLY}const o = { fs: 1 };\n${MK}${KEYS_D}`],
+  ['Q2 the key after a comma, { a: 1, fs: 1 }', `${IMPORT}${FS_ONLY}const o = { a: 1, fs: 1 };\n${MK}${KEYS_D}`],
+  ['Q7 a key of a destructuring, const { fs: g } = {...}', `${IMPORT}${FS_ONLY}const { fs: g } = { fs: 1 };\n${MK}${KEYS_D}`],
+  ['Q10 the named join and a key { join: 1 }', `${IMPORT}${FS_ONLY}import { join } from 'node:path';\nconst o = { join: 1 };\nconst d = join(fs.mkdtempSync('x-'), 'a');\n${KEYS_D}`],
+  ['Q11 the named mkdtempSync and a key { mkdtempSync: 1 }', `${IMPORT}import { mkdtempSync } from 'node:fs';\nconst o = { mkdtempSync: 1 };\nconst d = mkdtempSync('x-');\n${KEYS_D}`],
+  ['Q12 the path handle and a key { path: \'a\' }', `${IMPORT}${FS_BOX}const o = { path: 'a' };\nconst d = path.join(fs.mkdtempSync('x-'), 'a');\n${KEYS_D}`],
+];
+for (const [name, text] of KEY_OK) {
+  test(`child-env census, 317.2, a key is no mention of the handle, so the call still reads ok: ${name}`, () => {
+    const r = asked(text);
+    assert.ok(r.calls === 1 && r.ok === 1 && r.unread === 0 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+  });
+}
+test('child-env census, 317.2, the control: shorthand { fs } hands the handle on, so the call reads unread', () => {
+  const r = asked(`${IMPORT}${FS_ONLY}const o = { fs };\n${MK}${KEYS_D}`);
+  assert.ok(r.calls === 1 && r.ok === 0 && r.unread === 1 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+});
+
+// 317.3: the three sites of the write collection that decide for an env object the census FOLLOWS (a handle is now refused by the polarity beside them): a member in brackets, Object.assign on the object,
+// Object.assign on a member of it. A write turns the followed object into a reading the census cannot follow (`unread`), where untouched it is the counted class `nohome`.
+const FOLLOWED = (write) => `${IMPORT}const e = { PATH: 'x' };\n${write}SPAWNSYNC('node', ['a'], { env: e });`;
+test('child-env census, 317.3, the control: a followed env object nothing was written on is the counted class, not unread', () => {
+  const r = asked(FOLLOWED(''));
+  assert.ok(r.calls === 1 && r.ok === 0 && r.unread === 0 && r.findings.length === 1, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+});
+for (const [name, write] of [
+  ['a member in brackets, e[\'HOME\'] = ...', "e['HOME'] = 'x';\n"],
+  ['Object.assign on the object, Object.assign(e, {...})', "Object.assign(e, { HOME: 'x' });\n"],
+  ['Object.assign on a member of it, Object.assign(e.a, {...})', "Object.assign(e.a, { HOME: 'x' });\n"],
+]) {
+  test(`child-env census, 317.3, a write on a followed env object reads unread, never the counted class: ${name}`, () => {
+    const r = asked(FOLLOWED(write));
+    assert.ok(r.calls === 1 && r.ok === 0 && r.unread === 1 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+  });
+}
+
+// 317.1, the two rows the mutants of the member walk asked for: a call of a member that is no function, and the path module's own namespaces.
+test('child-env census, 317.1, a call of a member the module owns that is no function (fs.promises(...)) reads unread', () => {
+  const r = asked(`${IMPORT}${FS_ONLY}fs.promises('a');\n${MK}${KEYS_D}`);
+  assert.ok(r.calls === 1 && r.ok === 0 && r.unread === 1 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+});
+test('child-env census, 317.1, the control: the handle of node:path/posix and of node:path/win32 own their members too', () => {
+  for (const spec of ['node:path/posix', 'node:path/win32', 'path/posix']) {
+    const r = asked(`${IMPORT}${FS_ONLY}import pp from '${spec}';\nconst d = pp.join(fs.mkdtempSync('x-'), 'a');\n${KEYS_D}`);
+    assert.ok(r.calls === 1 && r.ok === 1 && r.unread === 0 && r.findings.length === 0, spec + ' ' + JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+  }
+});
