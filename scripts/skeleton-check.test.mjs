@@ -645,8 +645,8 @@ function scratchUmbrellaWithRoom(origin = 'TheColliery/Demo') {
   fs.copyFileSync(path.join(SRC, '..', 'templates', 'repo-settings.published-code.json'), path.join(gh, 'templates', 'repo-settings.published-code.json'));
   const room = path.join(root, 'CoalWorks', 'Demo');
   write(path.join(room, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/' + origin + '.git\n');
-  write(path.join(room, '.github', 'workflows', 'ci.yml'), 'x');
-  write(path.join(room, '.github', 'workflows', 'codeql.yml'), 'x');
+  // the room conforms: both workflows carry a concurrency group, so a run over it exits 1 only for what the test makes fail, and the exit of a row is that row's own (a one-character workflow fails every run for "no concurrency group")
+  for (const wf of ['ci.yml', 'codeql.yml']) write(path.join(room, '.github', 'workflows', wf), 'concurrency:\n  group: g\n');
   return root;
 }
 function runSettingsWithStubStatus(status) {
@@ -704,11 +704,14 @@ function runSettingsWithRoutes(routes, origin) {
   fs.rmSync(root, { recursive: true, force: true });
   return res;
 }
+// the run's last stderr line for a conforming room (0 read or compare errors, 0 LICENSE findings, 0 workflows with no group): the counted total is what the exit carries, so a failed read left out of the sum changes this line
+const failTotal = (differs, read) => new RegExp(`^FAIL: ${differs + read} counted -- 0 read or compare error\\(s\\), 0 LICENSE finding\\(s\\), 0 workflow\\(s\\) with no concurrency group, ${differs} --settings DIFFERS, ${read} failed --settings read\\(s\\)\\. `, 'm');
 const SETTINGS_RULESET = JSON.parse(fs.readFileSync(path.join(path.dirname(SKELETON_SCRIPT), '..', 'templates', 'repo-settings.published-code.json'), 'utf8')).ruleset;
 
 test('skeleton-check.mjs --settings: a workflow-token read that is not 2xx is a FAIL naming the path and status, never per-field drift off an empty body (UMB3-006)', () => {
   const bad = runSettingsWithRoutes({ '/repos/TheColliery/Demo/actions/permissions/workflow': { status: 403 }, '/repos/TheColliery/Demo/rulesets': { status: 200, json: [] } });
   assert.equal(bad.status, 1, bad.stdout + bad.stderr);
+  assert.match(bad.stderr, failTotal(5, 1), 'the failed read is in the total the exit carries: ' + bad.stderr);
   assert.match(bad.stdout, /\[settings\]: FAIL \(GET \/repos\/TheColliery\/Demo\/actions\/permissions\/workflow -> HTTP 403/);
   assert.doesNotMatch(bad.stdout, /actionsWorkflowToken\.[A-Za-z_]+: DIFFERS/);
   const ok = runSettingsWithRoutes({ '/repos/TheColliery/Demo/actions/permissions/workflow': { status: 200, json: { default_workflow_permissions: 'read', can_approve_pull_request_reviews: false } }, '/repos/TheColliery/Demo/rulesets': { status: 200, json: [] } });
@@ -719,12 +722,15 @@ test('skeleton-check.mjs --settings: a workflow-token read that is not 2xx is a 
 test('skeleton-check.mjs --settings: a ruleset list that fails or is not a list, and a ruleset detail that fails, are each a FAIL naming the path and status, never an empty or shorter set (UMB3-006)', () => {
   const list500 = runSettingsWithRoutes({ '/repos/TheColliery/Demo/rulesets': { status: 500 } });
   assert.equal(list500.status, 1, list500.stdout + list500.stderr);
+  assert.match(list500.stderr, failTotal(1, 1), 'the failed read is in the total the exit carries: ' + list500.stderr);
   assert.match(list500.stdout, /\[settings\]: FAIL \(GET \/repos\/TheColliery\/Demo\/rulesets -> HTTP 500/);
   const notList = runSettingsWithRoutes({ '/repos/TheColliery/Demo/rulesets': { status: 200, json: { message: 'x' } } });
   assert.equal(notList.status, 1);
+  assert.match(notList.stderr, failTotal(1, 1), 'the failed read is in the total the exit carries: ' + notList.stderr);
   assert.match(notList.stdout, /rulesets -> an answer that is not a list/);
   const detail = runSettingsWithRoutes({ '/repos/TheColliery/Demo/rulesets': { status: 200, json: [{ id: 7 }] }, '/repos/TheColliery/Demo/rulesets/7': { status: 502 } });
   assert.equal(detail.status, 1);
+  assert.match(detail.stderr, failTotal(1, 1), 'the failed read is in the total the exit carries: ' + detail.stderr);
   assert.match(detail.stdout, /\[settings\]: FAIL \(GET \/repos\/TheColliery\/Demo\/rulesets\/7 -> HTTP 502/);
   assert.doesNotMatch(detail.stdout, /ruleset \(rules:/, 'no ruleset verdict is printed off a partial read');
 });
@@ -1069,6 +1075,7 @@ test('skeleton-check.mjs --settings: an alerts or private-reporting read that is
     assert.match(after, /actionsWorkflowToken\.default_workflow_permissions: /, 'a refused read costs its own lines only: the reads after it are still judged');
     assert.match(after, /ruleset \(rules: /);
     assert.equal(r.status, 1);
+    assert.match(r.stderr, failTotal(4, 1), 'the failed read is in the total the exit carries: ' + r.stderr);
   }
   const off = runSettingsWithRoutes({ ...rules, [base + '/vulnerability-alerts']: { status: 404 } });
   assert.match(off.stdout, /vulnerabilityAlerts: DIFFERS \(HTTP 404, expected 204 enabled\)/);
@@ -1240,6 +1247,19 @@ test('skeleton-check.mjs prints no [dependabot] line for a published-code room t
   assert.doesNotMatch(res.stdout, /\[dependabot\]/, res.stdout);
 });
 
+test('skeleton-check.mjs: the conforming shared room exits 0, and one workflow without a concurrency group is the whole reason the run exits 1, counted in the total', () => {
+  const root = scratchUmbrellaWithRoom();
+  const run = () => spawnSync(process.execPath, ['--max-old-space-size=512', path.join(root, '.github', 'scripts', 'skeleton-check.mjs')], { encoding: 'utf8', timeout: 60000, env: sandboxEnv(root, {}) });
+  const conforming = run();
+  assert.equal(conforming.status, 0, conforming.stdout + conforming.stderr);
+  assert.equal(conforming.stderr, '');
+  write(path.join(root, 'CoalWorks', 'Demo', '.github', 'workflows', 'ci.yml'), 'x');
+  const bare = run();
+  fs.rmSync(root, { recursive: true, force: true });
+  assert.equal(bare.status, 1, bare.stdout + bare.stderr);
+  assert.match(bare.stderr, /^FAIL: 1 counted -- 0 read or compare error\(s\), 0 LICENSE finding\(s\), 1 workflow\(s\) with no concurrency group, 0 --settings DIFFERS, 0 failed --settings read\(s\)\. /m, bare.stderr);
+});
+
 // --- the settings reads and their token: each repository is read with the token of its OWNER (lib/read-token.mjs), GET only, and its first settings line names the token ---
 // The stub models a fine-grained token: it reads its own owner only (any other owner's repository answers 404, as a private one does), and GITHUB_TOKEN reads every owner.
 function runSettingsWithTokens(origin, env, stubEnv = {}) {
@@ -1368,8 +1388,6 @@ test('skeleton-check.mjs --settings: the retired bare name GITHUB_READ_TOKEN alo
 // A stub keyed by token and path: STUB_MAP is { "token <value>": { "<pathname>": body | { status } } }; an unlisted path answers 404, /vulnerability-alerts 204 and a ruleset list [].
 function runSettingsAsk(origin, env, map) {
   const root = scratchUmbrellaWithRoom(origin);
-  // the room conforms: the two workflows carry a concurrency group, so the run exits 1 only for what the settings say, and the exit of a row is the row's own (the one-character files the shared room writes fail the run for "no concurrency group")
-  for (const wf of ['ci.yml', 'codeql.yml']) fs.writeFileSync(path.join(root, 'CoalWorks', 'Demo', '.github', 'workflows', wf), 'concurrency:\n  group: g\n');
   const stub = path.join(root, 'stub.mjs');
   fs.writeFileSync(stub, [
     "import fs from 'node:fs';",
