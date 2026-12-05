@@ -599,3 +599,78 @@ test('child-env census, 2.D, the declared ceiling: a module specifier built from
   const r = scan("const cp = require('child' + '_process');\ncp.SPAWNSYNC('node', ['a']);");
   assert.ok(r.calls === 0 && r.ok === 0 && r.unread === 0 && r.findings.length === 0, JSON.stringify({ calls: r.calls, unread: r.unreadList }));
 });
+
+// 313.11, the patrol's row on the made folder: a call's NAME is not the value it hands back. mkdtempSync is a made folder only from fs; mkdtemp only from fs/promises and only awaited (a Promise
+// is the text `[object Promise]` in an environment; the callback form of fs hands back undefined, and Node then leaves the key out so the child resolves the operator's own). The callback form is never one.
+const FSP = "import { mkdtemp } from 'node:fs/promises';\n";
+const FSP_HANDLE = "import fsp from 'node:fs/promises';\n";
+const MKDTEMP_UNREAD = [
+  ['T1 mkdtemp of fs/promises, not awaited', `${IMPORT}${FSP}const d = mkdtemp('x-');\n${KEYS_D}`],
+  ['T3 the fs/promises handle, not awaited', `${IMPORT}${FSP_HANDLE}const d = fsp.mkdtemp('x-');\n${KEYS_D}`],
+  ['T4 the callback form on the fs handle', `${IMPORT}${FS_BOX}const d = fs.mkdtemp('x-', () => {});\n${KEYS_D}`],
+  ['T5 mkdtemp named from fs, with a callback, awaited', `${IMPORT}import { mkdtemp } from 'node:fs';\nconst d = await mkdtemp('x-', () => {});\n${KEYS_D}`],
+  ['T5b mkdtemp named from fs, awaited, no callback written', `${IMPORT}import { mkdtemp } from 'node:fs';\nconst d = await mkdtemp('x-');\n${KEYS_D}`],
+  ['T6 the callback form on a required fs, awaited', `${IMPORT}const fs = require('node:fs');\nconst d = await fs.mkdtemp('x-', () => {});\n${KEYS_D}`],
+  ['T7 mkdtempSync named from fs/promises (it exports none)', `${IMPORT}import { mkdtempSync } from 'node:fs/promises';\nconst d = mkdtempSync('x-');\n${KEYS_D}`],
+  ['T8 realpathSync of a mkdtemp that is not awaited', `${IMPORT}${FSP}import { realpathSync } from 'node:fs';\nconst d = realpathSync(mkdtemp('x-'));\n${KEYS_D}`],
+  ['T9 a join of a mkdtemp that is not awaited', `${IMPORT}${FSP}import path from 'node:path';\nconst d = path.join(mkdtemp('x-'), 'a');\n${KEYS_D}`],
+  ['T11 an await that wraps the join, not the mkdtemp inside it', `${IMPORT}${FSP}import path from 'node:path';\nconst d = await path.join(mkdtemp('x-'), 'a');\n${KEYS_D}`],
+];
+const MKDTEMP_OK = [
+  ['T0 mkdtempSync of fs', `${IMPORT}${FS_BOX}const d = fs.mkdtempSync('x-');\n${KEYS_D}`],
+  ['T2 an awaited mkdtemp of fs/promises', `${IMPORT}${FSP}const d = await mkdtemp('x-');\n${KEYS_D}`],
+  ['T3b the awaited fs/promises handle', `${IMPORT}${FSP_HANDLE}const d = await fsp.mkdtemp('x-');\n${KEYS_D}`],
+  ['T10 a required fs/promises handle, awaited', `${IMPORT}const fsp = require('node:fs/promises');\nconst d = await fsp.mkdtemp('x-');\n${KEYS_D}`],
+  ['T12 an awaited mkdtemp in parentheses', `${IMPORT}${FSP}const d = (await mkdtemp('x-'));\n${KEYS_D}`],
+  ['T13 realpathSync of an awaited mkdtemp', `${IMPORT}${FSP}import { realpathSync } from 'node:fs';\nconst d = realpathSync(await mkdtemp('x-'));\n${KEYS_D}`],
+  ['T14 a join of an awaited mkdtemp', `${IMPORT}${FSP}import path from 'node:path';\nconst d = path.join(await mkdtemp('x-'), 'a');\n${KEYS_D}`],
+];
+for (const [name, text] of MKDTEMP_UNREAD) {
+  test(`child-env census, 313.11, a mkdtemp that is not shown to hand back a folder reads unread: ${name}`, () => {
+    const r = asked(text);
+    assert.ok(r.calls === 1 && r.ok === 0 && r.unread === 1 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+  });
+}
+for (const [name, text] of MKDTEMP_OK) {
+  test(`child-env census, 313.11, the control: a folder the file made through the right module and the right await reads ok: ${name}`, () => {
+    const r = asked(text);
+    assert.ok(r.calls === 1 && r.ok === 1 && r.unread === 0 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+  });
+}
+
+// 313.12, the patrol's row on the handle: a write anywhere down a member chain, and Object.assign on a member, is a write on the root name (the census cannot follow what it writes).
+const NATIVE_STUB = '() => process.env.HOME';
+const CALL_NATIVE = `const d = fs.realpathSync.native(fs.mkdtempSync('x-'));\n${KEYS_D}`;
+const CHAIN_UNREAD = [
+  ['N1 a member of a member written on an imported fs handle', `${IMPORT}${FS_BOX}fs.realpathSync.native = ${NATIVE_STUB};\n${CALL_NATIVE}`],
+  ['N2 the same on a required fs handle', `${IMPORT}const fs = require('node:fs');\nfs.realpathSync.native = ${NATIVE_STUB};\n${CALL_NATIVE}`],
+  ['N3 a string key on the first member', `${IMPORT}${FS_BOX}fs['realpathSync'].native = ${NATIVE_STUB};\n${CALL_NATIVE}`],
+  ['N4 a string key on the second member', `${IMPORT}${FS_BOX}fs.realpathSync['native'] = ${NATIVE_STUB};\n${CALL_NATIVE}`],
+  ['N5 Object.assign onto a member of the handle', `${IMPORT}${FS_BOX}Object.assign(fs.realpathSync, { native: ${NATIVE_STUB} });\n${CALL_NATIVE}`],
+  ['N6 the chain written after the call', `${IMPORT}${FS_BOX}${CALL_NATIVE}\nfs.realpathSync.native = ${NATIVE_STUB};`],
+  ['N7 a chain three members deep', `${IMPORT}${FS_BOX}fs.promises.constants.x = 1;\nconst d = fs.mkdtempSync('x-');\n${KEYS_D}`],
+  ['N8 Object.assign onto a member of the path handle', `${IMPORT}${FS_BOX}Object.assign(path.posix, { join: ${NATIVE_STUB} });\nconst d = path.join(fs.mkdtempSync('x-'), 'a');\n${KEYS_D}`],
+  ['N9 the chain written on the named import\'s own handle', `${IMPORT}${NAMED_FS}Object.assign(realpathSync.native, { x: 1 });\nconst d = realpathSync.native(mkdtempSync('x-'));\n${KEYS_D}`],
+];
+const CHAIN_OK = [
+  ['N0 nothing written', `${IMPORT}${FS_BOX}${CALL_NATIVE}`],
+  ['N10 a chain written on an object that is no handle of the file\'s fs', `${IMPORT}${FS_BOX}other.a.b = 1;\nObject.assign(other.a, { x: 1 });\n${CALL_NATIVE}`],
+];
+for (const [name, text] of CHAIN_UNREAD) {
+  test(`child-env census, 313.12, a member chain written on the handle shows no made folder, so the call reads unread: ${name}`, () => {
+    const r = asked(text);
+    assert.ok(r.calls === 1 && r.ok === 0 && r.unread === 1 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+  });
+}
+for (const [name, text] of CHAIN_OK) {
+  test(`child-env census, 313.12, the control: a handle nothing was written on reads ok: ${name}`, () => {
+    const r = asked(text);
+    assert.ok(r.calls === 1 && r.ok === 1 && r.unread === 0 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+  });
+}
+
+// 313.9: `.native` hangs on the named import of realpathSync and on no other named import of fs (a call that would throw at run time, so the row pins the census's reading, not a real exposure).
+test('child-env census, 313.9, .native on another named import of fs is no realpathSync.native: it reads unread', () => {
+  const r = asked(`${IMPORT}${NAMED_FS}const d = mkdtempSync.native(mkdtempSync('x-'));\n${KEYS_D}`);
+  assert.ok(r.calls === 1 && r.ok === 0 && r.unread === 1 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+});

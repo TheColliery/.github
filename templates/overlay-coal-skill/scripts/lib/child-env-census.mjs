@@ -1,6 +1,6 @@
 // child-env-census.mjs -- zero-dependency, node builtins only (it imports the canon lexer beside it).
 //
-// ponytail: 938 lines at declaration -- one census in one file: a room adopts it by blob id beside its lexer, and a split would be one more file for every room to carry and pin.
+// ponytail: 959 lines at declaration -- one census in one file: a room adopts it by blob id beside its lexer, and a split would be one more file for every room to carry and pin.
 //
 // THE CANON CHILD-ENV CENSUS (2026-11-09; rebuilt 2026-12-03 around its question). The rule: a TEST that starts a child process must not leave that child able to resolve the OPERATOR'S
 // home or temp folder. A child that holds the operator's HOME, USERPROFILE, TEMP, TMP or TMPDIR can read and write the operator's profile and temp folder, and a fixture that does so
@@ -20,11 +20,11 @@
 //     non-empty string, or one name bound by its one visible declaration to a MADE FOLDER (below; not `undefined`, `null`, `true`, `false`, `NaN`),
 //     or a call of the shared helper: `sandboxEnv` imported by that name in braces from a `lib/sandbox-env.mjs`, a name the file uses for nothing but calling it, handed first
 //     one such string or name (a test that sits inside a `lib/` folder writes that path as `../lib/sandbox-env.mjs`).
-// A MADE FOLDER is one the file's own text shows it made: a non-empty string; `mkdtemp` or `mkdtempSync` of the fs module (imported from `fs` or `node:fs`, by the name in braces or as the module, or the name
-// holding `require` of it, bound once in the file); `realpathSync` (or its `.native`) of a made folder; `path.join` (the path module, bound once) of a made folder and then plain strings that climb nowhere
+// A MADE FOLDER is one the file's own text shows it made: a non-empty string; `mkdtempSync` of the fs module (imported from `fs` or `node:fs`, by the name in braces or as the module, or the name
+// holding `require` of it, bound once in the file), or an AWAITED `mkdtemp` of the fs/promises module (the same ways, from `fs/promises` or `node:fs/promises`: a Promise not awaited is no folder, and the callback `mkdtemp` of `fs` never is one); `realpathSync` (or its `.native`) of a made folder; `path.join` (the path module, bound once) of a made folder and then plain strings that climb nowhere
 // (no `..`); or a name whose one visible declaration, the innermost and never reassigned, holds such an expression whole. A parameter, a destructured name, a name a helper of the file returns, a member, a
 // template and `path.resolve` are not one, and a call that rests on one reads `unread`. The module handle (`fs`, `path`) is read only while the file never changes it: a name given a new value, or a member written on it
-// (`fs.mkdtempSync = …`, `Object.assign(fs, …)`), shows nothing made, and the call reads `unread`. A name bound in braces is the module only as `default`: `{ promises as fs }` is not it. The named `realpathSync` is followed by `.native` (alias included) on the same terms: no new value, no member written.
+// (`fs.mkdtempSync = …`, `fs.realpathSync.native = …`, `Object.assign(fs, …)`, `Object.assign(fs.realpathSync, …)`: a write anywhere down a member chain counts as a write on its root name), shows nothing made, and the call reads `unread`. A name bound in braces is the module only as `default`: `{ promises as fs }` is not it. The named `realpathSync` is followed by `.native` (alias included) on the same terms: no new value, no member written.
 // THE MODULE SIDE: every mention of child_process the census did not judge is counted `unread` too, one per mention: the specifier of a statement whose every binding it did not read (`{ default as cp }`, a rest,
 // a re-export, a property of the require that is no spawner, `process.getBuiltinModule`, `createRequire(...)`, a require wrapped in another call), and every use of a name bound to it that is no call it judged,
 // no binding it wrote and no key or property of that spelling (`name.call(`, `Reflect.apply(name`, `ns['x'](`, `const { x } = ns`, `name?.(`). A name bound to two spawners is read as each, and the worst
@@ -66,7 +66,8 @@
 //   6. the lexer is git-env-census.mjs's, with its own ceiling (regex against division, templates); this census reads the same tokens and inherits it;
 //   7. a call whose arguments take more alternatives than the census follows reads `unread`, an exposure among them included;
 //   8. `require` and `import` are taken as Node's own, and the module they return as unchanged: a rewrite of it through a second handle (`require('child_process').spawnSync = x`,
-//      a mock set up in another file) is outside the reading, and so is a write to the handle through `Object.defineProperty`, `Reflect.set` or a function the handle is passed to.
+//      a mock set up in another file) is outside the reading, and so is a write to the handle, or to a named import of the module, through `Object.defineProperty`, `Reflect.set` or a function it is passed to.
+//      The named import `realpathSync` and the module handle `fs.realpathSync` are two handles of one object: a member written through one is not seen through the other, and the census reads each as the file shows it.
 import { lex, gitBlobId } from './git-env-census.mjs';
 
 export const SPAWNERS = new Set(['spawn', 'spawnSync', 'execFile', 'execFileSync', 'fork', 'exec', 'execSync']);
@@ -244,6 +245,20 @@ function opening(toks, i) {
 // Every name the file binds: declarations, functions, parameters, catch names and imports, each with the token range it is visible in. kind: 'init' (init = [s, e)), 'fn' (a function:
 // body = [s, e)), 'env' (an alias of process.env), 'helper' (the shared sandbox helper), 'waves' (the canon runWaves), 'opaque' (anything with nothing to read). A binding also carries the members written or deleted
 // on its name later (`writes`: a key, or null for one the census cannot name).
+// the member chain that starts at token p (`.a`, `['a']`, `.a.b['c']`): the index after it, how many members it has, and the first member's name (null when it is not a plain name)
+function memberChain(toks, p) {
+  let key = null;
+  let n = 0;
+  for (;;) {
+    let next;
+    let k = null;
+    if (isP(toks[p], '.') && isId(toks[p + 1])) { next = p + 2; k = toks[p + 1].v; }
+    else if (isP(toks[p], '[') && matching(toks, p) > 0) { next = matching(toks, p) + 1; k = next === p + 3 && toks[p + 1].k === 'str' ? toks[p + 1].v : null; }
+    else return { end: p, n, key };
+    if (n++ === 0) key = k;
+    p = next;
+  }
+}
 function bindings(toks) {
   const braces = []; // the '{' ... '}' ranges, to find the innermost block of a position
   const stack = [];
@@ -357,13 +372,9 @@ function bindings(toks) {
     if (!isId(t) || isP(toks[i - 1], '.')) continue;
     if (toks[i + 1]?.k === 'p' && ASSIGN.has(toks[i + 1].v) && !(isId(toks[i - 1]) && DECL.has(toks[i - 1].v))) assigned.add(t.v);
     if (isP(toks[i - 1], '(') && isId(toks[i - 2], 'for') && (isId(toks[i + 1], 'of') || isId(toks[i + 1], 'in'))) assigned.add(t.v);
-    const dot = isP(toks[i + 1], '.') && isId(toks[i + 2]);
-    if (dot || isP(toks[i + 1], '[')) {
-      const after = dot ? i + 3 : matching(toks, i + 1) + 1;
-      const key = dot ? toks[i + 2].v : after === i + 4 && toks[i + 2].k === 'str' ? toks[i + 2].v : null;
-      if (after > 0 && ((toks[after]?.k === 'p' && ASSIGN.has(toks[after].v)) || isId(toks[i - 1], 'delete'))) writes.push({ name: t.v, key, at: i });
-    }
-    if (t.v === 'Object' && isP(toks[i + 1], '.') && isId(toks[i + 2], 'assign') && isP(toks[i + 3], '(') && isId(toks[i + 4]) && isP(toks[i + 5], ',')) writes.push({ name: toks[i + 4].v, key: null, at: i + 4 });
+    const chain = memberChain(toks, i + 1);
+    if (chain.n > 0 && ((toks[chain.end]?.k === 'p' && ASSIGN.has(toks[chain.end].v)) || isId(toks[i - 1], 'delete'))) writes.push({ name: t.v, key: chain.key, at: i });
+    if (t.v === 'Object' && isP(toks[i + 1], '.') && isId(toks[i + 2], 'assign') && isP(toks[i + 3], '(') && isId(toks[i + 4]) && isP(toks[memberChain(toks, i + 5).end], ',')) writes.push({ name: toks[i + 4].v, key: null, at: i + 4 });
   }
   // an arrow held in a const is also a function: `const f = (a) => <expr or block>`
   for (const list of names.values()) {
@@ -407,10 +418,16 @@ function usesEnvWhole(toks, s, e) {
 }
 // [s, e) without its outer parentheses and a leading `await`
 function bare(toks, s, e) {
+  const [a, z] = bareAwait(toks, s, e);
+  return [a, z];
+}
+// the same, and whether a leading `await` was taken off: [s, e, awaited]
+function bareAwait(toks, s, e) {
+  let awaited = false;
   for (;;) {
     if (isP(toks[s], '(') && matching(toks, s) === e - 1) { s++; e--; }
-    else if (isId(toks[s], 'await')) s++;
-    else return [s, e];
+    else if (isId(toks[s], 'await')) { s++; awaited = true; }
+    else return [s, e, awaited];
   }
 }
 // The values an expression can take when it chooses: [[s, e) | null (adds nothing: the falsy left of `&&`)], or null when it does not choose.
@@ -687,6 +704,8 @@ function notOptions(ctx, s, e, hops = 0) {
 // THE CLOSED SET (the file's header): read from the tokens of the call alone. Nothing here follows a name, a spread or a return.
 const NOT_A_FOLDER = new Set(['undefined', 'null', 'true', 'false', 'NaN']);
 const FS_MODULE = /^(?:node:)?fs(?:\/promises)?$/;
+const FS_SYNC_MODULE = /^(?:node:)?fs$/;
+const FSP_MODULE = /^(?:node:)?fs\/promises$/;
 const PATH_MODULE = /^(?:node:)?path(?:\/posix|\/win32)?$/;
 // true when the name is bound once in the file, as the node module `spec` names: imported from it, or `const name = require('<it>')`, and the file never changed what it holds:
 // not given a new value (`fs = …`, `({ fs } = …)`), and no member written on it (`fs.mkdtempSync = …`, `Object.assign(fs, …)`)
@@ -717,12 +736,13 @@ function dotted(toks, s, e) {
   }
   return null;
 }
-// true when the expression [s, e) is a folder the file's own text shows it made: a non-empty string; `mkdtemp` or `mkdtempSync` of the fs module; `realpathSync` (or its `.native`) of a made folder;
+// true when the expression [s, e) is a folder the file's own text shows it made: a non-empty string; `mkdtempSync` of the fs module, or an awaited `mkdtemp` of the fs/promises module; `realpathSync` (or its `.native`) of a made folder;
 // `path.join` of a made folder and then plain strings that climb nowhere; or a name whose one visible declaration holds such an expression whole. Read from the bounded side: any other
 // expression, a parameter, a destructured name, a member or a call of a helper of the file is not one.
 function madeFolder(ctx, s, e, hops = 0) {
   const { toks } = ctx;
-  [s, e] = bare(toks, s, e);
+  let awaited;
+  [s, e, awaited] = bareAwait(toks, s, e);
   if (s >= e || hops > MAX_HOPS) return false;
   if (e - s === 1) {
     const t = toks[s];
@@ -737,8 +757,9 @@ function madeFolder(ctx, s, e, hops = 0) {
   const args = parts(toks, call.open + 1, e - 1);
   const [head, ...rest] = names;
   const bareName = rest.length === 0;
-  const fsMade = (imported) => (bareName ? importedFrom(ctx, head, imported, FS_MODULE) : rest.length === 1 && rest[0] === imported && moduleHandle(ctx, head, FS_MODULE));
-  if (fsMade('mkdtempSync') || fsMade('mkdtemp')) return true;
+  const fsMade = (imported, spec) => (bareName ? importedFrom(ctx, head, imported, spec) : rest.length === 1 && rest[0] === imported && moduleHandle(ctx, head, spec));
+  // mkdtempSync of fs hands back the folder; mkdtemp of fs/promises hands back a Promise of it, a folder only once awaited; the callback mkdtemp of fs hands back nothing and is never one
+  if (fsMade('mkdtempSync', FS_SYNC_MODULE) || (awaited && fsMade('mkdtemp', FSP_MODULE))) return true;
   const realNamed = rest.length === 1 && rest[0] === 'native' && importedFrom(ctx, head, 'realpathSync', FS_MODULE) && ctx.names.get(head)[0].writes.length === 0; // `realpathSync.native(…)` on the named import, while no member was written on it
   const real = bareName ? importedFrom(ctx, head, 'realpathSync', FS_MODULE) : realNamed || (moduleHandle(ctx, head, FS_MODULE) && rest[0] === 'realpathSync' && (rest.length === 1 || (rest.length === 2 && rest[1] === 'native')));
   if (real) return args.length === 1 && madeFolder(ctx, ...args[0], hops + 1);
