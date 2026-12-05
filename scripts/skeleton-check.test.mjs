@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';
 import os from 'os';
@@ -16,10 +16,17 @@ import {
   hasTopLevelConcurrency, workflowsMissingConcurrency, placeholderVerdict, dependabotGap, npmDirsLabel,
 } from './lib/skeleton-check-lib.mjs';
 
+// Every folder a test makes in the system temp folder is pushed on MADE the line after it is made, and removed once this file's tests have run, whether each one passed or failed:
+// a test removes its own after its assertions, and a failed assertion skips that line. (The folder is made by a plain mkdtempSync at each site: the census of the child
+// environments proves a call's folder only in that shape.)
+const MADE = [];
+after(() => { for (const dir of MADE) fs.rmSync(dir, { recursive: true, force: true }); });
+
 // A scratch zones-root, one fixture per test to keep each hermetic. Every fixture is
 // removed after its own test — nothing here touches the real umbrella tree.
 function makeScratch() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skeleton-check-test-'));
+  MADE.push(root);
   return root;
 }
 
@@ -582,6 +589,7 @@ globalThis.fetch = async (url, init = {}) => {
 
 function runDetails(pages, { token = 'stub-token', status } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'details-test-'));
+  MADE.push(dir);
   const stubFile = path.join(dir, 'stub.mjs');
   const logFile = path.join(dir, 'calls.jsonl');
   fs.writeFileSync(stubFile, DETAILS_STUB);
@@ -636,6 +644,7 @@ test('skeleton-check.mjs --details when the list call fails: exit 1 naming the H
 // repoPatch/secretScanning line read as ordinary DRIFT (exit 0) instead of a failed read.
 function scratchUmbrellaWithRoom(origin = 'TheColliery/Demo') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skel-settings-'));
+  MADE.push(root);
   const SRC = path.dirname(SKELETON_SCRIPT);
   const gh = path.join(root, '.github');
   fs.mkdirSync(path.join(gh, 'scripts', 'lib'), { recursive: true });
@@ -787,6 +796,7 @@ test('noRemoteVerdict: only the change-request kind, only its two workflows, onl
 
 function runWalkOnChangeRequestRoom(gitConfig) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skel-cr-'));
+  MADE.push(root);
   const SRC = path.dirname(SKELETON_SCRIPT);
   const gh = path.join(root, '.github');
   fs.mkdirSync(path.join(gh, 'scripts', 'lib'), { recursive: true });
