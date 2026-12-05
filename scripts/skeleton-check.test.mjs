@@ -1576,3 +1576,60 @@ test('skeleton-check.mjs --settings: a ruleset both tokens answer keeps the OWNE
   assert.match(res.stdout, /1 of 3 ruleset\(s\) came back .*it answered 1; 0 stay unread$/m, res.stdout);
   assert.deepEqual(counts(res), { differs: 1, failed: 0, unread: 0 }, res.stdout);
 });
+
+// --- two reads of one ruleset that describe two revisions are never merged: the fields a verdict depends on (name, target, enforcement, conditions, rules) must agree, or the ruleset reads UNREAD with the reason on the line ---
+const DISAGREE_LINE = /^    \[settings\] rulesets: .*$/m;
+const askOne = (first, second) => askRulesets([listed(first), listed(TAGRS, []), listed(GATERS, ADMIN)], rulesetsOf([listed(second, []), listed(TAGRS, []), listed(GATERS, ADMIN)]));
+
+test('skeleton-check.mjs --settings: two reads that disagree on a ruleset\'s RULES read UNREAD, never identical, and the line says so', () => {
+  const res = askOne(MG, { ...MG, rules: [...MG.rules, { type: 'deletion' }] });
+  assert.match(res.stdout, /^    \[settings\] rulesets: 1 of 3 ruleset\(s\) came back from GITHUB_READ_TOKEN_THECOLLIERY with no bypass list; asked again with GITHUB_TOKEN: it answered 0; 1 stay unread \(the two reads disagree on 1\)$/m, res.stdout + res.stderr);
+  assert.match(res.stdout, /ruleset \(rules: .*UNREAD/, res.stdout);
+  assert.deepEqual(counts(res), { differs: 0, failed: 0, unread: 1 }, res.stdout);
+});
+
+test('skeleton-check.mjs --settings: two reads that disagree on a ruleset\'s ENFORCEMENT read UNREAD', () => {
+  const res = askOne(MG, { ...MG, enforcement: 'disabled' });
+  assert.match(res.stdout, /1 stay unread \(the two reads disagree on 1\)$/m, res.stdout + res.stderr);
+  assert.deepEqual(counts(res), { differs: 0, failed: 0, unread: 1 }, res.stdout);
+});
+
+test('skeleton-check.mjs --settings: two reads that disagree on a ruleset\'s CONDITIONS, TARGET or NAME read UNREAD', () => {
+  for (const second of [{ ...MG, conditions: { ref_name: { include: ['refs/heads/other'], exclude: [] } } }, { ...MG, target: 'tag' }, { ...MG, name: 'renamed-guard' }]) {
+    const res = askOne(MG, second);
+    assert.match(res.stdout, /1 stay unread \(the two reads disagree on 1\)$/m, res.stdout + res.stderr);
+    assert.equal(counts(res).unread, 1, res.stdout);
+  }
+});
+
+test('skeleton-check.mjs --settings: two reads that AGREE still merge (the second answer\'s key order and an empty list change nothing)', () => {
+  const reordered = { rules: MG.rules, conditions: { ref_name: { exclude: [], include: ['~DEFAULT_BRANCH'] } }, enforcement: 'active', target: 'branch', name: 'main-guard', id: 7 };
+  const res = askOne(MG, reordered);
+  assert.match(res.stdout, /it answered 1; 0 stay unread$/m, res.stdout + res.stderr);
+  assert.deepEqual(counts(res), { differs: 0, failed: 0, unread: 0 }, res.stdout);
+});
+
+test('skeleton-check.mjs --settings: a disagreeing ruleset does not stop the others from being filled, and the line counts each kind', () => {
+  const res = askRulesets([listed(MG), listed(TAGRS), listed(GATERS, ADMIN)], rulesetsOf([listed({ ...MG, rules: [] }, []), listed(TAGRS, []), listed(GATERS, ADMIN)]));
+  assert.match(res.stdout, /with no bypass list; asked again with GITHUB_TOKEN: it answered 1; 1 stay unread \(the two reads disagree on 1\)$/m, res.stdout + res.stderr);
+  assert.deepEqual(counts(res), { differs: 0, failed: 0, unread: 1 }, res.stdout);
+});
+
+// --- the bracket on the unread line says what happened to each unread ruleset ---
+test('skeleton-check.mjs --settings: a ruleset GITHUB_TOKEN does not list at all is named as not listed, not as one whose list it omits', () => {
+  const res = askRulesets([listed(MG), listed(TAGRS, []), listed(GATERS, ADMIN)], rulesetsOf([listed(TAGRS, []), listed(GATERS, ADMIN)]));
+  assert.match(res.stdout, /1 stay unread \(GITHUB_TOKEN does not list 1\)$/m, res.stdout + res.stderr);
+  assert.deepEqual(counts(res), { differs: 0, failed: 0, unread: 1 }, res.stdout);
+});
+
+test('skeleton-check.mjs --settings: the same rules under ANOTHER id is a ruleset not listed, plus one more it lists', () => {
+  const res = askRulesets([listed(MG), listed(TAGRS, []), listed(GATERS, ADMIN)], rulesetsOf([listed({ ...MG, id: 70 }, []), listed(TAGRS, []), listed(GATERS, ADMIN)]));
+  assert.match(res.stdout, /it answered 0 and lists 1 more ruleset\(s\); 1 stay unread \(GITHUB_TOKEN does not list 1\)$/m, res.stdout + res.stderr);
+  assert.equal(counts(res).unread, 0, 'the copy under id 70 carries the rules and an empty list, so the verdict is read from it: ' + res.stdout);
+});
+
+test('skeleton-check.mjs --settings: a ruleset GITHUB_TOKEN lists with no bypass list, one it does not list, and one it disagrees on are each named', () => {
+  const res = askRulesets([listed(MG), listed(TAGRS), listed(GATERS)], rulesetsOf([listed(MG), listed({ ...TAGRS, enforcement: 'disabled' }, [])]));
+  assert.match(res.stdout, /3 stay unread \(GITHUB_TOKEN does not list 1; GITHUB_TOKEN omits the list of 1; the two reads disagree on 1\)$/m, res.stdout + res.stderr);
+  assert.deepEqual(counts(res), { differs: 0, failed: 0, unread: 3 }, res.stdout);
+});

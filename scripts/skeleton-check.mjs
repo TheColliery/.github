@@ -243,25 +243,50 @@ function putPath(o, p, v) {
   for (const k of ks.slice(0, -1)) { if (!at[k] || typeof at[k] !== 'object') at[k] = {}; at = at[k]; }
   at[ks.at(-1)] = v;
 }
-// the bypass lists of two answers, by ruleset id: every list the first answer holds is kept; from the second answer come only the lists the first left out, and a ruleset only the second answer lists
+// what a verdict depends on, written with sorted keys so the order the API answers in never matters
+const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}` : JSON.stringify(v) ?? 'undefined');
+const VERDICT_FIELDS = ['name', 'target', 'enforcement', 'conditions', 'rules'];
+const sameRevision = (a, b) => VERDICT_FIELDS.every((k) => canon(a[k]) === canon(b[k]));
+// the bypass lists of two answers, by ruleset id: every list the first answer holds is kept; from the second answer come only the lists the first left out, and only for a ruleset both reads describe alike
+// (name, target, enforcement, conditions, rules): two reads that disagree describe two revisions, and the ruleset stays unread. A ruleset only the second answer lists is kept.
 function mergeBypassLists(first, second) {
   const byId = new Map(second.map((rs) => [rs.id, rs]));
   let filled = 0;
   const details = first.map((rs) => {
-    const list = byId.get(rs.id)?.bypass_actors;
-    if (Array.isArray(rs.bypass_actors) || !Array.isArray(list)) return rs;
+    const other = byId.get(rs.id);
+    if (Array.isArray(rs.bypass_actors) || !Array.isArray(other?.bypass_actors) || !sameRevision(rs, other)) return rs;
     filled++;
-    return { ...rs, bypass_actors: list };
+    return { ...rs, bypass_actors: other.bypass_actors };
   });
   const seen = new Set(first.map((rs) => rs.id));
   const extra = second.filter((rs) => !seen.has(rs.id));
-  return { details: [...details, ...extra], filled, added: extra.length, firstCount: first.length };
+  const all = [...details, ...extra];
+  const firstById = new Map(first.map((rs) => [rs.id, rs]));
+  const unread = { notListed: 0, omitted: 0, disagree: 0 };
+  for (const rs of all.filter((r) => !Array.isArray(r.bypass_actors))) {
+    const other = byId.get(rs.id);
+    if (!other) unread.notListed++;
+    else if (Array.isArray(other.bypass_actors) && firstById.has(rs.id) && !sameRevision(firstById.get(rs.id), other)) unread.disagree++;
+    else unread.omitted++;
+  }
+  return { details: all, filled, added: extra.length, firstCount: first.length, unread };
+}
+// what the bracket on the unread line says: one reason per kind of unread ruleset
+function unreadWhy(unread, secondCount) {
+  if (secondCount === 0) return `${WRITE_NAME} lists no ruleset`;
+  if (unread.notListed === 0 && unread.disagree === 0) return `${WRITE_NAME} omits their lists too`;
+  return [
+    unread.notListed ? `${WRITE_NAME} does not list ${unread.notListed}` : '',
+    unread.omitted ? `${WRITE_NAME} omits the list of ${unread.omitted}` : '',
+    unread.disagree ? `the two reads disagree on ${unread.disagree}` : '',
+  ].filter(Boolean).join('; ');
 }
 
 async function diffSettings(counted, kind, ownerRepo, settingsPath) {
   const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
   const { owner, repo } = ownerRepo;
-  // The token is picked by the OWNER (lib/read-token.mjs, the twin of the umbrella's gh-token.mjs): every read of this repository uses it, GET only, and the line below names it.
+  // The token is picked by the OWNER (lib/read-token.mjs, the twin of the umbrella's gh-token.mjs): it is the FIRST token of every read of this repository, GET only, and the line below names it.
+  // A field or a ruleset list it leaves out is asked again with GITHUB_TOKEN below (the fallback), and the line of that read names the token that answered.
   const token = readTokenFor(owner);
   if (!token.value) {
     console.log(`  [settings]: SKIP (${token.names.length > 1 ? `neither ${token.names.join(' nor ')} is set` : `${token.names[0]} is not set`} in the environment)`);
@@ -360,10 +385,10 @@ async function diffSettings(counted, kind, ownerRepo, settingsPath) {
     if (wide && details.some((rs) => !Array.isArray(rs.bypass_actors))) {
       const noList = details.filter((rs) => !Array.isArray(rs.bypass_actors)).length;
       let again = [];
-      let why = `${WRITE_NAME} omits their lists too`;
-      try { again = await readRulesetDetails(wide, base); } catch (e) { why = e.message; }
-      if (again.length === 0 && why.endsWith('too')) why = `${WRITE_NAME} lists no ruleset`;
+      let failed = null;
+      try { again = await readRulesetDetails(wide, base); } catch (e) { failed = e.message; }
       const merged = mergeBypassLists(details, again);
+      const why = failed ?? unreadWhy(merged.unread, again.length);
       details = merged.details;
       const left = details.filter((rs) => !Array.isArray(rs.bypass_actors)).length;
       console.log(`    [settings] rulesets: ${noList} of ${merged.firstCount} ruleset(s) came back from ${token.name} with no bypass list; asked again with ${WRITE_NAME}: it answered ${merged.filled}${merged.added ? ` and lists ${merged.added} more ruleset(s)` : ''}; ${left} stay unread${left ? ` (${why})` : ''}`);
