@@ -1368,6 +1368,8 @@ test('skeleton-check.mjs --settings: the retired bare name GITHUB_READ_TOKEN alo
 // A stub keyed by token and path: STUB_MAP is { "token <value>": { "<pathname>": body | { status } } }; an unlisted path answers 404, /vulnerability-alerts 204 and a ruleset list [].
 function runSettingsAsk(origin, env, map) {
   const root = scratchUmbrellaWithRoom(origin);
+  // the room conforms: the two workflows carry a concurrency group, so the run exits 1 only for what the settings say, and the exit of a row is the row's own (the one-character files the shared room writes fail the run for "no concurrency group")
+  for (const wf of ['ci.yml', 'codeql.yml']) fs.writeFileSync(path.join(root, 'CoalWorks', 'Demo', '.github', 'workflows', wf), 'concurrency:\n  group: g\n');
   const stub = path.join(root, 'stub.mjs');
   fs.writeFileSync(stub, [
     "import fs from 'node:fs';",
@@ -1584,7 +1586,8 @@ const NO_VERDICT = /^    (?:ruleset \(rules:|tagRuleset|leftoverRuleset|ruleset 
 const failedRead = (res, name, id, fields) => {
   assert.match(res.stdout, new RegExp(`^    ruleset "${name}" \\(id ${id}\\): FAIL \\(the two reads disagree on ${fields}: run again\\)$`, 'm'), res.stdout + res.stderr);
   assert.deepEqual(counts(res), { differs: 0, failed: 1, unread: 0 }, res.stdout);
-  assert.match(res.stderr, /, 1 failed --settings read\(s\)\. /, 'the failed read is in the FAIL total that makes the run exit 1: ' + res.stderr);
+  assert.equal(res.status, 1, 'the run exits 1: ' + res.stderr);
+  assert.match(res.stderr, /, 0 workflow\(s\) with no concurrency group, 0 --settings DIFFERS, 1 failed --settings read\(s\)\. /, 'the exit is the failed read\'s own, not the room\'s: ' + res.stderr);
   assert.doesNotMatch(res.stdout, NO_VERDICT, 'no consumer prints a verdict of a ruleset read twice that disagrees with itself: ' + res.stdout);
   assert.match(res.stdout, /^    rulesets: not judged this run \(a ruleset read twice describes two revisions\)$/m, 'the line that says why no ruleset line follows: ' + res.stdout);
 };
@@ -1658,6 +1661,7 @@ test('skeleton-check.mjs --settings: two rulesets that disagree are two failed r
   assert.match(res.stdout, /^    ruleset "main-guard" \(id 7\): FAIL \(the two reads disagree on rules: run again\)$/m, res.stdout);
   assert.match(res.stdout, /^    ruleset "tag-immutable" \(id 8\): FAIL \(the two reads disagree on enforcement: run again\)$/m, res.stdout);
   assert.deepEqual(counts(res), { differs: 0, failed: 2, unread: 0 }, res.stdout);
+  assert.equal(res.status, 1, res.stderr);
   assert.doesNotMatch(res.stdout, NO_VERDICT, res.stdout);
 });
 
@@ -1716,14 +1720,20 @@ test('skeleton-check.mjs --settings: P6, two rulesets differ between the reads, 
   assert.match(res.stdout, /^    ruleset "main-guard" \(id 7\): FAIL \(the two reads disagree on rules: run again\)$/m, res.stdout);
   assert.match(res.stdout, /^    ruleset "tag-immutable" \(id 8\): FAIL \(the two reads disagree on enforcement: run again\)$/m, res.stdout);
   assert.deepEqual(counts(res), { differs: 0, failed: 2, unread: 0 }, res.stdout);
-  assert.match(res.stderr, /, 2 failed --settings read\(s\)\. /, res.stderr);
+  assert.equal(res.status, 1, res.stderr);
+  assert.match(res.stderr, /, 0 workflow\(s\) with no concurrency group, 0 --settings DIFFERS, 2 failed --settings read\(s\)\. /, res.stderr);
   assert.doesNotMatch(res.stdout, NO_VERDICT, res.stdout);
+});
+
+test('skeleton-check.mjs --settings: P8, the owner\'s read HOLDS main-guard\'s list and the second read lists it WITHOUT a list and with rules []: a failed read, not identical', () => {
+  failedRead(askRulesets(TAG_OMITTED, rulesetsOf([listed({ ...MG, rules: [] }), listed(TAGRS, []), listed(GATERS, ADMIN)])), 'main-guard', 7, 'rules');
 });
 
 test('skeleton-check.mjs --settings: P7, the control: the owner\'s read holds every list, nothing is asked twice, whatever GITHUB_TOKEN would show, and every line reads identical with exit 0', () => {
   const res = askRulesets([listed(MG, []), listed(TAGRS, []), listed(GATERS, ADMIN)], rulesetsOf([listed({ ...MG, rules: [] }, ADMIN), listed(TAGRS, []), listed(GATERS, ADMIN)]));
   assert.deepEqual(counts(res), { differs: 0, failed: 0, unread: 0 }, res.stdout);
-  assert.match(res.stderr, /, 0 --settings DIFFERS, 0 failed --settings read\(s\)\. /, 'no settings line is in the FAIL total: ' + res.stderr);
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.doesNotMatch(res.stderr, /FAIL:/, 'no FAIL total is printed: ' + res.stderr);
   assert.equal(res.calls.filter((c) => c.startsWith('token stub-write|') && c.includes('/rulesets')).length, 0, res.calls.join('\n'));
   assert.match(res.stdout, /^    ruleset \(rules: [^)]*\): identical/m, res.stdout);
   assert.match(res.stdout, /^    tagRuleset \(rules: .*\): identical$/m, res.stdout);
