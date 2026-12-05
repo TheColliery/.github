@@ -1,6 +1,6 @@
 // child-env-census.mjs -- zero-dependency, node builtins only (it imports the canon lexer beside it).
 //
-// ponytail: 1009 lines at declaration -- one census in one file: a room adopts it by blob id beside its lexer, and a split would be one more file for every room to carry and pin.
+// ponytail: 1016 lines at declaration -- one census in one file: a room adopts it by blob id beside its lexer, and a split would be one more file for every room to carry and pin.
 //
 // THE CANON CHILD-ENV CENSUS (2026-11-09; rebuilt 2026-12-03 around its question). The rule: a TEST that starts a child process must not leave that child able to resolve the OPERATOR'S
 // home or temp folder. A child that holds the operator's HOME, USERPROFILE, TEMP, TMP or TMPDIR can read and write the operator's profile and temp folder, and a fixture that does so
@@ -26,7 +26,7 @@
 // template and `path.resolve` are not one, and a call that rests on one reads `unread`. The module handle (`fs`, `path`) is read BY POLARITY, from the side that can be proved: only while every mention of its name outside its own binding is a call down a member chain
 // of members the module OWNS as this Node ships it (`fs.mkdtempSync(…)`, `fs.realpathSync.native(…)`; the census asks the module itself, so no list of members is kept, and a member in brackets counts only as a plain string), and the name is
 // given no new value. A key of a literal or a pattern (`{ fs: 1 }`) is no mention of the name; shorthand `{ fs }` is one. A handle written in any spelling (`fs.mkdtempSync = …`, `(fs).x = …`, `Object.assign(fs, …)`), aliased, parenthesized,
-// destructured, read without a call, called through a member the module inherits (`fs.__defineGetter__(…)`, `fs.valueOf()`) or a computed one (`fs[k](…)`), or passed to another function shows nothing made, and the call reads `unread`: no list of the ways to change a handle is kept, so a spelling nobody named reads `unread` too. A name bound in braces is the module only as `default`: `{ promises as fs }` is not it. The named `realpathSync`, `mkdtempSync`, `mkdtemp` and `join` are read on the same terms: a name the file uses for nothing but calling it (`realpathSync.native(…)` included), no new value.
+// destructured, read without a call, called through a member the module inherits (`fs.__defineGetter__(…)`, `fs.valueOf()`) or a computed one (`fs[k](…)`), or passed to another function shows nothing made, and the call reads `unread`: no list of the ways to change a handle is kept, so a spelling nobody named reads `unread` too. A namespace import (`import * as fs`) is judged against the module's namespace object, which owns `default` (the module as `import fs from` binds it) beside the named members, so `fs.default.existsSync(…)` is a call of a shipped member. A name bound in braces is the module only as `default`: `{ promises as fs }` is not it. The named `realpathSync`, `mkdtempSync`, `mkdtemp` and `join` are read on the same terms: a name the file uses for nothing but calling it (`realpathSync.native(…)` included), no new value.
 // THE MODULE SIDE: every mention of child_process the census did not judge is counted `unread` too, one per mention: the specifier of a statement whose every binding it did not read (`{ default as cp }`, a rest,
 // a re-export, a property of the require that is no spawner, `process.getBuiltinModule`, `createRequire(...)`, a require wrapped in another call), and every use of a name bound to it that is no call it judged,
 // no binding it wrote and no key or property of that spelling (`name.call(`, `Reflect.apply(name`, `ns['x'](`, `const { x } = ns`, `name?.(`). A name bound to two spawners is read as each, and the worst
@@ -74,6 +74,11 @@ import { lex, gitBlobId } from './git-env-census.mjs';
 import shippedFs from 'node:fs';
 import shippedFsPromises from 'node:fs/promises';
 import shippedPath from 'node:path';
+import * as shippedFsNs from 'node:fs';
+import * as shippedFsPromisesNs from 'node:fs/promises';
+import * as shippedPathNs from 'node:path';
+import * as shippedPathPosixNs from 'node:path/posix';
+import * as shippedPathWin32Ns from 'node:path/win32';
 
 export const SPAWNERS = new Set(['spawn', 'spawnSync', 'execFile', 'execFileSync', 'fork', 'exec', 'execSync']);
 export const HELPERS = new Set(['runWaves', 'runSuite']);
@@ -333,11 +338,12 @@ function bindings(toks) {
         if (isP(toks[j], '{') || isP(toks[j], '}')) braced = isP(toks[j], '{');
         if (!isId(toks[j]) || toks[j].v === 'from' || toks[j].v === 'as') continue;
         const imported = toks[j].v;
+        const namespace = isId(toks[j - 1], 'as') && isP(toks[j - 2], '*'); // `import * as name`
         const local = isId(toks[j + 1], 'as') && isId(toks[j + 2]) ? toks[j + 2].v : imported;
         if (isId(toks[j + 1], 'as')) j += 2;
         const canon = (h) => braced && imported === h.name && h.from.test(spec);
         const kind = canon(SANDBOX_HELPER) ? 'helper' : canon(WAVE_HELPER) ? 'waves' : imported === 'env' && PROCESS.has(spec) ? 'env' : 'opaque';
-        add(local, { kind, scope: [-1, toks.length], at: i, to: f, imported, braced });
+        add(local, { kind, scope: [-1, toks.length], at: i, to: f, imported, braced, namespace });
       }
       i = f;
       continue;
@@ -716,11 +722,11 @@ const FSP_MODULE = /^(?:node:)?fs\/promises$/;
 const PATH_MODULE = /^(?:node:)?path(?:\/posix|\/win32)?$/;
 // The node modules as this Node ships them, by the specifier a file binds them by: the object a handle stands for, or the object a name in braces is taken from.
 const SHIPPED = [
-  [/^(?:node:)?fs$/, shippedFs],
-  [/^(?:node:)?fs\/promises$/, shippedFsPromises],
-  [/^(?:node:)?path$/, shippedPath],
-  [/^(?:node:)?path\/posix$/, shippedPath.posix],
-  [/^(?:node:)?path\/win32$/, shippedPath.win32],
+  [/^(?:node:)?fs$/, shippedFs, shippedFsNs],
+  [/^(?:node:)?fs\/promises$/, shippedFsPromises, shippedFsPromisesNs],
+  [/^(?:node:)?path$/, shippedPath, shippedPathNs],
+  [/^(?:node:)?path\/posix$/, shippedPath.posix, shippedPathPosixNs],
+  [/^(?:node:)?path\/win32$/, shippedPath.win32, shippedPathWin32Ns],
 ];
 // the object a binding stands for as Node ships it: the module for a handle (`import fs from`, `import * as fs from`, `{ default as fs }`, `require('node:fs')`), its export for a name in braces; undefined when it is no
 // module of the list above
@@ -732,7 +738,8 @@ function shippedObject(ctx, b) {
   else if (b.kind === 'init' && b.init[1] - b.init[0] === 4 && isId(toks[b.init[0]], 'require') && toks[b.init[0] + 2].k === 'str') spec = toks[b.init[0] + 2].v;
   const hit = SHIPPED.find(([re]) => re.test(spec ?? ''));
   if (!hit) return undefined;
-  return member === null ? hit[1] : hit[1][member];
+  // a namespace import (`import * as fs`) stands for the module's namespace object, which owns `default` (the default export) beside the named members; every other handle stands for the default export
+  return member === null ? (b.namespace ? hit[2] : hit[1]) : hit[1][member];
 }
 // true when every mention of `name` outside its own binding is a CALL, `name(...)` or a call down a member chain, `name.a.b(...)`, of members the bound object OWNS as Node ships it (the census asks the module
 // itself; no list of members is kept, and a member in brackets counts only as a plain string): `fs.__defineGetter__(...)`, `fs.valueOf()`, `fs[k](...)` and `fs.mkdtempSync.bind(...)` call members the module
