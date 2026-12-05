@@ -1478,7 +1478,101 @@ test('skeleton-check.mjs --settings: the private-vulnerability-reporting answer 
   });
   assert.match(res.stdout, /^    privateVulnerabilityReporting: identical \(enabled\) \[answered by GITHUB_TOKEN; GITHUB_READ_TOKEN_THECOLLIERY left the field out\]$/m, res.stdout + res.stderr);
   assert.match(res.stdout, /^    actionsWorkflowToken\.can_approve_pull_request_reviews: identical \[answered by GITHUB_TOKEN; GITHUB_READ_TOKEN_THECOLLIERY left the field out\]$/m, res.stdout);
-  assert.match(res.stdout, /^    \[settings\] rulesets: the bypass lists were asked again with GITHUB_TOKEN \(GITHUB_READ_TOKEN_THECOLLIERY lists none\): GITHUB_TOKEN answered$/m, res.stdout);
+  assert.match(res.stdout, /^    \[settings\] rulesets: 1 of 1 ruleset\(s\) came back from GITHUB_READ_TOKEN_THECOLLIERY with no bypass list; asked again with GITHUB_TOKEN: it answered 1; 0 stay unread$/m, res.stdout);
   assert.doesNotMatch(res.stdout, /ruleset \(rules: .*UNREAD/, 'the ruleset verdict is judged on the bypass list GITHUB_TOKEN returned');
   assert.ok(res.calls.every((c) => c.split('|')[1] === 'GET'), 'every call is a GET');
+});
+
+// --- the ruleset re-ask fills the bypass lists BY RULESET ID: a list the owner's token answered is kept, a ruleset only GITHUB_TOKEN lists is kept, and the line says what happened ---
+const DEF = { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } };
+const ADMIN = [{ actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'always' }];
+const MG = { id: 7, name: 'main-guard', target: 'branch', enforcement: 'active', conditions: DEF, rules: PUBLISHED.ruleset.rules };
+const TAGRS = { id: 8, name: 'tag-immutable', target: 'tag', enforcement: 'active', conditions: PUBLISHED.tagRuleset.conditions, rules: PUBLISHED.tagRuleset.rules };
+const GATERS = { id: 9, name: 'dependabot-auto-merge-gate', target: 'branch', enforcement: 'active', conditions: DEF, rules: [{ type: 'required_status_checks', parameters: { strict_required_status_checks_policy: false, required_status_checks: [{ context: 'all-green', integration_id: 15368 }] } }] };
+const LEFTOVER = { id: 10, name: 'Code Quality Copilot review for default branch', target: 'branch', enforcement: 'disabled', conditions: DEF, rules: [{ type: 'copilot_code_review' }], bypass_actors: [] };
+const listed = (rs, list) => (list === undefined ? rs : { ...rs, bypass_actors: list });
+// the answer of one token about the rulesets: the list, and each detail
+const rulesetsOf = (sets) => ({ [`${REPO}/rulesets`]: sets.map((rs) => ({ id: rs.id })), ...Object.fromEntries(sets.map((rs) => [`${REPO}/rulesets/${rs.id}`, rs])) });
+const REPO_OK = { [REPO]: { default_branch: 'main', ...PUBLISHED.repoPatch, ...SECURE }, ...OTHERS };
+const askRulesets = (read, wide) => runSettingsAsk('TheColliery/Demo', NAMED, { 'token stub-co': { ...REPO_OK, ...rulesetsOf(read) }, 'token stub-write': wide });
+const counts = (res) => { const m = SUMMARY.exec(res.stdout); return { differs: Number(m[1]), failed: Number(m[2]), unread: Number(m[3]) }; };
+const RULESET_LINE = /^    \[settings\] rulesets: .*$/m;
+
+test('skeleton-check.mjs --settings: each token omits a different ruleset\'s bypass list, and the list the owner\'s token answered is kept (a wrong gate list stays DIFFERS)', () => {
+  const res = askRulesets([listed(MG), listed(TAGRS, []), listed(GATERS, [])], rulesetsOf([listed(MG, []), listed(TAGRS), listed(GATERS)]));
+  assert.match(res.stdout, /^    \[settings\] rulesets: 1 of 3 ruleset\(s\) came back from GITHUB_READ_TOKEN_THECOLLIERY with no bypass list; asked again with GITHUB_TOKEN: it answered 1; 0 stay unread$/m, res.stdout + res.stderr);
+  assert.match(res.stdout, /dependabot-auto-merge-gate" bypass_actors: DIFFERS/, res.stdout);
+  assert.deepEqual(counts(res), { differs: 1, failed: 0, unread: 0 }, res.stdout);
+});
+
+test('skeleton-check.mjs --settings: the mirror: a main-guard bypass the owner\'s token answered stays DIFFERS when GITHUB_TOKEN omits it and fills the tag ruleset\'s list', () => {
+  const res = askRulesets([listed(MG, ADMIN), listed(TAGRS), listed(GATERS, ADMIN)], rulesetsOf([listed(MG), listed(TAGRS, []), listed(GATERS, ADMIN)]));
+  assert.match(res.stdout, /its bypass list is not empty/, res.stdout + res.stderr);
+  assert.deepEqual(counts(res), { differs: 1, failed: 0, unread: 0 }, res.stdout);
+  assert.match(res.stdout, /1 of 3 ruleset\(s\) came back .*it answered 1; 0 stay unread$/m, res.stdout);
+});
+
+test('skeleton-check.mjs --settings: a second answer that lists FEWER rulesets takes none away from the first', () => {
+  const res = askRulesets([listed(MG), listed(TAGRS, []), listed(GATERS, ADMIN)], rulesetsOf([listed(MG, [])]));
+  assert.deepEqual(counts(res), { differs: 0, failed: 0, unread: 0 }, res.stdout + res.stderr);
+  assert.match(res.stdout, /asked again with GITHUB_TOKEN: it answered 1; 0 stay unread$/m, res.stdout);
+});
+
+test('skeleton-check.mjs --settings: a second answer that lists one MORE ruleset keeps it, and the line counts it', () => {
+  const res = askRulesets([listed(MG), listed(TAGRS, []), listed(GATERS, ADMIN)], rulesetsOf([listed(MG, []), listed(TAGRS, []), listed(GATERS, ADMIN), LEFTOVER]));
+  assert.match(res.stdout, /leftoverRuleset "Code Quality Copilot review for default branch" \(id 10\): DIFFERS/, res.stdout + res.stderr);
+  assert.match(res.stdout, /^    \[settings\] rulesets: 1 of 3 ruleset\(s\) came back from GITHUB_READ_TOKEN_THECOLLIERY with no bypass list; asked again with GITHUB_TOKEN: it answered 1 and lists 1 more ruleset\(s\); 0 stay unread$/m, res.stdout);
+  assert.deepEqual(counts(res), { differs: 1, failed: 0, unread: 0 }, res.stdout);
+});
+
+test('skeleton-check.mjs --settings: an EMPTY second list leaves every list unread and says so; it replaces nothing and no ruleset reads missing', () => {
+  const res = askRulesets([listed(MG), listed(TAGRS), listed(GATERS)], {});
+  assert.match(res.stdout, /^    \[settings\] rulesets: 3 of 3 ruleset\(s\) came back from GITHUB_READ_TOKEN_THECOLLIERY with no bypass list; asked again with GITHUB_TOKEN: it answered 0; 3 stay unread \(GITHUB_TOKEN lists no ruleset\)$/m, res.stdout + res.stderr);
+  assert.deepEqual(counts(res), { differs: 0, failed: 0, unread: 3 }, res.stdout);
+  assert.doesNotMatch(res.stdout, /no active .* ruleset/, 'no ruleset reads missing');
+});
+
+test('skeleton-check.mjs --settings: a second ruleset list that GITHUB_TOKEN is refused leaves the lists unread, names the status, and is no failed read', () => {
+  const res = askRulesets([listed(MG), listed(TAGRS), listed(GATERS)], { [`${REPO}/rulesets`]: { status: 403 } });
+  assert.match(res.stdout, /3 stay unread \(GET \/repos\/TheColliery\/Demo\/rulesets -> HTTP 403\)$/m, res.stdout + res.stderr);
+  assert.deepEqual(counts(res), { differs: 0, failed: 0, unread: 3 }, res.stdout);
+});
+
+test('skeleton-check.mjs --settings: no ruleset line and no second ruleset read when the owner\'s token lists every bypass', () => {
+  const res = askRulesets([listed(MG, []), listed(TAGRS, []), listed(GATERS, ADMIN)], {});
+  assert.doesNotMatch(res.stdout, RULESET_LINE, res.stdout);
+  assert.equal(res.calls.filter((c) => c.startsWith('token stub-write|') && c.includes('/rulesets')).length, 0, res.calls.join('\n'));
+  assert.deepEqual(counts(res), { differs: 0, failed: 0, unread: 0 }, res.stdout);
+});
+
+// --- secretScanning is wanted by its nested field: a read token that answers security_and_analysis without it is asked again, and the UNREAD line is true when it is asked ---
+test('skeleton-check.mjs --settings: security_and_analysis answered without secret_scanning is asked again for the nested field, with no other field missing', () => {
+  const res = runSettingsAsk('TheColliery/Demo', NAMED, {
+    'token stub-co': { ...REPO_OK, [REPO]: { default_branch: 'main', ...PUBLISHED.repoPatch, security_and_analysis: {} } },
+    'token stub-write': { [REPO]: { ...PUBLISHED.repoPatch, ...SECURE } },
+  });
+  assert.match(res.stdout, /^    secretScanning: identical \[answered by GITHUB_TOKEN; GITHUB_READ_TOKEN_THECOLLIERY left the field out\]$/m, res.stdout + res.stderr);
+  assert.equal(callsOf(res, 'stub-write', REPO).length, 1, 'the nested field alone is a reason to ask again');
+});
+
+test('skeleton-check.mjs --settings: the nested secret-scanning field neither token returns reads UNREAD, and the line says both were asked', () => {
+  const both = { [REPO]: { default_branch: 'main', ...PUBLISHED.repoPatch, security_and_analysis: {} } };
+  const res = runSettingsAsk('TheColliery/Demo', NAMED, { 'token stub-co': { ...REPO_OK, ...both }, 'token stub-write': both });
+  assert.match(res.stdout, /^    secretScanning: UNREAD \(the answer omits security_and_analysis\.secret_scanning, from GITHUB_READ_TOKEN_THECOLLIERY and from GITHUB_TOKEN: it omits the field too; want enabled\)$/m, res.stdout + res.stderr);
+});
+
+test('skeleton-check.mjs --settings: a nested field the owner\'s token answered, with another field missing, says nothing about the nested one being asked', () => {
+  const res = runSettingsAsk('TheColliery/Demo', NAMED, {
+    'token stub-co': { ...REPO_OK, [REPO]: { default_branch: 'main', ...withoutKeys(PUBLISHED.repoPatch, ['allow_squash_merge']), ...SECURE } },
+    'token stub-write': { [REPO]: { ...PUBLISHED.repoPatch, security_and_analysis: { secret_scanning: { status: 'disabled' } } } },
+  });
+  assert.match(res.stdout, /^    secretScanning: identical$/m, 'the first token\'s answer wins and carries no tag: ' + res.stdout + res.stderr);
+  assert.match(res.stdout, /^    repoPatch\.allow_squash_merge: identical \[answered by GITHUB_TOKEN/m, res.stdout);
+});
+
+test('skeleton-check.mjs --settings: a ruleset both tokens answer keeps the OWNER\'S token list, not GITHUB_TOKEN\'s', () => {
+  const res = askRulesets([listed(MG), listed(TAGRS, []), listed(GATERS, [])], rulesetsOf([listed(MG, []), listed(TAGRS, ADMIN), listed(GATERS, ADMIN)]));
+  assert.match(res.stdout, /dependabot-auto-merge-gate" bypass_actors: DIFFERS/, 'the gate list the owner\'s token answered ([]) is kept, so it still differs from the canon: ' + res.stdout + res.stderr);
+  assert.match(res.stdout, /1 of 3 ruleset\(s\) came back .*it answered 1; 0 stay unread$/m, res.stdout);
+  assert.deepEqual(counts(res), { differs: 1, failed: 0, unread: 0 }, res.stdout);
 });
