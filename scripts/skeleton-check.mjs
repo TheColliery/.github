@@ -20,7 +20,8 @@
 //   --settings: also diff each live repo's GitHub settings against templates/repo-settings.*.json
 //               via REST GET calls, each repository read with the token of its OWNER (lib/read-token.mjs: TheColliery with
 //               GITHUB_READ_TOKEN_THECOLLIERY, Kolwen-AI with GITHUB_READ_TOKEN_KOLWEN_AI, HetCreep and any other owner with GITHUB_TOKEN;
-//               GET only, and the repository's first settings line names the token; a read-token name that is not set falls to GITHUB_TOKEN, by name;
+//               GET only, and the repository's first settings line names the token; a read-token name that is not set falls to GITHUB_TOKEN, by name; a field the owner's
+//               read token leaves out is asked again with GITHUB_TOKEN, GET only, and its line names the token that answered (a field neither returns stays UNREAD; the rulesets' bypass lists are filled by ruleset id: a list the owner's token answered is kept);
 //               SKIPs, does not fail, when no token of the owner's row is set — an unset token is an expected local condition). A field the
 //               answer omits (the token cannot see it) reads UNREAD, never DIFFERS (a pull_request
 //               parameter a named divergence states is no such field: omitted, it DIFFERS); the last line
@@ -59,7 +60,7 @@ import { compareOverlaySet } from './lib/overlay-set.mjs';
 import { pinOnlyDifference, pinLine } from './lib/pin-normalize.mjs';
 import { rulesetMatchesSpec, gateBypassVerdicts, gateCheckSourceVerdicts, leftoverRulesets, gateDivergence, gateDivergenceVerdicts } from './lib/ruleset-match.mjs';
 import { readRulesetDetails } from './lib/ruleset-read.mjs';
-import { readTokenFor } from './lib/read-token.mjs';
+import { readTokenFor, WRITE_NAME } from './lib/read-token.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const githubRepo = path.resolve(scriptDir, '..');
@@ -206,12 +207,13 @@ function settle(counted, state, line) {
 // identical/DIFFERS/UNREAD lines. `expected` is a plain object of key->value to check against
 // `actual` (also a plain object) — used for repoPatch and actionsWorkflowToken, whose
 // shape is "several keys on one response object."
-function diffFields(counted, label, expected, actual) {
+function diffFields(counted, label, expected, actual, asked = null) {
   for (const [key, want] of Object.entries(expected)) {
     const got = actual[key];
-    if (got === undefined) settle(counted, 'unread', `${label}.${key}: UNREAD (the answer omits the field; want ${JSON.stringify(want)})`);
-    else if (got === want) settle(counted, 'ok', `${label}.${key}: identical`);
-    else settle(counted, 'differs', `${label}.${key}: DIFFERS (want ${JSON.stringify(want)}, live ${JSON.stringify(got)})`);
+    const by = asked?.answered.has(key) ? ` [answered by ${asked.name}; ${asked.firstName} left the field out]` : '';
+    if (got === undefined) settle(counted, 'unread', `${label}.${key}: UNREAD (the answer omits the field${asked ? `, from ${asked.firstName} and from ${asked.name}: ${asked.why}` : ''}; want ${JSON.stringify(want)})`);
+    else if (got === want) settle(counted, 'ok', `${label}.${key}: identical${by}`);
+    else settle(counted, 'differs', `${label}.${key}: DIFFERS (want ${JSON.stringify(want)}, live ${JSON.stringify(got)})${by}`);
   }
 }
 
@@ -233,10 +235,58 @@ function specState(details, spec, defaultBranch) {
 }
 const NO_LIST = 'UNREAD (an active ruleset carries the rules and the answer lists no bypass: this token cannot read it)';
 
+// a dotted path ('a.b.c') read from, and written into, a plain object
+const pickPath = (o, p) => p.split('.').reduce((v, k) => (v && typeof v === 'object' ? v[k] : undefined), o);
+function putPath(o, p, v) {
+  const ks = p.split('.');
+  let at = o;
+  for (const k of ks.slice(0, -1)) { if (!at[k] || typeof at[k] !== 'object') at[k] = {}; at = at[k]; }
+  at[ks.at(-1)] = v;
+}
+// what a verdict depends on, written with sorted keys so the order the API answers in never matters
+const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}` : JSON.stringify(v) ?? 'undefined');
+const VERDICT_FIELDS = ['name', 'target', 'enforcement', 'conditions', 'rules'];
+const sameRevision = (a, b) => VERDICT_FIELDS.every((k) => canon(a[k]) === canon(b[k]));
+// the bypass lists of two answers, by ruleset id: every list the first answer holds is kept; from the second answer come only the lists the first left out, and only for a ruleset both reads describe alike
+// (name, target, enforcement, conditions, rules): two reads that disagree describe two revisions, and the ruleset stays unread. A ruleset only the second answer lists is kept.
+function mergeBypassLists(first, second) {
+  const byId = new Map(second.map((rs) => [rs.id, rs]));
+  let filled = 0;
+  const details = first.map((rs) => {
+    const other = byId.get(rs.id);
+    if (Array.isArray(rs.bypass_actors) || !Array.isArray(other?.bypass_actors) || !sameRevision(rs, other)) return rs;
+    filled++;
+    return { ...rs, bypass_actors: other.bypass_actors };
+  });
+  const seen = new Set(first.map((rs) => rs.id));
+  const extra = second.filter((rs) => !seen.has(rs.id));
+  const all = [...details, ...extra];
+  const firstById = new Map(first.map((rs) => [rs.id, rs]));
+  const unread = { notListed: 0, omitted: 0, disagree: 0 };
+  for (const rs of all.filter((r) => !Array.isArray(r.bypass_actors))) {
+    const other = byId.get(rs.id);
+    if (!other) unread.notListed++;
+    else if (Array.isArray(other.bypass_actors) && firstById.has(rs.id) && !sameRevision(firstById.get(rs.id), other)) unread.disagree++;
+    else unread.omitted++;
+  }
+  return { details: all, filled, added: extra.length, firstCount: first.length, unread };
+}
+// what the bracket on the unread line says: one reason per kind of unread ruleset
+function unreadWhy(unread, secondCount) {
+  if (secondCount === 0) return `${WRITE_NAME} lists no ruleset`;
+  if (unread.notListed === 0 && unread.disagree === 0) return `${WRITE_NAME} omits their lists too`;
+  return [
+    unread.notListed ? `${WRITE_NAME} does not list ${unread.notListed}` : '',
+    unread.omitted ? `${WRITE_NAME} omits the list of ${unread.omitted}` : '',
+    unread.disagree ? `the two reads disagree on ${unread.disagree}` : '',
+  ].filter(Boolean).join('; ');
+}
+
 async function diffSettings(counted, kind, ownerRepo, settingsPath) {
   const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
   const { owner, repo } = ownerRepo;
-  // The token is picked by the OWNER (lib/read-token.mjs, the twin of the umbrella's gh-token.mjs): every read of this repository uses it, GET only, and the line below names it.
+  // The token is picked by the OWNER (lib/read-token.mjs, the twin of the umbrella's gh-token.mjs): it is the FIRST token of every read of this repository, GET only, and the line below names it.
+  // A field or a ruleset list it leaves out is asked again with GITHUB_TOKEN below (the fallback), and the line of that read names the token that answered.
   const token = readTokenFor(owner);
   if (!token.value) {
     console.log(`  [settings]: SKIP (${token.names.length > 1 ? `neither ${token.names.join(' nor ')} is set` : `${token.names[0]} is not set`} in the environment)`);
@@ -244,12 +294,28 @@ async function diffSettings(counted, kind, ownerRepo, settingsPath) {
     return;
   }
   const get = (urlPath) => ghGet(token.value, urlPath);
+  // A field the owner's read token leaves out is asked again with GITHUB_TOKEN, GET only, and the line names the token that answered (the read token of an owner can omit what an admin sees,
+  // such as the merge-method fields of a repository). With no GITHUB_TOKEN, or when GITHUB_TOKEN already is the token, nothing is asked twice.
+  const wideValue = process.env[WRITE_NAME];
+  const wide = wideValue && token.name !== WRITE_NAME ? (urlPath) => ghGet(wideValue, urlPath) : null;
+  // reads one object; each wanted path ('a' or 'a.b.c') the answer lacks is asked again with GITHUB_TOKEN from the same path, and only those paths are filled in from its answer: { actual, asked }
+  const readAsked = async (urlPath, wanted) => {
+    const first = await readObject(get, urlPath);
+    const missing = wanted.filter((p) => pickPath(first, p) === undefined);
+    if (!wide || missing.length === 0) return { actual: first, asked: null };
+    const asked = { name: WRITE_NAME, firstName: token.name, answered: new Set(), why: 'it omits the field too' };
+    let other = {};
+    try { other = await readObject(wide, urlPath); } catch (e) { asked.why = `${e.message}`; }
+    const actual = structuredClone(first);
+    for (const p of missing) { const v = pickPath(other, p); if (v !== undefined) { putPath(actual, p, v); asked.answered.add(p); } }
+    return { actual, asked };
+  };
   const base = `/repos/${owner}/${repo}`;
   console.log(`  [settings] vs templates/repo-settings.${kind}.json:`);
   console.log(`    [settings] token: ${token.name}${token.name === token.row ? '' : ` (${token.row} is not set)`}, GET only`);
 
-  const live = await readObject(get, base);
-  if (settings.repoPatch) diffFields(counted, 'repoPatch', settings.repoPatch, live);
+  const { actual: live, asked: liveAsked } = await readAsked(base, [...Object.keys(settings.repoPatch ?? {}), ...(settings.secretScanning && settings.secretScanning.status !== 'n/a' ? ['security_and_analysis.secret_scanning.status'] : [])]);
+  if (settings.repoPatch) diffFields(counted, 'repoPatch', settings.repoPatch, live, liveAsked);
 
   // UMB-062: allow_auto_merge lived inside repoPatch until this unit -- a free-org
   // PRIVATE repo silently ignores the field (PATCH returns 200, GET reads back
@@ -265,8 +331,9 @@ async function diffSettings(counted, kind, ownerRepo, settingsPath) {
   } else if (settings.secretScanning) {
     const got = live.security_and_analysis?.secret_scanning?.status;
     const want = settings.secretScanning.status;
-    if (got === undefined) settle(counted, 'unread', `secretScanning: UNREAD (the answer omits security_and_analysis.secret_scanning; want ${want})`);
-    else settle(counted, got === want ? 'ok' : 'differs', `secretScanning: ${got === want ? 'identical' : `DIFFERS (want ${want}, live ${got})`}`);
+    const by = liveAsked?.answered.has('security_and_analysis.secret_scanning.status') ? ` [answered by ${liveAsked.name}; ${liveAsked.firstName} left the field out]` : '';
+    if (got === undefined) settle(counted, 'unread', `secretScanning: UNREAD (the answer omits security_and_analysis.secret_scanning${liveAsked ? `, from ${liveAsked.firstName} and from ${liveAsked.name}: ${liveAsked.why}` : ''}; want ${want})`);
+    else settle(counted, got === want ? 'ok' : 'differs', `secretScanning: ${got === want ? 'identical' : `DIFFERS (want ${want}, live ${got})`}${by}`);
   }
 
   // One read of one setting that fails is counted and costs its own lines only: the reads after it are still judged.
@@ -287,13 +354,15 @@ async function diffSettings(counted, kind, ownerRepo, settingsPath) {
     // Unlike vulnerability-alerts (204/404), this endpoint returns 200 with a JSON body
     // {"enabled": bool} — confirmed live 2026-09-03 (a 200/enabled:false reply on a repo
     // where the feature was never turned on, not a 404).
-    const answer = await readObject(get, `${base}/private-vulnerability-reporting`);
-    if (answer.enabled === undefined) settle(counted, 'unread', 'privateVulnerabilityReporting: UNREAD (the answer omits enabled; want true)');
-    else settle(counted, answer.enabled === true ? 'ok' : 'differs', `privateVulnerabilityReporting: ${answer.enabled === true ? 'identical (enabled)' : `DIFFERS (body ${JSON.stringify(answer)})`}`);
+    const { actual: answer, asked } = await readAsked(`${base}/private-vulnerability-reporting`, ['enabled']);
+    const by = asked?.answered.has('enabled') ? ` [answered by ${asked.name}; ${asked.firstName} left the field out]` : '';
+    if (answer.enabled === undefined) settle(counted, 'unread', `privateVulnerabilityReporting: UNREAD (the answer omits enabled${asked ? `, from ${asked.firstName} and from ${asked.name}: ${asked.why}` : ''}; want true)`);
+    else settle(counted, answer.enabled === true ? 'ok' : 'differs', `privateVulnerabilityReporting: ${answer.enabled === true ? 'identical (enabled)' : `DIFFERS (body ${JSON.stringify(answer)})`}${by}`);
   });
 
   if (settings.actionsWorkflowToken) await attempt(async () => {
-    diffFields(counted, 'actionsWorkflowToken', settings.actionsWorkflowToken, await readObject(get, `${base}/actions/permissions/workflow`));
+    const { actual, asked } = await readAsked(`${base}/actions/permissions/workflow`, Object.keys(settings.actionsWorkflowToken));
+    diffFields(counted, 'actionsWorkflowToken', settings.actionsWorkflowToken, actual, asked);
   });
 
   if (settings.ruleset?.status === 'n/a') {
@@ -312,7 +381,18 @@ async function diffSettings(counted, kind, ownerRepo, settingsPath) {
     // original main-guard) reads as DIFFERS, never as covered.
     const wantedTypes = (settings.ruleset.rules || []).map((rule) => rule.type);
     // the list follows its pages and every detail is read, or the read fails by name: an unsuccessful list read used to be an empty set and a failed detail was dropped (UMB3-006)
-    const details = await readRulesetDetails(get, base);
+    let details = await readRulesetDetails(get, base);
+    if (wide && details.some((rs) => !Array.isArray(rs.bypass_actors))) {
+      const noList = details.filter((rs) => !Array.isArray(rs.bypass_actors)).length;
+      let again = [];
+      let failed = null;
+      try { again = await readRulesetDetails(wide, base); } catch (e) { failed = e.message; }
+      const merged = mergeBypassLists(details, again);
+      const why = failed ?? unreadWhy(merged.unread, again.length);
+      details = merged.details;
+      const left = details.filter((rs) => !Array.isArray(rs.bypass_actors)).length;
+      console.log(`    [settings] rulesets: ${noList} of ${merged.firstCount} ruleset(s) came back from ${token.name} with no bypass list; asked again with ${WRITE_NAME}: it answered ${merged.filled}${merged.added ? ` and lists ${merged.added} more ruleset(s)` : ''}; ${left} stay unread${left ? ` (${why})` : ''}`);
+    }
     const defaultBranch = live.default_branch;
     const guard = specState(details, settings.ruleset, defaultBranch);
     const guardLine = {
