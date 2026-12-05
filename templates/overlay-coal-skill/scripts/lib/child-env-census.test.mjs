@@ -830,3 +830,40 @@ test('child-env census, 317.1, the control: the handle of node:path/posix and of
     assert.ok(r.calls === 1 && r.ok === 1 && r.unread === 0 && r.findings.length === 0, spec + ' ' + JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
   }
 });
+
+// 317.5: a namespace import (`import * as fs`) is judged against the module's NAMESPACE object, which owns `default` (the module as `import fs from` binds it) beside the named members, so a call
+// of a member of `fs.default` is a call of a shipped member; the same namespace is still refused a member the module does not own. 317.4 and the pin of the `fs/promises` handle ride the same push.
+const NS_FS = "import * as fs from 'node:fs';\n";
+const NS_OK = [
+  ['S0 control: the namespace handle only called', `${IMPORT}${NS_FS}fs.writeFileSync('a', 'b');\n${MK}${KEYS_D}`],
+  ['S1 the default export of the namespace, called: fs.default.existsSync(...)', `${IMPORT}${NS_FS}fs.default.existsSync('x');\n${MK}${KEYS_D}`],
+  ['S5 the namespace of path: path.default.join(...) beside path.join of a made folder', `${IMPORT}${FS_ONLY}import * as path from 'node:path';\npath.default.join('a', 'b');\nconst d = path.join(fs.mkdtempSync('x-'), 'a');\n${KEYS_D}`],
+  ['S1p the namespace of fs/promises: fsp.default.rm(...) beside an awaited mkdtemp', `${IMPORT}import * as fsp from 'node:fs/promises';\nawait fsp.default.rm('a');\nconst d = await fsp.mkdtemp('x-');\n${KEYS_D}`],
+  ['S1q the namespace of node:path/posix: pp.default.join(...) beside pp.join of a made folder', `${IMPORT}${FS_ONLY}import * as pp from 'node:path/posix';\npp.default.join('a', 'b');\nconst d = pp.join(fs.mkdtempSync('x-'), 'a');\n${KEYS_D}`],
+  ['S1w the namespace of node:path/win32: pw.default.join(...) beside path.join of a made folder', `${IMPORT}${FS_ONLY}import * as pw from 'node:path/win32';\npw.default.join('a', 'b');\nconst d = pw.join(fs.mkdtempSync('x-'), 'a');\n${KEYS_D}`],
+  ['S15 control: { default as fs }, only called', `${IMPORT}import { default as fs } from 'node:fs';\nfs.existsSync('a');\n${MK}${KEYS_D}`],
+];
+const NS_UNREAD = [
+  ['S4 the namespace handle, calls only: fs.default.__defineGetter__(...)', `${IMPORT}${NS_FS}fs.default.__defineGetter__('mkdtempSync', () => ${FAKE_FN});\n${MK}${KEYS_D}`],
+  ['S3 the same write, then syncBuiltinESMExports()', `${IMPORT}${NS_FS}import { syncBuiltinESMExports } from 'node:module';\nfs.default.mkdtempSync = ${FAKE_FN};\nsyncBuiltinESMExports();\n${MK}${KEYS_D}`],
+  ['S4b a member the default export does not own: fs.default.valueOf()', `${IMPORT}${NS_FS}fs.default.valueOf();\n${MK}${KEYS_D}`],
+  ['S4c a member the namespace does not own: fs.valueOf()', `${IMPORT}${NS_FS}fs.valueOf();\n${MK}${KEYS_D}`],
+  ['S4d default of default: fs.default.default.existsSync(...)', `${IMPORT}${NS_FS}fs.default.default.existsSync('x');\n${MK}${KEYS_D}`],
+  ['S1r the namespace of fs/promises owns no existsSync: fsp.existsSync(...)', `${IMPORT}import * as fsp from 'node:fs/promises';\nfsp.existsSync('a');\nconst d = await fsp.mkdtemp('x-');\n${KEYS_D}`],
+  ['S14 control: { default as fs }, fs.__defineGetter__(...)', `${IMPORT}import { default as fs } from 'node:fs';\nfs.__defineGetter__('mkdtempSync', () => ${FAKE_FN});\n${MK}${KEYS_D}`],
+  ['S14b control: the default import, fs.default.existsSync(...) (the module has no default of its own)', `${IMPORT}${FS_ONLY}fs.default.existsSync('x');\n${MK}${KEYS_D}`],
+  ['Q22 317.4, the middle of a ternary is an alias of the handle: const g = c ? fs : null', `${IMPORT}${FS_ONLY}const c = 1;\nconst g = c ? fs : null;\n${MK}${KEYS_D}`],
+  ['P4 the fs/promises handle is not the fs object: fsp.existsSync(...) on a member only fs owns', `${IMPORT}${FSP_HANDLE}fsp.existsSync('a');\nconst d = await fsp.mkdtemp('x-');\n${KEYS_D}`],
+];
+for (const [name, text] of NS_OK) {
+  test(`child-env census, 317.5, a namespace handle is judged against the namespace object, so the call reads ok: ${name}`, () => {
+    const r = asked(text);
+    assert.ok(r.calls === 1 && r.ok === 1 && r.unread === 0 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+  });
+}
+for (const [name, text] of NS_UNREAD) {
+  test(`child-env census, 317.5, a call the module does not ship as its own still reads unread: ${name}`, () => {
+    const r = asked(text);
+    assert.ok(r.calls === 1 && r.ok === 0 && r.unread === 1 && r.findings.length === 0, JSON.stringify({ calls: r.calls, ok: r.ok, unread: r.unreadList, findings: r.findings }));
+  });
+}
