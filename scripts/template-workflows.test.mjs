@@ -3466,80 +3466,127 @@ test('config-keys.mjs: the undeclared keys are listed in code unit order, whatev
 });
 // UMB4-232: a red run must not leave a test file's scratch folders in the temp folder. A test that removes its folder on its own last line leaves it
 // when an assertion above that line fails, a helper that dies first leaves it, and a root `after` hook registered after a top-level write is skipped
-// when that write throws while the file loads. scratchSites reads every `mkdtempSync` under the temp folder in a test file and says whether the line
-// after it (comments skipped) puts the folder in the file's made list or its own exit handler, or whether a `try` below it has a `finally` that
-// removes it with no assertion before the removal. A module-level `after` hook counts only where no top-level write follows it before the first test.
-// Only a declaration that cannot throw (a pure path.join of names, a plain property read) may sit between the folder and its guard; a made list guards only
-// where an after hook or exit handler drains it; a `finally` counts only inside the try statement it ends (the search stops at the function's end).
-// A site inside a string (a fixture the file writes for a child) is not a site. The ratchet is zero: a new unguarded site is a finding, never a count to raise.
+// when that write throws while the file loads. scratchSites reads every `mkdtempSync(path.join(os.tmpdir(), ...))` call in a test file (each call on a line is
+// a site; `fs.promises.mkdtemp` and `mkdtemp` from `node:fs/promises` are outside its scope) and says whether the folder is guarded. It is, when the next code
+// line (comments skipped) puts it in a list that a hook iterates and removes from (an `after` hook or an exit handler whose own body loops over THAT list
+// and calls a removal on the loop variable; a list a function declares for itself is not the module's list), or is its own exit handler or `after` hook whose
+// body removes it, or a `try` below it has a `finally` that removes it with no assertion before the removal and ends with that try. Between the folder and its
+// guard only a declaration that cannot throw may sit: a `path.join` or `path.resolve` of string literals and the folder's own name, or a plain read of a member
+// of `fs`, `path` or `os`. A module-level `after` hook counts only where no direct `fs` write (writeFileSync, mkdirSync and the like) follows it at the top level
+// before the first test; shortcut: a helper that writes (`seed(BOX);`) is not seen, upgrade by reading the helper's body when a test file's top level calls one.
+// A destructured pair of folders reads unguarded (the safe side). A site inside a string (a fixture the file writes for a child) is not a site. The ratchet is
+// zero: a new unguarded site is a finding, never a count to raise.
 function scratchSites(text) {
   const lines = text.split(/\r?\n/);
   const sites = [];
-  const SITE = /(?:^|[^\w.$])(?:fs\.)?mkdtempSync\(\s*(?:path\.)?join\(\s*(?:os\.)?tmpdir\(\)/;
+  const SITE_G = /(^|[^\w.$])((?:fs\.)?mkdtempSync\(\s*(?:path\.)?join\(\s*(?:os\.)?tmpdir\(\))/g;
   const WRITE = /\b(?:writeFileSync|mkdirSync|appendFileSync|copyFileSync|cpSync|symlinkSync|renameSync)\(/;
+  const REMOVAL = '(?:rmSync|removeTree|rimraf)\\(';
   const codeAfter = (i) => { for (let j = i + 1; j < lines.length; j++) { const t = lines[j].trim(); if (t && !t.startsWith('//')) return j; } return -1; };
   const indentOf = (l) => /^\s*/.exec(l)[0].length;
-  // a declaration between the folder and the line that guards it may be hopped only if its initializer cannot throw: a pure path.join/resolve of names, or a plain property read
-  const SAFE_INIT = /^\s*(?:const|let)\s+\w+\s*=\s*(?:(?:path\.)?(?:join|resolve)\([^()]*\)|[\w.$]+)\s*;?\s*(?:\/\/.*)?$/;
-  // a made list guards nothing unless a hook drains it: an after hook or an exit handler whose body removes what the list holds
-  const drained = lines.some((l, x) => /(?:^|[^\w.$])(?:test\.)?after\(|process\.(?:on|once)\(\s*['"]exit['"]/.test(l)
-    && /\b(?:made|MADE)\b/.test(lines.slice(x, x + 8).join('\n')) && /(?:rmSync|removeTree|rimraf)\(/.test(lines.slice(x, x + 8).join('\n')));
+  // the text of every after hook and exit handler: from its opening parenthesis to the matching one
+  const HOOK = /(?:^|[^\w.$])(?:test\.)?after\(|process\.(?:on|once)\(\s*['"]exit['"]/;
+  const bodyAt = (x, from) => {
+    let depth = 0, started = false, body = '';
+    for (let y = x; y < Math.min(lines.length, x + 120); y++) {
+      const src = y === x ? lines[y].slice(from) : lines[y];
+      for (const ch of src) { if (ch === '(') { depth++; started = true; } else if (ch === ')') depth--; body += ch; if (started && depth === 0) return body; }
+      body += '\n';
+    }
+    return body;
+  };
+  const hooks = [];
+  lines.forEach((l, x) => { const hm = HOOK.exec(l); if (hm) hooks.push({ line: x, body: bodyAt(x, hm.index) }); });
+  // a hook drains list L when its body loops over L and calls a removal on the loop variable
+  const drains = (L) => hooks.some(({ body }) => {
+    const v = new RegExp(`for\\s*\\(\\s*(?:const|let)\\s+(\\w+)\\s+of\\s+[^)]*\\b${L}\\b`).exec(body) || new RegExp(`\\b${L}\\b\\s*\\.\\s*(?:forEach|map)\\(\\s*\\(?\\s*(\\w+)`).exec(body);
+    return Boolean(v) && new RegExp(`${REMOVAL}[^;\\n]*\\b${v[1]}\\b`).test(body);
+  });
+  // a list the enclosing function declares for itself (an indented declaration since the last unindented line) is not the module's list
+  const localList = (i, L) => {
+    for (let j = i; j >= 0; j--) {
+      if (new RegExp(`^\\s+(?:const|let|var)\\s+${L}\\s*=`).test(lines[j])) return true;
+      if (lines[j].trim() && indentOf(lines[j]) === 0) return false;
+    }
+    return false;
+  };
+  const viaList = (i, L, how) => (localList(i, L) ? { guarded: false, why: `the list ${L} is declared by the function itself, not the module's` }
+    : drains(L) ? { guarded: true, why: how } : { guarded: false, why: `the list ${L} is drained by no after hook or exit handler` });
+  const STR = '(?:\'[^\'\\\\]*\'|"[^"\\\\]*"|`[^`$\\\\]*`)';
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const m = SITE.exec(line);
-    if (!m) continue;
-    const before = line.slice(0, m.index + m[0].length - 1);
-    if (before.includes('`') || (before.match(/'/g) || []).length % 2 === 1 || (before.match(/"/g) || []).length % 2 === 1) continue;
-    const decl = /^(\s*)(?:const|let)\s+(\w+)\s*=\s*(?:fs\.)?mkdtempSync\(/.exec(line);
-    const site = { line: i + 1, name: decl ? decl[2] : null, guarded: false, why: '' };
-    if (!decl && /\b(?:made|MADE)\.push\(/.test(line)) { site.guarded = drained; site.why = drained ? 'a helper that pushes' : 'a helper that pushes into a list no after hook or exit handler drains'; sites.push(site); continue; }
-    sites.push(site);
-    if (!decl) { site.why = 'the folder has no name a removal can name'; continue; }
-    const name = decl[2];
-    const named = new RegExp(`\\b${name}\\b`);
-    const listed = new RegExp(`\\b(?:made|MADE)\\b.*\\b${name}\\b`);
-    const NOT_DRAINED = 'the list it joins is drained by no after hook or exit handler';
-    if (new RegExp(`\\.push\\(\\s*${name}\\s*\\)`).test(line.slice(m.index))) { site.guarded = drained; site.why = drained ? 'pushed on its own line' : NOT_DRAINED; continue; }
-    let n = codeAfter(i);
-    for (let hop = 0; hop < 4 && n >= 0 && SAFE_INIT.test(lines[n]) && !listed.test(lines[n]); hop++) n = codeAfter(n);
-    if (n < 0) { site.why = 'end of file'; continue; }
-    const next = lines[n];
-    if (listed.test(next)) { site.guarded = drained; site.why = drained ? 'the next line lists it' : NOT_DRAINED; continue; }
-    if (/process\.(?:on|once)\(\s*['"]exit['"]/.test(next) && named.test(next)) { site.guarded = true; site.why = 'the next line is an exit handler'; continue; }
-    if (/^\s*(?:test\.)?after\(/.test(next) && named.test(next)) {
-      let write = 0;
-      if (indentOf(line) === 0) {
-        for (let j = n + 1; j < lines.length && !/^(?:test|describe|it)\(/.test(lines[j]); j++) {
-          if (/^[^\s/]/.test(lines[j]) && WRITE.test(lines[j]) && !/^(?:function|const \w+ = \()/.test(lines[j])) { write = j + 1; break; }
+    SITE_G.lastIndex = 0;
+    let m;
+    while ((m = SITE_G.exec(line))) {
+      const start = m.index + m[1].length;
+      const before = line.slice(0, m.index + m[0].length - 1);
+      if (before.includes('`') || (before.match(/'/g) || []).length % 2 === 1 || (before.match(/"/g) || []).length % 2 === 1) continue;
+      const nm = /(?:(?:const|let)\s+|,\s*)(\w+)\s*=\s*$/.exec(line.slice(0, start));
+      const site = { line: i + 1, name: nm ? nm[1] : null, guarded: false, why: '' };
+      sites.push(site);
+      const set = (r) => { site.guarded = r.guarded; site.why = r.why; };
+      if (!nm) {
+        // nameless: only a call made inside a push (made.push(fs.mkdtempSync(...), ...)) joins a list; the paren balance since the push says the site is still inside it
+        const pi = line.slice(0, start).lastIndexOf('.push(');
+        const pre = pi >= 0 ? line.slice(pi, start) : '';
+        const hp = pi >= 0 && (pre.match(/\(/g) || []).length > (pre.match(/\)/g) || []).length ? /(\w+)$/.exec(line.slice(0, pi)) : null;
+        if (hp) set(viaList(i, hp[1], 'a call made inside a push'));
+        else site.why = 'the folder has no name a removal can name';
+        continue;
+      }
+      const name = nm[1];
+      const named = new RegExp(`\\b${name}\\b`);
+      // a list the folder joins: `list.push(..., name)` or a declaration that starts the list with it (`const MADE = [name];`)
+      const joins = (text) => new RegExp(`\\b(\\w+)\\.push\\([^)]*\\b${name}\\b`).exec(text) || new RegExp(`^\\s*(?:const|let)\\s+(\\w+)\\s*=\\s*\\[[^\\]]*\\b${name}\\b`).exec(text);
+      const own = new RegExp(`\\b(\\w+)\\.push\\(\\s*${name}\\s*\\)`).exec(line.slice(m.index));
+      if (own) { set(viaList(i, own[1], 'pushed on its own line')); continue; }
+      const ARGS = `(?:${STR}|${name})(?:\\s*,\\s*(?:${STR}|${name}))*`;
+      const SAFE_INIT = new RegExp(`^\\s*(?:const|let)\\s+\\w+\\s*=\\s*(?:(?:path\\.)?(?:join|resolve)\\(${ARGS}\\)|(?:fs|path|os)\\.\\w+)\\s*;?\\s*(?:\\/\\/.*)?$`);
+      let n = codeAfter(i);
+      for (let hop = 0; hop < 4 && n >= 0 && SAFE_INIT.test(lines[n]) && !joins(lines[n]); hop++) n = codeAfter(n);
+      if (n < 0) { site.why = 'end of file'; continue; }
+      const next = lines[n];
+      const jn = joins(next);
+      if (jn) { set(viaList(i, jn[1], 'the next line lists it')); continue; }
+      const hm = HOOK.exec(next);
+      if (hm && named.test(next)) {
+        const body = bodyAt(n, hm.index);
+        if (!new RegExp(`${REMOVAL}[^;\\n]*\\b${name}\\b`).test(body)) { site.why = 'its hook does not remove it'; continue; }
+        if (/process\.(?:on|once)/.test(hm[0])) { site.guarded = true; site.why = 'the next line is an exit handler'; continue; }
+        let write = 0;
+        if (indentOf(line) === 0) {
+          for (let j = n + 1; j < lines.length && !/^(?:test|describe|it)\(/.test(lines[j]); j++) {
+            if (/^[^\s/]/.test(lines[j]) && WRITE.test(lines[j]) && !/^(?:function|const \w+ = \()/.test(lines[j])) { write = j + 1; break; }
+          }
         }
+        if (write) { site.why = `its after hook is skipped when the top-level write at line ${write} throws while the file loads`; continue; }
+        site.guarded = true; site.why = 'the next line is an after hook'; continue;
       }
-      if (write) { site.why = `its after hook is skipped when the top-level write at line ${write} throws while the file loads`; continue; }
-      site.guarded = true; site.why = 'the next line is an after hook'; continue;
-    }
-    if (/^\s*try\s*\{/.test(next)) {
-      const ti = indentOf(next);
-      // the finally must belong to THIS try statement: the search ends at the first line that leaves it (the function's own end, or a statement after it)
-      let k = n + 1;
-      for (; k < lines.length; k++) {
-        if (!lines[k].trim()) continue;
-        const ind = indentOf(lines[k]);
-        if (ind < ti || (ind === ti && !/^\s*\}/.test(lines[k]))) { k = lines.length; break; }
-        if (ind === ti && /^\s*\}\s*finally\b/.test(lines[k])) break;
-        if (ind === ti && !/^\s*\}\s*catch\b/.test(lines[k])) { k = lines.length; break; }
-      }
-      if (k < lines.length) {
-        const fin = [lines[k]];
-        if (!/\}\s*finally\s*\{.*\}\s*;?\s*$/.test(lines[k])) for (let q = k + 1; q < lines.length && !(/^\s*\}/.test(lines[q]) && indentOf(lines[q]) === ti); q++) fin.push(lines[q]);
-        const block = fin.join('\n');
-        const rm = new RegExp(`(?:rmSync|removeTree|rimraf)\\([^)]*\\b${name}\\b`).exec(block);
-        if (rm) {
-          if (/\bassert\b/.test(block.slice(0, rm.index))) { site.why = 'its finally asserts before it removes, so a failed assertion skips the removal'; continue; }
-          site.guarded = true; site.why = 'a finally removes it'; continue;
+      if (/^\s*try\s*\{/.test(next)) {
+        const ti = indentOf(next);
+        // the finally must belong to THIS try statement: the search ends at the first line that leaves it (the function's own end, or a statement after it)
+        let k = n + 1;
+        for (; k < lines.length; k++) {
+          if (!lines[k].trim()) continue;
+          const ind = indentOf(lines[k]);
+          if (ind < ti || (ind === ti && !/^\s*\}/.test(lines[k]))) { k = lines.length; break; }
+          if (ind === ti && /^\s*\}\s*finally\b/.test(lines[k])) break;
+          if (ind === ti && !/^\s*\}\s*catch\b/.test(lines[k])) { k = lines.length; break; }
         }
+        if (k < lines.length) {
+          const fin = [lines[k]];
+          if (!/\}\s*finally\s*\{.*\}\s*;?\s*$/.test(lines[k])) for (let q = k + 1; q < lines.length && !(/^\s*\}/.test(lines[q]) && indentOf(lines[q]) === ti); q++) fin.push(lines[q]);
+          const block = fin.join('\n');
+          const rm = new RegExp(`${REMOVAL}[^)]*\\b${name}\\b`).exec(block);
+          if (rm) {
+            if (/\bassert\b/.test(block.slice(0, rm.index))) { site.why = 'its finally asserts before it removes, so a failed assertion skips the removal'; continue; }
+            site.guarded = true; site.why = 'a finally removes it'; continue;
+          }
+        }
+        site.why = 'a try with no finally that removes it'; continue;
       }
-      site.why = 'a try with no finally that removes it'; continue;
+      site.why = 'removed, if at all, by a line a failed assertion can skip';
     }
-    site.why = 'removed, if at all, by a line a failed assertion can skip';
   }
   return sites;
 }
@@ -3576,6 +3623,36 @@ test('scratchSites: each way a test leaves its scratch folder after a red run is
   assert.deepEqual(W('const made = [];', 'test.after(() => { console.log(made); });', '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [false], 'a hook that names the list but removes nothing drains nothing');
   assert.deepEqual(W('const made = [];', '  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "x-")); made.push(dir);').map((s) => s.guarded), [false], 'a push on the folder own line is no removal either, with no hook that drains');
   assert.deepEqual(W('  ' + MK('dir'), '  try {', '    run(dir);', '  } catch (e) {', '    log(e);', '  } finally {', '    fs.rmSync(dir, { recursive: true, force: true });', '  }').map((s) => s.guarded), [true], 'a catch before the finally is still one try statement');
+  // the umbrella auditor's 06aa.1 (UMB4-232, third push): each planted case false-passed the reader of the second push; each is caught now
+  const MKN = (v, p) => `const ${v} = fs.mkdtempSync(path.join(os.tmpdir(), "${p}"));`;
+  const MADE_DECL = ['const made = [];', 'const MADE = [];'];
+  // (a) a made list guards only where a hook's body loops over THAT list and removes the loop variable
+  assert.deepEqual(W('const made = [];', 'test.after(() => { console.log(made); });', 'function cleanupOther(other) { fs.rmSync(other, { recursive: true, force: true }); }', 'function scratch() {', '  ' + MKN('dir', 'test-'), '  made.push(dir);', '  return dir;', '}').map((s) => s.guarded), [false], 'R3: a hook that only logs the list, with an unrelated removal beside it, drains nothing');
+  assert.deepEqual(W(...MADE_DECL, DRAIN, 'test("a", () => {', '  ' + MK('dir'), '  MADE.push(dir);', '});').map((s) => s.guarded), [false], 'N4: two lists, one drained; the folder joins the other');
+  assert.deepEqual(W('const made = [];', DRAIN, 'test("a", () => {', '  const made = [];', '  ' + MK('dir'), '  made.push(dir);', '  assert.ok(false);', '});').map((s) => s.guarded), [false], 'N3: a list the test declares for itself is not the module\'s drained list');
+  assert.deepEqual(W('const made = [];', DRAIN, 'test("a", () => {', '  function mk() {', '    ' + MK('d'), '    made.push(d);', '    return d;', '  }', '  mk();', '});').map((s) => s.guarded), [true], 'a nested helper pushing into the module\'s drained list is guarded');
+  assert.deepEqual(W('const made = [];', 'test.after(() => { for (const d of made) { log(d); } });', '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [false], 'a hook that loops over the list but removes nothing the loop yields');
+  assert.deepEqual(W('const made = [];', 'test.after(() => { made.forEach((d) => fs.rmSync(d, { recursive: true, force: true })); });', '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [true], 'forEach over the list with a removal of its element drains it');
+  assert.deepEqual(W('const MADE = [];', 'process.once("exit", () => { console.log(MADE); });', '  ' + MK('dir'), '  MADE.push(dir);').map((s) => s.guarded), [false], 'an exit handler that names the list and removes nothing drains nothing');
+  assert.deepEqual(W(MK('BOX'), 'process.once("exit", () => { console.log(BOX); });', 'test("a", () => {});').map((s) => s.guarded), [false], 'a folder\'s own exit handler that does not remove it');
+  assert.deepEqual(W('const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), "x-"));', 'const MADE = [SANDBOX];', DRAIN_M).map((s) => s.guarded), [true], 'a list that starts with the folder, drained by an exit hook');
+  // the real file: verify-landing with the removal inside its hook renamed to a no-op names its folder (the patrol\'s scenario, on a file in the tree)
+  const vl = fs.readFileSync(path.join(ROOT, 'scripts', 'verify-landing.test.mjs'), 'utf8');
+  const hookLine = vl.split(/\r?\n/).find((l) => /test\.after\(/.test(l));
+  assert.ok(hookLine && /\brmSync\(/.test(hookLine), 'the file keeps its drain in one test.after line');
+  assert.deepEqual(scratchSites(vl).filter((s) => !s.guarded), [], 'verify-landing as shipped has no unguarded folder');
+  assert.ok(scratchSites(vl.replace(hookLine, hookLine.replace(/\brmSync\(/g, 'noop('))).some((s) => !s.guarded), 'verify-landing with its drain emptied is a finding');
+  // (b) only a declaration that cannot throw may sit between the folder and its guard
+  assert.deepEqual(W('const made = [];', DRAIN, '  ' + MK('dir'), '  const setup = path.join(dir, 1);', '  made.push(dir);').map((s) => s.guarded), [false], 'R1: path.join with a number argument throws before the push');
+  assert.deepEqual(W('const made = [];', DRAIN, '  ' + MK('dir'), '  const home = cfg.paths.home;', '  made.push(dir);').map((s) => s.guarded), [false], 'R2: a property read through a base that may be undefined throws before the push');
+  assert.deepEqual(W('const made = [];', DRAIN, '  ' + MK('dir'), '  const link = path.join(dir, "link");', '  const orig = fs.fstatSync;', '  made.push(dir);').map((s) => s.guarded), [true], 'the pure hops stay: string literals and the folder\'s own name, a member of fs');
+  assert.deepEqual(W('const made = [];', DRAIN, '  ' + MK('dir'), '  const sep = path.sep;', '  const home = os.tmpdir;', '  made.push(dir);').map((s) => s.guarded), [true], 'a plain read of a member of path or os cannot throw either');
+  // (d) every folder a line makes is a site
+  assert.deepEqual(W('const made = [];', DRAIN, '  const a = fs.mkdtempSync(path.join(os.tmpdir(), "a-")), b = fs.mkdtempSync(path.join(os.tmpdir(), "b-"));', '  made.push(a);').map((s) => s.guarded), [true, false], 'W1: two folders in one declaration, only the first pushed');
+  assert.deepEqual(W('const made = [];', DRAIN, '  ' + MKN('a', 'a-') + ' ' + MKN('b', 'b-'), '  made.push(a);').map((s) => s.guarded), [true, false], 'W2: two declarations on one line, only the first pushed');
+  assert.deepEqual(W('const made = [];', DRAIN, '  made.push(fs.mkdtempSync(path.join(os.tmpdir(), "a-")), fs.mkdtempSync(path.join(os.tmpdir(), "b-")));').map((s) => s.guarded), [true, true], 'W3: two folders made inside one push call are both guarded');
+  assert.deepEqual(W('const made = [];', DRAIN, '  const [a, b] = [fs.mkdtempSync(path.join(os.tmpdir(), "a-")), fs.mkdtempSync(path.join(os.tmpdir(), "b-"))];', '  made.push(a, b);').map((s) => s.guarded), [false, false], 'a destructured pair has no name a removal can name: the safe side, a finding to restate');
+  assert.deepEqual(W('const made = [];', DRAIN, 'async function mk() {', '  const d = await fs.promises.mkdtemp(path.join(os.tmpdir(), "x-"));', '  return d;', '}'), [], 'fs.promises.mkdtemp is outside the reader\'s scope: no site at all (the comment says so)');
 });
 
 test('every folder a test file makes under the temp folder is removed by something a failed assertion or a throw at load cannot skip: the ratchet is zero, over every test file CI runs, in scripts/ and templates/ -- RED before UMB4-232 for each leaking site', () => {
@@ -3587,4 +3664,16 @@ test('every folder a test file makes under the temp folder is removed by somethi
   }
   assert.ok(sites >= 100, `the reader found ${sites} sites: it reads the tree`);
   assert.deepEqual(findings, [], 'a scratch folder a red run leaves behind: put it in the file\'s made list on the next line, or give it an exit handler there, or remove it in a finally that asserts nothing first');
+});
+
+// UMB4-232 (the umbrella auditor's 06aa.3): two template comments said the run "ends without an 'exit' event at all" while the cure beside them is an exit handler, and it works (forced on Node 26: exit 1, no folder left).
+// A maintainer who believed the comment could remove the handler. Both files now say what secret-gate's own comment says: 'exit' still runs.
+test('the two template files that guard their sandbox with an exit handler say that exit still runs when test.after is skipped -- RED before 06aa.3', () => {
+  for (const rel of ['templates/overlay-coal-skill/scripts/build-claude-ai-zips.test.mjs', 'templates/overlay-coal-skill/scripts/lib/wave-run.test.mjs']) {
+    const t = fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r?\n\s*\/\/\s*/g, ' ').replace(/\s+/g, ' ');
+    assert.doesNotMatch(t, /ends without an 'exit' event at all/, `${rel}: the old claim is gone`);
+    assert.match(t, /test\.after is skipped when the run ends early \(an uncaught error, a call to process\.exit\) or the file throws while it loads; 'exit' still runs, so the sandbox goes then too/, `${rel}: says what secret-gate's comment says`);
+  }
+  const gate = fs.readFileSync(path.join(ROOT, 'scripts', 'secret-gate.test.mjs'), 'utf8').replace(/\r?\n\s*\/\/\s*/g, ' ').replace(/\s+/g, ' ');
+  assert.match(gate, /test\.after is skipped when the run ends early \(an uncaught error, a call to process\.exit\) or the file throws while it loads; 'exit' still runs, so the sandbox goes then too/, 'the sentence is secret-gate\'s own');
 });

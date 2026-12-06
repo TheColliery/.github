@@ -14,8 +14,8 @@ const SCRIPT = path.join(HERE, 'build-claude-ai-zips.mjs');
 const WORKFLOW = path.join(HERE, '..', '.github', 'workflows', 'claude-ai-zips.yml');
 const EPOCH = 1700000000; // 2023-11-14T22:13:20Z
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'zips-test-'));
-// The sandbox is removed by an 'exit' handler, registered on the line after it is made: a write below can throw while the file loads, and a test.after registered before
-// that write is never run then (the run ends without an 'exit' event at all, exit code 7, measured on Node 26), so there is no test.after here.
+// The sandbox is removed by an 'exit' handler, registered on the line after it is made, before a write below can throw. test.after is skipped when the run ends early (an uncaught error, a call to
+// process.exit) or the file throws while it loads; 'exit' still runs, so the sandbox goes then too, and there is no test.after here. A process killed from outside (a runner's timeout) runs neither.
 process.once('exit', () => { try { fs.rmSync(SANDBOX, { recursive: true, force: true }); } catch (e) { process.exitCode = 1; console.error('could not remove ' + SANDBOX + ': ' + e.message); } });
 // Every child runs under named keys and a sandboxed HOME and temp: never the operator's own (a bare spawn inherits them whole) and never Node's
 // fallbacks to them when the keys are absent (os.homedir() reads the account's home, os.tmpdir() the system temp) (the
