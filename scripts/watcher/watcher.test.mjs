@@ -856,7 +856,7 @@ test('dedupe case 2c: a mail binding that fails after the state is written is NO
   assert.strictEqual(tries, 1);
 });
 
-test('dedupe case 3, a key that returns: A, B, A reports B once and never reports A again; a key never seen is still reported -- RED before 09g', async () => {
+test('dedupe case 3, a key that returns: A, B, A reports B once and A is not reported again while it is among the last eight keys; a key never seen is still reported -- RED before 09g', async () => {
   const kv = fakeKv(); const { sent, send } = counted();
   await baselined(kv, send);
   const run = (n, ...titles) => runWith({ kv, routes: oneAtom(...titles), send, now: DT0 + n * HOUR, config: cfg(1) });
@@ -1469,6 +1469,8 @@ test('"news once" is bounded by the last eight keys at its three sites: the regi
   assert.doesNotMatch(note, bare, 'no bare "news ' + 'once" left in the antenna note');
   assert.ok(self.includes('A, B, A reports B once and A is not news ' + 'again while it is among the last eight keys'), 'this file\'s test title says what the code keeps');
   assert.ok(!self.includes('reports B once and never A' + ' again'), 'the absolute title is gone');
+  assert.ok(self.includes('a key that returns: A, B, A reports B once and A is not ' + 'reported again while it is among the last eight keys'), 'the feed twin\'s title says the same bound (06ac.1)');
+  assert.ok(!self.includes('reports B once and never ' + 'reports A again'), 'the feed twin\'s absolute title is gone');
 });
 
 test('the bound those words state is the code\'s: a slug stays recalled through seven newer ones and is news again after eight (SEEN_MAX 8) -- UMB4-231', async () => {
