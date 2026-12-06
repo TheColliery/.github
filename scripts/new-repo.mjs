@@ -22,9 +22,13 @@
 // machine) — every GitHub op here is a plain REST call.
 //
 // Usage:
-//   node scripts/new-repo.mjs <kind> [--overlay coal-skill|llm-deploy] \
+//   node scripts/new-repo.mjs <kind> [--overlay coal-skill|llm-deploy|npm-dependabot] \
 //     --name <repo> --license <spdx-or-a-file-path> [--license-id <spdx-or-name>] \
-//     [--org TheColliery] [--holder "Name"] [--year 2026] <target-dir>
+//     [--org TheColliery] [--holder "Name"] [--year 2026] [--directory /<folder>] <target-dir>
+//
+// --directory belongs to --overlay npm-dependabot only: the folder that holds the repo's package.json, as Dependabot
+// reads a path (absolute from the repository root; default /). It stands inside double quotes in the overlay's YAML, so it
+// holds no quote, backslash, control character, brace or `..` segment, and a value that does is refused before anything is written.
 //
 //   node scripts/new-repo.mjs --apply-settings <kind> --repo <owner>/<name> --zone <zone> [--dry-run] [--only rulesets]
 //
@@ -73,7 +77,15 @@ const templatesRoot = path.join(scriptDir, '..', 'templates');
 const KINDS = ['published-code', 'private-working', 'article'];
 // The org custom property zone's allowed values (main created them 2026-10-21; re-derive: GET /orgs/TheColliery/properties/schema).
 const ZONES = ['CoalWorks', 'LLMWorks', 'Articles', 'org'];
-const OVERLAYS = ['coal-skill', 'llm-deploy'];
+const OVERLAYS = ['coal-skill', 'llm-deploy', 'npm-dependabot'];
+// UMB4-207: why a --directory value cannot stand as the overlay's `directory`, or null.
+function directoryProblem(v) {
+  if (typeof v !== 'string' || v === '') return 'needs a folder, an absolute path such as /ledger/workers';
+  if (!v.startsWith('/')) return `must start with / (a path from the repository root; got ${JSON.stringify(v)})`;
+  if (/["\\{}\u0000-\u001f]/.test(v)) return `holds a character that cannot stand inside the double quotes of the YAML value (got ${JSON.stringify(v)})`;
+  if (v.split('/').includes('..')) return `holds a .. segment (got ${JSON.stringify(v)})`;
+  return null;
+}
 const GITHUB_API = 'https://api.github.com';
 
 function parseArgs(argv) {
@@ -424,6 +436,19 @@ async function main() {
     process.exitCode = 1;
     return;
   }
+  // UMB4-207: --directory is the npm-dependabot overlay's one variable; a flag nothing reads is a typo, never ignored.
+  if (args.directory !== undefined && args.overlay !== 'npm-dependabot') {
+    console.error('FAIL: --directory belongs to --overlay npm-dependabot; without that overlay nothing reads it.');
+    process.exitCode = 1;
+    return;
+  }
+  const directory = args.overlay === 'npm-dependabot' ? (args.directory === undefined ? '/' : args.directory) : undefined;
+  const directoryFault = directory === undefined ? null : directoryProblem(directory);
+  if (directoryFault) {
+    console.error(`FAIL: --directory ${directoryFault}.`);
+    process.exitCode = 1;
+    return;
+  }
 
   const absTarget = path.resolve(targetDir);
   if (!isEmptyDir(absTarget)) {
@@ -435,6 +460,13 @@ async function main() {
   const skeletonDir = path.join(templatesRoot, kind);
   if (!fs.existsSync(skeletonDir)) {
     console.error(`FAIL: no skeleton found at ${skeletonDir}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  // the overlay's file would overwrite the skeleton's own (published-code carries the github-actions one): refused before a byte is written
+  if (args.overlay === 'npm-dependabot' && fs.existsSync(path.join(skeletonDir, '.github', 'dependabot.yml'))) {
+    console.error(`FAIL: the ${kind} skeleton already ships .github/dependabot.yml; --overlay npm-dependabot would overwrite it. Add an npm entry to that file by hand instead (SERIES-CANON.md, the dependabot.yml row).`);
     process.exitCode = 1;
     return;
   }
@@ -531,6 +563,7 @@ async function main() {
     YEAR: asString(args.year) || String(now.getFullYear()),
     COPYRIGHT_HOLDER: asString(args.holder) || 'HetCreep',
     LICENSE_BADGE: licenseBadge,
+    ...(directory === undefined ? {} : { DIRECTORY: directory }),
   };
   fillPlaceholders(absTarget, values);
   console.log(`filled placeholders: ${Object.keys(values).join(', ')}`);

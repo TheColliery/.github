@@ -14,6 +14,7 @@ const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'new-repo-box-'));
 test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
+import { dependabotGap } from './lib/skeleton-check-lib.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'new-repo.mjs');
 
@@ -794,4 +795,94 @@ test('--apply-settings article --only rulesets, the repo read FAILS (502): the t
   assert.notEqual(res.status, 0, res.stdout + res.stderr);
   assert.deepEqual(writes(calls), [], 'no ruleset is written when the repository could not be read');
   assert.match(res.stdout, /tagRuleset: FAIL/);
+});
+
+// UMB4-207: a private repo that holds an npm manifest takes the canon's dependabot.yml from an overlay with a directory placeholder (SERIES-CANON.md, the dependabot.yml row);
+// the base skeleton stays without the file, so a repo with no manifest carries none.
+const NPM_OVERLAY_DIR = path.join(path.dirname(SCRIPT), '..', 'templates', 'overlay-npm-dependabot');
+const npmOverlayRun = (extra, kind = 'private-working') => {
+  const target = path.join(scratchDir(), 'r');
+  const res = run([kind, '--overlay', 'npm-dependabot', '--name', 'x', ...extra, target]);
+  return { target, res, done: () => fs.rmSync(path.dirname(target), { recursive: true, force: true }) };
+};
+
+test('new-repo.mjs private-working --overlay npm-dependabot --directory /ledger/workers: the scaffold carries the canon dependabot.yml, one npm entry on that folder, and the skeleton-check gap line reads clear for a manifest there', () => {
+  const { target, res, done } = npmOverlayRun(['--directory', '/ledger/workers']);
+  assert.equal(res.status, 0, res.stderr);
+  const text = fs.readFileSync(path.join(target, '.github', 'dependabot.yml'), 'utf8').replace(/\r\n/g, '\n');
+  assert.equal(text.match(/^\s*- package-ecosystem: /gm).length, 1, 'one entry');
+  assert.match(text, /^  - package-ecosystem: npm$/m);
+  assert.match(text, /^    directory: "\/ledger\/workers"$/m, 'the directory placeholder is filled, inside the quotes');
+  assert.match(text, /^      day: thursday$/m);
+  assert.match(text, /^      time: "11:30"$/m);
+  assert.match(text, /^      timezone: Asia\/Bangkok$/m);
+  assert.match(text, /^    cooldown:\n      default-days: 7$/m);
+  assert.match(text, /^    assignees:\n      - HetCreep$/m);
+  assert.match(text, /^    groups:\n      npm:\n        patterns:\n          - "\*"$/m, 'one grouped pull request per npm entry');
+  assert.doesNotMatch(text, /\{\{/, 'no placeholder is left in the file');
+  assert.doesNotMatch(text, /github-actions/, 'the actions ecosystem is not this overlay\'s');
+  assert.ok(!fs.existsSync(path.join(target, '.github', 'workflows', 'dependabot-auto-merge.yml')), 'a private repo ships no auto-merge workflow: a bump waits for a human');
+  assert.ok(fs.existsSync(path.join(target, 'OVERLAY-README.md')), 'the overlay meta-doc ships under its own name');
+  fs.mkdirSync(path.join(target, 'ledger', 'workers'), { recursive: true });
+  fs.writeFileSync(path.join(target, 'ledger', 'workers', 'package.json'), '{}');
+  assert.equal(dependabotGap(target), null, 'the report line a manifest raises is clear once the file is there');
+  done();
+});
+
+test('new-repo.mjs private-working --overlay npm-dependabot, no --directory: the entry is on the repository root', () => {
+  const { target, res, done } = npmOverlayRun([]);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(fs.readFileSync(path.join(target, '.github', 'dependabot.yml'), 'utf8'), /^ {4}directory: "\/"\r?$/m);
+  done();
+});
+
+test('new-repo.mjs private-working without the overlay ships no dependabot.yml, and the template itself holds none (the base skeleton stays without it)', () => {
+  const target = path.join(scratchDir(), 'r');
+  const res = run(['private-working', '--name', 'x', target]);
+  assert.equal(res.status, 0, res.stderr);
+  assert.ok(!fs.existsSync(path.join(target, '.github', 'dependabot.yml')), 'a repo with no manifest has nothing for Dependabot to update');
+  assert.ok(!fs.existsSync(path.join(path.dirname(SCRIPT), '..', 'templates', 'private-working', '.github', 'dependabot.yml')), 'the base template');
+  fs.rmSync(path.dirname(target), { recursive: true, force: true });
+});
+
+test('the overlay file is valid YAML before substitution: its one placeholder stands inside double quotes, and nothing else is a placeholder', () => {
+  const raw = fs.readFileSync(path.join(NPM_OVERLAY_DIR, '.github', 'dependabot.yml'), 'utf8');
+  assert.deepEqual(raw.match(/\{\{[^}]*\}\}/g), ['{{DIRECTORY}}']);
+  assert.match(raw, /^ {4}directory: "\{\{DIRECTORY\}\}"\r?$/m);
+});
+
+test('new-repo.mjs --overlay npm-dependabot refuses a kind whose skeleton already ships a dependabot.yml, before it writes anything', () => {
+  const { target, res, done } = npmOverlayRun([], 'published-code');
+  assert.equal(res.status, 1, res.stdout + res.stderr);
+  assert.match(res.stderr, /dependabot\.yml/);
+  assert.ok(!fs.existsSync(target) || fs.readdirSync(target).length === 0, 'nothing was scaffolded');
+  done();
+});
+
+test('new-repo.mjs --directory is refused unless it is an absolute folder of the repository that can stand inside double quotes, and never without the overlay', () => {
+  for (const bad of ['ledger', '/a"b', '/a\\b', '/../x', '/a/../b', '/a{{b', '', true]) {
+    // a bare flag is the last word, or it would take the target folder for its value
+    const target = path.join(scratchDir(), 'r');
+    const res = run(['private-working', '--overlay', 'npm-dependabot', '--name', 'x', ...(bad === true ? [target, '--directory'] : ['--directory', bad, target])]);
+    const done = () => fs.rmSync(path.dirname(target), { recursive: true, force: true });
+    assert.equal(res.status, 1, `${JSON.stringify(bad)}: ${res.stdout}${res.stderr}`);
+    assert.match(res.stderr, /--directory/);
+    assert.ok(!fs.existsSync(target) || fs.readdirSync(target).length === 0, `${JSON.stringify(bad)}: nothing was scaffolded`);
+    done();
+  }
+  const target = path.join(scratchDir(), 'r');
+  const res = run(['private-working', '--name', 'x', '--directory', '/x', target]);
+  assert.equal(res.status, 1, res.stdout + res.stderr);
+  assert.match(res.stderr, /--directory/);
+  assert.ok(!fs.existsSync(target) || fs.readdirSync(target).length === 0, 'no overlay, no scaffold');
+  fs.rmSync(path.dirname(target), { recursive: true, force: true });
+});
+
+test('the canon, the wizard and the templates README name the overlay a private repo with an npm manifest takes', () => {
+  const root = path.join(path.dirname(SCRIPT), '..');
+  const row = fs.readFileSync(path.join(root, 'SERIES-CANON.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('| `dependabot.yml` |'));
+  assert.match(row, /templates\/overlay-npm-dependabot\//);
+  assert.match(row, /--overlay npm-dependabot/);
+  assert.match(fs.readFileSync(path.join(root, 'NEW-REPO-WIZARD.md'), 'utf8'), /--overlay coal-skill\|llm-deploy\|npm-dependabot\]/);
+  assert.match(fs.readFileSync(path.join(root, 'README.md'), 'utf8'), /overlay-npm-dependabot\//);
 });

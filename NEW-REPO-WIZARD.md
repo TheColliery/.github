@@ -4,8 +4,8 @@
 > known KIND—published-code (a Coal\* skill or Kolwen-shaped repo) · private-working (a
 > Free-plan private repo, Bankfire-shaped) · article (a GitBook-published standard,
 > SpriteDesignDatum-shaped).** One command replaces the manual walk for everything a
-> skeleton owns: `node .github/scripts/new-repo.mjs <kind> [--overlay coal-skill|llm-deploy]
-> --name <repo> --license <spdx-or-a-file-path> [--license-id <spdx-or-name>]
+> skeleton owns: `node .github/scripts/new-repo.mjs <kind> [--overlay coal-skill|llm-deploy|npm-dependabot]
+> --name <repo> --license <spdx-or-a-file-path> [--license-id <spdx-or-name>] [--directory /<folder>]
 > <target-dir>` (paths are from the UMBRELLA root; inside this repo drop the leading `.github/`—`node scripts/new-repo.mjs …`—and the same holds for `skeleton-check.mjs` below). It copies `templates/<kind>/` (+ the named overlay), fills
 > `{{PLACEHOLDER}}` tokens it can from flags, and refuses a non-empty target—content-only
 > placeholders (a README's "what it is" prose, a SECURITY.md's threat model) are left for
@@ -30,7 +30,8 @@
 > UMB-056/4, so applying the overlay never overwrites the scaffolded repo's real product
 > README). `overlay-llm-deploy/` carries a Cloudflare Workers post-deploy check
 > (`post-deploy-check.mjs` + its shipped test) and a `wrangler.jsonc` stub, per its own
-> `OVERLAY-README.md`.
+> `OVERLAY-README.md`. `overlay-npm-dependabot/` carries the canon's `dependabot.yml` for a private repo that holds an npm
+> manifest (`--directory` names the folder that holds it; the base skeleton stays without the file), per its own `OVERLAY-README.md`.
 >
 > **This is an ENUMERATION, not a design.** Every pattern named below already exists somewhere in the org; this document is the ORDERED LIST a human or a room head walks through when a new repo is born, with each step pointing at the file that governs it. Where a step has no pattern, that is said plainly rather than invented here. Duplicating a governing file's content here would create a second source of truth that rots—so this file is one line plus a pointer, per step.
 >

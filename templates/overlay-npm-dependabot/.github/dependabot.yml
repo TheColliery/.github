@@ -1,0 +1,23 @@
+version: 2
+updates:
+  # One npm entry for each folder that holds a package.json. This entry is the canonical one for ONE folder (new-repo.mjs
+  # fills the directory below); for a second folder, repeat the whole entry with that folder's own directory.
+  - package-ecosystem: npm
+    directory: "{{DIRECTORY}}"
+    schedule:
+      interval: weekly
+      # One fixed weekly slot, the same in every repository of the organization.
+      day: thursday
+      time: "11:30"
+      timezone: Asia/Bangkok
+    cooldown:
+      default-days: 7
+    # Assign every bump PR to the maintainer -> a notification fires. A private repo ships no
+    # auto-merge workflow, so every bump waits for a human.
+    assignees:
+      - HetCreep
+    # ONE weekly PR for every npm bump of this folder, whatever its size.
+    groups:
+      npm:
+        patterns:
+          - "*"
