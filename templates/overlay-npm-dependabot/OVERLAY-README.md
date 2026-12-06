@@ -11,7 +11,8 @@ Dependabot to update.
 - **`.github/dependabot.yml`**: one `npm` entry in the house slot (weekly, Thursday 11:30,
   Asia/Bangkok), the published-code file's `cooldown` (7 days), one grouped pull request per
   entry for its version updates (a security update is not in the group and not in the weekly
-  slot: it opens its own pull request when the advisory lands), and `assignees`. No
+  slot: where Dependabot security updates are enabled for the repository, Dependabot tries to
+  open a pull request for an alert raised on a vulnerable dependency), and `assignees`. No
   `github-actions` entry (a private repo's action pins are not this overlay's job) and no
   auto-merge workflow: a private repo ships none, so every bump waits for a human. It sets no
   `commit-message` prefix (the published-code file sets `prefix: ci`), so Dependabot's own

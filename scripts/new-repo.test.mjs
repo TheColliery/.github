@@ -1099,6 +1099,35 @@ test('the published-code skeleton\'s own dependabot.yml comment says what its gr
   assert.doesNotMatch(t, /opens its own pull request when the advisory lands/, 'the old sentence promised a security update the skeleton\'s pins never get');
 });
 
+// UMB4-235 (Chotmeter's reviewer, cm01h): the npm overlay said a security update "opens its own pull request when the advisory lands". GitHub's pages (read 2026-12-06, docs.github.com: "Dependabot options reference", `groups` and `applies-to`; "About Dependabot security updates") state a narrower thing: where Dependabot security updates are enabled, Dependabot tries to open a pull request when an alert is raised for a vulnerable dependency in the dependency graph; `applies-to` undefined means version updates; security updates are not grouped with version updates; the `schedule` option sets how often Dependabot checks for new versions.
+test('the npm overlay says only what GitHub states about a security update: not grouped with version updates, and a pull request tried when an alert is raised where security updates are enabled -- RED before UMB4-235', () => {
+  const root = path.join(path.dirname(SCRIPT), '..');
+  const flat = (text) => text.replace(/\r?\n\s*# ?/g, ' ').replace(/\s+/g, ' ');
+  const OLD = /opens its own pull request when the advisory lands/;
+  const yml = flat(fs.readFileSync(path.join(NPM_OVERLAY_DIR, '.github', 'dependabot.yml'), 'utf8'));
+  const readme = flat(fs.readFileSync(path.join(NPM_OVERLAY_DIR, 'OVERLAY-README.md'), 'utf8'));
+  assert.doesNotMatch(yml, OLD, 'the dependabot.yml comment no longer promises a pull request when the advisory lands');
+  assert.doesNotMatch(readme, OLD, 'the overlay README no longer promises it either');
+  assert.match(yml, /A security update is not in the group \(applies-to defaults to version updates, and GitHub does not group security updates with version updates\)/);
+  assert.match(yml, /not in the Thursday slot \(the schedule sets when Dependabot checks for new versions\)/);
+  assert.match(yml, /Where Dependabot security updates are enabled for the repository, Dependabot tries to open a pull request for an alert raised on a vulnerable dependency/);
+  assert.match(readme, /a security update is not in the group and not in the weekly slot: where Dependabot security updates are enabled for the repository, Dependabot tries to open a pull request for an alert raised on a vulnerable dependency/);
+  // this repository's own config states the same two halves (the auditor's 06ac, main's ruling of 2026-12-06): "outside the group" kept, "opens its own pull request" replaced by the page's own condition
+  const own = flat(fs.readFileSync(path.join(root, '.github', 'dependabot.yml'), 'utf8'));
+  assert.doesNotMatch(own, /security update opens its own pull request/, 'this repository\'s own dependabot.yml no longer promises a pull request of its own');
+  assert.match(own, /\(a security update is outside the group: where Dependabot security updates are enabled for the repository, Dependabot tries to open a pull request for an alert raised on a vulnerable dependency\)/);
+  // every copy in the templates, not only the two the overlay holds
+  let scanned = 0;
+  // the file type comes from the directory listing itself, so no stat of a path precedes the read of it
+  for (const ent of fs.readdirSync(path.join(root, 'templates'), { recursive: true, withFileTypes: true })) {
+    const p = path.join(ent.parentPath, ent.name);
+    if (!ent.isFile() || /node_modules/.test(p) || !/\.(?:ya?ml|md)$/.test(ent.name)) continue;
+    scanned++;
+    assert.doesNotMatch(flat(fs.readFileSync(p, 'utf8')), OLD, `${path.relative(root, p)} still carries the old sentence`);
+  }
+  assert.ok(scanned >= 20, `the sweep read ${scanned} template files`);
+});
+
 test('every site of the group claim says "version update": the pattern file\'s headline and the template test\'s title no longer say "every action bump", and the README example names the current drive, not one letter', () => {
   const root = path.join(path.dirname(SCRIPT), '..');
   const pattern = fs.readFileSync(path.join(root, 'SKILL-REPO-PATTERN.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('- **`dependabot.yml` puts every action'));

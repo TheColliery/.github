@@ -17,7 +17,9 @@ updates:
     assignees:
       - HetCreep
     # ONE weekly PR for every npm version update of this folder, whatever its size. A security update is not in the group
-    # and not in the Thursday slot: it opens its own pull request when the advisory lands (applies-to defaults to version updates).
+    # (applies-to defaults to version updates, and GitHub does not group security updates with version updates) and not in
+    # the Thursday slot (the schedule sets when Dependabot checks for new versions). Where Dependabot security updates are
+    # enabled for the repository, Dependabot tries to open a pull request for an alert raised on a vulnerable dependency.
     groups:
       npm:
         patterns:
