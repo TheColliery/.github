@@ -28,10 +28,13 @@
 //
 // --directory belongs to --overlay npm-dependabot only: the folder that holds the repo's package.json, as Dependabot
 // reads a path (absolute from the repository root; default /). It stands inside double quotes in the overlay's YAML, so it
-// holds no quote, backslash, brace, `..` or empty segment, and none of the characters a YAML reader refuses or folds
-// (C0 controls, DEL, the C1 range, U+2028 and U+2029); a value that does is refused before anything is written.
-// A flag the scaffold does not read (a mistyped --dir, --Directory, --directory=/x) is refused too, never read as absent.
-// Git Bash rewrites an argument that starts with /, so a caller there sets MSYS_NO_PATHCONV=1 for the command.
+// holds no quote, backslash, brace, `..` or empty segment, and only characters libyaml's reader allows (U+0020-U+007E,
+// U+00A0-U+D7FF, U+E000-U+FFFD, U+10000-U+10FFFF; never U+2028 or U+2029, which it folds into a space); a value that does is
+// refused before anything is written.
+// A flag the scaffold does not read (a mistyped --dir, --Directory, --directory=/x, --__proto__) and a third positional word
+// (a one-dash -directory /x) are refused too, never read as absent.
+// Git Bash rewrites an argument that starts with /, so a caller there sets MSYS_NO_PATHCONV=1 for the command, and then
+// must give the target as a relative or `C:/` path (the variable stops the rewrite of the target too).
 //
 //   node scripts/new-repo.mjs --apply-settings <kind> --repo <owner>/<name> --zone <zone> [--dry-run] [--only rulesets]
 //
@@ -86,9 +89,13 @@ const SCAFFOLD_FLAGS = ['name', 'license', 'license-id', 'org', 'holder', 'year'
 // UMB4-207: why a --directory value cannot stand as the overlay's `directory`, or null.
 function directoryProblem(v) {
   if (typeof v !== 'string' || v === '') return 'needs a folder, an absolute path such as /ledger/workers';
-  if (!v.startsWith('/')) return `must start with / (a path from the repository root; got ${JSON.stringify(v)}; Git Bash rewrites an argument that starts with /, so set MSYS_NO_PATHCONV=1 for the command)`;
-  // libyaml (Dependabot's reader) refuses DEL and the C1 range outright, except U+0085, and reads U+0085, U+2028 and U+2029 as line breaks that fold into a space.
-  if (/["\\{}\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(v)) return `holds a character that cannot stand inside the double quotes of the YAML value (got ${JSON.stringify(v)})`;
+  if (!v.startsWith('/')) return `must start with / (a path from the repository root; got ${JSON.stringify(v)}; Git Bash rewrites an argument that starts with /, so set MSYS_NO_PATHCONV=1 for the command and give the target as a relative or \`C:/\` path)`;
+  // The reader's own allowed set, not a list of what we saw refused (the list was one entry short three times). libyaml (Dependabot's reader, reader.c) allows
+  // U+0020-U+007E, U+00A0-U+D7FF, U+E000-U+FFFD and U+10000-U+10FFFF (and tab, newline, carriage return and U+0085, which a quoted value must not hold); it
+  // reads U+2028 and U+2029 as line breaks that fold into a space. The quote, the backslash and the braces cannot stand inside the quotes or the placeholder.
+  const stands = (cp) => (cp >= 0x20 && cp <= 0x7e) || (cp >= 0xa0 && cp <= 0xd7ff) || (cp >= 0xe000 && cp <= 0xfffd) || (cp >= 0x10000 && cp <= 0x10ffff);
+  const bad = [...v].some((ch) => { const cp = ch.codePointAt(0); return !stands(cp) || cp === 0x2028 || cp === 0x2029 || '"\\{}'.includes(ch); });
+  if (bad) return `holds a character that cannot stand inside the double quotes of the YAML value (got ${JSON.stringify(v)})`;
   const segments = v.slice(1).split('/');
   if (v !== '/' && segments.includes('')) return `holds an empty segment (a doubled or a trailing slash; got ${JSON.stringify(v)})`;
   if (segments.includes('..')) return `holds a .. segment (got ${JSON.stringify(v)})`;
@@ -97,7 +104,9 @@ function directoryProblem(v) {
 const GITHUB_API = 'https://api.github.com';
 
 function parseArgs(argv) {
-  const out = { _: [] };
+  // No prototype: `--__proto__ x` assigns an own key here, never the inherited setter, so the unknown-flag refusal sees it.
+  const out = Object.create(null);
+  out._ = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith('--')) {
@@ -432,6 +441,12 @@ async function main() {
   const unknownFlag = Object.keys(args).find((k) => k !== '_' && !SCAFFOLD_FLAGS.includes(k));
   if (unknownFlag !== undefined) {
     console.error(`FAIL: unknown flag --${unknownFlag}; a scaffold reads ${SCAFFOLD_FLAGS.map((f) => `--${f}`).join(', ')} (a flag takes its value as the next word, never after an =).`);
+    process.exitCode = 1;
+    return;
+  }
+  // UMB4-227: two positional words only, <kind> <target-dir>. A third is a one-dash flag (`-directory /x` would make a folder of that name) or a stray word, never ignored.
+  if (args._.length > 2) {
+    console.error(`FAIL: unexpected word ${args._.slice(2).map((w) => JSON.stringify(w)).join(' ')} after <kind> <target-dir> (a flag starts with two dashes, and takes its value as the next word).`);
     process.exitCode = 1;
     return;
   }

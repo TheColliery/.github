@@ -18,8 +18,8 @@ import { dependabotGap } from './lib/skeleton-check-lib.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'new-repo.mjs');
 
-function run(args, script = SCRIPT) {
-  return spawnSync(process.execPath, ['--max-old-space-size=512', script, ...args], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 60000 });
+function run(args, script = SCRIPT, cwd = undefined) {
+  return spawnSync(process.execPath, ['--max-old-space-size=512', script, ...args], { cwd, encoding: 'utf8', env: sandboxEnv(BOX), timeout: 60000 });
 }
 
 function scratchDir() {
@@ -1012,4 +1012,74 @@ test('the overlay, its README, the canon row and the wizard say what the platfor
   assert.match(wizard, /MSYS_NO_PATHCONV=1/);
   assert.match(readme, /`commit-message`/, 'the README names the divergence from the published-code file');
   assert.match(readme, /prefix: ci/);
+});
+
+// UMB4-227 (the umbrella auditor's 06k on #328). Every character is built from its code point, as above.
+const cpName = (cp) => 'U+' + cp.toString(16).toUpperCase().padStart(4, '0');
+
+test('new-repo.mjs --directory takes only what libyaml\'s reader allows: U+FFFE and U+FFFF (which it refuses outright) and every C0 control are refused, each with nothing scaffolded', () => {
+  for (const cp of [0x01, 0x09, 0x0a, 0x0d, 0x1f, 0xfffe, 0xffff]) {
+    const { res, scaffolded } = refusesDirectory('/a' + String.fromCharCode(cp) + 'b');
+    assert.equal(res.status, 1, `${cpName(cp)}: ${res.stdout}${res.stderr}`);
+    assert.match(res.stderr, /--directory/, cpName(cp));
+    assert.equal(scaffolded, false, `${cpName(cp)}: nothing was scaffolded`);
+  }
+});
+
+test('new-repo.mjs --directory still takes what the reader allows beside the refused ones: U+FFFD, a private-use letter and an astral emoji', () => {
+  for (const value of ['/a' + String.fromCharCode(0xfffd) + 'b', '/a' + String.fromCharCode(0xe000) + 'b', '/a' + String.fromCodePoint(0x1f600) + 'b']) {
+    const target = path.join(scratchDir(), 'r');
+    const res = run(['private-working', '--overlay', 'npm-dependabot', '--name', 'x', '--directory', value, target]);
+    const file = path.join(target, '.github', 'dependabot.yml');
+    const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    fs.rmSync(path.dirname(target), { recursive: true, force: true });
+    assert.equal(res.status, 0, `${JSON.stringify(value)}: ${res.stderr}`);
+    assert.ok(text.includes(`directory: "${value}"`), JSON.stringify(value));
+  }
+});
+
+test('new-repo.mjs reads no spelling of a flag it does not know: --__proto__ (the parser\'s object has no inherited setter to swallow it), a one-dash flag and a stray third word are each refused, and nothing is written, not even a folder named for the flag', () => {
+  const root = scratchDir();
+  const cwd = path.join(root, 'cwd');
+  fs.mkdirSync(cwd);
+  try {
+    const rows = [
+      [['private-working', '--name', 'x', '--__proto__', '/ledger/workers', path.join(root, 't1')], /unknown flag --__proto__/, 't1'],
+      [['private-working', '--overlay', 'npm-dependabot', '--name', 'x', '-directory', '/ledger/workers', path.join(root, 't2')], /unexpected word/, 't2'],
+      [['private-working', '--name', 'x', path.join(root, 't3'), 'stray'], /unexpected word "stray"/, 't3'],
+    ];
+    for (const [args, pattern, target] of rows) {
+      const res = run(args, SCRIPT, cwd);
+      assert.equal(res.status, 1, `${target}: ${res.stdout}${res.stderr}`);
+      assert.match(res.stderr, pattern, target);
+      assert.ok(!fs.existsSync(path.join(root, target)), `${target}: the target was not made`);
+    }
+    assert.deepEqual(fs.readdirSync(cwd), [], 'no folder is made in the working folder either');
+    // the controls: two positional words and every known flag still scaffold
+    const ok = run(['private-working', '--name', 'x', path.join(root, 'ok')], SCRIPT, cwd);
+    assert.equal(ok.status, 0, ok.stderr);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the Git Bash advice says what the variable does to the target: the refusal, the script header, the overlay README, the canon row and the wizard each tell a caller to give the target as a relative or `C:/` path', () => {
+  const root = path.join(path.dirname(SCRIPT), '..');
+  const phrase = 'give the target as a relative or `C:/` path';
+  const { res } = refusesDirectory('C:/Program Files/Git/ledger/workers');
+  assert.ok(res.stderr.includes(phrase), res.stderr);
+  const row = fs.readFileSync(path.join(root, 'SERIES-CANON.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('| `dependabot.yml` |'));
+  for (const [name, text] of [
+    ['the script header', fs.readFileSync(SCRIPT, 'utf8')],
+    ['the overlay README', fs.readFileSync(path.join(NPM_OVERLAY_DIR, 'OVERLAY-README.md'), 'utf8')],
+    ['the canon row', row],
+    ['the wizard', fs.readFileSync(path.join(root, 'NEW-REPO-WIZARD.md'), 'utf8')],
+  ]) assert.ok(text.includes(phrase), name);
+});
+
+test('the published-code skeleton\'s own dependabot.yml comment says what its group does: the version updates of the actions, a security update outside it', () => {
+  const t = fs.readFileSync(path.join(path.dirname(SCRIPT), '..', 'templates', 'published-code', '.github', 'dependabot.yml'), 'utf8').replace(/\r\n/g, '\n');
+  assert.doesNotMatch(t, /every action bump, whatever/, 'the comment claims no more than the group does');
+  assert.match(t, /every action version update, whatever its size/);
+  assert.match(t, /A security update is not in the group/);
 });

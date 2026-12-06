@@ -31,7 +31,7 @@
 > README). `overlay-llm-deploy/` carries a Cloudflare Workers post-deploy check
 > (`post-deploy-check.mjs` + its shipped test) and a `wrangler.jsonc` stub, per its own
 > `OVERLAY-README.md`. `overlay-npm-dependabot/` carries the canon's `dependabot.yml` for a private repo that holds an npm
-> manifest (`--directory` names the folder that holds it, as a path that starts with `/`; in Git Bash set `MSYS_NO_PATHCONV=1` for the command, or the shell rewrites that argument; a flag the script does not read is refused; the base skeleton stays without the file), per its own `OVERLAY-README.md`.
+> manifest (`--directory` names the folder that holds it, as a path that starts with `/`; in Git Bash set `MSYS_NO_PATHCONV=1` for the command, or the shell rewrites that argument, and give the target as a relative or `C:/` path, since the variable stops the rewrite of the target too; a flag the script does not read is refused; the base skeleton stays without the file), per its own `OVERLAY-README.md`.
 >
 > **This is an ENUMERATION, not a design.** Every pattern named below already exists somewhere in the org; this document is the ORDERED LIST a human or a room head walks through when a new repo is born, with each step pointing at the file that governs it. Where a step has no pattern, that is said plainly rather than invented here. Duplicating a governing file's content here would create a second source of truth that rots—so this file is one line plus a pointer, per step.
 >
