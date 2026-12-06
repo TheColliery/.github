@@ -1291,10 +1291,69 @@ test('thecolliery.mjs: the ScubaGear release watcher reads CISA\'s releases feed
   const s = c.sources.find((x) => x.id === 'scubagear');
   assert.ok(s, 'the scubagear row is in the registry');
   assert.deepStrictEqual([s.name, s.url, s.kind, s.everyHours, s.tier, s.ignoreTitle], ['CISA ScubaGear releases (the SCuBA Microsoft 365 baselines)', 'https://github.com/cisagov/ScubaGear/releases.atom', 'atom', 24, undefined, undefined]);
-  assert.strictEqual(idsOf(c).indexOf('scubagear'), c.sources.length - 1, 'appended at the end (the stagger rule)');
-  assert.strictEqual(idsOf(c).indexOf('iana-tz'), c.sources.length - 2, 'no earlier slot moved');
+  // UMB4-230: this pinned "last" while it was the newest row; the Claude changelog row now follows it, so it pins the slot it was appended at, which no later row moves
+  assert.strictEqual(idsOf(c).indexOf('scubagear'), 40, 'appended at the end of the list as it stood (the stagger rule)');
+  assert.strictEqual(idsOf(c).indexOf('iana-tz'), 39, 'no earlier slot moved');
   const r = parseFeed(SCUBA_SAMPLE, {});
   assert.deepStrictEqual([r.title, r.link, r.updated], ['v2.0.0', 'https://github.com/cisagov/ScubaGear/releases/tag/v2.0.0', '2026-10-22T21:22:11Z'], 'the newest release of the saved feed');
   const newer = SCUBA_SAMPLE.replace('<entry>', '<entry><id>tag:github.com,2008:Repository/516451110/v2.1.0</id><updated>2026-12-01T00:00:00Z</updated><link rel="alternate" href="https://github.com/cisagov/ScubaGear/releases/tag/v2.1.0"/><title>v2.1.0</title></entry><entry>');
   assert.strictEqual(parseFeed(newer, {}).title, 'v2.1.0', 'a new release at the top is what the watcher reports, so a change of key reaches the digest');
+});
+
+// UMB4-230 (the owner 2026-12-06): Claude's product-wide changelog joins TheColliery's instance. The page is one HTML document of about 700 KB whose first entry link stands at about 78 KB (read 2026-12-06),
+// past the 64 KB every source is read to, so the row carries its own `bodyCap`; the key is the newest entry's own slug (`/changelog/<slug>`), so an entry is news once whatever its heading says.
+const CLAUDE_KEY = '(?<=href="/changelog/)[a-z0-9][a-z0-9-]*(?=")';
+const bigPage = (padBytes, ...slugs) => '<html><head>' + 'x'.repeat(padBytes) + '</head><body><a href="/changelog?stage=beta">Beta</a>' + slugs.map((s, i) => `<article data-post=""><span>Dec ${4 - i}, 2026</span><h2><a href="/changelog/${s}">Title of ${s}</a></h2></article>`).join('') + '</body></html>';
+
+test('thecolliery.mjs: the Claude changelog row is the LAST row, a raw page keyed on the newest entry\'s own slug, read past the 64 KB default; the earlier slots hold and the busiest hour grows by one at most, inside the budget -- RED before UMB4-230', async () => {
+  const c = await load('thecolliery.mjs');
+  const s = c.sources.at(-1);
+  assert.deepStrictEqual([s.id, s.url, s.kind, s.everyHours, s.keyPattern], ['claude-changelog', 'https://claude.com/changelog', 'raw', 6, CLAUDE_KEY]);
+  const { BODY_CAP_MAX } = await import('./watcher.mjs');
+  assert.ok(BODY_CAP_MAX > BODY_CAP && s.bodyCap > BODY_CAP && s.bodyCap <= BODY_CAP_MAX, `bodyCap ${s.bodyCap} reaches past ${BODY_CAP} and stays under the ceiling ${BODY_CAP_MAX}`);
+  assert.ok(s.bodyCap >= 131072, 'the cap is well past the first entry link, which stood at about 78 KB on 2026-12-06 (a page that grows its head keeps its margin)');
+  assert.strictEqual(idsOf(c).at(-2), 'scubagear', 'appended at the end: no earlier slot moved');
+  assert.strictEqual(validateConfig(c), null);
+  const busiest = (list) => Math.max(...Array.from({ length: 168 }, (_, h) => pickRun(list, h, 1e9).run.length));
+  assert.ok(busiest(c.sources) <= c.maxPerRun && busiest(c.sources) <= 45, `the busiest hour asks for ${busiest(c.sources)} fetches against maxPerRun ${c.maxPerRun} and 50 subrequests`);
+  assert.ok(busiest(c.sources) - busiest(c.sources.slice(0, -1)) <= 1, 'one more source adds at most one fetch to the worst hour');
+});
+
+test('a source with a bodyCap is read that far and no further; the same page without one has no entry in its first 64 KB; the key is the newest slug, so a new entry is one change and a re-render is none -- RED before UMB4-230', async () => {
+  const src = { id: 'claude-changelog', name: 'Claude', url: 'https://example.invalid/changelog', kind: 'raw', keyPattern: CLAUDE_KEY };
+  const page = bigPage(77000, 'newest-entry', 'older-entry');
+  const route = (body) => ({ [src.url]: { body } });
+  const plain = await fetchSource(src, undefined, fakeFetch(route(page)));
+  assert.strictEqual(plain.status, 'error');
+  assert.match(plain.error, /no entry found/, 'past the default cap the entry is not seen, and the miss is loud');
+  const capped = { ...src, bodyCap: 163840 };
+  const first = await fetchSource(capped, undefined, fakeFetch(route(page)));
+  assert.deepStrictEqual([first.status, first.key, first.to], ['new', 'newest-entry', 'newest-entry']);
+  const same = await fetchSource(capped, { key: 'newest-entry', title: 'newest-entry' }, fakeFetch(route(bigPage(77100, 'newest-entry', 'older-entry'))));
+  assert.strictEqual(same.status, 'same', 'a render whose head moved but whose first entry holds still is no news');
+  const fresh = await fetchSource(capped, { key: 'newest-entry', title: 'newest-entry' }, fakeFetch(route(bigPage(77000, 'brand-new-entry', 'newest-entry'))));
+  assert.deepStrictEqual([fresh.status, fresh.from, fresh.to], ['changed', 'newest-entry', 'brand-new-entry']);
+  let pulled = 0;
+  const chunk = new TextEncoder().encode('x'.repeat(16384));
+  const stream = new ReadableStream({ pull(ctl) { pulled += chunk.length; ctl.enqueue(chunk); } });
+  const endless = await fetchSource({ ...capped, kind: 'raw', keyPattern: undefined }, undefined, async () => new Response(stream, { status: 200 }));
+  assert.strictEqual(endless.status, 'new');
+  assert.ok(pulled > BODY_CAP + 2 * chunk.length && pulled <= 163840 + 2 * chunk.length, 'pulled ' + pulled);
+});
+
+test('validateConfig: bodyCap is an integer above the default read and at most the ceiling -- RED before UMB4-230', () => {
+  const src = (over) => ({ id: 'a', name: 'A', url: 'https://example.invalid/a', kind: 'raw', everyHours: 1, ...over });
+  const bad = (o) => validateConfig({ instance: 'x', maxPerRun: 5, sources: [src(o)] });
+  assert.strictEqual(bad({ bodyCap: 163840 }), null);
+  for (const v of ['163840', 1.5, 1000, 65536, 262145, -1]) assert.match(bad({ bodyCap: v }) ?? 'accepted', /bodyCap must be an integer above 65536 and at most 262144/, JSON.stringify(v));
+});
+test('the README and the antenna note carry the bodyCap field and the big-or-small rule: per vendor, equal coverage, the same instance, a state page never covered -- RED before UMB4-230', () => {
+  const readme = fs.readFileSync(path.join(HERE, 'README.md'), 'utf8').replace(/\s+/g, ' ');
+  assert.match(readme, /`bodyCap`\*\* \(bytes/);
+  assert.match(readme, /Claude's product-wide changelog/);
+  const note = fs.readFileSync(path.join(HERE, 'ANTENNA.md'), 'utf8').replace(/\s+/g, ' ');
+  assert.match(note, /## 5\. Big feed or small feeds, per vendor/);
+  assert.match(note, /covers it EQUALLY and the big source sits in the SAME instance/);
+  assert.match(note, /A state page .* is a different kind of source and is never "covered" by a changelog/);
+  assert.match(note, /`bodyCap` \(bytes, above the default 64 KB/);
 });

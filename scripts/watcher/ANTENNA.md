@@ -30,7 +30,7 @@ Absent fields are absent, never empty. Every string is JSON-escaped, so a record
 
 ## 2. The registry (built): a website is a data row
 
-`sources/<instance>.mjs` is DATA ONLY (a test round-trips it through JSON). A new website joins as one row appended at the END of the instance's list: `id` (lowercase), `name`, `url` (https, no credential), `kind` (`atom`, `rss`, `headings`, `raw`, `incidents`), `everyHours` (1 to 24), and `ignoreTitle` when a repository mixes release lines. The order is the stagger: a source is due when `(hour + its index) % everyHours === 0`, so an append moves no earlier slot. The tests hold: a valid list, no URL twice in a list, the busiest hour of the week under `maxPerRun` and near the mean, every source due exactly once per cycle. The two lists today: TheColliery 41 sources (busiest hour 13, mean 10.92), Kolwen 63 (busiest 16, mean 13.54), measured over the 168 hours of a week with the real `pickRun`.
+`sources/<instance>.mjs` is DATA ONLY (a test round-trips it through JSON). A new website joins as one row appended at the END of the instance's list: `id` (lowercase), `name`, `url` (https, no credential), `kind` (`atom`, `rss`, `headings`, `raw`, `incidents`), `everyHours` (1 to 24), `ignoreTitle` when a repository mixes release lines, and `bodyCap` (bytes, above the default 64 KB and at most 256 KB) for a page whose newest entry stands past the first 64 KB. The order is the stagger: a source is due when `(hour + its index) % everyHours === 0`, so an append moves no earlier slot. The tests hold: a valid list, no URL twice in a list, the busiest hour of the week under `maxPerRun` and near the mean, every source due exactly once per cycle. The two lists today: TheColliery 41 sources (busiest hour 13, mean 10.92), Kolwen 63 (busiest 16, mean 13.54), measured over the 168 hours of a week with the real `pickRun`.
 
 ## 3. Sizing a run for hundreds of sources
 
@@ -56,3 +56,12 @@ Beside polling, a site's own push can feed the same change list. Polling stays c
 3. The sender-domain map: which sender domain stands for which source id (one data row each, in the same registry as the sources).
 
 None of the three is decided here.
+
+## 5. Big feed or small feeds, per vendor (UMB4-230, the owner 2026-12-06 11:3x)
+
+> Owner, verbatim: "ถ้าเป็นแบบที่ว่าใช้โปรดักซ์น้อย เราใช้ตัวย่อยไปก่อน แต่ถ้าเริ่มใช้โปรดักซ์เยอะขึ้น ก็อาจจะต้องขยับตัวใหญ่" (and, the same minute: "ถ้ารายย่อย + รายใหญ่เท่ากัน เราอาจจะตัดรายย่อยทิ้งได้").
+
+- **The rule.** Per vendor, the house watches the vendor's small per-product feeds while it uses few of that vendor's products, and moves to the vendor's big changelog as its use widens. A small feed then leaves only where the big one covers it EQUALLY and the big source sits in the SAME instance (one source, one account: a cut on one instance never leans on a big feed that lives on the other).
+- **What equal means.** An item of the small source counts as covered only if the big source carries it no later than the small source did. Equality also counts the feed's depth against the watcher's cadence: a feed that keeps only its last N entries can drop an item between two reads, and a big page that keeps more is the safer of the two. A state page (deprecations, pricing, a models overview, a status page) is a different kind of source and is never "covered" by a changelog.
+- **The measurement** is a table per vendor (source, instance, kind, items in the window, items the big page carries no later, items it lacks or carries later, verdict), with the commands and dates of every read; main rules each cut from it, and a cut on the Kolwen instance is the LLM chief's deploy. The table is a working record returned to main, never canon.
+- **A page the watcher cannot key by a feed** joins as a `raw` row with a `keyPattern` on the entry's own link (an entry is news once, whatever its heading says), and a `bodyCap` when its first entry stands past 64 KB. If the first entry later passes the cap, the run says `no entry found` (loud, reported after three runs); it never reads as no news. Claude's own changelog (`claude.com/changelog`, no feed) is the first such row.

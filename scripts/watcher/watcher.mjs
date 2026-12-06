@@ -9,6 +9,9 @@
 
 export const USER_AGENT = 'TheColliery-change-watcher/1 (+https://thecolliery.org)';
 export const BODY_CAP = 65536; // GitHub atom feeds run 6-780 KB with the newest entry first; 64 KB reaches the first stable entry of every list we ship
+// A source may read further than the default with `bodyCap` (UMB4-230): Claude's product-wide changelog is one HTML page of ~700 KB whose first entry link stands at ~78 KB. The ceiling keeps one source's
+// decode and scan inside the Free plan's 10 ms CPU per run (unmeasured, ANTENNA.md section 3); a page whose entry sits past its bodyCap is a loud `no entry found`, never a silent same.
+export const BODY_CAP_MAX = 262144;
 const ENTRY_LOOKAHEAD = 10;
 const FETCH_TIMEOUT_MS = 8000;
 const POOL = 6; // simultaneous outgoing connections per request on every plan (Cloudflare limits page)
@@ -22,7 +25,7 @@ const TITLE_CAP = 200; // a title in the mail and in state; a feed entry can car
 const UNSAFE = new RegExp('[\\x00-\\x20\\x7f-\\x9f' + String.fromCharCode(0x2028, 0x2029) + ']', 'g');
 const oneLine = (s) => String(s).replace(UNSAFE, ' ').replace(/ +/g, ' ').trim();
 const KINDS = ['atom', 'rss', 'headings', 'raw', 'incidents'];
-const SOURCE_FIELDS = ['id', 'name', 'url', 'kind', 'everyHours', 'ignoreTitle', 'tier', 'keyPattern', 'until'];
+const SOURCE_FIELDS = ['id', 'name', 'url', 'kind', 'everyHours', 'ignoreTitle', 'tier', 'keyPattern', 'until', 'bodyCap'];
 const DAY_MS = 86400000;
 // until: 'YYYY-MM-DD', the last UTC day the cron reads a source (a dated drop, 19c): the row stays in the registry and pickRun leaves it from the next day on
 const untilEnd = (s) => Date.parse(s.until + 'T00:00:00Z') + DAY_MS;
@@ -141,10 +144,10 @@ export function pickRun(sources, hourNumber, max) {
   return { run: due.slice(0, max), deferred: due.slice(max) };
 }
 
-async function readCapped(response) {
+async function readCapped(response, cap = BODY_CAP) {
   const reader = response.body.getReader();
   const chunks = []; let got = 0;
-  while (got < BODY_CAP) {
+  while (got < cap) {
     const { done, value } = await reader.read();
     if (done) break;
     chunks.push(value); got += value.length;
@@ -153,7 +156,7 @@ async function readCapped(response) {
   const all = new Uint8Array(got);
   let at = 0;
   for (const c of chunks) { all.set(c, at); at += c.length; }
-  return new TextDecoder().decode(all.subarray(0, BODY_CAP));
+  return new TextDecoder().decode(all.subarray(0, cap));
 }
 
 // one source, one conditional GET. Never throws: a failure is a result.
@@ -165,7 +168,7 @@ export async function fetchSource(source, prev, fetchFn) {
     const r = await fetchFn(source.url, { headers, redirect: 'follow', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
     if (r.status === 304) return { source, status: 'same' };
     if (!r.ok) return { source, status: 'error', error: 'HTTP ' + r.status };
-    const body = await readCapped(r);
+    const body = await readCapped(r, source.bodyCap ?? BODY_CAP);
     const found = await keyFor(source, body, prev);
     // a feed of nothing but ignored entries (an alpha-only run of tags) has no news: quiet, not broken
     if (!found) return (source.kind === 'atom' || source.kind === 'rss') && /<(entry|item)[\s>]/i.test(body) ? { source, status: 'same' } : { source, status: 'error', error: 'no entry found' };
@@ -347,6 +350,7 @@ export function validateConfig(config) {
       if (s.kind !== 'raw') return `${s.id}: keyPattern belongs to a raw source`;
       try { new RegExp(s.keyPattern); } catch { return `${s.id}: keyPattern is not a valid pattern`; }
     }
+    if (s.bodyCap !== undefined && (!Number.isInteger(s.bodyCap) || s.bodyCap <= BODY_CAP || s.bodyCap > BODY_CAP_MAX)) return `${s.id}: bodyCap must be an integer above ${BODY_CAP} and at most ${BODY_CAP_MAX}`;
     if (s.ignoreTitle !== undefined) { try { new RegExp(s.ignoreTitle, 'i'); } catch { return `${s.id}: ignoreTitle is not a valid pattern`; } }
   }
   return null;
