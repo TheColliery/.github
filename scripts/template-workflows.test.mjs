@@ -3074,7 +3074,7 @@ test('no pinned action\'s comment names only a moving major tag: it names the ex
 });
 
 // ---- order 2026-11-15c: four canon questions the CoalWorks heads carried up (row CW-054, c143) -------------------------------------------------------------
-test('the template dependabot.yml is the one the flock runs: one weekly group for every action bump, the fixed Thursday slot, and a true sentence on who merges (15c B1)', () => {
+test('the template dependabot.yml is the one the flock runs: one weekly group for every action version update, the fixed Thursday slot, and a true sentence on who merges (15c B1)', () => {
   const t = readText('templates/published-code/.github/dependabot.yml').replace(/\r\n/g, '\n');
   assert.match(t, /groups:\n {6}github-actions:\n {8}patterns:\n {10}- "\*"/);
   assert.match(t, /day: thursday\n {6}time: "11:30"\n {6}timezone: Asia\/Bangkok/);

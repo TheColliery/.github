@@ -23,11 +23,11 @@ Dependabot to update.
   --directory /<folder> --name <repo> <target-dir>`. The directory is the folder that holds
   the `package.json`, as a Dependabot path from the repository root (`/` for the root, the
   default). It must start with `/`, hold no `..` and no empty segment (`//`, a trailing `/`),
-  no double quote, no backslash and no placeholder braces, and none of the characters a YAML
-  reader refuses or folds (control characters, DEL, the C1 range, U+2028, U+2029), because it
+  no double quote, no backslash and no placeholder braces, and only characters the YAML
+  reader allows (U+0020 to U+007E, U+00A0 to U+D7FF except U+2028 and U+2029, U+E000 to U+FFFD, and the astral planes), because it
   stands inside double quotes in a YAML file. In Git Bash an argument that starts with `/` is
-  rewritten into a Windows path: set `MSYS_NO_PATHCONV=1` for the command. A flag the script
-  does not read (`--dir`, `--directory=/x`) is refused, never read as absent.
+  rewritten into a Windows path: set `MSYS_NO_PATHCONV=1` for the command, and give the target as a relative or `C:/` path (the variable stops the rewrite of the target too, so a `/c/...` target
+  would land under `\c\...` on the current drive). A flag the script does not read (`--dir`, `--directory=/x`, `--__proto__`) and a third positional word (a one-dash `-directory /x`) are refused, never read as absent.
 - **An existing repo** (the script never writes into a non-empty folder): copy
   `.github/dependabot.yml` from this overlay and write the folder over the directory
   placeholder by hand, only where the repo has no `.github/dependabot.yml`; where the file
