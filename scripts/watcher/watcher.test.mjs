@@ -493,7 +493,7 @@ test('no instance list names one URL twice (a second row for a feed is a second 
   }
 });
 
-// UMB2-014 added GitHub's six label feeds; UMB4-230 cut them (the owner's rule, ANTENNA.md section 5): each answered 301 to the unfiltered feed on 2026-12-06 (a body byte for byte the one `github-changelog` reads, 10 entries over 26.8 hours, the busiest 2-hour burst 3), so seven rows read one body.
+// UMB2-014 added GitHub's six label feeds; UMB4-230 cut them (the owner's rule, ANTENNA.md section 5): each answered 301 to the unfiltered feed at blog.github.com/changelog/feed/ on 2026-12-06, and the big row's own URL answers the same 301 (a body byte for byte the one `github-changelog` reads, 10 entries over 26.8 hours, the busiest 2-hour burst 3), so seven rows read one body.
 test('thecolliery.mjs: none of GitHub\'s six label feeds is listed (each redirects to the unfiltered feed), and the one `github-changelog` row that reads that feed stays -- RED before UMB4-230', async () => {
   const c = await load('thecolliery.mjs');
   const labels = ['copilot', 'actions', 'application-security', 'supply-chain-security', 'platform-governance', 'account-management'];
@@ -888,7 +888,7 @@ test('dedupe case 3, the incident list: an incident that drops out of the histor
   assert.strictEqual(sent.length, 1, 'and I4 returning is the same item');
 });
 
-test('dedupe case 3 is for feeds and incidents only: a raw page that returns to an earlier content IS a change (its key is its content)', async () => {
+test('dedupe case 3 is for feeds, incidents and raw rows with a keyPattern: a raw page WITHOUT a keyPattern that returns to an earlier content IS a change (its key is its content)', async () => {
   const kv = fakeKv(); const { sent, send } = counted();
   const U = 'https://example.invalid/page';
   const config = { instance: 'kolwen', maxPerRun: 5, sources: [{ id: 'pg', name: 'Page', url: U, kind: 'raw', everyHours: 1 }] };
@@ -1367,6 +1367,90 @@ test('the README no longer says GitHub is watched by label, and the antenna note
   assert.match(readme, /GitHub's own changelog,/);
   const note = fs.readFileSync(path.join(HERE, 'ANTENNA.md'), 'utf8').replace(/\s+/g, ' ');
   assert.match(note, /The first cut: GitHub's six label feeds/);
-  assert.match(note, /each label URL answered 301 to the unfiltered `github\.blog\/changelog\/feed\/`/);
+  assert.match(note, /each label URL answered 301 to `https:\/\/blog\.github\.com\/changelog\/feed\/`/);
   assert.doesNotMatch(note, /The two lists today: TheColliery 41 sources/);
+});
+// UMB4-230 third push (the auditor's 06s, main's rulings of 2026-12-06 13:1x): a raw row WITH a keyPattern keys on an item (a release line, an entry slug), so it keeps its recent keys like a feed and an item is news once; the exact edges of bodyCap; the docs say what the code and the sources say.
+const rawPatternConfig = (row = {}) => ({ instance: 'thecolliery', maxPerRun: 5, sources: [{ id: 'pg', name: 'Page', url: 'https://example.invalid/page', kind: 'raw', keyPattern: CLAUDE_KEY, bodyCap: 163840, everyHours: 1, ...row }] });
+
+test('a raw row WITH a keyPattern keeps its recent keys: A, B, A reports B once and never A again, and a slug never seen is still news -- RED before the 06s.5 ruling', async () => {
+  const kv = fakeKv(); const { sent, send } = counted();
+  const config = rawPatternConfig();
+  const U = config.sources[0].url;
+  const run = (n, ...slugs) => runWith({ kv, routes: { [U]: { body: bigPage(1000, ...slugs) } }, send, now: DT0 + n * HOUR, config });
+  await run(0, 'entry-a', 'entry-0');
+  assert.strictEqual(sent.length, 1, 'the hello digest');
+  await run(1, 'entry-b', 'entry-a');
+  assert.strictEqual(sent.length, 2, 'B is news');
+  const back = await run(2, 'entry-a', 'entry-0');
+  assert.deepStrictEqual([back.changed, back.emailed], [0, false]);
+  assert.strictEqual(sent.length, 2, 'A, which was reported, is not news when it is the newest again');
+  assert.strictEqual(JSON.parse(kv.store.state).sources.pg.key, 'entry-a', 'the stored newest follows the page');
+  await run(3, 'entry-c', 'entry-a');
+  assert.strictEqual(sent.length, 3, 'C was never seen');
+  await run(4, 'entry-b', 'entry-c');
+  assert.strictEqual(sent.length, 3, 'B was seen two reports ago: still no news');
+});
+
+test('Windsurf\'s real row is covered by the same rule: a release line that becomes the newest again is not reported twice, a new one is -- RED before the 06s.5 ruling', async () => {
+  const c = await load('thecolliery.mjs');
+  const row = c.sources.find((s) => s.id === 'windsurf');
+  assert.ok(row && row.kind === 'raw' && row.keyPattern, 'Windsurf is a raw row with a keyPattern');
+  const kv = fakeKv(); const { sent, send } = counted();
+  const config = { instance: 'thecolliery', maxPerRun: 5, sources: [{ ...row, everyHours: 1 }] };
+  const page = (v) => `# Changelog\n\n**${v}**\n- a line\n\n**v1.0.0**\n- first\n`;
+  const run = (n, v) => runWith({ kv, routes: { [row.url]: { body: page(v) } }, send, now: DT0 + n * HOUR, config });
+  await run(0, 'v1.2.0');
+  await run(1, 'v1.3.0');
+  assert.strictEqual(sent.length, 2, 'hello, then v1.3.0');
+  await run(2, 'v1.2.0');
+  assert.strictEqual(sent.length, 2, 'v1.2.0 returning is not news');
+  await run(3, 'v1.4.0');
+  assert.strictEqual(sent.length, 3, 'v1.4.0 was never seen');
+});
+
+test('the Claude changelog row recalls a slug the same way, end to end through its real configuration -- RED before the 06s.5 ruling', async () => {
+  const c = await load('thecolliery.mjs');
+  const row = c.sources.at(-1);
+  assert.strictEqual(row.id, 'claude-changelog');
+  const kv = fakeKv(); const { sent, send } = counted();
+  const config = { instance: 'thecolliery', maxPerRun: 5, sources: [{ ...row, everyHours: 1 }] };
+  const run = (n, ...slugs) => runWith({ kv, routes: { [row.url]: { body: bigPage(77000, ...slugs) } }, send, now: DT0 + n * HOUR, config });
+  await run(0, 'one', 'zero');
+  await run(1, 'two', 'one');
+  await run(2, 'one', 'zero');
+  assert.strictEqual(sent.length, 2, 'hello, then two; one coming back is not news');
+});
+
+test('bodyCap\'s two exact edges are allowed: 65537 (one byte above the default) and 262144 (the ceiling itself); 65536 and 262145 are not', () => {
+  const src = (o) => ({ id: 'pg', name: 'P', url: 'https://example.invalid/p', kind: 'raw', everyHours: 6, ...o });
+  const check = (bodyCap) => validateConfig({ instance: 'x', maxPerRun: 5, sources: [src({ bodyCap })] });
+  assert.strictEqual(check(65537), null);
+  assert.strictEqual(check(262144), null);
+  assert.notStrictEqual(check(65536), null);
+  assert.notStrictEqual(check(262145), null);
+});
+
+test('the docs say what the sources and the code say: the owner\'s words verbatim with their times, "may move", the redirect as read, the depth comparison required again, a cut moves every later slot, the kinds table and the recall rule -- RED before the 06s fixes', () => {
+  const read = (f) => fs.readFileSync(path.join(HERE, f), 'utf8').replace(/\s+/g, ' ');
+  const note = read('ANTENNA.md');
+  assert.match(note, /\(11:2x\)[^"]*"เพิ่ม แล้วก็ถ้ารายย่อย \+ รายใหญ่เท่ากัน เราอาจจะตัดรายย่อยทิ้งได้"/);
+  assert.match(note, /\(11:3x\)[^"]*"ถ้าเป็นแบบที่ว่าใช้โปรดักซ์น้อย เราใช้ตัวย่อยไปก่อน แต่ถ้าเริ่มใช้โปรดักซ์เยอะขึ้น ก็อาจจะต้องขยับตัวใหญ่"/);
+  assert.match(note, /and may move to the vendor's big changelog as its use widens/);
+  assert.doesNotMatch(note, /and moves to the vendor's big changelog/);
+  assert.doesNotMatch(note, /the same minute/);
+  assert.match(note, /each label URL answered 301 to `https:\/\/blog\.github\.com\/changelog\/feed\/`/);
+  assert.match(note, /the big row's own URL \(`github\.blog\/changelog\/feed\/`\) answered the same 301 to the same place/);
+  assert.match(note, /justified by those identical bodies and by nothing more/);
+  assert.match(note, /the depth-and-cadence comparison of this section is made again before the cut is trusted/);
+  assert.doesNotMatch(note, /so the cut stands/);
+  assert.match(note, /A cut moves every later slot/);
+  assert.match(note, /`until` or `tier: 'cold'` drops a row from the cron without moving them/);
+  const readme = read('README.md');
+  assert.match(readme, /a hash of the first 64 KB \(the first `bodyCap` bytes when the source sets one\), or, with a `keyPattern`, the first match of the pattern/);
+  assert.match(readme, /A `raw` source WITH a `keyPattern` keeps them too/);
+  assert.doesNotMatch(readme, /A `raw` or `headings` source keeps none/);
+  const reg = fs.readFileSync(path.join(HERE, 'sources', 'thecolliery.mjs'), 'utf8').replace(/\s+/g, ' ');
+  assert.match(reg, /answered 301 to the unfiltered changelog feed at blog\.github\.com\/changelog\/feed\//);
+  assert.match(reg, /an entry is news once/);
 });

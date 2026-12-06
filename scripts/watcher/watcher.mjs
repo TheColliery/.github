@@ -126,9 +126,11 @@ export async function keyFor(source, text, prev) {
   }
 }
 
-// A feed entry or an incident id is an IDENTITY, so a key that comes back (a feed retracts its newest entry, an incident falls out of the history and returns) is the same item and is not
-// reported twice: the last SEEN_MAX keys of such a source are remembered. A raw page or a heading list keys on its CONTENT, where a return to an earlier content is a real change, so they keep none.
+// A feed entry, an incident id or a `raw` row's pattern match (a release line, an entry slug) is an IDENTITY, so a key that comes back (a feed retracts its newest entry, an incident falls out of the history and
+// returns, a page's newest entry is replaced and restored) is the same item and is not reported twice: the last SEEN_MAX keys of such a source are remembered. A raw page WITHOUT a keyPattern or a heading list
+// keys on its CONTENT, where a return to an earlier content is a real change, so they keep none.
 const RECALL_KINDS = new Set(['atom', 'rss', 'incidents']);
+const recalls = (source) => RECALL_KINDS.has(source.kind) || (source.kind === 'raw' && Boolean(source.keyPattern));
 const SEEN_MAX = 8;
 const CLAIM_WINDOW_MS = 5 * 60 * 1000; // two overlapping runs start within seconds of each other; an older claim is a finished run's
 // the keys a source has shown, oldest first, the one now current last
@@ -175,7 +177,7 @@ export async function fetchSource(source, prev, fetchFn) {
     const base = { source, key: found.key, to: found.title.slice(0, TITLE_CAP), link: found.link, etag: r.headers.get('etag') || '', lastModified: r.headers.get('last-modified') || '' };
     if (!prev?.key) return { ...base, status: 'new' };
     if (prev.key === found.key) return { ...base, status: 'same' };
-    if (RECALL_KINDS.has(source.kind) && prev.seen?.includes(found.key)) return { ...base, status: 'same', returning: true };
+    if (recalls(source) && prev.seen?.includes(found.key)) return { ...base, status: 'same', returning: true };
     // a feed that mints a new id on every render but shows the same title at the same link has no news (a raw file or a heading list has no such pair: its key IS its content)
     if ((source.kind === 'atom' || source.kind === 'rss') && prev.title === base.to && (prev.link === undefined || prev.link === base.link)) return { ...base, status: 'same' };
     // a page keyed on its CONTENT whose newest heading held still: still a change (an entry was edited or a section added below it), but its line cannot read "X -> X" or "? -> ?" (19c)
@@ -268,7 +270,7 @@ export async function runOnce({ config, kv, fetchFn, send, now, to, from, runId 
     const prev = state.sources[id];
     let entry;
     if (r.status === 'changed' || r.status === 'new') {
-      entry = answered({ ...prev, key: r.key, title: r.to, link: r.link, etag: r.etag, lastModified: r.lastModified, ...(RECALL_KINDS.has(r.source.kind) ? { seen: remember(prev, r.key) } : {}) });
+      entry = answered({ ...prev, key: r.key, title: r.to, link: r.link, etag: r.etag, lastModified: r.lastModified, ...(recalls(r.source) ? { seen: remember(prev, r.key) } : {}) });
       // a baseline is not a change: only the first run that baselines reports them (one hello digest); a source that comes due later is recorded silently
       if (r.status === 'changed' || firstEver) report.push(r);
     } else if (r.status === 'same' && r.returning) {
