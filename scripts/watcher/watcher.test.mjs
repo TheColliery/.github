@@ -1305,7 +1305,7 @@ test('thecolliery.mjs: the ScubaGear release watcher reads CISA\'s releases feed
 });
 
 // UMB4-230 (the owner 2026-12-06): Claude's product-wide changelog joins TheColliery's instance. The page is one HTML document of about 700 KB whose first entry link stands at about 78 KB (read 2026-12-06),
-// past the 64 KB every source is read to, so the row carries its own `bodyCap`; the key is the newest entry's own slug (`/changelog/<slug>`), so an entry is news once whatever its heading says.
+// past the 64 KB every source is read to, so the row carries its own `bodyCap`; the key is the newest entry's own slug (`/changelog/<slug>`), so an entry is news once while it is among the source's last eight keys, whatever its heading says.
 const CLAUDE_KEY = '(?<=href="/changelog/)[a-z0-9][a-z0-9-]*(?=")';
 const bigPage = (padBytes, ...slugs) => '<html><head>' + 'x'.repeat(padBytes) + '</head><body><a href="/changelog?stage=beta">Beta</a>' + slugs.map((s, i) => `<article data-post=""><span>Dec ${4 - i}, 2026</span><h2><a href="/changelog/${s}">Title of ${s}</a></h2></article>`).join('') + '</body></html>';
 
@@ -1370,10 +1370,10 @@ test('the README no longer says GitHub is watched by label, and the antenna note
   assert.match(note, /each label URL answered 301 to `https:\/\/blog\.github\.com\/changelog\/feed\/`/);
   assert.doesNotMatch(note, /The two lists today: TheColliery 41 sources/);
 });
-// UMB4-230 third push (the auditor's 06s, main's rulings of 2026-12-06 13:1x): a raw row WITH a keyPattern keys on an item (a release line, an entry slug), so it keeps its recent keys like a feed and an item is news once; the exact edges of bodyCap; the docs say what the code and the sources say.
+// UMB4-230 third push (the auditor's 06s, main's rulings of 2026-12-06 13:1x): a raw row WITH a keyPattern keys on an item (a release line, an entry slug), so it keeps its recent keys like a feed and an item is news once while it is among the last eight keys; the exact edges of bodyCap; the docs say what the code and the sources say.
 const rawPatternConfig = (row = {}) => ({ instance: 'thecolliery', maxPerRun: 5, sources: [{ id: 'pg', name: 'Page', url: 'https://example.invalid/page', kind: 'raw', keyPattern: CLAUDE_KEY, bodyCap: 163840, everyHours: 1, ...row }] });
 
-test('a raw row WITH a keyPattern keeps its recent keys: A, B, A reports B once and never A again, and a slug never seen is still news -- RED before the 06s.5 ruling', async () => {
+test('a raw row WITH a keyPattern keeps its recent keys: A, B, A reports B once and A is not news again while it is among the last eight keys, and a slug never seen is still news -- RED before the 06s.5 ruling', async () => {
   const kv = fakeKv(); const { sent, send } = counted();
   const config = rawPatternConfig();
   const U = config.sources[0].url;
@@ -1453,4 +1453,34 @@ test('the docs say what the sources and the code say: the owner\'s words verbati
   const reg = fs.readFileSync(path.join(HERE, 'sources', 'thecolliery.mjs'), 'utf8').replace(/\s+/g, ' ');
   assert.match(reg, /answered 301 to the unfiltered changelog feed at blog\.github\.com\/changelog\/feed\//);
   assert.match(reg, /an entry is news once/);
+});
+
+// UMB4-231 (the auditor's 06u.1, deferred from #330): "news once" is bounded by the keys a source keeps, the last SEEN_MAX = 8, so the words at the three sites carry the bound and the code is unchanged.
+test('"news once" is bounded by the last eight keys at its three sites: the registry comment, the antenna note section 5 and this file\'s own test title -- RED before UMB4-231', () => {
+  const read = (...p) => fs.readFileSync(path.join(HERE, ...p), 'utf8').replace(/\s+/g, ' ');
+  const BOUND = 'news once while it is among the source\'s last eight keys';
+  const bare = new RegExp('news ' + 'once(?! while it is among the source\'s last eight keys)', 'i');
+  const reg = read('sources', 'thecolliery.mjs');
+  const note = read('ANTENNA.md');
+  const self = read('watcher.test.mjs');
+  assert.ok(reg.includes('an entry is ' + BOUND), 'the registry comment names the bound');
+  assert.ok(note.includes('an entry is ' + BOUND), 'section 5 of the antenna note names the bound');
+  assert.doesNotMatch(reg, bare, 'no bare "news ' + 'once" left in the registry');
+  assert.doesNotMatch(note, bare, 'no bare "news ' + 'once" left in the antenna note');
+  assert.ok(self.includes('A, B, A reports B once and A is not news ' + 'again while it is among the last eight keys'), 'this file\'s test title says what the code keeps');
+  assert.ok(!self.includes('reports B once and never A' + ' again'), 'the absolute title is gone');
+});
+
+test('the bound those words state is the code\'s: a slug stays recalled through seven newer ones and is news again after eight (SEEN_MAX 8) -- UMB4-231', async () => {
+  for (const [newer, news] of [[7, false], [8, true]]) {
+    const kv = fakeKv(); const { sent, send } = counted();
+    const config = rawPatternConfig();
+    const U = config.sources[0].url;
+    const run = (n, ...slugs) => runWith({ kv, routes: { [U]: { body: bigPage(1000, ...slugs) } }, send, now: DT0 + n * HOUR, config });
+    await run(0, 'entry-a', 'entry-0');
+    for (let i = 1; i <= newer; i++) await run(i, `entry-n${i}`, 'entry-0');
+    const before = sent.length;
+    await run(newer + 1, 'entry-a', 'entry-0');
+    assert.strictEqual(sent.length - before, news ? 1 : 0, `A after ${newer} newer slugs ${news ? 'is news again' : 'is still recalled'}`);
+  }
 });
