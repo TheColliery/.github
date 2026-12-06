@@ -13,7 +13,6 @@ export default {
     { id: 'gemini-cli', name: 'Gemini CLI', url: 'https://registry.npmjs.org/@google/gemini-cli/latest', kind: 'raw', everyHours: 2 },
     { id: 'antigravity', name: 'Google Antigravity', url: 'https://antigravity.google/changelog.md', kind: 'raw', everyHours: 24 },
     { id: 'copilot-cli', name: 'GitHub Copilot CLI', url: 'https://github.com/github/copilot-cli/releases.atom', kind: 'atom', everyHours: 2, ignoreTitle: '-\\d+\\s*$', tier: 'cold' },
-    { id: 'copilot-changelog', name: 'GitHub Copilot (changelog)', url: 'https://github.blog/changelog/label/copilot/feed/', kind: 'rss', everyHours: 2 },
     { id: 'cursor', name: 'Cursor', url: 'https://cursor.com/changelog/rss.xml', kind: 'rss', everyHours: 24 },
     { id: 'cline', name: 'Cline', url: 'https://github.com/cline/cline/releases.atom', kind: 'atom', everyHours: 2, ignoreTitle: '^sdk/|^SDK|^Desktop|^CLI|^archive/' },
     { id: 'windsurf', name: 'Windsurf (Devin Desktop)', url: 'https://docs.devin.ai/desktop/changelog.md', kind: 'raw', keyPattern: '\\*\\*v\\d+\\.\\d+\\.\\d+\\*\\*', everyHours: 6 },
@@ -34,12 +33,7 @@ export default {
     { id: 'zed', name: 'Zed', url: 'https://github.com/zed-industries/zed/releases.atom', kind: 'atom', everyHours: 12, ignoreTitle: 'nightly|staging|-pre|^[a-z]+-v' },
     // the Coal* editor's survey (2026-11-19a): Jules leaves after 2026-12-31, a dated drop (the cron stops reading it on 2027-01-01; the row is deleted later)
     { id: 'jules', name: 'Google Jules', url: 'https://jules.google/docs/changelog.md', kind: 'raw', everyHours: 12, until: '2026-12-31' },
-    // UMB2-014: GitHub's own changelog, one feed per label the Coal* beat follows (each holds the last 10 entries). The sixth label, copilot, is already `copilot-changelog` above.
-    { id: 'github-changelog-actions', name: 'GitHub changelog (Actions)', url: 'https://github.blog/changelog/label/actions/feed/', kind: 'rss', everyHours: 2 },
-    { id: 'github-changelog-application-security', name: 'GitHub changelog (application security)', url: 'https://github.blog/changelog/label/application-security/feed/', kind: 'rss', everyHours: 2 },
-    { id: 'github-changelog-supply-chain-security', name: 'GitHub changelog (supply chain security)', url: 'https://github.blog/changelog/label/supply-chain-security/feed/', kind: 'rss', everyHours: 2 },
-    { id: 'github-changelog-platform-governance', name: 'GitHub changelog (platform governance)', url: 'https://github.blog/changelog/label/platform-governance/feed/', kind: 'rss', everyHours: 6 },
-    { id: 'github-changelog-account-management', name: 'GitHub changelog (account management)', url: 'https://github.blog/changelog/label/account-management/feed/', kind: 'rss', everyHours: 6 },
+    // UMB4-230: GitHub's six label feeds (UMB2-014; copilot, Actions, application security, supply chain security, platform governance, account management) are cut: each URL answered 301 to the unfiltered changelog feed on 2026-12-06, so the big `github-changelog` row below reads the same body (ANTENNA.md section 5).
     // BB-112 / Issues 39-42, main's ruling 2026-10-09: the Cloudflare surfaces THIS account runs (the watcher, the release mirror and the inbox Workers, KV, R2, Email Routing, Registrar, DNS), appended at the END so no earlier slot moves.
     // The status HISTORY by id (an incident that opened and closed between two hourly reads still shows), the per-product changelog feeds of the six products, and the four pages that size the Workers (Free plan limits and pricing, hashed from their .md form).
     // Not here, by the same ruling: the GitHub release feeds, the One Client feed and Workers AI belong to the commercial hub's list (kolwen.mjs).

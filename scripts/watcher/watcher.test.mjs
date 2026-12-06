@@ -493,15 +493,19 @@ test('no instance list names one URL twice (a second row for a feed is a second 
   }
 });
 
-test('thecolliery.mjs: GitHub\'s own changelog label feeds sit after the 25 platform rows (the stagger rule), copilot once, as RSS, every 2 or 6 hours; the Cloudflare rows close the list -- RED before UMB2-014', async () => {
+// UMB2-014 added GitHub's six label feeds; UMB4-230 cut them (the owner's rule, ANTENNA.md section 5): each answered 301 to the unfiltered feed on 2026-12-06 (a body byte for byte the one `github-changelog` reads, 10 entries over 26.8 hours, the busiest 2-hour burst 3), so seven rows read one body.
+test('thecolliery.mjs: none of GitHub\'s six label feeds is listed (each redirects to the unfiltered feed), and the one `github-changelog` row that reads that feed stays -- RED before UMB4-230', async () => {
   const c = await load('thecolliery.mjs');
-  const labels = ['actions', 'application-security', 'supply-chain-security', 'platform-governance', 'account-management'];
-  const tail = c.sources.slice(25, 25 + labels.length);
-  assert.deepStrictEqual(tail.map((s) => s.url), labels.map((l) => `https://github.blog/changelog/label/${l}/feed/`));
-  for (const s of tail) { assert.strictEqual(s.kind, 'rss'); assert.ok([2, 6].includes(s.everyHours), s.id); assert.match(s.id, /^github-changelog-/); }
-  assert.strictEqual(c.sources.filter((s) => s.url === 'https://github.blog/changelog/label/copilot/feed/').length, 1, 'the sixth label, copilot, was already a row (copilot-changelog)');
-  assert.strictEqual(c.sources.indexOf(c.sources.find((s) => s.id === 'claude-code')), 0, 'no earlier slot moved');
-  assert.deepStrictEqual(idsOf(c).slice(0, 25), ['claude-code', 'codex', 'gemini-cli', 'antigravity', 'copilot-cli', 'copilot-changelog', 'cursor', 'cline', 'windsurf', 'devin', 'kiro', 'augment', 'goose', 'amp', 'opencode', 'roo-code', 'kilo-code', 'continue', 'aider', 'qwen-code', 'openhands', 'mistral-vibe', 'crush', 'zed', 'jules'], 'the first 25 keep their slots');
+  const labels = ['copilot', 'actions', 'application-security', 'supply-chain-security', 'platform-governance', 'account-management'];
+  for (const l of labels) assert.ok(!c.sources.some((s) => s.url.includes(`/changelog/label/${l}/`)), `the ${l} label feed is cut`);
+  assert.deepStrictEqual(idsOf(c).filter((id) => id === 'copilot-changelog' || id.startsWith('github-changelog-')), [], 'no label row id is left');
+  const g = c.sources.find((s) => s.id === 'github-changelog');
+  assert.deepStrictEqual([g?.url, g?.kind, g?.everyHours], ['https://github.blog/changelog/feed/', 'rss', 2], 'the big GitHub feed stays, as it was');
+  assert.strictEqual(c.sources.filter((s) => s.url.startsWith('https://github.blog/')).length, 1, 'one GitHub changelog row');
+  assert.deepStrictEqual(idsOf(c).slice(0, 24), ['claude-code', 'codex', 'gemini-cli', 'antigravity', 'copilot-cli', 'cursor', 'cline', 'windsurf', 'devin', 'kiro', 'augment', 'goose', 'amp', 'opencode', 'roo-code', 'kilo-code', 'continue', 'aider', 'qwen-code', 'openhands', 'mistral-vibe', 'crush', 'zed', 'jules'], 'the platform rows keep their order; copilot-changelog left');
+  assert.strictEqual(validateConfig(c), null);
+  const per = Array.from({ length: 168 }, (_, h) => pickRun(c.sources, h, 1e9).run.length);
+  assert.ok(Math.max(...per) <= c.maxPerRun && Math.max(...per) <= 45, `the busiest hour asks for ${Math.max(...per)} fetches`);
 });
 
 test('kolwen.mjs: the beat\'s rows and the two status watches stand after the allocation of 16l (the agent platforms, GitHub and CodeRabbit went to TheColliery)', async () => {
@@ -1131,7 +1135,7 @@ test('thecolliery.mjs, the editor\'s survey of 2026-11-19: Claude Code\'s raw CH
   assert.strictEqual(cc.url, 'https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md');
   assert.strictEqual(cc.kind, 'raw'); assert.notStrictEqual(cc.tier, 'cold', 'read by the cron: the releases feed (cold) omits the hook and -p lines');
   // 27e: this pinned "last" while it was the newest row; the SkillEvaluator row now follows it, so it pins the slot it was appended at, which no later row moves
-  assert.strictEqual(idsOf(c).indexOf('claude-code-changelog'), 37, 'appended at the end of the list as it stood (the stagger rule), and no later row moved it');
+  assert.strictEqual(idsOf(c).indexOf('claude-code-changelog'), 31, 'appended at the end of the list as it stood (the stagger rule), and no later row moved it');
   const k = await keyFor(cc, '# Changelog\n\n## 2.1.328\n\n- Added a hook line\n\n## 2.1.327\n- older\n');
   assert.strictEqual(k.title, '## 2.1.328');
   assert.strictEqual((await keyFor(cc, '# Changelog\n\n## 2.1.328\n\n- Added a hook line, edited\n')).key, k.key, 'an edit inside the newest entry is not a new version');
@@ -1168,8 +1172,8 @@ test('thecolliery.mjs: the SkillEvaluator release watcher reads the releases fee
   assert.ok(s, 'the skillevaluator row is in the registry');
   assert.deepStrictEqual([s.name, s.url, s.kind, s.everyHours, s.tier], ['NVIDIA SkillEvaluator', 'https://github.com/NVIDIA/SkillEvaluator/releases.atom', 'atom', 24, undefined]);
   // 29a: this pinned "last" while it was the newest row; the IANA tz row now follows it, so it pins the slot it was appended at, which no later row moves
-  assert.strictEqual(idsOf(c).indexOf('skillevaluator'), 38, 'appended at the end of the list as it stood (the stagger rule)');
-  assert.strictEqual(idsOf(c).indexOf('claude-code-changelog'), 37, 'no earlier slot moved');
+  assert.strictEqual(idsOf(c).indexOf('skillevaluator'), 32, 'appended at the end of the list as it stood (the stagger rule)');
+  assert.strictEqual(idsOf(c).indexOf('claude-code-changelog'), 31, 'no earlier slot moved');
   const pick = (...titles) => parseFeed(atom(...titles), { ignoreTitle: s.ignoreTitle })?.title;
   const STABLE = 'stable: chore(ci): pin the verified SkillEvaluator 1.2.1 bundle (#895)';
   const BARE = 'v1.1.0: feat(reporting): add a GitHub Actions annotations report format (#794)';
@@ -1228,8 +1232,8 @@ test('thecolliery.mjs: the IANA tz release watcher reads the maintainer\'s tags 
   const s = c.sources.find((x) => x.id === 'iana-tz');
   assert.ok(s, 'the iana-tz row is in the registry');
   assert.deepStrictEqual([s.name, s.url, s.kind, s.everyHours, s.tier], ['IANA tz database releases', 'https://github.com/eggert/tz/tags.atom', 'atom', 24, undefined]);
-  assert.strictEqual(idsOf(c).indexOf('iana-tz'), 39, 'appended at the end of the list as it stood (the stagger rule); 29d put the ScubaGear row after it, so this pins its slot');
-  assert.strictEqual(idsOf(c).indexOf('skillevaluator'), 38, 'no earlier slot moved');
+  assert.strictEqual(idsOf(c).indexOf('iana-tz'), 33, 'appended at the end of the list as it stood (the stagger rule); 29d put the ScubaGear row after it, so this pins its slot');
+  assert.strictEqual(idsOf(c).indexOf('skillevaluator'), 32, 'no earlier slot moved');
   const pick = (text) => parseFeed(text, { ignoreTitle: s.ignoreTitle });
   const r = pick(TZ_SAMPLE);
   assert.deepStrictEqual([r.title, r.link, r.updated], ['2026f', 'https://github.com/eggert/tz/releases/tag/2026f', '2026-10-28T06:16:49Z'], 'the newest release tag of the saved feed');
@@ -1292,8 +1296,8 @@ test('thecolliery.mjs: the ScubaGear release watcher reads CISA\'s releases feed
   assert.ok(s, 'the scubagear row is in the registry');
   assert.deepStrictEqual([s.name, s.url, s.kind, s.everyHours, s.tier, s.ignoreTitle], ['CISA ScubaGear releases (the SCuBA Microsoft 365 baselines)', 'https://github.com/cisagov/ScubaGear/releases.atom', 'atom', 24, undefined, undefined]);
   // UMB4-230: this pinned "last" while it was the newest row; the Claude changelog row now follows it, so it pins the slot it was appended at, which no later row moves
-  assert.strictEqual(idsOf(c).indexOf('scubagear'), 40, 'appended at the end of the list as it stood (the stagger rule)');
-  assert.strictEqual(idsOf(c).indexOf('iana-tz'), 39, 'no earlier slot moved');
+  assert.strictEqual(idsOf(c).indexOf('scubagear'), 34, 'appended at the end of the list as it stood (the stagger rule)');
+  assert.strictEqual(idsOf(c).indexOf('iana-tz'), 33, 'no earlier slot moved');
   const r = parseFeed(SCUBA_SAMPLE, {});
   assert.deepStrictEqual([r.title, r.link, r.updated], ['v2.0.0', 'https://github.com/cisagov/ScubaGear/releases/tag/v2.0.0', '2026-10-22T21:22:11Z'], 'the newest release of the saved feed');
   const newer = SCUBA_SAMPLE.replace('<entry>', '<entry><id>tag:github.com,2008:Repository/516451110/v2.1.0</id><updated>2026-12-01T00:00:00Z</updated><link rel="alternate" href="https://github.com/cisagov/ScubaGear/releases/tag/v2.1.0"/><title>v2.1.0</title></entry><entry>');
@@ -1356,4 +1360,13 @@ test('the README and the antenna note carry the bodyCap field and the big-or-sma
   assert.match(note, /covers it EQUALLY and the big source sits in the SAME instance/);
   assert.match(note, /A state page .* is a different kind of source and is never "covered" by a changelog/);
   assert.match(note, /`bodyCap` \(bytes, above the default 64 KB/);
+});
+test('the README no longer says GitHub is watched by label, and the antenna note records the first cut and why -- RED before the UMB4-230 cut', () => {
+  const readme = fs.readFileSync(path.join(HERE, 'README.md'), 'utf8').replace(/\s+/g, ' ');
+  assert.doesNotMatch(readme, /by label/);
+  assert.match(readme, /GitHub's own changelog,/);
+  const note = fs.readFileSync(path.join(HERE, 'ANTENNA.md'), 'utf8').replace(/\s+/g, ' ');
+  assert.match(note, /The first cut: GitHub's six label feeds/);
+  assert.match(note, /each label URL answered 301 to the unfiltered `github\.blog\/changelog\/feed\/`/);
+  assert.doesNotMatch(note, /The two lists today: TheColliery 41 sources/);
 });
