@@ -2123,12 +2123,12 @@ test('the canon release-notes.mjs and its test (the list\'s P1 and P2) read clea
   }
 });
 
-test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob 56a85c56; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
+test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob 1511ac3c; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
   for (const name of ['secret-scan.test.mjs', 'secret-gate.test.mjs', 'secret-gate.mjs']) {
     const blobs = CARRIER_DIRS.map((d) => gitBlobId(readText(`${d}/${name}`)));
     assert.equal(new Set(blobs).size, 1, `${name} differs between the three places: ${blobs.join(' ')}`);
   }
-  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('56a85c56'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
+  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('1511ac3c'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
 });
 
 test('the public hooks say what the secret scan does NOT catch, including a token header with a scheme word: the answer to CoalMine LOW-1 -- the scan-limit sentence', () => {
@@ -3463,4 +3463,389 @@ test('config-keys.mjs: the undeclared keys are listed in code unit order, whatev
     const order = findings.filter((f) => /^config key /.test(f.msg)).map((f) => f.msg.split(' ')[2]);
     assert.deepEqual(order, ['alphaKey', 'betaKey', 'gammaKey']);
   } finally { String.prototype.localeCompare = original; }
+});
+// UMB4-232: a red run must not leave a test file's scratch folders in the temp folder. A test that removes its folder on its own last line leaves it
+// when an assertion above that line fails, a helper that dies first leaves it, and a root `after` hook registered after a top-level write is skipped
+// when that write throws while the file loads. scratchSites reads every `mkdtempSync(path.join(os.tmpdir(), ...))` call in a test file (each call on a line is
+// a site; `fs.promises.mkdtemp` and `mkdtemp` from `node:fs/promises` are outside its scope) and says whether the folder is guarded. It is, when the next code
+// line (comments skipped) puts it in a list that a hook iterates and removes from (an `after` hook or an exit handler whose own body loops over THAT list
+// and calls a removal of the loop variable itself; a list a function declares for itself or takes as a parameter is not the module's list; a hook is read only where
+// it is code, never a match inside a string or on a comment line), or is its own exit handler or `after` hook whose body removes it, or a `try` below it has a
+// `finally` that removes it with no assertion before the removal and ends with that try. A push or a removal names the folder by its bare name as the argument: a push
+// of `path.join(dir, 'sub')` or a removal of `rmSync(path.join(dir, 'sub'))` leaves the folder. Between the folder and its
+// guard only a declaration that cannot throw may sit: a `path.join` or `path.resolve` of string literals and the folder's own name (an unqualified `join` or `resolve`
+// only where the file imports that name from `node:path` and no function around the site binds the name as a local or a parameter), or a plain read of a member of `fs`, `path` or `os`. A module-level `after` hook counts only where no direct `fs` write (writeFileSync, mkdirSync and the like) follows it at the top level
+// before the first test; shortcut: a helper that writes (`seed(BOX);`) is not seen, upgrade by reading the helper's body when a test file's top level calls one.
+// Everything is read from a masked copy of the text (the same length and line breaks; every comment, the contents of every string and regex literal and the
+// literal text of every template blanked; a template's `${...}` kept as code), so a hook, a removal, an import or a site written in a comment, a string or a template (a fixture the
+// file writes for a child) is text, never code, and a `)` inside a string no longer cuts a hook's body.
+// What the ratchet guards: a failed assertion, or a throw while the file loads, between a folder and its removal. It does not guard an allocation that itself fails: where one push registers two
+// `mkdtempSync` calls, or one declaration holds two, the first folder leaks if the second call throws, and both sites read guarded (W3 and the several-arguments push below read as guarded against a failed
+// assertion or a throw at load, nothing more). The reader is a line reader, and the cases it errs on are stated here, the safe-side ones and the false-pass ones apart.
+// Safe side, a false finding: a destructured pair of folders reads unguarded; a list a sibling function of the same test declares for itself (an indented `const made = []` earlier in the same
+// unindented block) makes the site read as a local list; a push of a spread array (`made.push(...[dir])`) is not the bare name.
+// False passes, a leak read as guarded (each has 0 live instances in the tree today; a cure is red first on its planted witness and is queue row UMB4-236): a helper that writes after a module-level
+// hook (above); a drain whose loop skips the removal on a condition (`if (keep) continue;`), upgrade by reading the loop's control flow; a member receiver (`cache.made.push(dir)`) credited to the module's
+// `made`; a hook that declares its own `const made = []` and loops over it, credited as a drain of the module's list; a module-level folder pushed into a list that a `test.after` drains, which a top-level
+// write that throws while the file loads still skips (the named-hook form is refused for it); a `let` folder reassigned after its exit handler; a `finally` whose first statement can throw before the
+// removal (only an `assert` before it is refused); an imported `join` or `resolve` shadowed by a destructured name or a `function` declaration inside the helper (a local `const` and a parameter are read).
+// Unseen, no site at all: a `mkdtempSync(` call whose arguments start on the next line; a test file under `templates/` outside the `scripts/` folder of the six roots `childEnvFiles()` reads, which CI runs
+// and this ratchet does not; the code after a `/` that the mask reads as division where it starts a regex holding a backtick (right after `)`, as in `if (ok) /`/.test(s);`), which it takes for a template and blanks.
+// The ratchet is zero: a new unguarded site is a finding, never a count to raise.
+function scratchSites(text) {
+  // the text with every comment, the contents of every string, the literal text of every template and the contents of every regex literal blanked: the same length and the same line breaks, the quotes kept, and a template's
+  // ${...} left as code (a call there can throw); every instrument below reads this copy, so a word that sits in a comment or a string is never read as code
+  const mask = (src) => {
+    const o = src.split('');
+    const blankAt = (k) => { if (o[k] !== '\n' && o[k] !== '\r') o[k] = ' '; };
+    const KEYWORD = /^(?:return|typeof|case|in|of|delete|void|throw|new|else|do|yield|await)$/;
+    // a slash starts a regex literal after an operator, an opening bracket, a statement start or one of those keywords; after a name, a number or a closing bracket it divides
+    const regexAllowed = (k) => {
+      let j = k - 1;
+      while (j >= 0 && /\s/.test(o[j])) j--;
+      if (j < 0) return true;
+      if (/[(,=:[!&|?{};+\-*%<>~^]/.test(o[j])) return true;
+      if (/[\w$]/.test(o[j])) { let w = ''; while (j >= 0 && /[\w$]/.test(o[j])) w = o[j--] + w; return KEYWORD.test(w); }
+      return o[j] === '}';
+    };
+    const braces = [];
+    let tpl = false;
+    for (let i = 0; i < o.length; i++) {
+      const c = o[i];
+      if (tpl) {
+        if (c === '\\') { blankAt(i); if (i + 1 < o.length) blankAt(++i); } else if (c === '`') tpl = false; else if (c === '$' && o[i + 1] === '{') { braces.push(0); tpl = false; i++; } else blankAt(i);
+        continue;
+      }
+      if (c === '/' && o[i + 1] === '/') { while (i < o.length && o[i] !== '\n' && o[i] !== '\r') blankAt(i++); i--; continue; }
+      if (c === '/' && o[i + 1] === '*') { const end = src.indexOf('*/', i + 2); const stop = end < 0 ? o.length : end + 2; for (let k = i; k < stop; k++) blankAt(k); i = stop - 1; continue; }
+      if (c === '\'' || c === '"') {
+        let k = i + 1;
+        for (; k < o.length && o[k] !== c && o[k] !== '\n' && o[k] !== '\r'; k++) { if (o[k] === '\\') blankAt(k++); blankAt(k); }
+        i = k; continue;
+      }
+      if (c === '`') { tpl = true; continue; }
+      if (c === '/' && regexAllowed(i)) {
+        let k = i + 1, cls = false;
+        for (; k < o.length && o[k] !== '\n' && o[k] !== '\r' && (cls || o[k] !== '/'); k++) { if (o[k] === '\\') blankAt(k++); else if (o[k] === '[') cls = true; else if (o[k] === ']') cls = false; if (o[k] !== '\n' && o[k] !== '\r') blankAt(k); }
+        i = k; continue;
+      }
+      if (braces.length && c === '{') braces[braces.length - 1]++;
+      else if (braces.length && c === '}') { if (braces[braces.length - 1] === 0) { braces.pop(); tpl = true; } else braces[braces.length - 1]--; }
+    }
+    return o.join('');
+  };
+  const masked = mask(text);
+  const rawLines = text.split(/\r?\n/);
+  const lines = masked.split(/\r?\n/);
+  const sites = [];
+  const SITE_G = /(^|[^\w.$])((?:fs\.)?mkdtempSync\(\s*(?:path\.)?join\(\s*(?:os\.)?tmpdir\(\))/g;
+  const WRITE = /\b(?:writeFileSync|mkdirSync|appendFileSync|copyFileSync|cpSync|symlinkSync|renameSync)\(/;
+  const REMOVAL_G = /(?:rmSync|removeTree|rimraf)\(/g;
+  // the arguments of the call or list whose opening bracket is at `open` in `s`, split at top-level commas (null when it does not close in `s`)
+  const argsOf = (s, open) => {
+    let depth = 0, cur = '', q = null;
+    const out = [];
+    for (let k = open; k < s.length; k++) {
+      const ch = s[k];
+      if (q) { cur += ch; if (ch === q && s[k - 1] !== '\\') q = null; continue; }
+      if (ch === '"' || ch === '\'' || ch === '`') { q = ch; cur += ch; continue; }
+      if (ch === '(' || ch === '[' || ch === '{') { if (depth++ > 0) cur += ch; continue; }
+      if (ch === ')' || ch === ']' || ch === '}') { if (--depth === 0) { out.push(cur.trim()); return out; } cur += ch; continue; }
+      if (ch === ',' && depth === 1) { out.push(cur.trim()); cur = ''; continue; }
+      cur += ch;
+    }
+    return null;
+  };
+  // where a removal call whose FIRST argument is exactly `v` starts in `s` (-1 when none): a removal of a subfolder, `rmSync(path.join(v, 'x'))`, leaves `v`
+  const removalAt = (s, v) => {
+    REMOVAL_G.lastIndex = 0;
+    let rm;
+    while ((rm = REMOVAL_G.exec(s))) { const a = argsOf(s, rm.index + rm[0].length - 1); if (a && a[0] === v) return rm.index; }
+    return -1;
+  };
+  // `list.push(..., name, ...)` with the bare name as one argument, or a list declaration that holds the bare name (`const MADE = [name];`): the match gives the list's name in [1]
+  const joinsList = (s, name) => {
+    const PUSH = /\b(\w+)\.push\(/g;
+    let pm;
+    while ((pm = PUSH.exec(s))) { const a = argsOf(s, pm.index + pm[0].length - 1); if (a && a.includes(name)) return pm; }
+    const decl = /^\s*(?:const|let)\s+(\w+)\s*=\s*\[/.exec(s);
+    if (decl) { const a = argsOf(s, decl[0].length - 1); if (a && a.includes(name)) return decl; }
+    return null;
+  };
+  const codeAfter = (i) => { for (let j = i + 1; j < lines.length; j++) { const t = lines[j].trim(); if (t && !t.startsWith('//')) return j; } return -1; };
+  const indentOf = (l) => /^\s*/.exec(l)[0].length;
+  // the text of every after hook and exit handler: from its opening parenthesis to the matching one
+  const HOOK_G = /(^|[^\w.$])((?:test\.)?after\(|process\.(?:on|once)\(\s*['"])/g;
+  // the real hooks on line x: found in the masked line, so a match inside a string, a template or a comment is blank and never a hook; the exit handler's event name is blank there too, so it is read from the raw line at the same place
+  const hooksOn = (x) => {
+    const out = [];
+    HOOK_G.lastIndex = 0;
+    let hm;
+    while ((hm = HOOK_G.exec(lines[x]))) {
+      const at = hm.index + hm[1].length;
+      if (hm[2].startsWith('process') && !/^process\.(?:on|once)\(\s*['"]exit['"]/.test(rawLines[x].slice(at))) continue;
+      out.push({ at, kw: hm[2] });
+    }
+    return out;
+  };
+  const bodyAt = (x, from) => {
+    let depth = 0, started = false, body = '';
+    for (let y = x; y < Math.min(lines.length, x + 120); y++) {
+      const src = y === x ? lines[y].slice(from) : lines[y];
+      for (const ch of src) { if (ch === '(') { depth++; started = true; } else if (ch === ')') depth--; body += ch; if (started && depth === 0) return body; }
+      body += '\n';
+    }
+    return body;
+  };
+  const hooks = [];
+  lines.forEach((l, x) => { for (const h of hooksOn(x)) hooks.push({ line: x, body: bodyAt(x, h.at) }); });
+  // a hook drains list L when its body loops over L and calls a removal whose first argument is the loop variable itself
+  const drains = (L) => hooks.some(({ body }) => {
+    const v = new RegExp(`for\\s*\\(\\s*(?:const|let)\\s+(\\w+)\\s+of\\s+[^)]*\\b${L}\\b`).exec(body) || new RegExp(`\\b${L}\\b\\s*\\.\\s*(?:forEach|map)\\(\\s*\\(?\\s*(\\w+)`).exec(body);
+    return Boolean(v) && removalAt(body, v[1]) >= 0;
+  });
+  // a list the enclosing function declares for itself (an indented declaration, or a parameter of the function or arrow, since the last unindented line) is not the module's list
+  const localList = (i, L) => {
+    // a parameter of a function, an arrow, or a method written as `name(params) {`
+    const PARAM = new RegExp(`\\bfunction\\b[^(]*\\([^)]*\\b${L}\\b|\\([^)]*\\b${L}\\b[^)]*\\)\\s*=>|\\b${L}\\s*=>|^\\s*(?:(?:async|static)\\s+)*(?!(?:if|for|while|switch|catch|function|return)\\b)[\\w$]+\\s*\\([^)]*\\b${L}\\b[^)]*\\)\\s*\\{`);
+    for (let j = i; j >= 0; j--) {
+      if (new RegExp(`^\\s+(?:const|let|var)\\s+${L}\\s*=`).test(lines[j]) || PARAM.test(lines[j])) return true;
+      if (lines[j].trim() && indentOf(lines[j]) === 0) return false;
+    }
+    return false;
+  };
+  const viaList = (i, L, how) => (localList(i, L) ? { guarded: false, why: `the list ${L} is declared by the function itself, not the module's` }
+    : drains(L) ? { guarded: true, why: how } : { guarded: false, why: `the list ${L} is drained by no after hook or exit handler` });
+  const STR = '(?:\'[^\'\\\\]*\'|"[^"\\\\]*"|`[^`$\\\\]*`)';
+  // the calls a hop may cross: path.join and path.resolve, and an unqualified join or resolve only where this file imports that name from node:path as code (an import written in a string or a comment is blank in the
+  // masked text, so the module name is read from the raw text at the same place) and only where no function around the site binds that name itself, as a local or a parameter, as a list is checked
+  const pathFns = ['path\\.join', 'path\\.resolve'];
+  for (const im of masked.matchAll(/import\s+(?:\w+\s*,\s*)?\{([^}]*)\}\s*from\s*['"]\s*['"]/g)) {
+    if (!/from\s*['"](?:node:)?path['"]$/.test(text.slice(im.index, im.index + im[0].length))) continue;
+    for (const spec of im[1].split(',')) { const [a, b] = spec.trim().split(/\s+as\s+/); if (a === 'join' || a === 'resolve') pathFns.push(b || a); }
+  }
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    SITE_G.lastIndex = 0;
+    let m;
+    while ((m = SITE_G.exec(line))) {
+      const start = m.index + m[1].length;
+      const nm = /(?:(?:const|let)\s+|,\s*)(\w+)\s*=\s*$/.exec(line.slice(0, start));
+      const site = { line: i + 1, name: nm ? nm[1] : null, guarded: false, why: '' };
+      sites.push(site);
+      const set = (r) => { site.guarded = r.guarded; site.why = r.why; };
+      if (!nm) {
+        // nameless: only a call made inside a push (made.push(fs.mkdtempSync(...), ...)) joins a list; the paren balance since the push says the site is still inside it
+        const pi = line.slice(0, start).lastIndexOf('.push(');
+        const pre = pi >= 0 ? line.slice(pi, start) : '';
+        const hp = pi >= 0 && (pre.match(/\(/g) || []).length > (pre.match(/\)/g) || []).length ? /(\w+)$/.exec(line.slice(0, pi)) : null;
+        if (hp) set(viaList(i, hp[1], 'a call made inside a push'));
+        else site.why = 'the folder has no name a removal can name';
+        continue;
+      }
+      const name = nm[1];
+      const named = new RegExp(`\\b${name}\\b`);
+      // a list the folder joins: `list.push(..., name)` or a declaration that starts the list with it (`const MADE = [name];`), the bare name as one argument or item
+      const joins = (s) => joinsList(s, name);
+      const own = new RegExp(`\\b(\\w+)\\.push\\(\\s*${name}\\s*\\)`).exec(line.slice(m.index));
+      if (own) { set(viaList(i, own[1], 'pushed on its own line')); continue; }
+      const ARGS = `(?:${STR}|${name})(?:\\s*,\\s*(?:${STR}|${name}))*`;
+      const fns = pathFns.filter((f) => f.includes('.') || !localList(i, f));
+      const SAFE_INIT = new RegExp(`^\\s*(?:const|let)\\s+\\w+\\s*=\\s*(?:(?:${fns.join('|')})\\(${ARGS}\\)|(?:fs|path|os)\\.\\w+)\\s*;?\\s*(?:\\/\\/.*)?$`);
+      let n = codeAfter(i);
+      for (let hop = 0; hop < 4 && n >= 0 && SAFE_INIT.test(lines[n]) && !joins(lines[n]); hop++) n = codeAfter(n);
+      if (n < 0) { site.why = 'end of file'; continue; }
+      const next = lines[n];
+      const jn = joins(next);
+      if (jn) { set(viaList(i, jn[1], 'the next line lists it')); continue; }
+      const hm = hooksOn(n)[0];
+      if (hm && named.test(next)) {
+        const body = bodyAt(n, hm.at);
+        if (removalAt(body, name) < 0) { site.why = 'its hook does not remove it'; continue; }
+        // a loop variable or parameter of the hook with the folder's name is another binding (`for (const d of made) rmSync(d)` on the line after `const d = ...`), not this folder
+        if (new RegExp(`for\\s*\\(\\s*(?:const|let)\\s+${name}\\s+of\\b|\\b${name}\\s*=>|\\(\\s*${name}\\s*(?:,[^)]*)?\\)\\s*=>|\\bfunction\\b[^(]*\\([^)]*\\b${name}\\b`).test(body)) { site.why = 'its hook names the folder only as a binding of its own'; continue; }
+        if (/process\.(?:on|once)/.test(hm.kw)) { site.guarded = true; site.why = 'the next line is an exit handler'; continue; }
+        let write = 0;
+        if (indentOf(line) === 0) {
+          for (let j = n + 1; j < lines.length && !/^(?:test|describe|it)\(/.test(lines[j]); j++) {
+            if (/^[^\s/]/.test(lines[j]) && WRITE.test(lines[j]) && !/^(?:function|const \w+ = \()/.test(lines[j])) { write = j + 1; break; }
+          }
+        }
+        if (write) { site.why = `its after hook is skipped when the top-level write at line ${write} throws while the file loads`; continue; }
+        site.guarded = true; site.why = 'the next line is an after hook'; continue;
+      }
+      if (/^\s*try\s*\{/.test(next)) {
+        const ti = indentOf(next);
+        // the finally must belong to THIS try statement: the search ends at the first line that leaves it (the function's own end, or a statement after it)
+        let k = n + 1;
+        for (; k < lines.length; k++) {
+          if (!lines[k].trim()) continue;
+          const ind = indentOf(lines[k]);
+          if (ind < ti || (ind === ti && !/^\s*\}/.test(lines[k]))) { k = lines.length; break; }
+          if (ind === ti && /^\s*\}\s*finally\b/.test(lines[k])) break;
+          if (ind === ti && !/^\s*\}\s*catch\b/.test(lines[k])) { k = lines.length; break; }
+        }
+        if (k < lines.length) {
+          const fin = [lines[k]];
+          if (!/\}\s*finally\s*\{.*\}\s*;?\s*$/.test(lines[k])) for (let q = k + 1; q < lines.length && !(/^\s*\}/.test(lines[q]) && indentOf(lines[q]) === ti); q++) fin.push(lines[q]);
+          const block = fin.join('\n');
+          const rm = removalAt(block, name);
+          if (rm >= 0) {
+            if (/\bassert\b/.test(block.slice(0, rm))) { site.why = 'its finally asserts before it removes, so a failed assertion skips the removal'; continue; }
+            site.guarded = true; site.why = 'a finally removes it'; continue;
+          }
+        }
+        site.why = 'a try with no finally that removes it'; continue;
+      }
+      site.why = 'removed, if at all, by a line a failed assertion can skip';
+    }
+  }
+  return sites;
+}
+
+test('scratchSites: each way a test leaves its scratch folder after a red run is a finding, and each closed form is not -- RED before UMB4-232 (the rule had no reader)', () => {
+  const W = (...l) => scratchSites(l.join('\n'));
+  const MK = (v) => `const ${v} = fs.mkdtempSync(path.join(os.tmpdir(), "x-"));`;
+  const DRAIN = 'test.after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });';
+  const DRAIN_M = DRAIN.replace('made', 'MADE');
+  assert.deepEqual(W('test("a", () => {', '  ' + MK('dir'), '  fs.writeFileSync(path.join(dir, "f"), "x");', '  assert.ok(true);', '  fs.rmSync(dir, { recursive: true, force: true });', '});').map((s) => s.guarded), [false], 'a removal on the last line is skipped by a failed assertion');
+  assert.deepEqual(W('function scratch() {', '  return fs.mkdtempSync(path.join(os.tmpdir(), "x-"));', '}').map((s) => s.guarded), [false], 'a folder returned unnamed is never removed by anything');
+  assert.deepEqual(W(DRAIN_M, '  ' + MK('dir'), '  MADE.push(dir);').map((s) => s.guarded), [true], 'the next line lists it');
+  assert.deepEqual(W(DRAIN, 'const mk = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "x-")); made.push(d); return d; };').map((s) => s.guarded), [true], 'a helper that pushes on its own line');
+  assert.deepEqual(W(MK('BOX'), 'test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));', 'const HOME = path.join(BOX, "h");', 'test("a", () => {});').map((s) => s.guarded), [true], 'a module-level hook with nothing written before the first test');
+  assert.deepEqual(W(MK('BOX'), 'test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));', 'fs.mkdirSync(path.join(BOX, "h"));', 'test("a", () => {});').map((s) => s.guarded), [false], 'a module-level hook is skipped when a top-level write after it throws');
+  assert.deepEqual(W(MK('BOX'), 'fs.writeFileSync(path.join(BOX, "g"), "");', 'process.once("exit", () => fs.rmSync(BOX, { recursive: true, force: true }));').map((s) => s.guarded), [false], 'a write between the folder and its handler');
+  assert.deepEqual(W(MK('BOX'), 'process.once("exit", () => fs.rmSync(BOX, { recursive: true, force: true }));', 'fs.writeFileSync(path.join(BOX, "g"), "");').map((s) => s.guarded), [true], 'the exit handler is registered on the next line');
+  assert.deepEqual(W('  ' + MK('dir'), '  try {', '    run(dir);', '  } finally { fs.rmSync(dir, { recursive: true, force: true }); }').map((s) => s.guarded), [true], 'a finally that removes it');
+  assert.deepEqual(W('  ' + MK('dir'), '  try {', '    run(dir);', '  } finally {', '    assert.ok(ok(dir));', '    fs.rmSync(dir, { recursive: true, force: true });', '  }').map((s) => s.guarded), [false], 'a finally that asserts before it removes');
+  assert.deepEqual(W('  ' + MK('dir'), '  try {', '    run(dir);', '  } catch (e) { throw e; }').map((s) => s.guarded), [false], 'a try with no finally');
+  assert.deepEqual(W('  ' + MK('dir'), '  try {', '    run(dir);', '  } finally { cleanup(); }').map((s) => s.guarded), [false], 'a finally that does not remove this folder');
+  // the patrol's three comments on the first push (UMB4-232): each planted case failed the reader before it was fixed
+  assert.deepEqual(W('const made = [];', DRAIN, '  ' + MK('dir'), '  const setup = (() => { throw new Error("setup"); })();', '  made.push(dir);').map((s) => s.guarded), [false], 'a declaration that can throw between the folder and its list (an immediately-invoked function)');
+  assert.deepEqual(W('const made = [];', DRAIN, '  ' + MK('dir'), '  const probe = compute(dir);', '  made.push(dir);').map((s) => s.guarded), [false], 'a declaration that calls something between the folder and its list');
+  assert.deepEqual(W('const made = [];', DRAIN, '  ' + MK('dir'), '  const link = path.join(dir, "link");', '  const orig = fs.fstatSync;', '  made.push(dir);').map((s) => s.guarded), [true], 'a pure path.join and a plain property read cannot throw, so the hop over them stays');
+  assert.deepEqual(W('const made = [];', '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [false], 'a list nothing drains is no removal');
+  assert.deepEqual(W('const made = [];', DRAIN, '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [true], 'a list a test.after hook drains');
+  assert.deepEqual(W('const MADE = [];', 'process.once("exit", () => { for (const d of MADE) fs.rmSync(d, { recursive: true, force: true }); });', '  const mk = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "x-")); MADE.push(d); return d; };').map((s) => s.guarded), [true], 'a helper that pushes into a list an exit handler drains');
+  assert.deepEqual(W('const made = [];', '  const mk = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "x-")); made.push(d); return d; };').map((s) => s.guarded), [false], 'a helper that pushes into a list nothing drains');
+  const HELPER = ['function fixture(build) {', '  ' + MK('root'), '  try { build(root); return root; } catch (e) { fs.rmSync(root, { recursive: true, force: true }); throw e; }', '}'];
+  const CALLER = ['test("a", () => {', '  const root = fixture(() => {});', '  try {', '    run(root);', '  } finally { fs.rmSync(root, { recursive: true, force: true }); }', '});'];
+  assert.deepEqual(W(...HELPER, ...CALLER).map((s) => s.guarded), [false], 'a helper that returns the folder: a finally in a later function is the caller\'s own removal, not the helper\'s');
+  assert.deepEqual(W('function f() {', '  ' + MK('dir'), '  try {', '    run(dir);', '  } catch (e) { throw e; }', '}', 'function g() {', '  try {', '    run();', '  } finally { fs.rmSync(dir, { recursive: true, force: true }); }', '}').map((s) => s.guarded), [false], 'a finally past the end of the function holding the try');
+  assert.deepEqual(W('const made = [];', 'test.after(() => { console.log(made); });', '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [false], 'a hook that names the list but removes nothing drains nothing');
+  assert.deepEqual(W('const made = [];', '  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "x-")); made.push(dir);').map((s) => s.guarded), [false], 'a push on the folder own line is no removal either, with no hook that drains');
+  assert.deepEqual(W('  ' + MK('dir'), '  try {', '    run(dir);', '  } catch (e) {', '    log(e);', '  } finally {', '    fs.rmSync(dir, { recursive: true, force: true });', '  }').map((s) => s.guarded), [true], 'a catch before the finally is still one try statement');
+  // the umbrella auditor's 06aa.1 (UMB4-232, third push): each planted case false-passed the reader of the second push; each is caught now
+  const MKN = (v, p) => `const ${v} = fs.mkdtempSync(path.join(os.tmpdir(), "${p}"));`;
+  const MADE_DECL = ['const made = [];', 'const MADE = [];'];
+  // (a) a made list guards only where a hook's body loops over THAT list and removes the loop variable
+  assert.deepEqual(W('const made = [];', 'test.after(() => { console.log(made); });', 'function cleanupOther(other) { fs.rmSync(other, { recursive: true, force: true }); }', 'function scratch() {', '  ' + MKN('dir', 'test-'), '  made.push(dir);', '  return dir;', '}').map((s) => s.guarded), [false], 'R3: a hook that only logs the list, with an unrelated removal beside it, drains nothing');
+  assert.deepEqual(W(...MADE_DECL, DRAIN, 'test("a", () => {', '  ' + MK('dir'), '  MADE.push(dir);', '});').map((s) => s.guarded), [false], 'N4: two lists, one drained; the folder joins the other');
+  assert.deepEqual(W('const made = [];', DRAIN, 'test("a", () => {', '  const made = [];', '  ' + MK('dir'), '  made.push(dir);', '  assert.ok(false);', '});').map((s) => s.guarded), [false], 'N3: a list the test declares for itself is not the module\'s drained list');
+  assert.deepEqual(W('const made = [];', DRAIN, 'test("a", () => {', '  function mk() {', '    ' + MK('d'), '    made.push(d);', '    return d;', '  }', '  mk();', '});').map((s) => s.guarded), [true], 'a nested helper pushing into the module\'s drained list is guarded');
+  assert.deepEqual(W('const made = [];', 'test.after(() => { for (const d of made) { log(d); } });', '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [false], 'a hook that loops over the list but removes nothing the loop yields');
+  assert.deepEqual(W('const made = [];', 'test.after(() => { made.forEach((d) => fs.rmSync(d, { recursive: true, force: true })); });', '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [true], 'forEach over the list with a removal of its element drains it');
+  assert.deepEqual(W('const MADE = [];', 'process.once("exit", () => { console.log(MADE); });', '  ' + MK('dir'), '  MADE.push(dir);').map((s) => s.guarded), [false], 'an exit handler that names the list and removes nothing drains nothing');
+  assert.deepEqual(W(MK('BOX'), 'process.once("exit", () => { console.log(BOX); });', 'test("a", () => {});').map((s) => s.guarded), [false], 'a folder\'s own exit handler that does not remove it');
+  assert.deepEqual(W('const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), "x-"));', 'const MADE = [SANDBOX];', DRAIN_M).map((s) => s.guarded), [true], 'a list that starts with the folder, drained by an exit hook');
+  // the real file: verify-landing with the removal inside its hook renamed to a no-op names its folder (the patrol\'s scenario, on a file in the tree)
+  const vl = fs.readFileSync(path.join(ROOT, 'scripts', 'verify-landing.test.mjs'), 'utf8');
+  const hookLine = vl.split(/\r?\n/).find((l) => /test\.after\(/.test(l));
+  assert.ok(hookLine && /\brmSync\(/.test(hookLine), 'the file keeps its drain in one test.after line');
+  assert.deepEqual(scratchSites(vl).filter((s) => !s.guarded), [], 'verify-landing as shipped has no unguarded folder');
+  assert.ok(scratchSites(vl.replace(hookLine, hookLine.replace(/\brmSync\(/g, 'noop('))).some((s) => !s.guarded), 'verify-landing with its drain emptied is a finding');
+  // (b) only a declaration that cannot throw may sit between the folder and its guard
+  assert.deepEqual(W('const made = [];', DRAIN, '  ' + MK('dir'), '  const setup = path.join(dir, 1);', '  made.push(dir);').map((s) => s.guarded), [false], 'R1: path.join with a number argument throws before the push');
+  assert.deepEqual(W('const made = [];', DRAIN, '  ' + MK('dir'), '  const home = cfg.paths.home;', '  made.push(dir);').map((s) => s.guarded), [false], 'R2: a property read through a base that may be undefined throws before the push');
+  assert.deepEqual(W('const made = [];', DRAIN, '  ' + MK('dir'), '  const link = path.join(dir, "link");', '  const orig = fs.fstatSync;', '  made.push(dir);').map((s) => s.guarded), [true], 'the pure hops stay: string literals and the folder\'s own name, a member of fs');
+  assert.deepEqual(W('const made = [];', DRAIN, '  ' + MK('dir'), '  const sep = path.sep;', '  const home = os.tmpdir;', '  made.push(dir);').map((s) => s.guarded), [true], 'a plain read of a member of path or os cannot throw either');
+  // (d) every folder a line makes is a site
+  assert.deepEqual(W('const made = [];', DRAIN, '  const a = fs.mkdtempSync(path.join(os.tmpdir(), "a-")), b = fs.mkdtempSync(path.join(os.tmpdir(), "b-"));', '  made.push(a);').map((s) => s.guarded), [true, false], 'W1: two folders in one declaration, only the first pushed');
+  assert.deepEqual(W('const made = [];', DRAIN, '  ' + MKN('a', 'a-') + ' ' + MKN('b', 'b-'), '  made.push(a);').map((s) => s.guarded), [true, false], 'W2: two declarations on one line, only the first pushed');
+  assert.deepEqual(W('const made = [];', DRAIN, '  made.push(fs.mkdtempSync(path.join(os.tmpdir(), "a-")), fs.mkdtempSync(path.join(os.tmpdir(), "b-")));').map((s) => s.guarded), [true, true], 'W3: two folders made inside one push call are both guarded (against a failed assertion or a throw at load; an allocation that itself fails is not guarded, as the comment above scratchSites says)');
+  assert.deepEqual(W('const made = [];', DRAIN, '  const [a, b] = [fs.mkdtempSync(path.join(os.tmpdir(), "a-")), fs.mkdtempSync(path.join(os.tmpdir(), "b-"))];', '  made.push(a, b);').map((s) => s.guarded), [false, false], 'a destructured pair has no name a removal can name: the safe side, a finding to restate');
+  assert.deepEqual(W('const made = [];', DRAIN, 'async function mk() {', '  const d = await fs.promises.mkdtemp(path.join(os.tmpdir(), "x-"));', '  return d;', '}'), [], 'fs.promises.mkdtemp is outside the reader\'s scope: no site at all (the comment says so)');
+  // the umbrella auditor's 06ag (UMB4-232, fourth push): each planted case false-passed the reader of the third push; each is caught now
+  // 06ag.1: a hook match inside a string (a fixture) or on a comment line is text, so it drains nothing; this file with its own drain emptied names its folders
+  assert.deepEqual(W('const made = [];', `const FIXTURE = 'process.once("exit", () => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });';`, '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [false], 'a drain written inside a string drains nothing');
+  assert.deepEqual(W('const made = [];', '// test.after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });', '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [false], 'a drain on a comment line drains nothing');
+  const self = fs.readFileSync(path.join(ROOT, 'scripts', 'template-workflows.test.mjs'), 'utf8');
+  const drainAt = self.indexOf('for (const dir of MADE)');
+  const rmAt = self.indexOf('rmSync(', drainAt);
+  assert.ok(drainAt > 0 && drainAt < 4000 && rmAt > drainAt && rmAt < drainAt + 400, 'this file keeps its own drain near its top');
+  assert.deepEqual(scratchSites(self).filter((s) => !s.guarded), [], 'this file as shipped has no unguarded folder');
+  assert.ok(scratchSites(self.slice(0, rmAt) + 'noop(' + self.slice(rmAt + 'rmSync('.length)).some((s) => !s.guarded), 'this file with the removal in its own drain renamed to a no-op names its folders');
+  // 06ag.2: the argument of a push or a removal is the bare name; a parameter named like the list is a list of its own
+  assert.deepEqual(W('const made = [];', DRAIN, '  ' + MK('dir'), '  made.push(path.join(dir, "sub"));').map((s) => s.guarded), [false], 'J1: the list gets a subfolder, the hook removes that, the folder leaks');
+  assert.deepEqual(W(MK('BOX'), 'process.once("exit", () => fs.rmSync(path.join(BOX, "sub"), { recursive: true, force: true }));', 'test("a", () => {});').map((s) => s.guarded), [false], 'J2: the folder\'s own exit handler removes only a subfolder');
+  assert.deepEqual(W('  ' + MK('dir'), '  try {', '    run(dir);', '  } finally { fs.rmSync(path.join(dir, "sub"), { recursive: true, force: true }); }').map((s) => s.guarded), [false], 'J3: a finally that removes only a subfolder');
+  assert.deepEqual(W('const made = [];', 'test.after(() => { for (const d of made) fs.rmSync(path.join(d, "x"), { recursive: true, force: true }); });', '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [false], 'J4: a drain that removes a subfolder of each listed folder');
+  assert.deepEqual(W('const made = [];', DRAIN, '  ' + MKN('a', 'a-') + ' ' + MKN('b', 'b-'), '  made.push(a, b);').map((s) => s.guarded), [true, true], 'the bare names among several arguments of one push stay guarded (against a failed assertion or a throw at load)');
+  assert.deepEqual(W('const made = [];', DRAIN, 'function mk(made) {', '  ' + MK('d'), '  made.push(d);', '  return d;', '}', 'test("a", () => { mk([]); });').map((s) => s.guarded), [false], 'P1: a function parameter named like the list is a list the caller passes, not the module\'s');
+  assert.deepEqual(W('const made = [];', DRAIN, 'const mk = (made) => {', '  ' + MK('d'), '  made.push(d);', '  return d;', '};').map((s) => s.guarded), [false], 'P1: the same for an arrow function\'s parameter');
+  assert.deepEqual(W('const made = [];', 'process.on("exit", () => { for (const d of made) { fs.rmSync(d, { recursive: true, force: true }); } });', '  const d = fs.mkdtempSync(path.join(os.tmpdir(), "x-"));', 'process.on("exit", () => { for (const d of made) { fs.rmSync(d, { recursive: true, force: true }); } });').map((s) => s.guarded), [false], 'a hook whose loop variable shares the folder\'s name is another binding, not a removal of this folder (a mutant of the tree\'s own configure.test.mjs, found by the guard-line mutants)');
+  // 06ag.3: an unqualified join or resolve is hopped only where the file imports that name from node:path
+  assert.deepEqual(W('const made = [];', DRAIN, 'const join = () => { throw new Error("x"); };', '  ' + MK('dir'), '  const p = join(dir, "x");', '  made.push(dir);').map((s) => s.guarded), [false], 'G1: the patrol\'s case, a local join that throws');
+  assert.deepEqual(W('const made = [];', DRAIN, 'const resolve = () => { throw new Error("x"); };', '  ' + MK('dir'), '  const p = resolve(dir);', '  made.push(dir);').map((s) => s.guarded), [false], 'G2: the same for resolve');
+  assert.deepEqual(W('import path, { join } from "node:path";', 'const made = [];', DRAIN, '  ' + MK('dir'), '  const p = join(dir, "x");', '  made.push(dir);').map((s) => s.guarded), [true], 'G3: join imported from node:path is the path function');
+  assert.deepEqual(W('import { resolve as res } from "path";', 'const made = [];', DRAIN, '  ' + MK('dir'), '  const p = res(dir);', '  made.push(dir);').map((s) => s.guarded), [true], 'G4: resolve imported under another local name from path');
+  assert.deepEqual(W('import { join } from "./my-join.mjs";', 'const made = [];', DRAIN, '  ' + MK('dir'), '  const p = join(dir, "x");', '  made.push(dir);').map((s) => s.guarded), [false], 'G5: join imported from somewhere else');
+  // the umbrella auditor's 06ak (UMB4-232, fifth push): each planted case false-passed the reader of the fourth push; each is caught now
+  // 06ak.1: hooks, hook bodies, removals and imports are read from a masked copy of the text (comments and the contents of strings, templates and regex literals blanked), so no word in a comment or a string is read as code
+  const BT = String.fromCharCode(96);
+  const DRAIN_TXT = 'test.after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });';
+  assert.deepEqual(W('const made = [];', 'const FIX = ' + BT, DRAIN_TXT, BT + ';', '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [false], 'K1: a drain written on a line inside a multi-line template (a fixture) drains nothing');
+  assert.deepEqual(W('const made = [];', '/* ' + DRAIN_TXT + ' */', '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [false], 'K2: a drain inside a block comment drains nothing');
+  assert.deepEqual(W('const made = [];', 'let x = 1; // ' + DRAIN_TXT, '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [false], 'K3: a drain after a trailing line comment drains nothing');
+  assert.deepEqual(W('const made = [];', '/*', DRAIN_TXT, '*/', '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [false], 'K4: a drain on a line inside a multi-line block comment drains nothing');
+  assert.deepEqual(W('const made = [];', 'const t = ' + BT + 'x' + BT + '; ' + DRAIN, '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [true], 'K5: a real drain after a template on its own line is a drain (the string test used to hide it)');
+  assert.deepEqual(W('const made = [];', 'test.after(() => {', '  for (const d of made) {', '    // fs.rmSync(d, { recursive: true, force: true });', '  }', '});', '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [false], 'K6: the removal inside a multi-line drain is commented out');
+  assert.deepEqual(W('const made = [];', 'test.after(() => {', '  for (const d of made) {', '    fs.rmSync(d, { recursive: true, force: true });', '  }', '});', '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [true], 'K6 control: the same drain with the removal live');
+  assert.deepEqual(W('const made = [];', 'test.after(() => { for (const d of made) log("fs.rmSync(d, { force: true })"); });', '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [false], 'K7: the removal inside a one-line drain sits in a string');
+  assert.deepEqual(W('const made = [];', 'test.after(() => { log("done :)"); for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });', '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [true], 'H1: a ")" inside a string of a drain no longer cuts its body');
+  // 06ak.1 on the real files: the removal commented out in this file's own drain, and inside a block comment in a template file\'s drain, each names its folders
+  const lfOf = (t) => t.split(String.fromCharCode(13, 10)).join(String.fromCharCode(10));
+  const selfText = lfOf(fs.readFileSync(path.join(ROOT, 'scripts', 'template-workflows.test.mjs'), 'utf8'));
+  const selfRm = selfText.indexOf('rmSync(', selfText.indexOf('for (const dir of MADE)'));
+  const selfLine = selfText.lastIndexOf('\n', selfRm) + 1;
+  assert.ok(scratchSites(selfText.slice(0, selfLine) + '// ' + selfText.slice(selfLine)).some((s) => !s.guarded), 'this file with the removal line of its own drain commented out names its folders');
+  const duText = lfOf(fs.readFileSync(path.join(ROOT, 'templates', 'overlay-coal-skill', 'scripts', 'decide-upload.test.mjs'), 'utf8'));
+  const duRm = duText.indexOf('fs.rmSync(d');
+  assert.ok(duRm > 0, 'decide-upload keeps its drain removal as fs.rmSync(d');
+  const duEnd = duText.indexOf('\n', duRm);
+  assert.deepEqual(scratchSites(duText).filter((s) => !s.guarded), [], 'decide-upload as shipped has no unguarded folder');
+  assert.ok(scratchSites(duText.slice(0, duRm) + '/* ' + duText.slice(duRm, duEnd) + ' */' + duText.slice(duEnd)).some((s) => !s.guarded), 'decide-upload with its removal inside a block comment names its folders');
+  // 06ak.2: a join or resolve imported from node:path is the path function only where no function around the site binds the name itself; the import is read as code
+  assert.deepEqual(W('import { join } from "node:path";', 'const made = [];', DRAIN, 'function mk() {', '  const join = () => { throw new Error("x"); };', '  ' + MK('dir'), '  const p = join(dir, "x");', '  made.push(dir);', '}').map((s) => s.guarded), [false], 'G6: an imported join shadowed by a local const of the helper');
+  assert.deepEqual(W('import path, { join } from "node:path";', 'const made = [];', DRAIN, 'function fixture(join) {', '  ' + MK('dir'), '  const p = join(dir, "x");', '  made.push(dir);', '}').map((s) => s.guarded), [false], 'G10: an imported join shadowed by a parameter of the helper');
+  assert.deepEqual(W('import { join } from "node:path";', 'const made = [];', DRAIN, '  ' + MK('dir'), '  const p = join(dir, "x");', '  made.push(dir);').map((s) => s.guarded), [true], 'G9 control: an imported join nothing shadows is the path function');
+  assert.deepEqual(W(`const FIX = 'import { join } from "node:path";';`, 'const join = () => { throw new Error("x"); };', 'const made = [];', DRAIN, '  ' + MK('dir'), '  const p = join(dir, "x");', '  made.push(dir);').map((s) => s.guarded), [false], 'G7: an import written only inside a string is no import');
+  assert.deepEqual(W('// import { join } from "node:path";', 'const join = () => { throw new Error("x"); };', 'const made = [];', DRAIN, '  ' + MK('dir'), '  const p = join(dir, "x");', '  made.push(dir);').map((s) => s.guarded), [false], 'G8: an import written only in a comment is no import');
+  assert.deepEqual(W('const made = [];', DRAIN, 'const o = {', '  mk(made) {', '    ' + MK('d'), '    made.push(d);', '  },', '};').map((s) => s.guarded), [false], 'P4: a method shorthand whose parameter is named like the list is a list the caller passes');
+  // two limits, stated in the comment above scratchSites and pinned here as they read, a false finding (the safe side); the day one is read, this assertion changes in the same unit
+  assert.deepEqual(W('const made = [];', DRAIN, 'test("a", () => {', '  function other() {', '    const made = [];', '    return made;', '  }', '  ' + MK('dir'), '  made.push(dir);', '});').map((s) => s.guarded), [false], 'P6: a sibling function of the same test declares its own list of that name: the site reads as that local list (safe side)');
+  assert.deepEqual(W('const made = [];', DRAIN, '  ' + MK('dir'), '  made.push(...[dir]);').map((s) => s.guarded), [false], 'J6: a push of a spread array holding the folder is not the bare name (safe side)');
+});
+
+test('every folder a test file makes under the temp folder is removed by something a failed assertion or a throw at load cannot skip: the ratchet is zero, over every test file CI runs, in scripts/ and templates/ -- RED before UMB4-232 for each leaking site', () => {
+  const findings = [];
+  let sites = 0;
+  // the files CI runs (test-roster.test.mjs: scripts/ and templates/); benchmarks/ holds tool tests CI does not run, and its one site (CoalWash's copyStore) is carried to its own row
+  for (const f of childEnvFiles().filter((x) => /^(?:scripts|templates)\//.test(x.rel))) {
+    for (const s of scratchSites(f.text)) { sites++; if (!s.guarded) findings.push(`${f.rel}:${s.line}${s.name ? ' ' + s.name : ''}: ${s.why}`); }
+  }
+  assert.ok(sites >= 100, `the reader found ${sites} sites: it reads the tree`);
+  assert.deepEqual(findings, [], 'a scratch folder a red run leaves behind: put it in the file\'s made list on the next line, or give it an exit handler there, or remove it in a finally that asserts nothing first');
+});
+
+// UMB4-232 (the umbrella auditor's 06aa.3): two template comments said the run "ends without an 'exit' event at all" while the cure beside them is an exit handler, and it works (forced on Node 26: exit 1, no folder left).
+// A maintainer who believed the comment could remove the handler. Both files now say what secret-gate's own comment says: 'exit' still runs.
+test('the two template files that guard their sandbox with an exit handler say that exit still runs when test.after is skipped -- RED before 06aa.3', () => {
+  for (const rel of ['templates/overlay-coal-skill/scripts/build-claude-ai-zips.test.mjs', 'templates/overlay-coal-skill/scripts/lib/wave-run.test.mjs']) {
+    const t = fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r?\n\s*\/\/\s*/g, ' ').replace(/\s+/g, ' ');
+    assert.doesNotMatch(t, /ends without an 'exit' event at all/, `${rel}: the old claim is gone`);
+    assert.match(t, /test\.after is skipped when the run ends early \(an uncaught error, a call to process\.exit\) or the file throws while it loads; 'exit' still runs, so the sandbox goes then too/, `${rel}: says what secret-gate's comment says`);
+  }
+  const gate = fs.readFileSync(path.join(ROOT, 'scripts', 'secret-gate.test.mjs'), 'utf8').replace(/\r?\n\s*\/\/\s*/g, ' ').replace(/\s+/g, ' ');
+  assert.match(gate, /test\.after is skipped when the run ends early \(an uncaught error, a call to process\.exit\) or the file throws while it loads; 'exit' still runs, so the sandbox goes then too/, 'the sentence is secret-gate\'s own');
 });
