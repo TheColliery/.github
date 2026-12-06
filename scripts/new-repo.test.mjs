@@ -1114,11 +1114,12 @@ test('the npm overlay says only what GitHub states about a security update: not 
   assert.match(readme, /a security update is not in the group and not in the weekly slot: where Dependabot security updates are enabled for the repository, Dependabot tries to open a pull request for an alert raised on a vulnerable dependency/);
   // every copy in the templates, not only the two the overlay holds
   let scanned = 0;
-  for (const rel of fs.readdirSync(path.join(root, 'templates'), { recursive: true })) {
-    const p = path.join(root, 'templates', String(rel));
-    if (/node_modules/.test(String(rel)) || !/\.(?:ya?ml|md)$/.test(String(rel)) || !fs.statSync(p).isFile()) continue;
+  // the file type comes from the directory listing itself, so no stat of a path precedes the read of it
+  for (const ent of fs.readdirSync(path.join(root, 'templates'), { recursive: true, withFileTypes: true })) {
+    const p = path.join(ent.parentPath, ent.name);
+    if (!ent.isFile() || /node_modules/.test(p) || !/\.(?:ya?ml|md)$/.test(ent.name)) continue;
     scanned++;
-    assert.doesNotMatch(flat(fs.readFileSync(p, 'utf8')), OLD, `${rel} still carries the old sentence`);
+    assert.doesNotMatch(flat(fs.readFileSync(p, 'utf8')), OLD, `${path.relative(root, p)} still carries the old sentence`);
   }
   assert.ok(scanned >= 20, `the sweep read ${scanned} template files`);
 });
