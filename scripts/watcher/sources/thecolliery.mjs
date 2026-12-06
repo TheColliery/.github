@@ -13,7 +13,6 @@ export default {
     { id: 'gemini-cli', name: 'Gemini CLI', url: 'https://registry.npmjs.org/@google/gemini-cli/latest', kind: 'raw', everyHours: 2 },
     { id: 'antigravity', name: 'Google Antigravity', url: 'https://antigravity.google/changelog.md', kind: 'raw', everyHours: 24 },
     { id: 'copilot-cli', name: 'GitHub Copilot CLI', url: 'https://github.com/github/copilot-cli/releases.atom', kind: 'atom', everyHours: 2, ignoreTitle: '-\\d+\\s*$', tier: 'cold' },
-    { id: 'copilot-changelog', name: 'GitHub Copilot (changelog)', url: 'https://github.blog/changelog/label/copilot/feed/', kind: 'rss', everyHours: 2 },
     { id: 'cursor', name: 'Cursor', url: 'https://cursor.com/changelog/rss.xml', kind: 'rss', everyHours: 24 },
     { id: 'cline', name: 'Cline', url: 'https://github.com/cline/cline/releases.atom', kind: 'atom', everyHours: 2, ignoreTitle: '^sdk/|^SDK|^Desktop|^CLI|^archive/' },
     { id: 'windsurf', name: 'Windsurf (Devin Desktop)', url: 'https://docs.devin.ai/desktop/changelog.md', kind: 'raw', keyPattern: '\\*\\*v\\d+\\.\\d+\\.\\d+\\*\\*', everyHours: 6 },
@@ -34,12 +33,7 @@ export default {
     { id: 'zed', name: 'Zed', url: 'https://github.com/zed-industries/zed/releases.atom', kind: 'atom', everyHours: 12, ignoreTitle: 'nightly|staging|-pre|^[a-z]+-v' },
     // the Coal* editor's survey (2026-11-19a): Jules leaves after 2026-12-31, a dated drop (the cron stops reading it on 2027-01-01; the row is deleted later)
     { id: 'jules', name: 'Google Jules', url: 'https://jules.google/docs/changelog.md', kind: 'raw', everyHours: 12, until: '2026-12-31' },
-    // UMB2-014: GitHub's own changelog, one feed per label the Coal* beat follows (each holds the last 10 entries). The sixth label, copilot, is already `copilot-changelog` above.
-    { id: 'github-changelog-actions', name: 'GitHub changelog (Actions)', url: 'https://github.blog/changelog/label/actions/feed/', kind: 'rss', everyHours: 2 },
-    { id: 'github-changelog-application-security', name: 'GitHub changelog (application security)', url: 'https://github.blog/changelog/label/application-security/feed/', kind: 'rss', everyHours: 2 },
-    { id: 'github-changelog-supply-chain-security', name: 'GitHub changelog (supply chain security)', url: 'https://github.blog/changelog/label/supply-chain-security/feed/', kind: 'rss', everyHours: 2 },
-    { id: 'github-changelog-platform-governance', name: 'GitHub changelog (platform governance)', url: 'https://github.blog/changelog/label/platform-governance/feed/', kind: 'rss', everyHours: 6 },
-    { id: 'github-changelog-account-management', name: 'GitHub changelog (account management)', url: 'https://github.blog/changelog/label/account-management/feed/', kind: 'rss', everyHours: 6 },
+    // UMB4-230: GitHub's six label feeds (UMB2-014; copilot, Actions, application security, supply chain security, platform governance, account management) are cut: on 2026-12-06 each URL answered 301 to the unfiltered changelog feed at blog.github.com/changelog/feed/, and the big row's own URL answers the same 301, so the `github-changelog` row below reads the same body. A restored filtered feed needs the depth-and-cadence comparison again (ANTENNA.md section 5).
     // BB-112 / Issues 39-42, main's ruling 2026-10-09: the Cloudflare surfaces THIS account runs (the watcher, the release mirror and the inbox Workers, KV, R2, Email Routing, Registrar, DNS), appended at the END so no earlier slot moves.
     // The status HISTORY by id (an incident that opened and closed between two hourly reads still shows), the per-product changelog feeds of the six products, and the four pages that size the Workers (Free plan limits and pricing, hashed from their .md form).
     // Not here, by the same ruling: the GitHub release feeds, the One Client feed and Workers AI belong to the commercial hub's list (kolwen.mjs).
@@ -60,5 +54,9 @@ export default {
     // UMB4-122 (a) (the owner 2026-11-28): a new release of CISA's ScubaGear, the week it is published. The SCuBA Microsoft 365 baselines live in the same repository as the tool and change with its releases (v2.0.0, 2026-10-22,
     // retired the Defender baseline into the Security Suite baseline), and the Kolwen tenant checklist is a snapshot of one baseline version. The releases feed is public, no token (read 2026-11-29: HTTP 200, ten entries, every title a bare tag).
     { id: 'scubagear', name: 'CISA ScubaGear releases (the SCuBA Microsoft 365 baselines)', url: 'https://github.com/cisagov/ScubaGear/releases.atom', kind: 'atom', everyHours: 24 },
+    // UMB4-230 (the owner 2026-12-06 11:2x): Claude's product-wide changelog, "New features and improvements across Claude" (20 entries on its first page, each at /changelog/<slug>; no feed: /changelog/rss.xml, /feed,
+    // .md and /rss each 404, read 2026-12-06). One HTML page of ~700 KB whose first entry link stands at ~78 KB, so the row reads further than the default 64 KB (bodyCap) and keys on the newest entry's OWN slug
+    // (an entry is news once, whatever its heading says); a page whose first link leaves the cap is a loud "no entry found". The page lists newest first (read 2026-12-06: Dec 4, 2026 first). Every 6 hours, like the platform changelogs.
+    { id: 'claude-changelog', name: 'Claude changelog (all products)', url: 'https://claude.com/changelog', kind: 'raw', keyPattern: '(?<=href="/changelog/)[a-z0-9][a-z0-9-]*(?=")', bodyCap: 163840, everyHours: 6 },
   ],
 };

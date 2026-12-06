@@ -9,6 +9,9 @@
 
 export const USER_AGENT = 'TheColliery-change-watcher/1 (+https://thecolliery.org)';
 export const BODY_CAP = 65536; // GitHub atom feeds run 6-780 KB with the newest entry first; 64 KB reaches the first stable entry of every list we ship
+// A source may read further than the default with `bodyCap` (UMB4-230): Claude's product-wide changelog is one HTML page of ~700 KB whose first entry link stands at ~78 KB. The ceiling keeps one source's
+// decode and scan inside the Free plan's 10 ms CPU per run (unmeasured, ANTENNA.md section 3); a page whose entry sits past its bodyCap is a loud `no entry found`, never a silent same.
+export const BODY_CAP_MAX = 262144;
 const ENTRY_LOOKAHEAD = 10;
 const FETCH_TIMEOUT_MS = 8000;
 const POOL = 6; // simultaneous outgoing connections per request on every plan (Cloudflare limits page)
@@ -22,7 +25,7 @@ const TITLE_CAP = 200; // a title in the mail and in state; a feed entry can car
 const UNSAFE = new RegExp('[\\x00-\\x20\\x7f-\\x9f' + String.fromCharCode(0x2028, 0x2029) + ']', 'g');
 const oneLine = (s) => String(s).replace(UNSAFE, ' ').replace(/ +/g, ' ').trim();
 const KINDS = ['atom', 'rss', 'headings', 'raw', 'incidents'];
-const SOURCE_FIELDS = ['id', 'name', 'url', 'kind', 'everyHours', 'ignoreTitle', 'tier', 'keyPattern', 'until'];
+const SOURCE_FIELDS = ['id', 'name', 'url', 'kind', 'everyHours', 'ignoreTitle', 'tier', 'keyPattern', 'until', 'bodyCap'];
 const DAY_MS = 86400000;
 // until: 'YYYY-MM-DD', the last UTC day the cron reads a source (a dated drop, 19c): the row stays in the registry and pickRun leaves it from the next day on
 const untilEnd = (s) => Date.parse(s.until + 'T00:00:00Z') + DAY_MS;
@@ -123,9 +126,11 @@ export async function keyFor(source, text, prev) {
   }
 }
 
-// A feed entry or an incident id is an IDENTITY, so a key that comes back (a feed retracts its newest entry, an incident falls out of the history and returns) is the same item and is not
-// reported twice: the last SEEN_MAX keys of such a source are remembered. A raw page or a heading list keys on its CONTENT, where a return to an earlier content is a real change, so they keep none.
+// A feed entry, an incident id or a `raw` row's pattern match (a release line, an entry slug) is an IDENTITY, so a key that comes back (a feed retracts its newest entry, an incident falls out of the history and
+// returns, a page's newest entry is replaced and restored) is the same item and is not reported twice: the last SEEN_MAX keys of such a source are remembered. A raw page WITHOUT a keyPattern or a heading list
+// keys on its CONTENT, where a return to an earlier content is a real change, so they keep none.
 const RECALL_KINDS = new Set(['atom', 'rss', 'incidents']);
+const recalls = (source) => RECALL_KINDS.has(source.kind) || (source.kind === 'raw' && Boolean(source.keyPattern));
 const SEEN_MAX = 8;
 const CLAIM_WINDOW_MS = 5 * 60 * 1000; // two overlapping runs start within seconds of each other; an older claim is a finished run's
 // the keys a source has shown, oldest first, the one now current last
@@ -141,10 +146,10 @@ export function pickRun(sources, hourNumber, max) {
   return { run: due.slice(0, max), deferred: due.slice(max) };
 }
 
-async function readCapped(response) {
+async function readCapped(response, cap = BODY_CAP) {
   const reader = response.body.getReader();
   const chunks = []; let got = 0;
-  while (got < BODY_CAP) {
+  while (got < cap) {
     const { done, value } = await reader.read();
     if (done) break;
     chunks.push(value); got += value.length;
@@ -153,7 +158,7 @@ async function readCapped(response) {
   const all = new Uint8Array(got);
   let at = 0;
   for (const c of chunks) { all.set(c, at); at += c.length; }
-  return new TextDecoder().decode(all.subarray(0, BODY_CAP));
+  return new TextDecoder().decode(all.subarray(0, cap));
 }
 
 // one source, one conditional GET. Never throws: a failure is a result.
@@ -165,14 +170,14 @@ export async function fetchSource(source, prev, fetchFn) {
     const r = await fetchFn(source.url, { headers, redirect: 'follow', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
     if (r.status === 304) return { source, status: 'same' };
     if (!r.ok) return { source, status: 'error', error: 'HTTP ' + r.status };
-    const body = await readCapped(r);
+    const body = await readCapped(r, source.bodyCap ?? BODY_CAP);
     const found = await keyFor(source, body, prev);
     // a feed of nothing but ignored entries (an alpha-only run of tags) has no news: quiet, not broken
     if (!found) return (source.kind === 'atom' || source.kind === 'rss') && /<(entry|item)[\s>]/i.test(body) ? { source, status: 'same' } : { source, status: 'error', error: 'no entry found' };
     const base = { source, key: found.key, to: found.title.slice(0, TITLE_CAP), link: found.link, etag: r.headers.get('etag') || '', lastModified: r.headers.get('last-modified') || '' };
     if (!prev?.key) return { ...base, status: 'new' };
     if (prev.key === found.key) return { ...base, status: 'same' };
-    if (RECALL_KINDS.has(source.kind) && prev.seen?.includes(found.key)) return { ...base, status: 'same', returning: true };
+    if (recalls(source) && prev.seen?.includes(found.key)) return { ...base, status: 'same', returning: true };
     // a feed that mints a new id on every render but shows the same title at the same link has no news (a raw file or a heading list has no such pair: its key IS its content)
     if ((source.kind === 'atom' || source.kind === 'rss') && prev.title === base.to && (prev.link === undefined || prev.link === base.link)) return { ...base, status: 'same' };
     // a page keyed on its CONTENT whose newest heading held still: still a change (an entry was edited or a section added below it), but its line cannot read "X -> X" or "? -> ?" (19c)
@@ -265,7 +270,7 @@ export async function runOnce({ config, kv, fetchFn, send, now, to, from, runId 
     const prev = state.sources[id];
     let entry;
     if (r.status === 'changed' || r.status === 'new') {
-      entry = answered({ ...prev, key: r.key, title: r.to, link: r.link, etag: r.etag, lastModified: r.lastModified, ...(RECALL_KINDS.has(r.source.kind) ? { seen: remember(prev, r.key) } : {}) });
+      entry = answered({ ...prev, key: r.key, title: r.to, link: r.link, etag: r.etag, lastModified: r.lastModified, ...(recalls(r.source) ? { seen: remember(prev, r.key) } : {}) });
       // a baseline is not a change: only the first run that baselines reports them (one hello digest); a source that comes due later is recorded silently
       if (r.status === 'changed' || firstEver) report.push(r);
     } else if (r.status === 'same' && r.returning) {
@@ -347,6 +352,7 @@ export function validateConfig(config) {
       if (s.kind !== 'raw') return `${s.id}: keyPattern belongs to a raw source`;
       try { new RegExp(s.keyPattern); } catch { return `${s.id}: keyPattern is not a valid pattern`; }
     }
+    if (s.bodyCap !== undefined && (!Number.isInteger(s.bodyCap) || s.bodyCap <= BODY_CAP || s.bodyCap > BODY_CAP_MAX)) return `${s.id}: bodyCap must be an integer above ${BODY_CAP} and at most ${BODY_CAP_MAX}`;
     if (s.ignoreTitle !== undefined) { try { new RegExp(s.ignoreTitle, 'i'); } catch { return `${s.id}: ignoreTitle is not a valid pattern`; } }
   }
   return null;

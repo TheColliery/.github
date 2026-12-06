@@ -493,15 +493,19 @@ test('no instance list names one URL twice (a second row for a feed is a second 
   }
 });
 
-test('thecolliery.mjs: GitHub\'s own changelog label feeds sit after the 25 platform rows (the stagger rule), copilot once, as RSS, every 2 or 6 hours; the Cloudflare rows close the list -- RED before UMB2-014', async () => {
+// UMB2-014 added GitHub's six label feeds; UMB4-230 cut them (the owner's rule, ANTENNA.md section 5): each answered 301 to the unfiltered feed at blog.github.com/changelog/feed/ on 2026-12-06, and the big row's own URL answers the same 301 (a body byte for byte the one `github-changelog` reads, 10 entries over 26.8 hours, the busiest 2-hour burst 3), so seven rows read one body.
+test('thecolliery.mjs: none of GitHub\'s six label feeds is listed (each redirects to the unfiltered feed), and the one `github-changelog` row that reads that feed stays -- RED before UMB4-230', async () => {
   const c = await load('thecolliery.mjs');
-  const labels = ['actions', 'application-security', 'supply-chain-security', 'platform-governance', 'account-management'];
-  const tail = c.sources.slice(25, 25 + labels.length);
-  assert.deepStrictEqual(tail.map((s) => s.url), labels.map((l) => `https://github.blog/changelog/label/${l}/feed/`));
-  for (const s of tail) { assert.strictEqual(s.kind, 'rss'); assert.ok([2, 6].includes(s.everyHours), s.id); assert.match(s.id, /^github-changelog-/); }
-  assert.strictEqual(c.sources.filter((s) => s.url === 'https://github.blog/changelog/label/copilot/feed/').length, 1, 'the sixth label, copilot, was already a row (copilot-changelog)');
-  assert.strictEqual(c.sources.indexOf(c.sources.find((s) => s.id === 'claude-code')), 0, 'no earlier slot moved');
-  assert.deepStrictEqual(idsOf(c).slice(0, 25), ['claude-code', 'codex', 'gemini-cli', 'antigravity', 'copilot-cli', 'copilot-changelog', 'cursor', 'cline', 'windsurf', 'devin', 'kiro', 'augment', 'goose', 'amp', 'opencode', 'roo-code', 'kilo-code', 'continue', 'aider', 'qwen-code', 'openhands', 'mistral-vibe', 'crush', 'zed', 'jules'], 'the first 25 keep their slots');
+  const labels = ['copilot', 'actions', 'application-security', 'supply-chain-security', 'platform-governance', 'account-management'];
+  for (const l of labels) assert.ok(!c.sources.some((s) => s.url.includes(`/changelog/label/${l}/`)), `the ${l} label feed is cut`);
+  assert.deepStrictEqual(idsOf(c).filter((id) => id === 'copilot-changelog' || id.startsWith('github-changelog-')), [], 'no label row id is left');
+  const g = c.sources.find((s) => s.id === 'github-changelog');
+  assert.deepStrictEqual([g?.url, g?.kind, g?.everyHours], ['https://github.blog/changelog/feed/', 'rss', 2], 'the big GitHub feed stays, as it was');
+  assert.strictEqual(c.sources.filter((s) => s.url.startsWith('https://github.blog/')).length, 1, 'one GitHub changelog row');
+  assert.deepStrictEqual(idsOf(c).slice(0, 24), ['claude-code', 'codex', 'gemini-cli', 'antigravity', 'copilot-cli', 'cursor', 'cline', 'windsurf', 'devin', 'kiro', 'augment', 'goose', 'amp', 'opencode', 'roo-code', 'kilo-code', 'continue', 'aider', 'qwen-code', 'openhands', 'mistral-vibe', 'crush', 'zed', 'jules'], 'the platform rows keep their order; copilot-changelog left');
+  assert.strictEqual(validateConfig(c), null);
+  const per = Array.from({ length: 168 }, (_, h) => pickRun(c.sources, h, 1e9).run.length);
+  assert.ok(Math.max(...per) <= c.maxPerRun && Math.max(...per) <= 45, `the busiest hour asks for ${Math.max(...per)} fetches`);
 });
 
 test('kolwen.mjs: the beat\'s rows and the two status watches stand after the allocation of 16l (the agent platforms, GitHub and CodeRabbit went to TheColliery)', async () => {
@@ -884,7 +888,7 @@ test('dedupe case 3, the incident list: an incident that drops out of the histor
   assert.strictEqual(sent.length, 1, 'and I4 returning is the same item');
 });
 
-test('dedupe case 3 is for feeds and incidents only: a raw page that returns to an earlier content IS a change (its key is its content)', async () => {
+test('dedupe case 3 is for feeds, incidents and raw rows with a keyPattern: a raw page WITHOUT a keyPattern that returns to an earlier content IS a change (its key is its content)', async () => {
   const kv = fakeKv(); const { sent, send } = counted();
   const U = 'https://example.invalid/page';
   const config = { instance: 'kolwen', maxPerRun: 5, sources: [{ id: 'pg', name: 'Page', url: U, kind: 'raw', everyHours: 1 }] };
@@ -1131,7 +1135,7 @@ test('thecolliery.mjs, the editor\'s survey of 2026-11-19: Claude Code\'s raw CH
   assert.strictEqual(cc.url, 'https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md');
   assert.strictEqual(cc.kind, 'raw'); assert.notStrictEqual(cc.tier, 'cold', 'read by the cron: the releases feed (cold) omits the hook and -p lines');
   // 27e: this pinned "last" while it was the newest row; the SkillEvaluator row now follows it, so it pins the slot it was appended at, which no later row moves
-  assert.strictEqual(idsOf(c).indexOf('claude-code-changelog'), 37, 'appended at the end of the list as it stood (the stagger rule), and no later row moved it');
+  assert.strictEqual(idsOf(c).indexOf('claude-code-changelog'), 31, 'appended at the end of the list as it stood (the stagger rule), and no later row moved it');
   const k = await keyFor(cc, '# Changelog\n\n## 2.1.328\n\n- Added a hook line\n\n## 2.1.327\n- older\n');
   assert.strictEqual(k.title, '## 2.1.328');
   assert.strictEqual((await keyFor(cc, '# Changelog\n\n## 2.1.328\n\n- Added a hook line, edited\n')).key, k.key, 'an edit inside the newest entry is not a new version');
@@ -1168,8 +1172,8 @@ test('thecolliery.mjs: the SkillEvaluator release watcher reads the releases fee
   assert.ok(s, 'the skillevaluator row is in the registry');
   assert.deepStrictEqual([s.name, s.url, s.kind, s.everyHours, s.tier], ['NVIDIA SkillEvaluator', 'https://github.com/NVIDIA/SkillEvaluator/releases.atom', 'atom', 24, undefined]);
   // 29a: this pinned "last" while it was the newest row; the IANA tz row now follows it, so it pins the slot it was appended at, which no later row moves
-  assert.strictEqual(idsOf(c).indexOf('skillevaluator'), 38, 'appended at the end of the list as it stood (the stagger rule)');
-  assert.strictEqual(idsOf(c).indexOf('claude-code-changelog'), 37, 'no earlier slot moved');
+  assert.strictEqual(idsOf(c).indexOf('skillevaluator'), 32, 'appended at the end of the list as it stood (the stagger rule)');
+  assert.strictEqual(idsOf(c).indexOf('claude-code-changelog'), 31, 'no earlier slot moved');
   const pick = (...titles) => parseFeed(atom(...titles), { ignoreTitle: s.ignoreTitle })?.title;
   const STABLE = 'stable: chore(ci): pin the verified SkillEvaluator 1.2.1 bundle (#895)';
   const BARE = 'v1.1.0: feat(reporting): add a GitHub Actions annotations report format (#794)';
@@ -1228,8 +1232,8 @@ test('thecolliery.mjs: the IANA tz release watcher reads the maintainer\'s tags 
   const s = c.sources.find((x) => x.id === 'iana-tz');
   assert.ok(s, 'the iana-tz row is in the registry');
   assert.deepStrictEqual([s.name, s.url, s.kind, s.everyHours, s.tier], ['IANA tz database releases', 'https://github.com/eggert/tz/tags.atom', 'atom', 24, undefined]);
-  assert.strictEqual(idsOf(c).indexOf('iana-tz'), 39, 'appended at the end of the list as it stood (the stagger rule); 29d put the ScubaGear row after it, so this pins its slot');
-  assert.strictEqual(idsOf(c).indexOf('skillevaluator'), 38, 'no earlier slot moved');
+  assert.strictEqual(idsOf(c).indexOf('iana-tz'), 33, 'appended at the end of the list as it stood (the stagger rule); 29d put the ScubaGear row after it, so this pins its slot');
+  assert.strictEqual(idsOf(c).indexOf('skillevaluator'), 32, 'no earlier slot moved');
   const pick = (text) => parseFeed(text, { ignoreTitle: s.ignoreTitle });
   const r = pick(TZ_SAMPLE);
   assert.deepStrictEqual([r.title, r.link, r.updated], ['2026f', 'https://github.com/eggert/tz/releases/tag/2026f', '2026-10-28T06:16:49Z'], 'the newest release tag of the saved feed');
@@ -1291,10 +1295,162 @@ test('thecolliery.mjs: the ScubaGear release watcher reads CISA\'s releases feed
   const s = c.sources.find((x) => x.id === 'scubagear');
   assert.ok(s, 'the scubagear row is in the registry');
   assert.deepStrictEqual([s.name, s.url, s.kind, s.everyHours, s.tier, s.ignoreTitle], ['CISA ScubaGear releases (the SCuBA Microsoft 365 baselines)', 'https://github.com/cisagov/ScubaGear/releases.atom', 'atom', 24, undefined, undefined]);
-  assert.strictEqual(idsOf(c).indexOf('scubagear'), c.sources.length - 1, 'appended at the end (the stagger rule)');
-  assert.strictEqual(idsOf(c).indexOf('iana-tz'), c.sources.length - 2, 'no earlier slot moved');
+  // UMB4-230: this pinned "last" while it was the newest row; the Claude changelog row now follows it, so it pins the slot it was appended at, which no later row moves
+  assert.strictEqual(idsOf(c).indexOf('scubagear'), 34, 'appended at the end of the list as it stood (the stagger rule)');
+  assert.strictEqual(idsOf(c).indexOf('iana-tz'), 33, 'no earlier slot moved');
   const r = parseFeed(SCUBA_SAMPLE, {});
   assert.deepStrictEqual([r.title, r.link, r.updated], ['v2.0.0', 'https://github.com/cisagov/ScubaGear/releases/tag/v2.0.0', '2026-10-22T21:22:11Z'], 'the newest release of the saved feed');
   const newer = SCUBA_SAMPLE.replace('<entry>', '<entry><id>tag:github.com,2008:Repository/516451110/v2.1.0</id><updated>2026-12-01T00:00:00Z</updated><link rel="alternate" href="https://github.com/cisagov/ScubaGear/releases/tag/v2.1.0"/><title>v2.1.0</title></entry><entry>');
   assert.strictEqual(parseFeed(newer, {}).title, 'v2.1.0', 'a new release at the top is what the watcher reports, so a change of key reaches the digest');
+});
+
+// UMB4-230 (the owner 2026-12-06): Claude's product-wide changelog joins TheColliery's instance. The page is one HTML document of about 700 KB whose first entry link stands at about 78 KB (read 2026-12-06),
+// past the 64 KB every source is read to, so the row carries its own `bodyCap`; the key is the newest entry's own slug (`/changelog/<slug>`), so an entry is news once whatever its heading says.
+const CLAUDE_KEY = '(?<=href="/changelog/)[a-z0-9][a-z0-9-]*(?=")';
+const bigPage = (padBytes, ...slugs) => '<html><head>' + 'x'.repeat(padBytes) + '</head><body><a href="/changelog?stage=beta">Beta</a>' + slugs.map((s, i) => `<article data-post=""><span>Dec ${4 - i}, 2026</span><h2><a href="/changelog/${s}">Title of ${s}</a></h2></article>`).join('') + '</body></html>';
+
+test('thecolliery.mjs: the Claude changelog row is the LAST row, a raw page keyed on the newest entry\'s own slug, read past the 64 KB default; the earlier slots hold and the busiest hour grows by one at most, inside the budget -- RED before UMB4-230', async () => {
+  const c = await load('thecolliery.mjs');
+  const s = c.sources.at(-1);
+  assert.deepStrictEqual([s.id, s.url, s.kind, s.everyHours, s.keyPattern], ['claude-changelog', 'https://claude.com/changelog', 'raw', 6, CLAUDE_KEY]);
+  const { BODY_CAP_MAX } = await import('./watcher.mjs');
+  assert.ok(BODY_CAP_MAX > BODY_CAP && s.bodyCap > BODY_CAP && s.bodyCap <= BODY_CAP_MAX, `bodyCap ${s.bodyCap} reaches past ${BODY_CAP} and stays under the ceiling ${BODY_CAP_MAX}`);
+  assert.ok(s.bodyCap >= 131072, 'the cap is well past the first entry link, which stood at about 78 KB on 2026-12-06 (a page that grows its head keeps its margin)');
+  assert.strictEqual(idsOf(c).at(-2), 'scubagear', 'appended at the end: no earlier slot moved');
+  assert.strictEqual(validateConfig(c), null);
+  const busiest = (list) => Math.max(...Array.from({ length: 168 }, (_, h) => pickRun(list, h, 1e9).run.length));
+  assert.ok(busiest(c.sources) <= c.maxPerRun && busiest(c.sources) <= 45, `the busiest hour asks for ${busiest(c.sources)} fetches against maxPerRun ${c.maxPerRun} and 50 subrequests`);
+  assert.ok(busiest(c.sources) - busiest(c.sources.slice(0, -1)) <= 1, 'one more source adds at most one fetch to the worst hour');
+});
+
+test('a source with a bodyCap is read that far and no further; the same page without one has no entry in its first 64 KB; the key is the newest slug, so a new entry is one change and a re-render is none -- RED before UMB4-230', async () => {
+  const src = { id: 'claude-changelog', name: 'Claude', url: 'https://example.invalid/changelog', kind: 'raw', keyPattern: CLAUDE_KEY };
+  const page = bigPage(77000, 'newest-entry', 'older-entry');
+  const route = (body) => ({ [src.url]: { body } });
+  const plain = await fetchSource(src, undefined, fakeFetch(route(page)));
+  assert.strictEqual(plain.status, 'error');
+  assert.match(plain.error, /no entry found/, 'past the default cap the entry is not seen, and the miss is loud');
+  const capped = { ...src, bodyCap: 163840 };
+  const first = await fetchSource(capped, undefined, fakeFetch(route(page)));
+  assert.deepStrictEqual([first.status, first.key, first.to], ['new', 'newest-entry', 'newest-entry']);
+  const same = await fetchSource(capped, { key: 'newest-entry', title: 'newest-entry' }, fakeFetch(route(bigPage(77100, 'newest-entry', 'older-entry'))));
+  assert.strictEqual(same.status, 'same', 'a render whose head moved but whose first entry holds still is no news');
+  const fresh = await fetchSource(capped, { key: 'newest-entry', title: 'newest-entry' }, fakeFetch(route(bigPage(77000, 'brand-new-entry', 'newest-entry'))));
+  assert.deepStrictEqual([fresh.status, fresh.from, fresh.to], ['changed', 'newest-entry', 'brand-new-entry']);
+  let pulled = 0;
+  const chunk = new TextEncoder().encode('x'.repeat(16384));
+  const stream = new ReadableStream({ pull(ctl) { pulled += chunk.length; ctl.enqueue(chunk); } });
+  const endless = await fetchSource({ ...capped, kind: 'raw', keyPattern: undefined }, undefined, async () => new Response(stream, { status: 200 }));
+  assert.strictEqual(endless.status, 'new');
+  assert.ok(pulled > BODY_CAP + 2 * chunk.length && pulled <= 163840 + 2 * chunk.length, 'pulled ' + pulled);
+});
+
+test('validateConfig: bodyCap is an integer above the default read and at most the ceiling -- RED before UMB4-230', () => {
+  const src = (over) => ({ id: 'a', name: 'A', url: 'https://example.invalid/a', kind: 'raw', everyHours: 1, ...over });
+  const bad = (o) => validateConfig({ instance: 'x', maxPerRun: 5, sources: [src(o)] });
+  assert.strictEqual(bad({ bodyCap: 163840 }), null);
+  for (const v of ['163840', 1.5, 1000, 65536, 262145, -1]) assert.match(bad({ bodyCap: v }) ?? 'accepted', /bodyCap must be an integer above 65536 and at most 262144/, JSON.stringify(v));
+});
+test('the README and the antenna note carry the bodyCap field and the big-or-small rule: per vendor, equal coverage, the same instance, a state page never covered -- RED before UMB4-230', () => {
+  const readme = fs.readFileSync(path.join(HERE, 'README.md'), 'utf8').replace(/\s+/g, ' ');
+  assert.match(readme, /`bodyCap`\*\* \(bytes/);
+  assert.match(readme, /Claude's product-wide changelog/);
+  const note = fs.readFileSync(path.join(HERE, 'ANTENNA.md'), 'utf8').replace(/\s+/g, ' ');
+  assert.match(note, /## 5\. Big feed or small feeds, per vendor/);
+  assert.match(note, /covers it EQUALLY and the big source sits in the SAME instance/);
+  assert.match(note, /A state page .* is a different kind of source and is never "covered" by a changelog/);
+  assert.match(note, /`bodyCap` \(bytes, above the default 64 KB/);
+});
+test('the README no longer says GitHub is watched by label, and the antenna note records the first cut and why -- RED before the UMB4-230 cut', () => {
+  const readme = fs.readFileSync(path.join(HERE, 'README.md'), 'utf8').replace(/\s+/g, ' ');
+  assert.doesNotMatch(readme, /by label/);
+  assert.match(readme, /GitHub's own changelog,/);
+  const note = fs.readFileSync(path.join(HERE, 'ANTENNA.md'), 'utf8').replace(/\s+/g, ' ');
+  assert.match(note, /The first cut: GitHub's six label feeds/);
+  assert.match(note, /each label URL answered 301 to `https:\/\/blog\.github\.com\/changelog\/feed\/`/);
+  assert.doesNotMatch(note, /The two lists today: TheColliery 41 sources/);
+});
+// UMB4-230 third push (the auditor's 06s, main's rulings of 2026-12-06 13:1x): a raw row WITH a keyPattern keys on an item (a release line, an entry slug), so it keeps its recent keys like a feed and an item is news once; the exact edges of bodyCap; the docs say what the code and the sources say.
+const rawPatternConfig = (row = {}) => ({ instance: 'thecolliery', maxPerRun: 5, sources: [{ id: 'pg', name: 'Page', url: 'https://example.invalid/page', kind: 'raw', keyPattern: CLAUDE_KEY, bodyCap: 163840, everyHours: 1, ...row }] });
+
+test('a raw row WITH a keyPattern keeps its recent keys: A, B, A reports B once and never A again, and a slug never seen is still news -- RED before the 06s.5 ruling', async () => {
+  const kv = fakeKv(); const { sent, send } = counted();
+  const config = rawPatternConfig();
+  const U = config.sources[0].url;
+  const run = (n, ...slugs) => runWith({ kv, routes: { [U]: { body: bigPage(1000, ...slugs) } }, send, now: DT0 + n * HOUR, config });
+  await run(0, 'entry-a', 'entry-0');
+  assert.strictEqual(sent.length, 1, 'the hello digest');
+  await run(1, 'entry-b', 'entry-a');
+  assert.strictEqual(sent.length, 2, 'B is news');
+  const back = await run(2, 'entry-a', 'entry-0');
+  assert.deepStrictEqual([back.changed, back.emailed], [0, false]);
+  assert.strictEqual(sent.length, 2, 'A, which was reported, is not news when it is the newest again');
+  assert.strictEqual(JSON.parse(kv.store.state).sources.pg.key, 'entry-a', 'the stored newest follows the page');
+  await run(3, 'entry-c', 'entry-a');
+  assert.strictEqual(sent.length, 3, 'C was never seen');
+  await run(4, 'entry-b', 'entry-c');
+  assert.strictEqual(sent.length, 3, 'B was seen two reports ago: still no news');
+});
+
+test('Windsurf\'s real row is covered by the same rule: a release line that becomes the newest again is not reported twice, a new one is -- RED before the 06s.5 ruling', async () => {
+  const c = await load('thecolliery.mjs');
+  const row = c.sources.find((s) => s.id === 'windsurf');
+  assert.ok(row && row.kind === 'raw' && row.keyPattern, 'Windsurf is a raw row with a keyPattern');
+  const kv = fakeKv(); const { sent, send } = counted();
+  const config = { instance: 'thecolliery', maxPerRun: 5, sources: [{ ...row, everyHours: 1 }] };
+  const page = (v) => `# Changelog\n\n**${v}**\n- a line\n\n**v1.0.0**\n- first\n`;
+  const run = (n, v) => runWith({ kv, routes: { [row.url]: { body: page(v) } }, send, now: DT0 + n * HOUR, config });
+  await run(0, 'v1.2.0');
+  await run(1, 'v1.3.0');
+  assert.strictEqual(sent.length, 2, 'hello, then v1.3.0');
+  await run(2, 'v1.2.0');
+  assert.strictEqual(sent.length, 2, 'v1.2.0 returning is not news');
+  await run(3, 'v1.4.0');
+  assert.strictEqual(sent.length, 3, 'v1.4.0 was never seen');
+});
+
+test('the Claude changelog row recalls a slug the same way, end to end through its real configuration -- RED before the 06s.5 ruling', async () => {
+  const c = await load('thecolliery.mjs');
+  const row = c.sources.at(-1);
+  assert.strictEqual(row.id, 'claude-changelog');
+  const kv = fakeKv(); const { sent, send } = counted();
+  const config = { instance: 'thecolliery', maxPerRun: 5, sources: [{ ...row, everyHours: 1 }] };
+  const run = (n, ...slugs) => runWith({ kv, routes: { [row.url]: { body: bigPage(77000, ...slugs) } }, send, now: DT0 + n * HOUR, config });
+  await run(0, 'one', 'zero');
+  await run(1, 'two', 'one');
+  await run(2, 'one', 'zero');
+  assert.strictEqual(sent.length, 2, 'hello, then two; one coming back is not news');
+});
+
+test('bodyCap\'s two exact edges are allowed: 65537 (one byte above the default) and 262144 (the ceiling itself); 65536 and 262145 are not', () => {
+  const src = (o) => ({ id: 'pg', name: 'P', url: 'https://example.invalid/p', kind: 'raw', everyHours: 6, ...o });
+  const check = (bodyCap) => validateConfig({ instance: 'x', maxPerRun: 5, sources: [src({ bodyCap })] });
+  assert.strictEqual(check(65537), null);
+  assert.strictEqual(check(262144), null);
+  assert.notStrictEqual(check(65536), null);
+  assert.notStrictEqual(check(262145), null);
+});
+
+test('the docs say what the sources and the code say: the owner\'s words verbatim with their times, "may move", the redirect as read, the depth comparison required again, a cut moves every later slot, the kinds table and the recall rule -- RED before the 06s fixes', () => {
+  const read = (f) => fs.readFileSync(path.join(HERE, f), 'utf8').replace(/\s+/g, ' ');
+  const note = read('ANTENNA.md');
+  assert.match(note, /\(11:2x\)[^"]*"เพิ่ม แล้วก็ถ้ารายย่อย \+ รายใหญ่เท่ากัน เราอาจจะตัดรายย่อยทิ้งได้"/);
+  assert.match(note, /\(11:3x\)[^"]*"ถ้าเป็นแบบที่ว่าใช้โปรดักซ์น้อย เราใช้ตัวย่อยไปก่อน แต่ถ้าเริ่มใช้โปรดักซ์เยอะขึ้น ก็อาจจะต้องขยับตัวใหญ่"/);
+  assert.match(note, /and may move to the vendor's big changelog as its use widens/);
+  assert.doesNotMatch(note, /and moves to the vendor's big changelog/);
+  assert.doesNotMatch(note, /the same minute/);
+  assert.match(note, /each label URL answered 301 to `https:\/\/blog\.github\.com\/changelog\/feed\/`/);
+  assert.match(note, /the big row's own URL \(`github\.blog\/changelog\/feed\/`\) answered the same 301 to the same place/);
+  assert.match(note, /justified by those identical bodies and by nothing more/);
+  assert.match(note, /the depth-and-cadence comparison of this section is made again before the cut is trusted/);
+  assert.doesNotMatch(note, /so the cut stands/);
+  assert.match(note, /A cut moves every later slot/);
+  assert.match(note, /`until` or `tier: 'cold'` drops a row from the cron without moving them/);
+  const readme = read('README.md');
+  assert.match(readme, /a hash of the first 64 KB \(the first `bodyCap` bytes when the source sets one\), or, with a `keyPattern`, the first match of the pattern/);
+  assert.match(readme, /A `raw` source WITH a `keyPattern` keeps them too/);
+  assert.doesNotMatch(readme, /A `raw` or `headings` source keeps none/);
+  const reg = fs.readFileSync(path.join(HERE, 'sources', 'thecolliery.mjs'), 'utf8').replace(/\s+/g, ' ');
+  assert.match(reg, /answered 301 to the unfiltered changelog feed at blog\.github\.com\/changelog\/feed\//);
+  assert.match(reg, /an entry is news once/);
 });
