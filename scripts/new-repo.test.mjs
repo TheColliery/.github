@@ -1026,8 +1026,8 @@ test('new-repo.mjs --directory takes only what libyaml\'s reader allows: U+FFFE 
   }
 });
 
-test('new-repo.mjs --directory still takes what the reader allows beside the refused ones: U+FFFD, a private-use letter and an astral emoji', () => {
-  for (const value of ['/a' + String.fromCharCode(0xfffd) + 'b', '/a' + String.fromCharCode(0xe000) + 'b', '/a' + String.fromCodePoint(0x1f600) + 'b']) {
+test('new-repo.mjs --directory still takes what the reader allows beside the refused ones: the tilde (the top of the ASCII range), U+D7FF (the top of the range below the surrogates), U+FFFD, a private-use letter, an astral emoji and U+10FFFF (the top of the last plane)', () => {
+  for (const value of ['/a~b', '/a' + String.fromCharCode(0xd7ff) + 'b', '/a' + String.fromCharCode(0xfffd) + 'b', '/a' + String.fromCharCode(0xe000) + 'b', '/a' + String.fromCodePoint(0x1f600) + 'b', '/a' + String.fromCodePoint(0x10ffff) + 'b']) {
     const target = path.join(scratchDir(), 'r');
     const res = run(['private-working', '--overlay', 'npm-dependabot', '--name', 'x', '--directory', value, target]);
     const file = path.join(target, '.github', 'dependabot.yml');
@@ -1082,4 +1082,18 @@ test('the published-code skeleton\'s own dependabot.yml comment says what its gr
   assert.doesNotMatch(t, /every action bump, whatever/, 'the comment claims no more than the group does');
   assert.match(t, /every action version update, whatever its size/);
   assert.match(t, /A security update is not in the group/);
+  // GitHub Docs, "Dependency graph supported package ecosystems": for GitHub Actions an alert is generated only for an action that uses semantic versioning, not a SHA; a security update follows an alert
+  assert.match(t, /it opens only after Dependabot raises an alert/, 'a security update follows an alert');
+  assert.match(t, /GitHub raises no alert for an action pinned to a commit SHA/, 'and the skeleton pins every action to a SHA');
+  assert.doesNotMatch(t, /opens its own pull request when the advisory lands/, 'the old sentence promised a security update the skeleton\'s pins never get');
+});
+
+test('every site of the group claim says "version update": the pattern file\'s headline and the template test\'s title no longer say "every action bump", and the README example names the current drive, not one letter', () => {
+  const root = path.join(path.dirname(SCRIPT), '..');
+  const pattern = fs.readFileSync(path.join(root, 'SKILL-REPO-PATTERN.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('- **`dependabot.yml` puts every action'));
+  assert.ok(pattern.startsWith('- **`dependabot.yml` puts every action version update into ONE weekly PR, MUST'), pattern.slice(0, 100));
+  assert.doesNotMatch(fs.readFileSync(path.join(root, 'scripts', 'template-workflows.test.mjs'), 'utf8'), /one weekly group for every action bump/);
+  const readme = fs.readFileSync(path.join(NPM_OVERLAY_DIR, 'OVERLAY-README.md'), 'utf8');
+  assert.match(readme.replace(/\s+/g, ' '), /would land under `\\c\\\.\.\.` on the current drive/);
+  assert.doesNotMatch(readme, /folder named `C:/);
 });
