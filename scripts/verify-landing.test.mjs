@@ -8,9 +8,12 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { verifyLanding } from './verify-landing.mjs';
 
-// hermetic fixture builder — sandboxed under os.tmpdir(), cleaned by the caller
+// hermetic fixture builder — sandboxed under os.tmpdir(); each caller removes its own folder, and the hook below removes any a failed assertion left (UMB4-232)
+const made = [];
+test.after(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
 function fixture(build) {
   const root = mkdtempSync(join(tmpdir(), 'verify-landing-'));
+  made.push(root);
   try { build(root); return root; } catch (e) { rmSync(root, { recursive: true, force: true }); throw e; }
 }
 const write = (root, rel, content) => {

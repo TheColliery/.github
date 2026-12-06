@@ -3469,6 +3469,8 @@ test('config-keys.mjs: the undeclared keys are listed in code unit order, whatev
 // when that write throws while the file loads. scratchSites reads every `mkdtempSync` under the temp folder in a test file and says whether the line
 // after it (comments skipped) puts the folder in the file's made list or its own exit handler, or whether a `try` below it has a `finally` that
 // removes it with no assertion before the removal. A module-level `after` hook counts only where no top-level write follows it before the first test.
+// Only a declaration that cannot throw (a pure path.join of names, a plain property read) may sit between the folder and its guard; a made list guards only
+// where an after hook or exit handler drains it; a `finally` counts only inside the try statement it ends (the search stops at the function's end).
 // A site inside a string (a fixture the file writes for a child) is not a site. The ratchet is zero: a new unguarded site is a finding, never a count to raise.
 function scratchSites(text) {
   const lines = text.split(/\r?\n/);
@@ -3477,6 +3479,11 @@ function scratchSites(text) {
   const WRITE = /\b(?:writeFileSync|mkdirSync|appendFileSync|copyFileSync|cpSync|symlinkSync|renameSync)\(/;
   const codeAfter = (i) => { for (let j = i + 1; j < lines.length; j++) { const t = lines[j].trim(); if (t && !t.startsWith('//')) return j; } return -1; };
   const indentOf = (l) => /^\s*/.exec(l)[0].length;
+  // a declaration between the folder and the line that guards it may be hopped only if its initializer cannot throw: a pure path.join/resolve of names, or a plain property read
+  const SAFE_INIT = /^\s*(?:const|let)\s+\w+\s*=\s*(?:(?:path\.)?(?:join|resolve)\([^()]*\)|[\w.$]+)\s*;?\s*(?:\/\/.*)?$/;
+  // a made list guards nothing unless a hook drains it: an after hook or an exit handler whose body removes what the list holds
+  const drained = lines.some((l, x) => /(?:^|[^\w.$])(?:test\.)?after\(|process\.(?:on|once)\(\s*['"]exit['"]/.test(l)
+    && /\b(?:made|MADE)\b/.test(lines.slice(x, x + 8).join('\n')) && /(?:rmSync|removeTree|rimraf)\(/.test(lines.slice(x, x + 8).join('\n')));
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const m = SITE.exec(line);
@@ -3485,18 +3492,19 @@ function scratchSites(text) {
     if (before.includes('`') || (before.match(/'/g) || []).length % 2 === 1 || (before.match(/"/g) || []).length % 2 === 1) continue;
     const decl = /^(\s*)(?:const|let)\s+(\w+)\s*=\s*(?:fs\.)?mkdtempSync\(/.exec(line);
     const site = { line: i + 1, name: decl ? decl[2] : null, guarded: false, why: '' };
-    if (!decl && /\b(?:made|MADE)\.push\(/.test(line)) { site.guarded = true; site.why = 'a helper that pushes'; sites.push(site); continue; }
+    if (!decl && /\b(?:made|MADE)\.push\(/.test(line)) { site.guarded = drained; site.why = drained ? 'a helper that pushes' : 'a helper that pushes into a list no after hook or exit handler drains'; sites.push(site); continue; }
     sites.push(site);
     if (!decl) { site.why = 'the folder has no name a removal can name'; continue; }
     const name = decl[2];
     const named = new RegExp(`\\b${name}\\b`);
     const listed = new RegExp(`\\b(?:made|MADE)\\b.*\\b${name}\\b`);
-    if (new RegExp(`\\.push\\(\\s*${name}\\s*\\)`).test(line.slice(m.index))) { site.guarded = true; site.why = 'pushed on its own line'; continue; }
+    const NOT_DRAINED = 'the list it joins is drained by no after hook or exit handler';
+    if (new RegExp(`\\.push\\(\\s*${name}\\s*\\)`).test(line.slice(m.index))) { site.guarded = drained; site.why = drained ? 'pushed on its own line' : NOT_DRAINED; continue; }
     let n = codeAfter(i);
-    for (let hop = 0; hop < 4 && n >= 0 && /^\s*(?:const|let)\s/.test(lines[n]) && !listed.test(lines[n]) && !WRITE.test(lines[n]) && !/^\s*(?:const|let)\s+\w+\s*=\s*(?:fs\.)?mkdtempSync/.test(lines[n]); hop++) n = codeAfter(n);
+    for (let hop = 0; hop < 4 && n >= 0 && SAFE_INIT.test(lines[n]) && !listed.test(lines[n]); hop++) n = codeAfter(n);
     if (n < 0) { site.why = 'end of file'; continue; }
     const next = lines[n];
-    if (listed.test(next)) { site.guarded = true; site.why = 'the next line lists it'; continue; }
+    if (listed.test(next)) { site.guarded = drained; site.why = drained ? 'the next line lists it' : NOT_DRAINED; continue; }
     if (/process\.(?:on|once)\(\s*['"]exit['"]/.test(next) && named.test(next)) { site.guarded = true; site.why = 'the next line is an exit handler'; continue; }
     if (/^\s*(?:test\.)?after\(/.test(next) && named.test(next)) {
       let write = 0;
@@ -3510,8 +3518,15 @@ function scratchSites(text) {
     }
     if (/^\s*try\s*\{/.test(next)) {
       const ti = indentOf(next);
+      // the finally must belong to THIS try statement: the search ends at the first line that leaves it (the function's own end, or a statement after it)
       let k = n + 1;
-      while (k < lines.length && !(/^\s*\}\s*finally\b/.test(lines[k]) && indentOf(lines[k]) === ti)) k++;
+      for (; k < lines.length; k++) {
+        if (!lines[k].trim()) continue;
+        const ind = indentOf(lines[k]);
+        if (ind < ti || (ind === ti && !/^\s*\}/.test(lines[k]))) { k = lines.length; break; }
+        if (ind === ti && /^\s*\}\s*finally\b/.test(lines[k])) break;
+        if (ind === ti && !/^\s*\}\s*catch\b/.test(lines[k])) { k = lines.length; break; }
+      }
       if (k < lines.length) {
         const fin = [lines[k]];
         if (!/\}\s*finally\s*\{.*\}\s*;?\s*$/.test(lines[k])) for (let q = k + 1; q < lines.length && !(/^\s*\}/.test(lines[q]) && indentOf(lines[q]) === ti); q++) fin.push(lines[q]);
@@ -3532,10 +3547,12 @@ function scratchSites(text) {
 test('scratchSites: each way a test leaves its scratch folder after a red run is a finding, and each closed form is not -- RED before UMB4-232 (the rule had no reader)', () => {
   const W = (...l) => scratchSites(l.join('\n'));
   const MK = (v) => `const ${v} = fs.mkdtempSync(path.join(os.tmpdir(), "x-"));`;
+  const DRAIN = 'test.after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });';
+  const DRAIN_M = DRAIN.replace('made', 'MADE');
   assert.deepEqual(W('test("a", () => {', '  ' + MK('dir'), '  fs.writeFileSync(path.join(dir, "f"), "x");', '  assert.ok(true);', '  fs.rmSync(dir, { recursive: true, force: true });', '});').map((s) => s.guarded), [false], 'a removal on the last line is skipped by a failed assertion');
   assert.deepEqual(W('function scratch() {', '  return fs.mkdtempSync(path.join(os.tmpdir(), "x-"));', '}').map((s) => s.guarded), [false], 'a folder returned unnamed is never removed by anything');
-  assert.deepEqual(W('  ' + MK('dir'), '  MADE.push(dir);').map((s) => s.guarded), [true], 'the next line lists it');
-  assert.deepEqual(W('const mk = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "x-")); made.push(d); return d; };').map((s) => s.guarded), [true], 'a helper that pushes on its own line');
+  assert.deepEqual(W(DRAIN_M, '  ' + MK('dir'), '  MADE.push(dir);').map((s) => s.guarded), [true], 'the next line lists it');
+  assert.deepEqual(W(DRAIN, 'const mk = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "x-")); made.push(d); return d; };').map((s) => s.guarded), [true], 'a helper that pushes on its own line');
   assert.deepEqual(W(MK('BOX'), 'test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));', 'const HOME = path.join(BOX, "h");', 'test("a", () => {});').map((s) => s.guarded), [true], 'a module-level hook with nothing written before the first test');
   assert.deepEqual(W(MK('BOX'), 'test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));', 'fs.mkdirSync(path.join(BOX, "h"));', 'test("a", () => {});').map((s) => s.guarded), [false], 'a module-level hook is skipped when a top-level write after it throws');
   assert.deepEqual(W(MK('BOX'), 'fs.writeFileSync(path.join(BOX, "g"), "");', 'process.once("exit", () => fs.rmSync(BOX, { recursive: true, force: true }));').map((s) => s.guarded), [false], 'a write between the folder and its handler');
@@ -3544,6 +3561,21 @@ test('scratchSites: each way a test leaves its scratch folder after a red run is
   assert.deepEqual(W('  ' + MK('dir'), '  try {', '    run(dir);', '  } finally {', '    assert.ok(ok(dir));', '    fs.rmSync(dir, { recursive: true, force: true });', '  }').map((s) => s.guarded), [false], 'a finally that asserts before it removes');
   assert.deepEqual(W('  ' + MK('dir'), '  try {', '    run(dir);', '  } catch (e) { throw e; }').map((s) => s.guarded), [false], 'a try with no finally');
   assert.deepEqual(W('  ' + MK('dir'), '  try {', '    run(dir);', '  } finally { cleanup(); }').map((s) => s.guarded), [false], 'a finally that does not remove this folder');
+  // the patrol's three comments on the first push (UMB4-232): each planted case failed the reader before it was fixed
+  assert.deepEqual(W('const made = [];', DRAIN, '  ' + MK('dir'), '  const setup = (() => { throw new Error("setup"); })();', '  made.push(dir);').map((s) => s.guarded), [false], 'a declaration that can throw between the folder and its list (an immediately-invoked function)');
+  assert.deepEqual(W('const made = [];', DRAIN, '  ' + MK('dir'), '  const probe = compute(dir);', '  made.push(dir);').map((s) => s.guarded), [false], 'a declaration that calls something between the folder and its list');
+  assert.deepEqual(W('const made = [];', DRAIN, '  ' + MK('dir'), '  const link = path.join(dir, "link");', '  const orig = fs.fstatSync;', '  made.push(dir);').map((s) => s.guarded), [true], 'a pure path.join and a plain property read cannot throw, so the hop over them stays');
+  assert.deepEqual(W('const made = [];', '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [false], 'a list nothing drains is no removal');
+  assert.deepEqual(W('const made = [];', DRAIN, '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [true], 'a list a test.after hook drains');
+  assert.deepEqual(W('const MADE = [];', 'process.once("exit", () => { for (const d of MADE) fs.rmSync(d, { recursive: true, force: true }); });', '  const mk = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "x-")); MADE.push(d); return d; };').map((s) => s.guarded), [true], 'a helper that pushes into a list an exit handler drains');
+  assert.deepEqual(W('const made = [];', '  const mk = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "x-")); made.push(d); return d; };').map((s) => s.guarded), [false], 'a helper that pushes into a list nothing drains');
+  const HELPER = ['function fixture(build) {', '  ' + MK('root'), '  try { build(root); return root; } catch (e) { fs.rmSync(root, { recursive: true, force: true }); throw e; }', '}'];
+  const CALLER = ['test("a", () => {', '  const root = fixture(() => {});', '  try {', '    run(root);', '  } finally { fs.rmSync(root, { recursive: true, force: true }); }', '});'];
+  assert.deepEqual(W(...HELPER, ...CALLER).map((s) => s.guarded), [false], 'a helper that returns the folder: a finally in a later function is the caller\'s own removal, not the helper\'s');
+  assert.deepEqual(W('function f() {', '  ' + MK('dir'), '  try {', '    run(dir);', '  } catch (e) { throw e; }', '}', 'function g() {', '  try {', '    run();', '  } finally { fs.rmSync(dir, { recursive: true, force: true }); }', '}').map((s) => s.guarded), [false], 'a finally past the end of the function holding the try');
+  assert.deepEqual(W('const made = [];', 'test.after(() => { console.log(made); });', '  ' + MK('dir'), '  made.push(dir);').map((s) => s.guarded), [false], 'a hook that names the list but removes nothing drains nothing');
+  assert.deepEqual(W('const made = [];', '  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "x-")); made.push(dir);').map((s) => s.guarded), [false], 'a push on the folder own line is no removal either, with no hook that drains');
+  assert.deepEqual(W('  ' + MK('dir'), '  try {', '    run(dir);', '  } catch (e) {', '    log(e);', '  } finally {', '    fs.rmSync(dir, { recursive: true, force: true });', '  }').map((s) => s.guarded), [true], 'a catch before the finally is still one try statement');
 });
 
 test('every folder a test file makes under the temp folder is removed by something a failed assertion or a throw at load cannot skip: the ratchet is zero, over every test file CI runs, in scripts/ and templates/ -- RED before UMB4-232 for each leaking site', () => {
