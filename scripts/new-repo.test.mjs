@@ -1026,8 +1026,8 @@ test('new-repo.mjs --directory takes only what libyaml\'s reader allows: U+FFFE 
   }
 });
 
-test('new-repo.mjs --directory still takes what the reader allows beside the refused ones: the tilde (the top of the ASCII range), U+D7FF (the top of the range below the surrogates), U+FFFD, a private-use letter, an astral emoji and U+10FFFF (the top of the last plane)', () => {
-  for (const value of ['/a~b', '/a' + String.fromCharCode(0xd7ff) + 'b', '/a' + String.fromCharCode(0xfffd) + 'b', '/a' + String.fromCharCode(0xe000) + 'b', '/a' + String.fromCodePoint(0x1f600) + 'b', '/a' + String.fromCodePoint(0x10ffff) + 'b']) {
+test('new-repo.mjs --directory still takes what the reader allows beside the refused ones: the tilde (the top of the ASCII range), U+D7FF (the top of the range below the surrogates), U+FFFD, a private-use letter, an astral emoji and U+10FFFD (the top of the last plane below U+10FFFF, which a Windows argument cannot carry on Node 22)', () => {
+  for (const value of ['/a~b', '/a' + String.fromCharCode(0xd7ff) + 'b', '/a' + String.fromCharCode(0xfffd) + 'b', '/a' + String.fromCharCode(0xe000) + 'b', '/a' + String.fromCodePoint(0x1f600) + 'b', '/a' + String.fromCodePoint(0x10fffd) + 'b']) {
     const target = path.join(scratchDir(), 'r');
     const res = run(['private-working', '--overlay', 'npm-dependabot', '--name', 'x', '--directory', value, target]);
     const file = path.join(target, '.github', 'dependabot.yml');
