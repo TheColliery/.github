@@ -14,6 +14,15 @@ import { sandboxEnv } from './lib/sandbox-env.mjs';
 // the folder a child of these tests takes for its home and temp folder when a test has none of its own
 const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'doc-refs-box-'));
 test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
+// every folder this file makes is removed when the file ends, even where a failed assertion skipped the test's own removal; each removal is attempted and a failed one is thrown, never swallowed
+const MADE = [];
+test.after(() => {
+  const errors = [];
+  for (const dir of MADE) {
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 }); } catch (e) { errors.push(e); }
+  }
+  if (errors.length) throw new AggregateError(errors, `could not remove ${errors.length} scratch folder(s)`);
+});
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'doc-refs.mjs');
 
@@ -22,7 +31,9 @@ function run(rootDir) {
 }
 
 function scratchRoot() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'doc-refs-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'doc-refs-test-'));
+  MADE.push(dir);
+  return dir;
 }
 
 function write(p, content) {
@@ -141,6 +152,7 @@ test('doc-refs.mjs: a single-quoted or parenthesised title, and an angle-bracket
 test('doc-refs.mjs: a link resolving OUTSIDE the repo root is dangling even when the target file exists on disk (e682aa7)', () => {
   const root = scratchRoot();
   const outside = path.join(path.dirname(root), `doc-refs-outside-${path.basename(root)}.md`);
+  MADE.push(outside);
   write(outside, 'a real file, just not inside this repo\n');
   write(path.join(root, 'README.md'), '[escapes](../' + path.basename(outside) + ') is not mine.\n');
   const res = run(root);

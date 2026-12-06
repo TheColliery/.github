@@ -13,6 +13,15 @@ import { checkConfigKeys } from '../templates/overlay-coal-skill/scripts/lib/con
 // the folder a child of these tests takes for its home and temp folder when a test has none of its own
 const PROBE_BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-probe-box-'));
 test.after(() => fs.rmSync(PROBE_BOX, { recursive: true, force: true }));
+// every folder this file makes is removed when the file ends, even where a failed assertion skipped the test's own removal; each removal is attempted and a failed one is thrown, never swallowed
+const MADE = [];
+test.after(() => {
+  const errors = [];
+  for (const dir of MADE) {
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 }); } catch (e) { errors.push(e); }
+  }
+  if (errors.length) throw new AggregateError(errors, `could not remove ${errors.length} scratch folder(s)`);
+});
 
 // GitHub's own context-availability table (docs: contexts.md, "jobs.<job_id>.if") allows only
 // always/cancelled/success/failure at JOB level -- hashFiles is available at STEP level only.
@@ -125,6 +134,7 @@ test('private-working pre-push fails CLOSED when node is missing (exit 1, says s
 test('private-working pre-push refuses (exit 1) and names scripts/gate.mjs when the scaffold has no gate script yet', (t) => {
   if (!hasTool('sh', ['-c', 'exit 0']) || !hasTool('git', ['--version'])) { t.skip('no sh or git on PATH'); return; }
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'pw-prepush-'));
+  MADE.push(repo);
   try {
     assert.equal(spawnSync('git', ['init', '-q'], { cwd: repo, env: sandboxEnv(repo), timeout: 30000 }).status, 0);
     // the hook looks for \`node\` on PATH: a runner has it there; a shell that started this node by its absolute path (a WSL clone, 2026-11-12) does not, and the hook then says "node not found" instead
@@ -870,6 +880,7 @@ const GH_STUB = [
 ].join('\n');
 function runGate(env, body = runBody(stepBySubstr(wfLines('create-release.yml'), GATE_NAME))) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-run-'));
+  MADE.push(dir);
   const outFile = path.join(dir, 'output.txt');
   fs.writeFileSync(outFile, '');
   // The script goes to bash as a FILE, not as `-c <text>`: the gate step passed Git Bash's 8,186-character limit on one argument (AGENTS.md, Hard-won lessons), and a cut
@@ -1004,6 +1015,7 @@ test('the moved-tag step: a tag that still names the verified object passes, a t
   for (const f of BOTH) {
     const body = runBody(stepBySubstr(wfLines(f), MOVED_NAME));
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'moved-tag-'));
+    MADE.push(dir);
     try {
       const env = { PATH: process.env.PATH, Path: process.env.Path, SystemRoot: process.env.SystemRoot, SYSTEMROOT: process.env.SYSTEMROOT, HOME: dir, USERPROFILE: dir, XDG_CONFIG_HOME: dir, TEMP: dir, TMP: dir, TMPDIR: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(dir, 'gc') };
       fs.writeFileSync(path.join(dir, 'gc'), '');
@@ -1112,6 +1124,7 @@ const REPOINT_GH = [
 function runRepoint(wfName, env) {
   const body = runBody(stepBySubstr(wfLines(wfName), REPOINT_NAME));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'repoint-run-'));
+  MADE.push(dir);
   const calls = path.join(dir, 'calls.txt');
   fs.writeFileSync(calls, '');
   const r = spawnSync('bash', ['-c', `${REPOINT_GH}\n${body}`], { encoding: 'utf8', timeout: 30000, cwd: dir, env: sandboxEnv(dir, { CALLS: calls, OLD_TAG: 'v0.1.0-beta.1', RELEASE_TAG: 'v0.1.0-beta.2', ...env }) });
@@ -1142,6 +1155,7 @@ test('re-point step (both canon workflows): the old Release goes back to a draft
 function runEnsure(wfName, env) {
   const body = runBody(stepBySubstr(wfLines(wfName), 'Ensure the GitHub Release exists'));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ensure-run-'));
+  MADE.push(dir);
   const calls = path.join(dir, 'calls.txt');
   fs.writeFileSync(calls, '');
   for (const [f, text] of [['release-title.txt', 'v0.1.0-beta.2 - summary'], ['release-body.md', 'body'], ['release-prerelease.txt', 'true'], ['release-latest.txt', 'false']]) fs.writeFileSync(path.join(dir, f), text);
@@ -1224,6 +1238,7 @@ const HAS_ZIP = haveTool('zip');
 const stepRun = (name) => runBody(stepBySubstr(wfLines('claude-ai-zips.yml'), name));
 function inTemp(prefix, setup, body) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  MADE.push(dir);
   try {
     fs.mkdirSync(path.join(dir, 'dist-claude-ai'));
     setup(path.join(dir, 'dist-claude-ai'));
@@ -1342,6 +1357,7 @@ test('article check.yml carries the GitBook-commit guard: a default-branch push 
 const gitIn = (dir, ...a) => spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', timeout: 30000, env: sandboxEnv(dir, { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' }) });
 function guardRun(subjects, mode) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gitbook-guard-'));
+  MADE.push(dir);
   try {
     gitIn(dir, 'init', '-q', '-b', 'main'); gitIn(dir, 'config', 'commit.gpgsign', 'false');
     const shas = subjects.map((s, i) => { fs.writeFileSync(path.join(dir, 'f.txt'), String(i)); gitIn(dir, 'add', '-A'); gitIn(dir, 'commit', '-q', '-m', s); return gitIn(dir, 'rev-parse', 'HEAD').stdout.trim(); });
@@ -1542,6 +1558,7 @@ test('derive check behaviour: all four files present passes; any one missing or 
   const body = runBody(stepBySubstr(wfLines('claude-ai-zips.yml'), DERIVE_CHECK));
   const probe = (omit, emptyOne) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'derive-check-'));
+    MADE.push(dir);
     for (const f of FOUR) if (f !== omit) fs.writeFileSync(path.join(dir, f), f === emptyOne ? '' : 'x\n');
     const r = spawnSync('bash', ['-c', body], { encoding: 'utf8', env: sandboxEnv(dir), timeout: 30000, cwd: dir });
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1820,6 +1837,7 @@ const FAKE_GH = [
 ].join(String.fromCharCode(10));
 function existingSums(env, stale = false) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zips-sums-'));
+  MADE.push(dir);
   try {
     fs.mkdirSync(path.join(dir, 'bin'));
     if (stale) { fs.writeFileSync(path.join(dir, 'existing-SHA256SUMS.txt'), 'leftover  old.zip\n'); fs.writeFileSync(path.join(dir, 'release-state.txt'), 'draft 9 9\n'); }
@@ -1886,6 +1904,7 @@ test('RELEASE-PATTERN.md says what a tag that predates the packaging scripts get
   const body = stepRun('Check the tag carries its own packaging scripts');
   for (const [event, scripts, status, output] of [['push', false, 1, ''], ['workflow_dispatch', false, 0, 'package=false\n'], ['push', true, 0, 'package=true\n']]) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pkg-step-'));
+    MADE.push(dir);
     try {
       if (scripts) { fs.mkdirSync(path.join(dir, 'scripts')); for (const f of ['verify.mjs', 'build-claude-ai-zips.mjs']) fs.writeFileSync(path.join(dir, 'scripts', f), ''); }
       const out = path.join(dir, 'output.txt'); fs.writeFileSync(out, '');
@@ -2444,6 +2463,7 @@ const PREV_NAME = 'Read the previous stable tag and the current Latest release';
 const PREV_GH = ['gh() {', '  case "$*" in', '    *releases/latest*) echo "HTTP 404: Not Found" >&2; return 1 ;;', '    *) echo "unexpected gh call: $*" >&2; return 99 ;;', '  esac', '}'].join('\n');
 function prevStableRepo() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prev-stable-'));
+  MADE.push(dir);
   const g = (...a) => { const r = gitIn(dir, '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...a); assert.equal(r.status, 0, a.join(' ') + ': ' + r.stderr); };
   g('init', '-q');
   const commit = (m) => g('commit', '-q', '--allow-empty', '-m', m);
@@ -2487,6 +2507,7 @@ function dated(dir, when, ...a) {
 }
 function mergedRepo(sideWhen, mainWhen) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'topo-order-'));
+  MADE.push(dir);
   dated(dir, '2020-01-01T00:00:00Z', 'init', '-q', '-b', 'main');
   dated(dir, '2020-01-01T00:00:00Z', 'commit', '-q', '--allow-empty', '-m', 'A');
   dated(dir, '2020-01-02T00:00:00Z', 'checkout', '-q', '-b', 'side');
@@ -2637,6 +2658,7 @@ test('the gate and previous-stable steps of both canon workflows never expand an
 
 test('prev-stable step behaviour (UMB3-193): a stretch of tag-less commits between two stable tags is walked past, and a tag-less parent of the tag is no error (the macOS leg proves it on bash 3.2) -- regression witness', { skip: !HAS_BASH && 'no bash on this machine' }, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tagless-'));
+  MADE.push(dir);
   try {
     const g = (...a) => { const r = gitIn(dir, '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...a); assert.equal(r.status, 0, a.join(' ') + ': ' + r.stderr); };
     g('init', '-q');
@@ -2734,6 +2756,7 @@ test('the child-env census, asked the whole question over every test file of thi
 test('sandboxEnv hands a child the base environment with its home, config and temp folders, and on Windows its profile variables, in the scratch folder -- RED before 03g', () => {
   assert.deepStrictEqual(BOX_KEYS, ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'TEMP', 'TMP', 'TMPDIR']);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-env-'));
+  MADE.push(dir);
   try {
     const code = "const os = require('node:os'); const e = process.env; process.stdout.write(JSON.stringify({ home: os.homedir(), tmp: os.tmpdir(), keys: ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'TEMP', 'TMP', 'TMPDIR'].map((k) => e[k]), win: [e.APPDATA, e.LOCALAPPDATA, String(e.HOMEDRIVE) + String(e.HOMEPATH)], probe: e.SANDBOX_PROBE, path: Boolean(e.PATH || e.Path) }))";
     const r = spawnSync(process.execPath, ['--max-old-space-size=256', '-e', code], { encoding: 'utf8', timeout: 30000, env: sandboxEnv(dir, { SANDBOX_PROBE: 'extra' }) });
@@ -3052,6 +3075,7 @@ test('the real-parser leg refuses a class-loading tag and an undefined alias, an
   const parser = yamlParser();
   if (!parser) { t.skip('no ruby with Psych and no python3 with PyYAML CSafeLoader on this machine (CI has ruby)'); return; }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yaml-leg-'));
+  MADE.push(dir);
   try {
     const put = (name, body) => { const p = path.join(dir, name); fs.writeFileSync(p, body); return p; };
     const run = (p) => spawnQuiet(parser.cmd, [...parser.run, p]).status;
@@ -3200,6 +3224,7 @@ test('no file a public repository is born with or copies names a private reposit
 // read only text as UTF-8, so a name in a file's PATH or a UTF-16 file passed (F3); the list lacked template-private-working (F4). Proved on a built tree; F2 is a comment.
 test('the private-name wall reads the org-default community files and the profile, a file\'s path and UTF-16 text, and lists template-private-working -- RED before 21i', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'private-wall-'));
+  MADE.push(root);
   try {
     const put = (rel, data) => { const p = path.join(root, ...rel.split('/')); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, data); };
     const secret = 'Pit' + 'head'; // built from parts, as every fake value here
@@ -3256,6 +3281,7 @@ test('the article template ignores CLAUDE.md, AGENTS.md and MEMORY.md and states
   assert.doesNotMatch(script, /\b(mapfile|readarray)\b/, 'these steps are tested on macOS too, whose /bin/bash is 3.2 and has neither (CI at 23ce470 failed three macOS legs on mapfile)');
   const run = (setup) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'room-tests-'));
+    MADE.push(dir);
     try {
       fs.mkdirSync(path.join(dir, 'scripts'));
       fs.writeFileSync(path.join(dir, 'ok.test.mjs'), "import { test } from 'node:test';\ntest('ok', () => {});\n");
@@ -3320,6 +3346,7 @@ test('private-working walks.yml runs the files scripts/walks.txt lists, and fail
   assert.doesNotMatch(script, /\b(mapfile|readarray)\b/, 'these steps are tested on macOS too, whose /bin/bash is 3.2 and has neither (CI at 23ce470 failed three macOS legs on mapfile)');
   const run = (setup) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'walks-'));
+    MADE.push(dir);
     try {
       fs.mkdirSync(path.join(dir, 'scripts'));
       fs.writeFileSync(path.join(dir, 'ok.test.mjs'), "import { test } from 'node:test';\ntest('ok', () => {});\n");

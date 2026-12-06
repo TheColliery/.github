@@ -12,6 +12,15 @@ import { sandboxEnv } from './lib/sandbox-env.mjs';
 // the folder a child of these tests takes for its home and temp folder when a test has none of its own
 const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'new-repo-box-'));
 test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
+// every folder this file makes is removed when the file ends, even where a failed assertion skipped the test's own removal; each removal is attempted and a failed one is thrown, never swallowed
+const MADE = [];
+test.after(() => {
+  const errors = [];
+  for (const dir of MADE) {
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 }); } catch (e) { errors.push(e); }
+  }
+  if (errors.length) throw new AggregateError(errors, `could not remove ${errors.length} scratch folder(s)`);
+});
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { dependabotGap } from './lib/skeleton-check-lib.mjs';
@@ -23,7 +32,9 @@ function run(args, script = SCRIPT, cwd = undefined) {
 }
 
 function scratchDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'new-repo-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'new-repo-test-'));
+  MADE.push(dir);
+  return dir;
 }
 
 // UMB-112 row 13: the article template used to ship a 19-line pointer STUB, so a scaffold

@@ -16,6 +16,15 @@ const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
 // the folder a child of these tests takes for its home and temp folder when a test has none of its own
 const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'announce-box-'));
 test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
+// every folder this file makes is removed when the file ends, even where a failed assertion skipped the test's own removal; each removal is attempted and a failed one is thrown, never swallowed
+const MADE = [];
+test.after(() => {
+  const errors = [];
+  for (const dir of MADE) {
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 }); } catch (e) { errors.push(e); }
+  }
+  if (errors.length) throw new AggregateError(errors, `could not remove ${errors.length} scratch folder(s)`);
+});
 const ROOT = path.resolve(SCRIPTS, '..');
 const TOKEN = 'fake-token-' + 'z'.repeat(12); // a fake, built at run time so it matches no secret shape
 // A-4 (pass 15): a fixed clock far in the past. No window (the longest is 744 hours) reaches it from the real clock on any day after it, so a
@@ -291,7 +300,9 @@ test('a held Release is NOT posted: the run names it, counts it, creates nothing
 
 test('a sweep that holds one Release still posts the others, counts the held one, and writes the held one into the run summary file', async () => {
   const rel = (tag, name, h) => ({ tag_name: tag, name, body: 'b', html_url: 'https://x/' + tag, draft: false, published_at: hoursAgo(h) });
-  const summaryFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'announce-summary-')), 'summary.md');
+  const summaryDir = fs.mkdtempSync(path.join(os.tmpdir(), 'announce-summary-'));
+  MADE.push(summaryDir);
+  const summaryFile = path.join(summaryDir, 'summary.md');
   const gh = fakeGithub({ repos: { A: { name: 'A', private: false, html_url: 'https://x/A', releases: [rel('v1.0.0', 'v1.0.0 - ok', 4), rel('v1.1.0', 'v1.1.0 - ' + 'x'.repeat(200), 2)] } } });
   const r = await run({ token: TOKEN, fetchImpl: gh.f, log: () => {}, now: NOW, windowHours: 24, post: true, repo: '', tag: '', summaryFile });
   assert.deepEqual(r, { posted: 1, 'would-post': 0, already: 0, failed: 0, held: 1 });
@@ -424,7 +435,9 @@ const zoned = () => ({
 });
 test('sweep: a repository whose zone is not CoalWorks or org is skipped and NAMED, never announced, and its Releases are not even listed -- RED before UMB3-202', async () => {
   const gh = fakeGithub({ repos: zoned() });
-  const summary = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'announce-zone-')), 'summary.md');
+  const zoneDir = fs.mkdtempSync(path.join(os.tmpdir(), 'announce-zone-'));
+  MADE.push(zoneDir);
+  const summary = path.join(zoneDir, 'summary.md');
   try {
     const { r, logs } = await go(gh, { post: true, now: NOW, summaryFile: summary });
     assert.equal(r.posted, 2, 'CoalMine (CoalWorks) and OrgTool (org) are announced');
