@@ -1,5 +1,5 @@
 // UMB-216 (c): the dry-run/apply CLI, spawned against a fetch stub that records every call.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7,6 +7,16 @@ import path from 'node:path';
 import { sandboxEnv } from './lib/sandbox-env.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+
+// every folder this file makes is removed when the file ends, even where a failed assertion skipped the test's own removal; each removal is attempted and a failed one is thrown, never swallowed
+const MADE = [];
+after(() => {
+  const errors = [];
+  for (const dir of MADE) {
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 }); } catch (e) { errors.push(e); }
+  }
+  if (errors.length) throw new AggregateError(errors, `could not remove ${errors.length} scratch folder(s)`);
+});
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'gate-check-source.mjs');
 const STUB = `
@@ -43,6 +53,7 @@ const ROUTES = {
 
 function run(args, env = {}, state = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gcs-'));
+  MADE.push(dir);
   const stub = path.join(dir, 'stub.mjs');
   const log = path.join(dir, 'calls.jsonl');
   fs.writeFileSync(stub, STUB);
