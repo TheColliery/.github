@@ -56,7 +56,7 @@ export default {
     { id: 'scubagear', name: 'CISA ScubaGear releases (the SCuBA Microsoft 365 baselines)', url: 'https://github.com/cisagov/ScubaGear/releases.atom', kind: 'atom', everyHours: 24 },
     // UMB4-230 (the owner 2026-12-06 11:2x): Claude's product-wide changelog, "New features and improvements across Claude" (20 entries on its first page, each at /changelog/<slug>; no feed: /changelog/rss.xml, /feed,
     // .md and /rss each 404, read 2026-12-06). One HTML page of ~700 KB whose first entry link stands at ~78 KB, so the row reads further than the default 64 KB (bodyCap) and keys on the newest entry's OWN slug
-    // (an entry is news once, whatever its heading says); a page whose first link leaves the cap is a loud "no entry found". The page lists newest first (read 2026-12-06: Dec 4, 2026 first). Every 6 hours, like the platform changelogs.
+    // (an entry is news once while it is among the source's last eight keys, whatever its heading says; the watcher keeps eight, so a slug that falls out of them and becomes newest again is reported again); a page whose first link leaves the cap is a loud "no entry found". The page lists newest first (read 2026-12-06: Dec 4, 2026 first). Every 6 hours, like the platform changelogs.
     { id: 'claude-changelog', name: 'Claude changelog (all products)', url: 'https://claude.com/changelog', kind: 'raw', keyPattern: '(?<=href="/changelog/)[a-z0-9][a-z0-9-]*(?=")', bodyCap: 163840, everyHours: 6 },
   ],
 };
