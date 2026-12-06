@@ -16,7 +16,8 @@ updates:
     # auto-merge workflow, so every bump waits for a human.
     assignees:
       - HetCreep
-    # ONE weekly PR for every npm bump of this folder, whatever its size.
+    # ONE weekly PR for every npm version update of this folder, whatever its size. A security update is not in the group
+    # and not in the Thursday slot: it opens its own pull request when the advisory lands (applies-to defaults to version updates).
     groups:
       npm:
         patterns:

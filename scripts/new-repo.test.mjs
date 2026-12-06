@@ -18,8 +18,8 @@ import { dependabotGap } from './lib/skeleton-check-lib.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'new-repo.mjs');
 
-function run(args) {
-  return spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, ...args], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 60000 });
+function run(args, script = SCRIPT) {
+  return spawnSync(process.execPath, ['--max-old-space-size=512', script, ...args], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 60000 });
 }
 
 function scratchDir() {
@@ -885,4 +885,131 @@ test('the canon, the wizard and the templates README name the overlay a private 
   assert.match(row, /--overlay npm-dependabot/);
   assert.match(fs.readFileSync(path.join(root, 'NEW-REPO-WIZARD.md'), 'utf8'), /--overlay coal-skill\|llm-deploy\|npm-dependabot\]/);
   assert.match(fs.readFileSync(path.join(root, 'README.md'), 'utf8'), /overlay-npm-dependabot\//);
+});
+
+// UMB4-207, the second push (the umbrella auditor's 06i). Every character below is built from its code point: a `\u` escape can reach a tool call as the real character.
+const refusesDirectory = (value) => {
+  const target = path.join(scratchDir(), 'r');
+  const res = run(['private-working', '--overlay', 'npm-dependabot', '--name', 'x', '--directory', value, target]);
+  const scaffolded = fs.existsSync(target) && fs.readdirSync(target).length > 0;
+  fs.rmSync(path.dirname(target), { recursive: true, force: true });
+  return { res, scaffolded };
+};
+
+test('new-repo.mjs --directory refuses a character the YAML reader refuses or folds: DEL and the C1 range (libyaml refuses the file), NEL and the two line separators (it folds them into a space, so the entry names another folder)', () => {
+  for (const cp of [0x7f, 0x80, 0x85, 0x9b, 0x9f, 0x2028, 0x2029]) {
+    const value = '/a' + String.fromCharCode(cp) + 'b';
+    const { res, scaffolded } = refusesDirectory(value);
+    const name = 'U+' + cp.toString(16).toUpperCase().padStart(4, '0');
+    assert.equal(res.status, 1, `${name}: ${res.stdout}${res.stderr}`);
+    assert.match(res.stderr, /--directory/, name);
+    assert.equal(scaffolded, false, `${name}: nothing was scaffolded`);
+  }
+});
+
+test('new-repo.mjs --directory still takes a folder with a space or a non-ASCII letter: the refusal is a list of what the reader cannot take, never "anything but ASCII"', () => {
+  for (const value of ['/ledger/work e', '/dossier-' + String.fromCharCode(0xe9), '/a' + String.fromCharCode(0xa0) + 'b']) {
+    const target = path.join(scratchDir(), 'r');
+    const res = run(['private-working', '--overlay', 'npm-dependabot', '--name', 'x', '--directory', value, target]);
+    const file = path.join(target, '.github', 'dependabot.yml');
+    const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    fs.rmSync(path.dirname(target), { recursive: true, force: true });
+    assert.equal(res.status, 0, `${JSON.stringify(value)}: ${res.stderr}`);
+    assert.ok(text.includes(`directory: "${value}"`), JSON.stringify(value));
+  }
+});
+
+test('new-repo.mjs --directory refuses an empty segment (a doubled or a trailing slash), and the root stays the one value that is only a slash', () => {
+  for (const value of ['//', '//ledger/workers', '/ledger//workers', '/ledger/']) {
+    const { res, scaffolded } = refusesDirectory(value);
+    assert.equal(res.status, 1, `${JSON.stringify(value)}: ${res.stdout}${res.stderr}`);
+    assert.match(res.stderr, /--directory/, value);
+    assert.equal(scaffolded, false, `${JSON.stringify(value)}: nothing was scaffolded`);
+  }
+  const { res, scaffolded } = refusesDirectory('/');
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(scaffolded, true, 'the root is accepted and scaffolds');
+});
+
+test('new-repo.mjs --directory refusal tells a Git Bash user why a leading slash can arrive rewritten (MSYS_NO_PATHCONV=1)', () => {
+  const { res } = refusesDirectory('C:/Program Files/Git/ledger/workers');
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /MSYS_NO_PATHCONV=1/);
+});
+
+test('new-repo.mjs refuses a flag the scaffold does not read, so a mistyped one is never read as absent and the default filled in', () => {
+  const cases = [
+    [['--overlay', 'npm-dependabot', '--dir', '/ledger/workers'], '--dir'],
+    [['--overlay', 'npm-dependabot', '--Directory', '/ledger/workers'], '--Directory'],
+    [['--overlay', 'npm-dependabot', '--directory=/ledger/workers', '--year', '2026'], '--directory=/ledger/workers'],
+    [['--overlay=npm-dependabot'], '--overlay=npm-dependabot'],
+    [['--licence', 'MIT'], '--licence'],
+  ];
+  for (const [flags, named] of cases) {
+    const target = path.join(scratchDir(), 'r');
+    const res = run(['private-working', '--name', 'x', ...flags, target]);
+    const scaffolded = fs.existsSync(target) && fs.readdirSync(target).length > 0;
+    fs.rmSync(path.dirname(target), { recursive: true, force: true });
+    assert.equal(res.status, 1, `${named}: ${res.stdout}${res.stderr}`);
+    assert.ok(res.stderr.includes(`unknown flag ${named}`), `${named}: ${res.stderr}`);
+    assert.equal(scaffolded, false, `${named}: nothing was scaffolded`);
+  }
+  // every flag the scaffold does read still passes
+  const target = path.join(scratchDir(), 'r');
+  const res = run(['private-working', '--overlay', 'npm-dependabot', '--directory', '/ledger/workers', '--name', 'x', '--org', 'TheColliery', '--holder', 'Someone', '--year', '2026', target]);
+  fs.rmSync(path.dirname(target), { recursive: true, force: true });
+  assert.equal(res.status, 0, res.stderr);
+});
+
+test('the scaffolded dependabot.yml keeps the weekly interval and the version 2 line the entry stands under', () => {
+  const { target, res, done } = npmOverlayRun([]);
+  assert.equal(res.status, 0, res.stderr);
+  const text = fs.readFileSync(path.join(target, '.github', 'dependabot.yml'), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(text, /^version: 2$/m);
+  assert.match(text, /^ {6}interval: weekly$/m);
+  done();
+});
+
+test('the overlay is refused over any skeleton that ships its own dependabot.yml, found in the skeleton, never by the kind\'s name', () => {
+  // a copy of the script, its lib and two templates, with a dependabot.yml planted in the skeleton of a kind that has none
+  const root = scratchDir();
+  try {
+    const here = path.join(path.dirname(SCRIPT), '..');
+    fs.cpSync(path.join(here, 'scripts', 'new-repo.mjs'), path.join(root, 'scripts', 'new-repo.mjs'));
+    fs.cpSync(path.join(here, 'scripts', 'lib'), path.join(root, 'scripts', 'lib'), { recursive: true });
+    fs.cpSync(path.join(here, 'templates', 'private-working'), path.join(root, 'templates', 'private-working'), { recursive: true });
+    fs.cpSync(path.join(here, 'templates', 'overlay-npm-dependabot'), path.join(root, 'templates', 'overlay-npm-dependabot'), { recursive: true });
+    const copy = path.join(root, 'scripts', 'new-repo.mjs');
+    const first = path.join(root, 'out1');
+    assert.equal(run(['private-working', '--overlay', 'npm-dependabot', '--name', 'x', first], copy).status, 0, 'the copy works before the plant');
+    fs.mkdirSync(path.join(root, 'templates', 'private-working', '.github'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'templates', 'private-working', '.github', 'dependabot.yml'), 'version: 2\nupdates: []\n');
+    const second = path.join(root, 'out2');
+    const res = run(['private-working', '--overlay', 'npm-dependabot', '--name', 'x', second], copy);
+    assert.equal(res.status, 1, res.stdout + res.stderr);
+    assert.match(res.stderr, /already ships \.github\/dependabot\.yml/);
+    assert.ok(!fs.existsSync(second), 'nothing was scaffolded');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the overlay, its README, the canon row and the wizard say what the platform says: the group is the VERSION updates, a security update stands outside it, an existing file is never overwritten, the slash can arrive rewritten, and no commit-message prefix is set', () => {
+  const root = path.join(path.dirname(SCRIPT), '..');
+  const overlayFile = fs.readFileSync(path.join(NPM_OVERLAY_DIR, '.github', 'dependabot.yml'), 'utf8');
+  const readme = fs.readFileSync(path.join(NPM_OVERLAY_DIR, 'OVERLAY-README.md'), 'utf8');
+  const row = fs.readFileSync(path.join(root, 'SERIES-CANON.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('| `dependabot.yml` |'));
+  const wizard = fs.readFileSync(path.join(root, 'NEW-REPO-WIZARD.md'), 'utf8');
+  assert.doesNotMatch(overlayFile, /every npm bump/, 'the file comment claims no more than the group does');
+  assert.match(overlayFile, /version updates/);
+  assert.match(overlayFile, /security update/);
+  for (const [name, text] of [['the overlay README', readme], ['the canon row', row]]) {
+    assert.match(text, /security update/, `${name}: a security update is outside the group and the weekly slot`);
+    assert.match(text, /only where the repo has no `\.github\/dependabot\.yml`/, `${name}: the copy is for a repo with no file`);
+    assert.match(text, /add the npm entry to its `updates` list/, `${name}: where the file exists the entry goes into it`);
+    assert.match(text, /MSYS_NO_PATHCONV=1/, `${name}: Git Bash rewrites an argument that starts with a slash`);
+  }
+  assert.match(wizard, /MSYS_NO_PATHCONV=1/);
+  assert.match(readme, /`commit-message`/, 'the README names the divergence from the published-code file');
+  assert.match(readme, /prefix: ci/);
 });
