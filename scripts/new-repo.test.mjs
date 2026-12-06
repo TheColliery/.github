@@ -1112,6 +1112,10 @@ test('the npm overlay says only what GitHub states about a security update: not 
   assert.match(yml, /not in the Thursday slot \(the schedule sets when Dependabot checks for new versions\)/);
   assert.match(yml, /Where Dependabot security updates are enabled for the repository, Dependabot tries to open a pull request for an alert raised on a vulnerable dependency/);
   assert.match(readme, /a security update is not in the group and not in the weekly slot: where Dependabot security updates are enabled for the repository, Dependabot tries to open a pull request for an alert raised on a vulnerable dependency/);
+  // this repository's own config states the same two halves (the auditor's 06ac, main's ruling of 2026-12-06): "outside the group" kept, "opens its own pull request" replaced by the page's own condition
+  const own = flat(fs.readFileSync(path.join(root, '.github', 'dependabot.yml'), 'utf8'));
+  assert.doesNotMatch(own, /security update opens its own pull request/, 'this repository\'s own dependabot.yml no longer promises a pull request of its own');
+  assert.match(own, /\(a security update is outside the group: where Dependabot security updates are enabled for the repository, Dependabot tries to open a pull request for an alert raised on a vulnerable dependency\)/);
   // every copy in the templates, not only the two the overlay holds
   let scanned = 0;
   // the file type comes from the directory listing itself, so no stat of a path precedes the read of it
