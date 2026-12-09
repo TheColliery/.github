@@ -846,6 +846,7 @@ const ZERO40 = '0'.repeat(40);
 // this test's own, and the developer's global git configuration (a hooks path, a signing rule, a template directory) never applies to
 // a fixture call. The named-keys environment below closes the inherited-environment half; the sandbox closes the configuration half.
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'secret-scan-sandbox-'));
+const MADE = [SANDBOX]; // every folder this file makes under the temp folder, removed by the one hook below even where a failed assertion skipped a test's own removal
 // Teardown of a tree git children just used: on Windows a git.exe that outlives its launcher by a few seconds still holds the tree, and one plain rmSync
 // answers EBUSY, EPERM or ENOTEMPTY, failing the test for a reason that is not the test's (measured on Windows: a loop of fresh calls clears it, the
 // retry options of a single call do not). A tree still held past the budget throws: a real leak stays loud.
@@ -858,9 +859,16 @@ function removeTree(dir, budgetMs = 30000) {
     }
   }
 }
+// Every removal is attempted and a failed one (or a folder outside the temp folder, which is never removed) is thrown at the end, so one folder that cannot be removed does not leave the others behind.
 after(() => {
-  assert.ok(path.resolve(SANDBOX).startsWith(path.resolve(os.tmpdir())) && path.basename(SANDBOX).startsWith('secret-scan-sandbox-'), 'refusing to delete outside the temp dir');
-  removeTree(SANDBOX);
+  const errors = [];
+  for (const dir of MADE) {
+    try {
+      if (!path.resolve(dir).startsWith(path.resolve(os.tmpdir()) + path.sep)) throw new Error('refusing to delete outside the temp dir: ' + dir);
+      removeTree(dir);
+    } catch (e) { errors.push(e); }
+  }
+  if (errors.length) throw new AggregateError(errors, `could not remove ${errors.length} scratch folder(s)`);
 });
 // A git hook runs with GIT_DIR, GIT_INDEX_FILE and friends set; a fixture that inherited them would act on the repository the
 // hook runs for. So a fixture git call is handed an environment BUILT FROM NAMES, never a copy of the process's own: nothing the process
@@ -1102,6 +1110,7 @@ test('a child started with the call sites\' environment resolves its home inside
 // The plant is process-wide for the length of this one synchronous test and restored in a `finally`.
 test('the fixtures run in the test\'s own sandbox: a hostile global git config and HOME never reach them, and the fixture folders live inside it', () => {
   const hostile = fs.mkdtempSync(path.join(os.tmpdir(), 'secret-scan-hostile-'));
+  MADE.push(hostile);
   try {
     const hooks = path.join(hostile, 'hooks');
     fs.mkdirSync(hooks);

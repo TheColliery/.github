@@ -27,6 +27,9 @@ const made = [];
 // ONE sandbox of the test's own. Every fixture folder, every child's TEMP, TMP, TMPDIR, HOME and USERPROFILE live in it, and the
 // developer's global git configuration never applies (HOME and XDG_CONFIG_HOME are the sandbox, whose own global configuration is an empty file, and the system config is off).
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'secret-gate-sandbox-'));
+// test.after is skipped when the run ends early (an uncaught error, a call to process.exit) or the file throws while it loads; 'exit' still runs, so the sandbox goes then too.
+// It is registered on the line after the sandbox is made, before the write below can throw. A process killed from outside (a runner's timeout) runs neither, and its sandbox stays in the temp folder.
+process.once('exit', () => removeTree(SANDBOX, 5000));
 fs.writeFileSync(path.join(SANDBOX, '.gitconfig'), '');
 // A hook runs with GIT_DIR, GIT_INDEX_FILE and friends set; a fixture that inherited them would write into the repository
 // the hook runs for. So every fixture git call, and the gate under test, is handed an environment BUILT FROM NAMES, never a copy of the process's own: nothing the process
@@ -101,10 +104,14 @@ function removeTree(dir, budgetMs = 30000) {
     }
   }
 }
-test.after(() => { for (const d of [...made, SANDBOX]) removeTree(d); });
-// test.after is skipped when the run ends early (an uncaught error, a call to process.exit); 'exit' still runs, so the sandbox goes then too. A
-// process killed from outside (a runner's timeout) runs neither, and its sandbox stays in the temp folder.
-process.once('exit', () => removeTree(SANDBOX, 5000));
+// Every removal is attempted and a failed one is thrown at the end, so one folder that cannot be removed does not leave the others behind.
+test.after(() => {
+  const errors = [];
+  for (const d of [...made, SANDBOX]) {
+    try { removeTree(d); } catch (e) { errors.push(e); }
+  }
+  if (errors.length) throw new AggregateError(errors, `could not remove ${errors.length} scratch folder(s)`);
+});
 
 test('a clean tree passes: exit 0 and a PASS SECRETS line naming the files scanned', () => {
   const r = run(repo([{ 'README.md': 'hello\n' }]));

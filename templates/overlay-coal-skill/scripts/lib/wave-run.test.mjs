@@ -15,7 +15,9 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WAVE_RUN = path.join(HERE, 'wave-run.mjs');
 const MACHINE_READING = path.join(HERE, 'machine-reading.mjs');
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'wave-run-test-'));
-test.after(() => fs.rmSync(SANDBOX, { recursive: true, force: true }));
+// The sandbox is removed by an 'exit' handler, registered on the line after it is made, before a write below can throw. test.after is skipped when the run ends early (an uncaught error, a call to
+// process.exit) or the file throws while it loads; 'exit' still runs, so the sandbox goes then too, and there is no test.after here. A process killed from outside (a runner's timeout) runs neither.
+process.once('exit', () => { try { fs.rmSync(SANDBOX, { recursive: true, force: true }); } catch (e) { process.exitCode = 1; console.error('could not remove ' + SANDBOX + ': ' + e.message); } });
 
 // The room-supplied numbers of every run here: a heap cap, a clock per file, a whole-run deadline.
 const LIMITS = { heapMb: 512, fileTimeoutMs: 20000, deadlineMs: 60000 };
