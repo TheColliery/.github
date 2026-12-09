@@ -4,7 +4,7 @@ name: front-door-links
 # This is the org repository's own copy of templates/published-code/.github/workflows/front-door-links.yml: the same engine, run on the org's
 # front doors, which are the org README, the landing (profile/README.md) and the org-default community files under .github/. The engine fails
 # loud on a 404, a page that no longer answers, a redirect that drops the page a deep link names, and a "publishing soon" note beside a live page.
-# An image whose host times out, answers a server error or rate limits is a WARN line and a ::warning annotation that does not fail the run (27d, 27e).
+# An image whose host times out, answers a server error, answers 408 (its own request timeout) or rate limits is a WARN line and a ::warning annotation that does not fail the run (27d, 27e).
 # Before any warning the engine prints one ::notice titled front-door-links-count with both counts, which the weekly org-health-watch reads (28a).
 on:
   push:
@@ -54,7 +54,7 @@ jobs:
   front-door-links:
     name: front-door-links
     runs-on: ubuntu-latest
-    # testing.md: a finite clock. The engine gives each request 10 s, one retry after 2 s on a transient answer, so forty links that all time
+    # testing.md: a finite clock. The engine gives each request 10 s, one retry after 2 s on no answer, a 5xx or a 408, so forty links that all time
     # out twice take about 15 minutes; a front door that long is its own finding.
     timeout-minutes: 15
     steps:

@@ -287,10 +287,10 @@ export function quoteUrl(url) {
 
 /** E: the reason's leading class only; a redirect target, the fixed suffix and anything else are left out. */
 function reasonClass(text) {
-  // E exact (28d): the code is letters, digits and underscore, at most 40; the kept number is exactly 5xx or 429, never followed by another digit or letter
+  // E exact (28d): the code is letters, digits and underscore, at most 40; the kept number is exactly 5xx, 408 or 429, never followed by another digit or letter
   let m = /^no answer \(([A-Za-z0-9_]{1,40})\)/.exec(text);
   if (m) return `no answer (${m[1]})`;
-  m = /^HTTP (5\d\d|429)(?![A-Za-z0-9_])/.exec(text);
+  m = /^HTTP (5\d\d|408|429)(?![A-Za-z0-9_])/.exec(text);
   if (m) return `HTTP ${m[1]}`;
   return '(reason not shown)';
 }
