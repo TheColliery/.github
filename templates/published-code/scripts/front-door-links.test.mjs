@@ -515,6 +515,46 @@ const timeoutsFor = (prefixes, table = {}) => async (url) => {
   return { status, headers: { get: () => null }, body: null };
 };
 const BADGE = 'https://img.shields.io/github/v/tag/TheColliery/CoalLedger?label=version&color=blue';
+// Run 48290220503: a badge host answered HTTP 408 (Request Timeout) from its own side, and the run went red on an image. A 408 is the host's own
+// timeout word, the same trouble as a no-answer timeout: it joins the one retry, and on an image after the retry it is a warning. On a link it is still a finding.
+// A fetch stub that answers the first `first` calls with the given status and every later call with `then`, and counts the calls.
+const sequenceFor = (first, then, n = 1) => {
+  const m = { calls: 0 };
+  m.fetchFn = async () => { m.calls++; return { status: m.calls <= n ? first : then, headers: { get: () => null }, body: null }; };
+  return m;
+};
+test('checkFiles: an image whose host answers 408 once and then 200 is retried and is neither a finding nor a warning', async () => {
+  const m = sequenceFor(408, 200);
+  const r = await checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn: m.fetchFn, retryMs: 0 });
+  assert.equal(m.calls, 2, 'the 408 got the one retry');
+  assert.deepEqual(r.findings, []);
+  assert.deepEqual(r.warnings, []);
+});
+test('checkFiles: an image whose host answers 408 after the retry is a warning, never a finding, and is asked twice and no more', async () => {
+  const m = sequenceFor(408, 408, 99);
+  const r = await checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn: m.fetchFn, retryMs: 0 });
+  assert.equal(m.calls, 2, 'one retry, not a second');
+  assert.deepEqual(r.findings, []);
+  assert.equal(r.warnings.length, 1);
+  assert.match(r.warnings[0].message, /HTTP 408/);
+});
+test('checkFiles: a page LINK that answers 408 after the retry is still a finding', async () => {
+  const m = sequenceFor(408, 408, 99);
+  const r = await checkFiles([{ name: 'R.md', text: '[docs](https://docs.example.test/page)\n' }], { fetchFn: m.fetchFn, retryMs: 0 });
+  assert.equal(m.calls, 2, 'the link is retried once as well');
+  assert.equal(r.findings.length, 1);
+  assert.match(r.findings[0].message, /^HTTP 408/);
+  assert.deepEqual(r.warnings, []);
+});
+test('checkFiles: an image that answers 404 is asked once and stays a finding; the 408 change reaches no other 4xx', async () => {
+  for (const status of [404, 410, 403]) {
+    const m = sequenceFor(status, status, 99);
+    const r = await checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn: m.fetchFn, retryMs: 0 });
+    assert.equal(m.calls, 1, `${status} is not retried`);
+    assert.equal(r.findings.length, 1, `${status} is a finding`);
+    assert.deepEqual(r.warnings, []);
+  }
+});
 test('extractLinks: an image destination is marked as one, a link is not, a badge wrapped in a link gives both', () => {
   const ls = extractLinks(`[![version](${BADGE})](https://github.com/TheColliery/CoalLedger/releases)\n![plain](https://img.example.test/a.png)\n[page](https://docs.example.test/p)\n`);
   assert.deepEqual(ls.map((l) => [l.url, l.image === true]), [
