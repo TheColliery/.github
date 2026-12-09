@@ -575,7 +575,13 @@ test('item 8 (D): a quoted line meets its bound by the sizes of its parts, never
   assert.match(quoteWarning({ ...WARN(), path: 'a b.md' }), /\(\(file not shown\):3\)$/);
 });
 
-test('item 9 (E exact): the code in "no answer (<code>)" is letters, digits and underscore, at most 40; the kept number is exactly 5xx or 429 -- RED before 28d', () => {
+test('a 408 warning shows its reason like a 5xx or a 429: the checker prints HTTP 408 for an image host that answers its own request timeout twice', () => {
+  const reason = (text) => quoteWarning(WARN('https://img.shields.io/x', text));
+  assert.ok(reason('HTTP 408').includes(': HTTP 408 ('), reason('HTTP 408'));
+  assert.ok(reason('HTTP 408 after a redirect to https://evil.example/@someone').includes(': HTTP 408 ('), 'only the class is kept');
+  assert.ok(reason('HTTP 4081').includes(': (reason not shown) ('), 'the number is exactly 408, never followed by another digit');
+});
+test('item 9 (E exact): the code in "no answer (<code>)" is letters, digits and underscore, at most 40; the kept number is exactly 5xx, 408 or 429 -- RED before 28d', () => {
   const r = (reason) => quoteWarning(WARN('https://img.shields.io/a', reason));
   assert.match(r('HTTP 503, then more'), /: HTTP 503 \(/);
   assert.match(r('HTTP 5034'), /\(reason not shown\)/);
@@ -720,7 +726,7 @@ test('pin x4: the count shape is anchored at its end; trailing text or a trailin
   }
 });
 
-test('pins x15 and x38: the reason printed outside a span keeps only a code of letters, digits and underscore, and only HTTP 5xx or 429 -- 28g', () => {
+test('pins x15 and x38: the reason printed outside a span keeps only a code of letters, digits and underscore, and only HTTP 5xx, 408 or 429 -- 28g', () => {
   const reason = (text) => quoteWarning(WARN('https://img.shields.io/x', text));
   for (const text of ['no answer (a@b)', 'no answer (x/y)', 'HTTP 404', 'HTTP 403 Forbidden', 'HTTP 499']) {
     assert.ok(reason(text).includes(': (reason not shown) ('), `${text}: ${reason(text)}`);
