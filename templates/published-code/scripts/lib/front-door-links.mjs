@@ -304,7 +304,7 @@ export async function viaApi(fetchFn, target, token, timeoutMs = DEFAULT_TIMEOUT
  * nothing about the repository (shields.io answers 200 for a repository that does not exist, measured 2026-11-27), so only its transport can fail, and a
  * slow badge host turned rooms red with nothing broken in them. An image that answers any other 4xx, and every link, still fail the run.
  */
-export async function checkFiles(files, { fetchFn = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS, retryMs = DEFAULT_RETRY_MS, maxHops = MAX_HOPS, skipHosts = [], token = '' } = {}) {
+export async function checkFiles(files, { fetchFn = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS, retryMs = DEFAULT_RETRY_MS, maxHops = MAX_HOPS, skipHosts = [], token = '', sleepFn = sleep } = {}) {
   const findings = [];
   const warnings = [];
   const seen = new Map();
@@ -319,7 +319,7 @@ export async function checkFiles(files, { fetchFn = globalThis.fetch, timeoutMs 
       let result = seen.get(target.href);
       if (!result) {
         result = await probe(fetchFn, target.href, { timeoutMs, maxHops, skipHosts });
-        if (retryable(result)) { await sleep(retryMs); result = await probe(fetchFn, target.href, { timeoutMs, maxHops, skipHosts }); }
+        if (retryable(result)) { await sleepFn(retryMs); result = await probe(fetchFn, target.href, { timeoutMs, maxHops, skipHosts }); }
         // the REST fallback asks api.github.com: a caller who put that host on the skip list has said this check must never ask it
         if (transient(result) && token && !skipHosts.includes(API_HOSTNAME)) result = (await viaApi(fetchFn, target, token, timeoutMs)) || result;
         seen.set(target.href, result);
