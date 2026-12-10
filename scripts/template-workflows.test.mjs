@@ -2097,6 +2097,27 @@ test('the Bankfire source test passes the canon census with no pin, in all three
   }
 });
 
+// UMB4-253 (1): the carried link test gave its git children the node children's helper, which spreads its parameter; the census refuses that (a caller could hand it the whole environment).
+test('the carried front-door-links test passes the canon census with no pin, in both places it lives, and a git spawn in it handed a whole environment is still refused -- RED before UMB4-253', () => {
+  for (const dir of ['scripts', 'templates/published-code/scripts']) {
+    const rel = `${dir}/front-door-links.test.mjs`;
+    const text = readText(rel);
+    const r = scanGitSpawns([{ rel, text }], []);
+    assert.deepEqual(r.findings, [], `${rel} is refused by the census`);
+    assert.equal(r.calls, 4, `${rel}: the census counted ${r.calls} git spawns`);
+    assert.equal(r.safe, r.calls, rel);
+    // the control: the probe's environment swapped for the whole one, directly and through the helper that spreads its parameter
+    const probe = "spawnSync('git', ['--version'], { encoding: 'utf8', timeout: 10000, env: ";
+    const at = text.indexOf(probe) + probe.length;
+    assert.ok(at >= probe.length, `${rel}: the git probe is where it was`);
+    const end = text.indexOf(' });', at);
+    for (const env of ['process.env', 'childEnv(process.env)', '{ ...process.env }']) {
+      const planted = scanGitSpawns([{ rel, text: text.slice(0, at) + env + text.slice(end) }], []);
+      assert.equal(planted.findings.length, 1, `${rel}: env: ${env} is refused`);
+    }
+  }
+});
+
 test('the canon secret gate is the ONE pinned carrier: unpinned its counted git spawn is a finding, its uncounted streamed spawn takes the same gitEnv(), pinned at its blob it is exempt and says so, and an edit spends the pin', () => {
   for (const dir of CARRIER_DIRS) {
     const rel = `${dir}/secret-gate.mjs`;
