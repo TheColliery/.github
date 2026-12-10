@@ -15,6 +15,9 @@ on:
     branches: [main]
   schedule:
     - cron: '0 6 * * 1'
+  # A manual or job-started run of the ref it is asked for, with no input. A pull request opened with the workflow token starts no
+  # pull_request run, so the job that opens one starts this workflow itself; the permissions below are the same for every trigger.
+  workflow_dispatch:
 
 permissions:
   contents: read

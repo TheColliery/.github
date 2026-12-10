@@ -496,6 +496,19 @@ test('dependabot-auto-merge (template and this repo\'s copy): the PR URL reaches
 // shared with skeleton-check and the overlay compare (scripts/lib/pin-normalize.mjs, held by pin-normalize.test.mjs).
 // The CoalBoard head's courier: a room's dependabot.yml said "Human still merges" while dependabot-auto-merge.yml merges patch and minor bumps once the checks pass. The canon's two texts say what the workflow does (the old text is what
 // the rooms still carry until their next re-copy); this pins them so the old sentence cannot come back.
+// A pull request made with the workflow token starts no pull_request run, so the job that opens one must be able to start the required workflows itself; workflow_dispatch is that door.
+test('the template ci.yml and codeql.yml can be started by hand or by a job: workflow_dispatch with no input, no secret read, the permissions as they were -- RED before UMB4-253', () => {
+  for (const [name, perms] of [['ci.yml', ['contents: read']], ['codeql.yml', ['contents: read', 'contents: read', 'security-events: write']]]) {
+    const t = fs.readFileSync(path.join(TEMPLATES, 'published-code', '.github', 'workflows', name), 'utf8').replace(/\r\n/g, '\n');
+    const on = t.slice(t.indexOf('\non:\n'), t.indexOf('\npermissions:\n'));
+    assert.match(on, /^ {2}workflow_dispatch:\n(?! {4})/m, name + ': a dispatch trigger with no input');
+    assert.match(on, /^ {2}push:\n {4}branches: \[main\]$/m, name + ': push as it was');
+    assert.match(on, /^ {2}pull_request:\n {4}branches: \[main\]$/m, name + ': pull_request as it was');
+    assert.doesNotMatch(t, /secrets\.|github\.event\.inputs|inputs\./, name + ': reads no secret and no input');
+    assert.deepEqual([...t.matchAll(/^ +((?:contents|security-events|actions|checks|pull-requests|id-token|packages|statuses): \w+)$/gm)].map((m) => m[1]), perms, name + ': the permissions blocks');
+  }
+});
+
 test('dependabot.yml (the template and this repo\'s own copy) says what dependabot-auto-merge.yml does: a patch or minor pull request merges itself once the checks pass, and a major one waits for a human -- the old "Human still merges" is refused', () => {
   const OLD_TEXT = '# a "participating" event, delivered at any watch level). Human still merges.';
   assert.match(OLD_TEXT, /human still merges/i, 'the pin is not vacuous: it refuses the old text');
