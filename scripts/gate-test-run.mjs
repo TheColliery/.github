@@ -35,11 +35,16 @@ import { spawn, spawnSync } from 'node:child_process';
 import { defaultRead } from '../templates/overlay-coal-skill/scripts/lib/wave-run.mjs';
 
 // A harness child carries a heap cap and a kill-timeout (testing.md; AGENTS.md, the runaway test child): the heap cap goes to the runner and
-// to every test file it starts (the runner passes its own flags on), and a run past the time limit is killed with its whole process trees.
-// The limit is generous and covers the whole run, held time included; GATE_TEST_RUN_TIMEOUT_MS overrides it, for the tests of this file.
+// to every test file it starts (the runner passes its own flags on), and a run past a time limit is killed with its whole process trees.
+// TWO CLOCKS, both finite (UMB4-250). FILE_TIMEOUT_MS bounds each file's own running time, from its start: it is what ends a hung file, and it
+// does not move with the load that makes the waves run one at a time. RUN_TIMEOUT_MS bounds the whole run and is only the backstop. One whole-run
+// clock of 1200 s did both jobs until green suites outlasted it: a WAIT leaves no idle time to discount (the next file is held only while another
+// runs), it makes the run serial, and the files one at a time took 1502 s, the longest 224 s (measured 2026-12-10, 54 files).
+// GATE_TEST_RUN_TIMEOUT_MS overrides the backstop, for the tests of this file; nothing removes either clock.
 const HEAP_CAP_MB = 2048;
 const PER_TEST_TIMEOUT_MS = 300000;
-const RUN_TIMEOUT_MS = Number(process.env.GATE_TEST_RUN_TIMEOUT_MS) > 0 ? Number(process.env.GATE_TEST_RUN_TIMEOUT_MS) : 1200000;
+const FILE_TIMEOUT_MS = 900000; // four times the longest file measured
+const RUN_TIMEOUT_MS = Number(process.env.GATE_TEST_RUN_TIMEOUT_MS) > 0 ? Number(process.env.GATE_TEST_RUN_TIMEOUT_MS) : 3600000;
 const READ_TIMEOUT_MS = 30000; // the reader child's own clock; past it the reading is unmeasured
 const HELD_MAX = 4 * 1024 * 1024; // bytes of one stream of one file held in memory
 const AT_ONCE = Math.max(1, os.availableParallelism() - 1); // Node's own default for --test-concurrency: the platform's ceiling, not ours
@@ -129,9 +134,9 @@ function readings(emit) {
   };
 }
 
-// The wave loop. `stop.why` is set by the time limit or a signal: nothing starts after it and every running tree is killed.
+// The wave loop. `stop.why` is set by a time limit or a signal: nothing starts after it and every running tree is killed.
 // A throw (a reading refused by name) comes back as `broke`, so the run still ends through the failing path: trees killed, their output written, the log kept.
-// ponytail: 53 lines at declaration — one loop and the state only it holds (queue, running trees, counts)
+// ponytail: 55 lines at declaration — one loop and the state only it holds (queue, running trees, counts)
 async function runInWaves(files, stop, emit, log) {
   const ask = readings(emit);
   const queue = [...files];
@@ -146,6 +151,7 @@ async function runInWaves(files, stop, emit, log) {
   const start = (file) => {
     const child = spawn(process.execPath, [`--max-old-space-size=${HEAP_CAP_MB}`, '--test', `--test-timeout=${PER_TEST_TIMEOUT_MS}`, file], { stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
     running.add(child);
+    const clock = setTimeout(() => stop.halt({ hung: file }), FILE_TIMEOUT_MS);
     const out = heldStream(file, log);
     const err = heldStream(file, log);
     child.stdout.on('data', out.add);
@@ -155,6 +161,7 @@ async function runInWaves(files, stop, emit, log) {
       const finish = (c) => {
         if (done) return;
         done = true;
+        clearTimeout(clock);
         running.delete(child);
         const o = out.take();
         const e = err.take();
@@ -202,11 +209,10 @@ async function main(args) {
   const kept = openLog(tmpLog);
   const emit = (sink, text, logged = false) => { if (text) { sink.write(text); if (!logged) kept.write(text); } };
 
-  const stop = { why: null, kill: () => {} };
-  const halt = (why) => { if (!stop.why) { stop.why = why; stop.kill(); } };
-  const timer = setTimeout(() => halt({ timedOut: true }), RUN_TIMEOUT_MS);
+  const stop = { why: null, kill: () => {}, halt(why) { if (!this.why) { this.why = why; this.kill(); } } };
+  const timer = setTimeout(() => stop.halt({ timedOut: true }), RUN_TIMEOUT_MS);
   // the children sit in process groups of their own (detached, POSIX), which Ctrl-C and a hook's terminate do not reach: the runner kills the trees itself on an interrupt and exits 128 + the signal number (UMB3-006)
-  const handlers = [['SIGINT', 2], ['SIGTERM', 15], ['SIGHUP', 1]].map(([sig, num]) => [sig, () => halt({ sig, num })]);
+  const handlers = [['SIGINT', 2], ['SIGTERM', 15], ['SIGHUP', 1]].map(([sig, num]) => [sig, () => stop.halt({ sig, num })]);
   for (const [sig, h] of handlers) process.on(sig, h);
   let ran;
   // a run that throws must still end: a live timer would hold the hook until the time limit
@@ -219,9 +225,9 @@ async function main(args) {
   const why = stop.why;
   if (broke) emit(process.stderr, `gate-test-run: ${broke.message || broke}\n`);
   if (why) {
-    emit(process.stderr, why.timedOut
-      ? `gate-test-run: killed after ${Math.round(RUN_TIMEOUT_MS / 1000)} seconds (the time limit)\n`
-      : `gate-test-run: interrupted by ${why.sig}; the test tree was killed\n`);
+    emit(process.stderr, why.timedOut ? `gate-test-run: killed after ${Math.round(RUN_TIMEOUT_MS / 1000)} seconds (the time limit)\n`
+      : why.hung ? `gate-test-run: ${why.hung} was killed after ${Math.round(FILE_TIMEOUT_MS / 1000)} seconds (the time limit of one file)\n`
+        : `gate-test-run: interrupted by ${why.sig}; the test tree was killed\n`);
   }
   if ((why || broke) && unstarted) emit(process.stderr, `gate-test-run: ${unstarted} of ${args.length} test files had not started\n`);
   const whole = kept.close();

@@ -444,3 +444,43 @@ test('at the whole-run limit nothing a loud file printed is lost: the kept log h
   assert.equal(log.split('LOUD-LAST').length - 1, 1, 'and nothing is written to it twice');
   assert.ok(!r.stdout.includes('LOUD-FIRST'), 'the runner did not hold it all to the end');
 });
+
+// UMB4-250: one whole-run clock of 1200 seconds served every load. A WAIT turns the waves into one file at a time (never into idle: the first file always runs and a WAIT
+// only holds the next), so on a busy machine a green suite outlasted the clock and was killed with nothing failed. Each running file now has a clock of its own, which is what
+// ends a hang, and the whole-run clock is only the backstop. These legs divide every clock of a laid-out copy by one factor, so the old limit of 1200 seconds is 20 seconds
+// here and no test waits for a real one.
+const SCALE = 60;
+const OLD_RUN_LIMIT_MS = 1200000;
+function scaleClocks(w) {
+  const source = fs.readFileSync(w.runner, 'utf8');
+  const out = source.replace(/^(const (?:FILE|RUN)_TIMEOUT_MS = .*?)(\d{5,});/gm, (_, head, ms) => `${head}${Number(ms) / SCALE};`);
+  assert.notEqual(out, source, 'a clock of the runner was scaled');
+  fs.writeFileSync(w.runner, out);
+}
+
+test('a run that a WAIT holds past the old whole-run limit still passes: the files run one at a time, each inside its own clock -- RED before UMB4-250', () => {
+  const w = laidOut(1);
+  scaleClocks(w);
+  const names = [1, 2, 3, 4, 5, 6, 7].map((n) => `held${n}`);
+  for (const n of names) fs.writeFileSync(path.join(w.dir, `${n}.test.mjs`), `import test from 'node:test';\ntest('held leg ${n}', async () => { await new Promise((r) => setTimeout(r, 3000)); });\n`);
+  const t0 = Date.now();
+  const r = runLaid(w, names.map((n) => `${n}.test.mjs`));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(Date.now() - t0 > OLD_RUN_LIMIT_MS / SCALE, 'the run did outlast the old limit, scaled');
+  assert.equal(summaryLines(r.stdout, 'tests 7'), 1, r.stdout);
+  assert.equal(summaryLines(r.stdout, 'fail 0'), 1, r.stdout);
+});
+
+test('a hung test file is still killed, at its own clock and long before the whole-run backstop: its output is kept and the held file never starts -- RED before UMB4-250', () => {
+  const w = laidOut(1);
+  scaleClocks(w);
+  fs.writeFileSync(path.join(w.dir, 'hang.test.mjs'), ["process.stderr.write('HANG-STARTED' + String.fromCharCode(10));", 'setInterval(() => {}, 1000);', ''].join('\n'));
+  const t0 = Date.now();
+  const r = runLaid(w, ['hang.test.mjs', 'one.test.mjs']);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /gate-test-run: hang\.test\.mjs was killed after 15 seconds \(the time limit of one file\)/);
+  assert.match(r.stderr, /gate-test-run: 1 of 2 test files had not started/);
+  assert.ok(Date.now() - t0 < 45000, 'before the backstop of 60 seconds');
+  assert.match(fs.readFileSync(LOG(w.dir), 'utf8'), /HANG-STARTED/);
+  assert.ok(!fs.existsSync(w.trace), 'the held file never started');
+});
