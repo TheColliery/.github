@@ -109,10 +109,8 @@ test('the test children run under a heap cap (about 2 GB), not the default of th
 test('a run past its time limit is killed with its whole tree, says so, keeps its output, and exits 1 -- RED before the timeout', () => {
   const dir = scratchRepo();
   fs.writeFileSync(path.join(dir, 'hang.test.mjs'), "process.stderr.write('HANG-STARTED\\n');\nsetInterval(() => {}, 1000);\n");
-  const t0 = Date.now();
   const r = run(dir, ['hang.test.mjs'], { GATE_TEST_RUN_TIMEOUT_MS: '4000' });
-  assert.ok(Date.now() - t0 < 60000, 'it did not hang');
-  assert.equal(r.status, 1);
+  assert.equal(r.status, 1); // a runner that hung is killed by run()'s own clock and has no status
   assert.match(r.stderr, /gate-test-run: killed after 4 seconds \(the time limit\)/);
   assert.match(fs.readFileSync(LOG(dir), 'utf8'), /HANG-STARTED/);
 });
@@ -310,11 +308,10 @@ test('a failure in a held run is the failure of the run: exit 1, the later files
 test('a reader that refuses its arguments (a defect of ours) fails the gate at once, by name, with its log kept and named: no file is released unread and the hook is not held to the time limit', (t) => {
   if (os.availableParallelism() < 3) { t.skip('with two CPUs or fewer the ceiling is one file at a time, so no reading is ever taken for the reader to refuse'); return; }
   const w = laidOut(64);
-  const t0 = Date.now();
   const r = runLaid(w);
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stderr, /machine-reading refused its arguments/);
-  assert.ok(Date.now() - t0 < 60000, 'it ended');
+  assert.doesNotMatch(r.stderr, /killed after/, 'it ended by the refusal, not by a clock');
   assert.match(r.stderr, /gate-test-run: this failing run's whole output is kept at .*hook-test-last\.log/);
   assert.match(fs.readFileSync(LOG(w.dir), 'utf8'), /machine-reading refused its arguments/, 'the reason is in the kept log');
   assert.deepEqual(fs.readdirSync(path.join(w.dir, '.git')).filter((n) => /hook-test-last\.log\./.test(n)), [], 'no unfinished log is left behind');
@@ -462,11 +459,13 @@ test('a run that a WAIT holds past the old whole-run limit still passes: the fil
   const w = laidOut(1);
   scaleClocks(w);
   const names = [1, 2, 3, 4, 5, 6, 7].map((n) => `held${n}`);
-  for (const n of names) fs.writeFileSync(path.join(w.dir, `${n}.test.mjs`), `import test from 'node:test';\ntest('held leg ${n}', async () => { await new Promise((r) => setTimeout(r, 3000)); });\n`);
-  const t0 = Date.now();
+  const HELD_MS = 3000;
+  assert.ok(names.length * HELD_MS > OLD_RUN_LIMIT_MS / SCALE, 'one after another, these files last longer than the old limit, scaled');
+  for (const n of names) fs.writeFileSync(path.join(w.dir, `${n}.test.mjs`), `import test from 'node:test';\nimport fs from 'node:fs';\ntest('held leg ${n}', async () => { fs.appendFileSync(process.env.TRACE, 'start;'); await new Promise((r) => setTimeout(r, ${HELD_MS})); fs.appendFileSync(process.env.TRACE, 'end;'); });\n`);
   const r = runLaid(w, names.map((n) => `${n}.test.mjs`));
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.ok(Date.now() - t0 > OLD_RUN_LIMIT_MS / SCALE, 'the run did outlast the old limit, scaled');
+  assert.equal(fs.readFileSync(w.trace, 'utf8').split('end;').length - 1, names.length, 'every file ran to its end');
+  assert.equal(peak(w.trace), 1, 'never two up, so the run did last past the old limit');
   assert.equal(summaryLines(r.stdout, 'tests 7'), 1, r.stdout);
   assert.equal(summaryLines(r.stdout, 'fail 0'), 1, r.stdout);
 });
@@ -475,12 +474,48 @@ test('a hung test file is still killed, at its own clock and long before the who
   const w = laidOut(1);
   scaleClocks(w);
   fs.writeFileSync(path.join(w.dir, 'hang.test.mjs'), ["process.stderr.write('HANG-STARTED' + String.fromCharCode(10));", 'setInterval(() => {}, 1000);', ''].join('\n'));
-  const t0 = Date.now();
   const r = runLaid(w, ['hang.test.mjs', 'one.test.mjs']);
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stderr, /gate-test-run: hang\.test\.mjs was killed after 15 seconds \(the time limit of one file\)/);
   assert.match(r.stderr, /gate-test-run: 1 of 2 test files had not started/);
-  assert.ok(Date.now() - t0 < 45000, 'before the backstop of 60 seconds');
   assert.match(fs.readFileSync(LOG(w.dir), 'utf8'), /HANG-STARTED/);
   assert.ok(!fs.existsSync(w.trace), 'the held file never started');
+});
+
+// The two legs above lay out a WAIT, one file at a time, so a clock that only a lone file got would pass them both. Here the hang starts third, beside two running files.
+test('a hung file that starts beside running files, three at once, is killed at its own clock, not at the whole-run backstop', () => {
+  const w = laidOut(0, { ceiling: 3 });
+  scaleClocks(w);
+  // each healthy file stays up until the hang has started (a bounded wait), so "beside" does not depend on the machine
+  for (const n of ['first', 'second']) fs.writeFileSync(path.join(w.dir, `${n}.test.mjs`), [
+    "import test from 'node:test';",
+    "import fs from 'node:fs';",
+    `test('beside leg ${n}', async () => {`,
+    "  fs.appendFileSync(process.env.TRACE, 'start;');",
+    "  for (let i = 0; i < 600 && !fs.readFileSync(process.env.TRACE, 'utf8').includes('hang;'); i++) await new Promise((r) => setTimeout(r, 50));",
+    "  fs.appendFileSync(process.env.TRACE, 'end;');",
+    '});',
+    '',
+  ].join('\n'));
+  fs.writeFileSync(path.join(w.dir, 'hang.test.mjs'), "import fs from 'node:fs';\nfs.appendFileSync(process.env.TRACE, 'hang;');\nsetInterval(() => {}, 1000);\n");
+  const r = runLaid(w, ['first.test.mjs', 'second.test.mjs', 'hang.test.mjs']);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const trace = fs.readFileSync(w.trace, 'utf8');
+  assert.ok(trace.indexOf('hang;') >= 0 && trace.indexOf('hang;') < trace.indexOf('end;'), 'the hang started while both others were up: ' + trace);
+  assert.match(r.stderr, /gate-test-run: hang\.test\.mjs was killed after 15 seconds \(the time limit of one file\)/);
+});
+
+// Two clocks can both fire before a killed tree closes. The copy below makes the second reason follow the first at once, so the order does not depend on timing.
+const FILE_CLOCK_LINE = 'const clock = setTimeout(() => stop.halt({ hung: file }), FILE_TIMEOUT_MS);';
+test('the first stop reason is the one reported: a later one does not replace it', () => {
+  const w = laidOut(1);
+  scaleClocks(w);
+  const source = fs.readFileSync(w.runner, 'utf8');
+  assert.equal(source.split(FILE_CLOCK_LINE).length, 2, 'the clock of one file');
+  fs.writeFileSync(w.runner, source.replace(FILE_CLOCK_LINE, 'const clock = setTimeout(() => { stop.halt({ hung: file }); stop.halt({ timedOut: true }); }, FILE_TIMEOUT_MS);'));
+  fs.writeFileSync(path.join(w.dir, 'hang.test.mjs'), 'setInterval(() => {}, 1000);\n');
+  const r = runLaid(w, ['hang.test.mjs']);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /hang\.test\.mjs was killed after 15 seconds \(the time limit of one file\)/);
+  assert.doesNotMatch(r.stderr, /\(the time limit\)/, 'the second reason is not printed in its place');
 });
