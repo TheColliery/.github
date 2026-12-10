@@ -496,6 +496,13 @@ test('dependabot-auto-merge (template and this repo\'s copy): the PR URL reaches
 // shared with skeleton-check and the overlay compare (scripts/lib/pin-normalize.mjs, held by pin-normalize.test.mjs).
 // The CoalBoard head's courier: a room's dependabot.yml said "Human still merges" while dependabot-auto-merge.yml merges patch and minor bumps once the checks pass. The canon's two texts say what the workflow does (the old text is what
 // the rooms still carry until their next re-copy); this pins them so the old sentence cannot come back.
+// The SkillEvaluator pin is a uses: commit and an image digest that move together; the bot reaches only the first. The comment in a carried file reads true in the repository that holds the copy.
+test('the template dependabot.yml leaves the SkillEvaluator pin to the repository and speaks of no skeleton, a thing a copy does not hold -- RED before UMB4-253', () => {
+  const t = fs.readFileSync(path.join(TEMPLATES, 'published-code', '.github', 'dependabot.yml'), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(t, /^    ignore:\n      - dependency-name: "NVIDIA\/SkillEvaluator\/\.github\/workflows\/evaluate-skills\.yml"$/m);
+  assert.doesNotMatch(t, /skeleton/i);
+});
+
 test('dependabot.yml (the template and this repo\'s own copy) says what dependabot-auto-merge.yml does: a patch or minor pull request merges itself once the checks pass, and a major one waits for a human -- the old "Human still merges" is refused', () => {
   const OLD_TEXT = '# a "participating" event, delivered at any watch level). Human still merges.';
   assert.match(OLD_TEXT, /human still merges/i, 'the pin is not vacuous: it refuses the old text');
