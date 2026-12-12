@@ -101,5 +101,9 @@ export default {
     { id: 'hfapi-eleutherai', name: 'EleutherAI · newest model on the Hub', url: 'https://huggingface.co/api/models?author=EleutherAI&sort=createdAt&direction=-1&limit=2&expand[]=createdAt', kind: 'raw', everyHours: 24 },
     { id: 'hfapi-marin', name: 'Marin · newest model on the Hub', url: 'https://huggingface.co/api/models?author=marin-community&sort=createdAt&direction=-1&limit=2&expand[]=createdAt', kind: 'raw', everyHours: 24 },
     { id: 'marin-releases', name: 'Marin · releases', url: 'https://github.com/marin-community/marin/releases.atom', kind: 'atom', everyHours: 24 },
+    // UMB4-311 (the owner 2026-12-12: "เพิ่ม Grok เข้าข่าวสารหน่อย"): xAI's API release notes (model launches, end-of-life dates, prices), beside `xai-news` above, which follows x.ai/news. Read 2026-12-13:
+    // HTTP 200, text/markdown, 20,225 bytes, a level-2 heading per month and a level-3 heading per entry, newest first; the page title is a level-4 line on the first line, which the key skips.
+    // Keyed on the newest entry's own heading, so an edit inside an older entry is no news and a page with no entry is a loud "no entry found".
+    { id: 'grok-release-notes', name: 'xAI · Grok API release notes', url: 'https://docs.grok.com/developers/release-notes.md', kind: 'raw', keyPattern: '(?<=\\n### )[^\\r\\n]+', everyHours: 6 },
   ],
 };
