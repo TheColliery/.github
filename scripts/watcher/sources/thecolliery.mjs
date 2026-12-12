@@ -58,5 +58,8 @@ export default {
     // .md and /rss each 404, read 2026-12-06). One HTML page of ~700 KB whose first entry link stands at ~78 KB, so the row reads further than the default 64 KB (bodyCap) and keys on the newest entry's OWN slug
     // (an entry is news once while it is among the source's last eight keys, whatever its heading says; the watcher keeps eight, so a slug that falls out of them and becomes newest again is reported again); a page whose first link leaves the cap is a loud "no entry found". The page lists newest first (read 2026-12-06: Dec 4, 2026 first). Every 6 hours, like the platform changelogs.
     { id: 'claude-changelog', name: 'Claude changelog (all products)', url: 'https://claude.com/changelog', kind: 'raw', keyPattern: '(?<=href="/changelog/)[a-z0-9][a-z0-9-]*(?=")', bodyCap: 163840, everyHours: 6 },
+    // UMB4-311 (the owner 2026-12-12: "เพิ่ม Grok เข้าข่าวสารหน่อย"): the Grok Build CLI, an agent CLI beside the rows above. Its "What's new" page has no dated entries and no feed (read 2026-12-13: HTTP 200,
+    // text/markdown, 4,359 bytes), so the row hashes the page: any edit to it is news. The digest's title is the page's first level 2-4 heading. The house's updater does not install this CLI.
+    { id: 'grok-build-whats-new', name: 'Grok Build CLI · what\'s new', url: 'https://docs.grok.com/build/whats-new.md', kind: 'raw', everyHours: 12 },
   ],
 };

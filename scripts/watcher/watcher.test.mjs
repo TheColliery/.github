@@ -1150,10 +1150,11 @@ test('thecolliery.mjs, the editor\'s survey of 2026-11-19: Claude Code\'s raw CH
 
 // The house's new ground (2026-11-23): Google Cloud, Colab, the Gemini API's prices, the Open Source Initiative and the fully open model makers close the Kolwen list,
 // appended at the END so no earlier slot moves; each at the address it serves from (no redirect hop), slow sources at 12 or 24 hours.
-test('kolwen.mjs, 2026-11-23: the Google Cloud, Colab, Gemini pricing, OSI and fully open maker rows close the list, each read at its final address -- RED before 2026-11-23', async () => {
+test('kolwen.mjs, 2026-11-23: the Google Cloud, Colab, Gemini pricing, OSI and fully open maker rows followed the list as it stood (later rows come after them, UMB4-311), each read at its final address -- RED before 2026-11-23', async () => {
   const c = await load('kolwen.mjs');
   const want = ['gcp-compute-notes', 'gcp-run-notes', 'gcp-bigquery-notes', 'colab-blog', 'gemini-api-pricing', 'osi-news', 'hfapi-common-pile', 'hfapi-pleias', 'hfapi-huggingfacetb', 'hfapi-eleutherai', 'hfapi-marin', 'marin-releases'];
-  assert.deepStrictEqual(idsOf(c).slice(-want.length), want);
+  const start = idsOf(c).indexOf(want[0]);
+  assert.deepStrictEqual(idsOf(c).slice(start, start + want.length), want);
   const byId = Object.fromEntries(c.sources.map((s) => [s.id, s]));
   for (const id of want) assert.ok([12, 24].includes(byId[id].everyHours), id);
   for (const id of ['gcp-compute-notes', 'gcp-run-notes', 'gcp-bigquery-notes']) assert.match(byId[id].url, /^https:\/\/docs\.cloud\.google\.com\/feeds\//, id + ' is read where cloud.google.com redirects');
@@ -1161,7 +1162,7 @@ test('kolwen.mjs, 2026-11-23: the Google Cloud, Colab, Gemini pricing, OSI and f
   // 23b (the LLM chief's c221): the changelog row of the beat redirected the same way (ai.google.dev .md.txt -> aistudio .md.txt -> aistudio .md); its slot and kind stay
   assert.deepStrictEqual([byId['gemini-api-changelog'].url, byId['gemini-api-changelog'].kind, idsOf(c).indexOf('gemini-api-changelog')], ['https://aistudio.google.com/docs/changelog.md', 'raw', 10], 'the changelog at the end of its two redirects, same kind and slot');
   assert.strictEqual(byId['hfapi-swiss-ai'] && byId['hfapi-allenai'] ? 1 : 0, 1, 'swiss-ai and allenai were already rows, not added twice');
-  assert.strictEqual(idsOf(c).indexOf('anthropic-engineering'), idsOf(c).length - want.length - 1, 'no earlier slot moved');
+  assert.strictEqual(idsOf(c).indexOf('anthropic-engineering'), start - 1, 'no earlier slot moved');
 });
 // 27e (CWK3-020 (a), main's ruling 2026-11-27; the row as the umbrella auditor's 27f return gives it): the detector for the SkillEvaluator mover. The feed holds
 // three kinds of entry today (read 2026-11-27): a release (`SkillEvaluator v1.2.1`), a `stable:` channel commit and a bare tag (`v1.1.0: feat...`). Only a
@@ -1309,18 +1310,19 @@ test('thecolliery.mjs: the ScubaGear release watcher reads CISA\'s releases feed
 const CLAUDE_KEY = '(?<=href="/changelog/)[a-z0-9][a-z0-9-]*(?=")';
 const bigPage = (padBytes, ...slugs) => '<html><head>' + 'x'.repeat(padBytes) + '</head><body><a href="/changelog?stage=beta">Beta</a>' + slugs.map((s, i) => `<article data-post=""><span>Dec ${4 - i}, 2026</span><h2><a href="/changelog/${s}">Title of ${s}</a></h2></article>`).join('') + '</body></html>';
 
-test('thecolliery.mjs: the Claude changelog row is the LAST row, a raw page keyed on the newest entry\'s own slug, read past the 64 KB default; the earlier slots hold and the busiest hour grows by one at most, inside the budget -- RED before UMB4-230', async () => {
+test('thecolliery.mjs: the Claude changelog row follows scubagear (it was the LAST row until UMB4-311), a raw page keyed on the newest entry\'s own slug, read past the 64 KB default; the earlier slots hold and the busiest hour grows by one at most, inside the budget -- RED before UMB4-230', async () => {
   const c = await load('thecolliery.mjs');
-  const s = c.sources.at(-1);
+  const at = idsOf(c).indexOf('claude-changelog');
+  const s = c.sources[at];
   assert.deepStrictEqual([s.id, s.url, s.kind, s.everyHours, s.keyPattern], ['claude-changelog', 'https://claude.com/changelog', 'raw', 6, CLAUDE_KEY]);
   const { BODY_CAP_MAX } = await import('./watcher.mjs');
   assert.ok(BODY_CAP_MAX > BODY_CAP && s.bodyCap > BODY_CAP && s.bodyCap <= BODY_CAP_MAX, `bodyCap ${s.bodyCap} reaches past ${BODY_CAP} and stays under the ceiling ${BODY_CAP_MAX}`);
   assert.ok(s.bodyCap >= 131072, 'the cap is well past the first entry link, which stood at about 78 KB on 2026-12-06 (a page that grows its head keeps its margin)');
-  assert.strictEqual(idsOf(c).at(-2), 'scubagear', 'appended at the end: no earlier slot moved');
+  assert.strictEqual(idsOf(c)[at - 1], 'scubagear', 'appended at the end as the list stood: no earlier slot moved');
   assert.strictEqual(validateConfig(c), null);
   const busiest = (list) => Math.max(...Array.from({ length: 168 }, (_, h) => pickRun(list, h, 1e9).run.length));
   assert.ok(busiest(c.sources) <= c.maxPerRun && busiest(c.sources) <= 45, `the busiest hour asks for ${busiest(c.sources)} fetches against maxPerRun ${c.maxPerRun} and 50 subrequests`);
-  assert.ok(busiest(c.sources) - busiest(c.sources.slice(0, -1)) <= 1, 'one more source adds at most one fetch to the worst hour');
+  assert.ok(busiest(c.sources.slice(0, at + 1)) - busiest(c.sources.slice(0, at)) <= 1, 'one more source adds at most one fetch to the worst hour');
 });
 
 test('a source with a bodyCap is read that far and no further; the same page without one has no entry in its first 64 KB; the key is the newest slug, so a new entry is one change and a re-render is none -- RED before UMB4-230', async () => {
@@ -1411,8 +1413,8 @@ test('Windsurf\'s real row is covered by the same rule: a release line that beco
 
 test('the Claude changelog row recalls a slug the same way, end to end through its real configuration -- RED before the 06s.5 ruling', async () => {
   const c = await load('thecolliery.mjs');
-  const row = c.sources.at(-1);
-  assert.strictEqual(row.id, 'claude-changelog');
+  const row = c.sources.find((s) => s.id === 'claude-changelog');
+  assert.ok(row, 'the Claude changelog row is in the registry');
   const kv = fakeKv(); const { sent, send } = counted();
   const config = { instance: 'thecolliery', maxPerRun: 5, sources: [{ ...row, everyHours: 1 }] };
   const run = (n, ...slugs) => runWith({ kv, routes: { [row.url]: { body: bigPage(77000, ...slugs) } }, send, now: DT0 + n * HOUR, config });
@@ -1485,4 +1487,49 @@ test('the bound those words state is the code\'s: a slug stays recalled through 
     await run(newer + 1, 'entry-a', 'entry-0');
     assert.strictEqual(sent.length - before, news ? 1 : 0, `A after ${newer} newer slugs ${news ? 'is news again' : 'is still recalled'}`);
   }
+});
+
+// UMB4-311 (the owner 2026-12-12: "เพิ่ม Grok เข้าข่าวสารหน่อย"): the Grok Build CLI's "What's new" page on TheColliery (an agent CLI, the Coal* hosts' beat) and xAI's
+// API release notes on Kolwen (a model vendor: prices, deprecations with dates). Both are markdown pages, read 2026-12-13: HTTP 200, text/markdown, 4,359 and 20,225 bytes.
+// The release notes list newest first under month headings, each entry a level-3 heading; the page's own title is a level-4 "#### Release notes" on its first line.
+const GROK_KEY = '(?<=\\n### )[^\\r\\n]+';
+const GROK_NOTES = (...entries) => '#### Release notes\n\n# Release notes\n\n## November\n\n' + entries.map((e) => `### ${e}\n\nSome text.\n`).join('\n') + '\n## October\n\n#### a level-4 note\n';
+
+test('UMB4-311: the two Grok rows are appended at the END of their instances (no earlier slot moves), the busiest hour grows by one at most and stays in the budget -- RED before UMB4-311', async () => {
+  const busiest = (list) => Math.max(...Array.from({ length: 168 }, (_, h) => pickRun(list, h, 1e9).run.length));
+  const want = {
+    'thecolliery.mjs': { prev: 'claude-changelog', row: ['grok-build-whats-new', 'https://docs.grok.com/build/whats-new.md', 'raw', 12, undefined] },
+    'kolwen.mjs': { prev: 'marin-releases', row: ['grok-release-notes', 'https://docs.grok.com/developers/release-notes.md', 'raw', 6, GROK_KEY] },
+  };
+  for (const [file, w] of Object.entries(want)) {
+    const c = await load(file);
+    const s = c.sources.at(-1);
+    assert.deepStrictEqual([s.id, s.url, s.kind, s.everyHours, s.keyPattern], w.row, file);
+    assert.strictEqual(idsOf(c).at(-2), w.prev, `${file}: appended after ${w.prev}, so no earlier slot moved`);
+    assert.strictEqual(validateConfig(c), null, file);
+    assert.ok(busiest(c.sources) <= c.maxPerRun && busiest(c.sources) <= 45, `${file}: the busiest hour asks for ${busiest(c.sources)} fetches`);
+    assert.ok(busiest(c.sources) - busiest(c.sources.slice(0, -1)) <= 1, `${file}: one more source adds at most one fetch to the worst hour`);
+  }
+  const kolwenUrls = new Set((await load('kolwen.mjs')).sources.map((x) => x.url));
+  const both = (await load('thecolliery.mjs')).sources.map((x) => x.url).filter((u) => kolwenUrls.has(u));
+  assert.deepStrictEqual(both, [], 'no Grok URL is fetched by both accounts');
+});
+
+test('UMB4-311: the release-notes row keys on the newest entry\'s own heading, never on the page title, a month heading or a level-4 line; a new entry on top is one change; CRLF reads the same; a page with no entry is loud -- RED before UMB4-311', async () => {
+  const src = (await load('kolwen.mjs')).sources.find((x) => x.id === 'grok-release-notes');
+  assert.ok(src, 'the row is in the Kolwen registry');
+  const first = await keyFor(src, GROK_NOTES('grok-build-0.1 end of life', 'grok-imagine-image-quality retired'));
+  assert.strictEqual(first.key, 'grok-build-0.1 end of life');
+  const crlf = await keyFor(src, GROK_NOTES('grok-build-0.1 end of life', 'older').replace(/\n/g, '\r\n'));
+  assert.strictEqual(crlf.key, 'grok-build-0.1 end of life', 'a CRLF page keys the same, no carriage return in the key');
+  const U = 'https://example.invalid/grok-notes';
+  const route = (body) => fakeFetch({ [U]: { body } });
+  const row = { ...src, url: U };
+  const same = await fetchSource(row, { key: first.key, title: first.title }, route(GROK_NOTES('grok-build-0.1 end of life', 'older') + '\nA footer edit.\n'));
+  assert.strictEqual(same.status, 'same', 'an edit below the newest entry is no news');
+  const fresh = await fetchSource(row, { key: first.key, title: first.title }, route(GROK_NOTES('Grok 5 is available', 'grok-build-0.1 end of life')));
+  assert.deepStrictEqual([fresh.status, fresh.from, fresh.to], ['changed', 'grok-build-0.1 end of life', 'Grok 5 is available']);
+  const empty = await fetchSource(row, undefined, route('#### Release notes\n\n# Release notes\n\n## December\n\n#### only a level-4 line\n'));
+  assert.strictEqual(empty.status, 'error');
+  assert.match(empty.error, /no entry found/, 'a page with no level-3 entry is a loud miss, never a silent same');
 });
