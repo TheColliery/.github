@@ -2781,6 +2781,38 @@ test('the child-env census, asked the whole question over every test file of thi
   assert.ok(r.calls >= 80 && r.withEnv >= 60 && r.ok >= 40, 'the census reads the spawns it polices: ' + JSON.stringify({ calls: r.calls, withEnv: r.withEnv, ok: r.ok }));
 });
 
+// A hook of a commit made from a linked worktree gets GIT_DIR and GIT_INDEX_FILE, both absolute, and every git command of a fixture that inherits them runs in the repository being
+// committed to, whatever its own folder is (2026-12-17: such a run set core.bare, moved main and made ten tags in the real repository, and the suite still passed 2,748 tests).
+test('sandboxEnv hands on no GIT_ name of its base: a fixture whose base names another repository (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE) leaves that repository untouched -- RED before 2026-12-17', (t) => {
+  if (!hasTool('git', ['--version'])) { t.skip('no git on PATH'); return; }
+  const planted = fs.mkdtempSync(path.join(os.tmpdir(), 'planted-')); MADE.push(planted);
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'fixture-')); MADE.push(fixture);
+  const id = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' };
+  const unsigned = ['-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false'];
+  const { PATH, Path, SystemRoot } = process.env;
+  const clean = Object.fromEntries(Object.entries({ PATH, Path, SystemRoot }).filter(([, v]) => v !== undefined));
+  const work = (dir, git) => {
+    for (const args of [['init', '-q', '-b', 'main'], ['config', 'planted.key', dir], ['add', '-A'], ['commit', '-q', '--allow-empty', '-m', 'one'], ['tag', 'v1.0.0'], ['branch', 'side']]) {
+      const r = git(args); assert.equal(r.status, 0, args.join(' ') + ': ' + r.stderr);
+    }
+  };
+  fs.writeFileSync(path.join(planted, 'mine.txt'), 'the planted repository\n');
+  work(planted, (args) => spawnSync('git', [...unsigned, ...args], { cwd: planted, encoding: 'utf8', timeout: 30000, env: sandboxEnv(planted, id, clean) }));
+  const gitDir = path.join(planted, '.git');
+  const reading = () => Object.fromEntries(fs.readdirSync(gitDir, { recursive: true }).map(String).sort().filter((f) => fs.statSync(path.join(gitDir, f)).isFile()).map((f) => [f, fs.readFileSync(path.join(gitDir, f)).toString('base64')]));
+  const before = reading();
+  assert.ok(Object.keys(before).length > 5, 'the planted repository is read');
+  fs.writeFileSync(path.join(fixture, 'other.txt'), 'the fixture\n');
+  const aimed = { ...clean, GIT_DIR: gitDir, GIT_WORK_TREE: planted, GIT_INDEX_FILE: path.join(gitDir, 'index'), git_prefix: 'x/' };
+  let failed = null;
+  try { work(fixture, (args) => spawnSync('git', [...unsigned, ...args], { cwd: fixture, encoding: 'utf8', timeout: 30000, env: sandboxEnv(fixture, id, aimed) })); } catch (e) { failed = e; }
+  assert.deepStrictEqual(reading(), before, 'not one byte of the planted repository\'s git folder changed');
+  assert.equal(failed, null, String(failed));
+  assert.ok(fs.existsSync(path.join(fixture, '.git', 'refs', 'tags', 'v1.0.0')), 'the fixture\'s work is in its own repository');
+  const env = sandboxEnv(fixture, id, aimed);
+  assert.deepStrictEqual(Object.keys(env).filter((k) => /^GIT_/i.test(k)).sort(), Object.keys(id).sort(), 'only the GIT_ names the caller hands over itself');
+});
+
 test('sandboxEnv hands a child the base environment with its home, config and temp folders, and on Windows its profile variables, in the scratch folder -- RED before 03g', () => {
   assert.deepStrictEqual(BOX_KEYS, ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'TEMP', 'TMP', 'TMPDIR']);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-env-'));
