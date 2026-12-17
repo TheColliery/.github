@@ -584,19 +584,33 @@ fs.writeFileSync(FAKE_CATFILE, [
   "if (mode === 'nonl') out = Buffer.concat([real.subarray(0, firstEnd - 1), real.subarray(firstEnd)]);",
   // huge: the first header declares 300,000,000 bytes (past the 256 MiB ceiling) and the stream then ends: only the header check can answer it by name
   "if (mode === 'huge') out = Buffer.concat([Buffer.from(head[0] + ' blob 300000000' + String.fromCharCode(10), 'latin1'), Buffer.from('xx')]);",
-  // rechunk: the whole, correct answer, handed over in pieces of FAKE_CHUNK bytes, each written when the last was accepted (no timer: a 1 ms timer is about 15 ms on Windows), so the gate sees pieces of a size git does not choose (the verdict must not depend on them)
   "if (process.env.FAKE_SPAWN_LOG) fs.appendFileSync(process.env.FAKE_SPAWN_LOG, 'cat-file' + String.fromCharCode(10));",
   // second-exit1: the first run answers whole and right; every later run (a re-read) answers whole and exits 1, so the gate's re-read fails (needs FAKE_SPAWN_LOG)
   "if (mode === 'second-exit1' && fs.readFileSync(process.env.FAKE_SPAWN_LOG, 'utf8').split(String.fromCharCode(10)).filter(Boolean).length > 1) { process.stdout.write(out, () => { process.exitCode = 1; }); }",
-  "if (mode === 'rechunk') { const n = Number(process.env.FAKE_CHUNK); (async () => { for (let i = 0; i < out.length; i += n) await new Promise((r) => process.stdout.write(out.subarray(i, i + n), r)); })(); }",
-  "else if (mode !== 'second-exit1' || fs.readFileSync(process.env.FAKE_SPAWN_LOG, 'utf8').split(String.fromCharCode(10)).filter(Boolean).length <= 1) process.stdout.write(out, () => { process.exitCode = mode === 'exit1' ? 1 : 0; });",
+  "if (mode !== 'second-exit1' || fs.readFileSync(process.env.FAKE_SPAWN_LOG, 'utf8').split(String.fromCharCode(10)).filter(Boolean).length <= 1) process.stdout.write(out, () => { process.exitCode = mode === 'exit1' ? 1 : 0; });",
 ].join('\n'));
 const FAKE_PRELOAD = path.join(SANDBOX, 'fake-catfile.preload.mjs');
 fs.writeFileSync(FAKE_PRELOAD, [
   "import cp from 'node:child_process';",
   "import { syncBuiltinESMExports } from 'node:module';",
+  "import { fileURLToPath } from 'node:url';",
+  "const FAKE = fileURLToPath(new URL('./fake-catfile.mjs', import.meta.url));", // FAKE_CATFILE, beside this preload: found from there, so no path is written into code
   'const orig = cp.spawn;',
-  "cp.spawn = function (file, args, opts) { return Array.isArray(args) && args.includes('cat-file') ? orig.call(this, process.execPath, ['--max-old-space-size=256', " + JSON.stringify(FAKE_CATFILE) + "], opts) : orig.apply(this, arguments); };",
+  "cp.spawn = function (file, args, opts) {",
+  "  if (!Array.isArray(args) || !args.includes('cat-file')) return orig.apply(this, arguments);",
+  "  const child = orig.call(this, process.execPath, ['--max-old-space-size=256', FAKE], opts);",
+  // rechunk: the whole, correct answer, handed to the gate in pieces of FAKE_CHUNK bytes, a size git does not choose (the verdict must not depend on it). They are cut here, in the gate's own
+  // process: small writes into the pipe reach its reader joined into 64 KiB reads, so pieces cut by the writer were never seen. The rest of a read waits for the next one, the last goes out at the end
+  "  if (process.env.FAKE_CATFILE_MODE === 'rechunk') {",
+  "    const n = Number(process.env.FAKE_CHUNK); const on = child.stdout.on; let rest = Buffer.alloc(0);",
+  "    child.stdout.on = function (event, fn) {",
+  "      if (event !== 'data') return on.call(this, event, fn);",
+  "      on.call(this, 'end', () => { if (rest.length) fn(rest); });",
+  "      return on.call(this, 'data', (d) => { rest = Buffer.concat([rest, d]); while (rest.length >= n) { const piece = rest.subarray(0, n); rest = rest.subarray(n); fn(piece); } });",
+  "    };",
+  "  }",
+  "  return child;",
+  "};",
   'syncBuiltinESMExports();',
 ].join('\n'));
 test('a cat-file answer that ends early, gives a bad size, drops a newline or exits non-zero makes the gate refuse by name, never pass or throw', () => {
@@ -1073,7 +1087,10 @@ test('the gate\'s verdict on a binary-named blob equals the whole-buffer verdict
 });
 
 // The verdict must not depend on the size of the pieces the stream arrives in. The same two witnesses, with the cat-file answer handed over in pieces of 1,001 and 4,093 bytes (neither a multiple of
-// four, so a piece starts at a different position mod 4 each time): a gate that counted NULs by position inside each piece instead of by absolute offset would split the evidence between the two parities and miss it.
+// four, so a piece starts at a different position mod 4 each time): a gate that counted NULs by position inside each piece instead of by absolute offset would split the evidence between the two parities.
+// The keyed witnesses alone do not show that defect: the search for a key's wide spellings finds them by another route. SPREAD holds no key, so only the totals can catch it: one NUL every 996 bytes, all at offset 1
+// mod 4, at most 9 of them in the prefix. Read by absolute offset it is wide text, so past the held-bytes ceiling it fails by name; counted inside each piece the same NULs fall evenly on all four positions, whatever the alignment, and it passes as a binary.
+const witSpread = () => { const b = Buffer.alloc(WIT_SIZE, FILL); for (let p = 1; p < WIT_SIZE; p += 996) b[p] = 0; return b; };
 test('the two witnesses are found whatever size the cat-file pieces arrive in (absolute offsets, not per-piece positions) -- RED against a per-piece position count', () => {
   for (const chunk of [1001, 4093]) {
     for (const [name, blob] of [['tail.bin', witTail()], ['split.bin', witSplit()], ['predrop.bin', witPredrop()]]) {
@@ -1081,6 +1098,9 @@ test('the two witnesses are found whatever size the cat-file pieces arrive in (a
       assert.strictEqual(r.code, 1, `${name} in pieces of ${chunk}: ${r.out}${r.err}`);
       assert.ok(r.out.includes('tree "' + name + '":2 aws-access-key-id'), `${name} in pieces of ${chunk}: ${r.out}`);
     }
+    const spread = run(repo([{ 'spread.bin': witSpread() }]), [], '', { NODE_OPTIONS: `--import ${pathToFileURL(FAKE_PRELOAD).href}`, FAKE_CATFILE_MODE: 'rechunk', FAKE_CHUNK: String(chunk), SECRET_GATE_MAX_HELD_BYTES: '300000' }, 180000);
+    assert.strictEqual(spread.code, 1, `spread.bin in pieces of ${chunk} reads wide by its totals: ${spread.out}${spread.err}`);
+    assert.match(spread.out, /FAIL SECRETS: "spread\.bin" reads as UTF-16 or UTF-32 text by its NUL counts/);
   }
 });
 
@@ -1118,7 +1138,7 @@ test('one line of 4,000 distinct key-shaped tokens with NULs between their chara
   const code = [
     "let visited = 0;",
     "for (const m of ['some', 'find', 'findIndex', 'findLast', 'findLastIndex', 'includes', 'indexOf', 'lastIndexOf', 'filter', 'every']) { const orig = Array.prototype[m]; Array.prototype[m] = function (...a) { visited += this.length; return orig.apply(this, a); }; }",
-    "const { scanText } = await import(" + JSON.stringify(pathToFileURL(LIB).href) + ");",
+    "const { scanText } = await import(process.argv[1]);",
     "const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';",
     "const tok = (i) => { let s = ''; for (let k = 0; k < 16; k++) { s += A[i % 32]; i = Math.floor(i / 32); } return 'AKIA' + s; };",
     "const line = Array.from({ length: " + N + " }, (_, i) => tok(i)).join(' ').split('').join(String.fromCharCode(0));",
@@ -1126,7 +1146,7 @@ test('one line of 4,000 distinct key-shaped tokens with NULs between their chara
     "const hits = scanText(line, 'f.txt');",
     "console.log(JSON.stringify({ n: hits.length, distinct: new Set(hits.map((h) => h.fp)).size, visited }));",
   ].join('\n');
-  const r = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', code], { encoding: 'utf8', timeout: 60000, cwd: SANDBOX, env: gitEnv() }); // the sandbox, not PATH alone
+  const r = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', code, pathToFileURL(LIB).href], { encoding: 'utf8', timeout: 60000, cwd: SANDBOX, env: gitEnv() }); // the sandbox, not PATH alone
   assert.strictEqual(r.signal, null, 'the child was killed by the safety timeout: ' + (r.error ? r.error.code : r.signal));
   assert.strictEqual(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
@@ -1544,7 +1564,7 @@ test('a held blob is written into one buffer as it streams: the gate never joins
   const dir = repo([{ 'big.txt': 'plain text line\n'.repeat(3 << 16), 'text.bin': 'more plain text\n'.repeat(3 << 16) }]); // 3 MiB each: one held from its header, one kept after its probe
   const out = path.join(SANDBOX, 'concat-max.txt');
   const pre = path.join(SANDBOX, 'concat-max.preload.mjs');
-  fs.writeFileSync(pre, "import fs from 'node:fs';\nconst real = Buffer.concat;\nlet max = 0;\nBuffer.concat = function (list, len) { const r = real.call(this, list, len); if (r.length > max) max = r.length; return r; };\nprocess.on('exit', () => fs.writeFileSync(" + JSON.stringify(out) + ", String(max)));\n");
+  fs.writeFileSync(pre, "import fs from 'node:fs';\nconst real = Buffer.concat;\nlet max = 0;\nBuffer.concat = function (list, len) { const r = real.call(this, list, len); if (r.length > max) max = r.length; return r; };\nprocess.on('exit', () => fs.writeFileSync(new URL('./concat-max.txt', import.meta.url), String(max)));\n"); // `out`, beside the preload
   fs.rmSync(out, { force: true });
   const r = run(dir, [], '', { NODE_OPTIONS: '--import ' + pathToFileURL(pre).href });
   assert.strictEqual(r.code, 0, r.out + r.err);

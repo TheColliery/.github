@@ -101,7 +101,23 @@ export function classifyFile({ file, code, signal, stdout, killedBy = null }) {
 // newline in it cannot forge a line a reader of this output would parse. A room that calls runWaves itself prints these lines before its summary, as main() does.
 // One `TIME <file>: <seconds> s` line per file that ran, in roster order, on EVERY run (green included): the wall time from its start to its exit, so a room sizes its
 // per-file clock from a measured file and not a guess. A file that never started (missing, not run) has none.
-export const timeLines = (results) => results.filter((r) => Number.isFinite(r.ms)).map((r) => `TIME ${r.name ?? r.file}: ${(r.ms / 1000).toFixed(1)} s`);
+// Under it, one line per top-level test of that file that took SLOW_TEST_MS or more, slowest first, at most five, from the duration the TAP already carries, so a file that meets its clock can be
+// compared with a green run test by test. A file killed at its clock lists only the tests whose lines had ARRIVED: on Windows a busy file's lines reach this process late, so the last one listed is
+// not the one that was running. The name goes out through JSON.stringify, as in skippedLines.
+export const SLOW_TEST_MS = 10000;
+export function slowTests(tap) {
+  const out = [];
+  let name = null;
+  for (const line of String(tap).split(/\r?\n/)) {
+    const t = /^(?:not )?ok \d+ - (.*)$/.exec(line);
+    if (t) { name = t[1]; continue; }
+    const d = /^ {2}duration_ms: ([\d.]+)$/.exec(line);
+    if (d && name !== null) { if (Number(d[1]) >= SLOW_TEST_MS) out.push({ name, ms: Number(d[1]) }); name = null; }
+  }
+  return out.sort((a, b) => b.ms - a.ms).slice(0, 5);
+}
+export const timeLines = (results) => results.filter((r) => Number.isFinite(r.ms)).flatMap((r) => [`TIME ${r.name ?? r.file}: ${(r.ms / 1000).toFixed(1)} s`,
+  ...(r.slow ?? []).map((t) => `TIME ${r.name ?? r.file} > ${JSON.stringify(t.name)}: ${(t.ms / 1000).toFixed(1)} s`)]);
 export const skippedLines = (results) => results.flatMap((r) => (r.skipped ?? []).map((t) => `SKIPPED ${r.name ?? r.file}: ${JSON.stringify(t)}`));
 
 // ---- the summary: one line, five counts, reconciled against the roster ---------------------------------------------------------------------
@@ -231,6 +247,7 @@ export async function runWaves(opts) {
           : classifyFile({ file, code, signal, stdout: out, killedBy: entry.killed });
         r.name = display(file);
         r.ms = Math.round((timers.now ?? (() => performance.now()))() - t0);
+        r.slow = slowTests(out);
         if (r.status === STATUS.FAIL || r.status === STATUS.VACUOUS) { r.stdout = out; r.stderr = err; }
         results.set(file, r);
         onEvent({ type: 'exit', file, status: r.status, running: running.size });

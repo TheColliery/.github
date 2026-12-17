@@ -10,8 +10,8 @@
 // · a redirect chain whose final path lost the last segment of a link TWO OR MORE segments deep (docs.example/tools/x -> docs.example/, the deep link
 // lost; a one-segment link may land on a site root, the shape of a stable entry link) · a "publishing soon" or "coming soon" note on the line of a link
 // whose page answers.
-// A WARNING, never a finding: an IMAGE destination (`![alt](url)`) whose host times out, answers a 5xx, answers 408
-// (the host's own request timeout) or answers 429 after the retry. An image says nothing about the repository and only its host's transport can fail, so a slow host must not turn a run red; an
+// A WARNING, never a finding: an IMAGE destination (`![alt](url)`) whose host, after the one retry, times out, answers a 5xx or answers 408
+// (the host's own request timeout), or answers 429, which is never retried. An image says nothing about the repository and only its host's transport can fail, so a slow host must not turn a run red; an
 // image that answers any other 4xx (a 404, a 403, a 410), or whose host name does not resolve, refuses the connection or shows a bad certificate, is still a finding, and so is every link.
 // A NAMED LIMIT of that rule: "times out" is read from the error's code (TIMEOUT_NAMES). When a host has several addresses and every attempt fails,
 // Node raises an aggregate whose code is its FIRST error's (lib/internal/errors.js, `this.code = errors[0]?.code`), so a slow host on a runner with no
@@ -299,7 +299,7 @@ export async function viaApi(fetchFn, target, token, timeoutMs = DEFAULT_TIMEOUT
 /**
  * Check the outward links of named texts. `files` = [{ name, text }]. Returns { findings: [{ file, line, url, message }], warnings: [same shape], links: n }
  * with one fetch per distinct URL per run. `skipHosts` is an array of host names (lower-case) to leave alone, reported as skipped.
- * An IMAGE destination whose host timed out (any name in TIMEOUT_NAMES), answered a 5xx, a 408 or a 429 after the retry is a WARNING, never a finding (main's
+ * An IMAGE destination whose host timed out (any name in TIMEOUT_NAMES), answered a 5xx or a 408, each after the retry, or a 429, which is never retried, is a WARNING, never a finding (main's
  * ruling); any other no-answer (a name that does not resolve, a refused connection, a bad certificate) is a finding: a badge image says
  * nothing about the repository (shields.io answers 200 for a repository that does not exist, measured 2026-11-27), so only its transport can fail, and a
  * slow badge host turned rooms red with nothing broken in them. An image that answers any other 4xx, and every link, still fail the run.
