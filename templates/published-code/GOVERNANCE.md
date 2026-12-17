@@ -8,7 +8,7 @@ A change reaches the default branch after the repository's own gates pass: the C
 
 ## Who writes the changes
 
-AI agents author most of the code, tests and documentation. They work inside the maintainer's own environment, with credentials the maintainer holds, under the gates above and the maintainer's review; the `Co-Authored-By` trailer on a commit records which model wrote it, and the signing key records who let it ship. An agent never widens its own permissions, installs an integration or changes a repository setting; those are the maintainer's clicks.
+AI agents author most of the code, tests and documentation. They work inside the maintainer's own environment, with credentials the maintainer holds, under the gates above and the maintainer's rules and direction; the `Co-Authored-By` trailer on a commit records which model wrote it, and the signing key records who let it ship. An agent never widens its own permissions, installs an integration or changes a repository setting; those are the maintainer's clicks.
 
 ## Where to report
 

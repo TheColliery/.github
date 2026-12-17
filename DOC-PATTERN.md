@@ -171,7 +171,7 @@ GitHub serves six community files from the org's public `.github` repository to 
 | `CODE_OF_CONDUCT.md` | The Contributor Covenant 3.0 verbatim, with two named edits (the reporting channel filled in, the adopter's note removed). The contact is the private channel a repo's `SECURITY.md` names; there is no second channel. |
 | `CONTRIBUTING.md` | Open an issue first · the repository's own gates · the PR template · the Covenant and the Open Source Guides. |
 | `SECURITY.md` | Report through the repository's own Security tab; no e-mail address; what to expect. A room's own `# Verifying <Tool>` wins. |
-| `GOVERNANCE.md` | Who decides (one maintainer), how a change is accepted (the repository's gates and rulesets), who writes the changes (AI agents under the maintainer's review; the `Co-Authored-By` trailer is the record), where to report. The public summary of the maintainer's decision rights, never a copy of the private rules. A room with its own governance ships its own file (the article kind does). |
+| `GOVERNANCE.md` | Who decides (one maintainer), how a change is accepted (the repository's gates and rulesets), who writes the changes (AI agents under the maintainer's rules and direction; the `Co-Authored-By` trailer is the record), where to report. The public summary of the maintainer's decision rights, never a copy of the private rules. A room with its own governance ships its own file (the article kind does). |
 | `SUPPORT.md` | Where to ask, and the documentation link. |
 | `PULL_REQUEST_TEMPLATE.md` | The belt's gate as a five-item checklist. One file, copied byte-identical into `templates/published-code/` and `templates/article/` so a new repo is born with it. |
 
