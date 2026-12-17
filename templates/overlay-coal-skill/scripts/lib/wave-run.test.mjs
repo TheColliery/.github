@@ -340,6 +340,15 @@ test('defaultRead hands the reader child the environment it is given, and inheri
   assert.equal(JSON.parse(parent.stdout.trim()).home, parentHome, 'with no environment given, the reader inherits its parent\'s (here a sandboxed parent)');
 });
 
+// A hook of a commit made from a linked worktree gets GIT_DIR and GIT_INDEX_FILE; a test file that handed them on to a fixture's git would write in the repository being committed to.
+test('a test file gets no GIT_ name of the runner\'s environment, in any case, and every other name still reaches it -- RED before 2026-12-17', () => {
+  const out = path.join(SANDBOX, 'git-names.json');
+  fs.writeFileSync(path.join(SANDBOX, 'git-names.fixture.mjs'), "import { test } from 'node:test'; import fs from 'node:fs';" + String.fromCharCode(10) + "test('names', () => fs.writeFileSync(process.env.WAVE_PROBE_OUT, JSON.stringify(Object.keys(process.env).filter((k) => /^(GIT_|WAVE_PROBE)/i.test(k)))));" + String.fromCharCode(10));
+  const r = cli(['--heap-mb', '512', '--file-timeout-ms', '20000', '--deadline-ms', '60000', '--serial', '--', ...fx('git-names')], { WAVE_PROBE_OUT: out, GIT_DIR: path.join(SANDBOX, 'elsewhere', '.git'), GIT_WORK_TREE: SANDBOX, GIT_INDEX_FILE: path.join(SANDBOX, 'index'), git_prefix: 'x/' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), ['WAVE_PROBE_OUT']);
+});
+
 // ---- the command line -----------------------------------------------------------------------------------------------------------------
 // The environment of a child this file starts: named keys, never a copy of the process's own. The sandbox stands in for the operator's HOME, profile and temp folders.
 const BASE_ENV_KEYS = ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'PATHEXT', 'ComSpec'];

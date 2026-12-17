@@ -79,6 +79,17 @@ test('outside a git repository the suite still runs and its exit code is kept; o
   assert.equal(run(dir, ['good.test.mjs']).status, 0);
 });
 
+test('a test file gets no GIT_ name of the hook: one that runs git with no environment of its own changes its own repository, never the one GIT_DIR names -- RED before 2026-12-17', () => {
+  const planted = scratchRepo(); const dir = scratchRepo();
+  fs.writeFileSync(path.join(dir, 'inherits.test.mjs'), "import test from 'node:test';\nimport { spawnSync } from 'node:child_process';\ntest('a fixture', () => { spawnSync('git', ['config', 'planted.key', 'moved'], { timeout: 30000 }); });\n");
+  const config = (d) => fs.readFileSync(path.join(d, '.git', 'config'), 'utf8');
+  const before = config(planted);
+  const r = run(dir, ['inherits.test.mjs'], { GIT_DIR: path.join(planted, '.git'), GIT_WORK_TREE: planted, GIT_INDEX_FILE: path.join(planted, '.git', 'index') });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(config(planted), before, 'the repository the hook named is untouched');
+  assert.match(config(dir), /moved/, 'the fixture wrote in its own repository');
+});
+
 test('usage: no test file, or a missing one, is an error that names it (the roster rule: node --test ignores a missing file)', () => {
   const dir = scratchRepo();
   assert.equal(run(dir, []).status, 64);

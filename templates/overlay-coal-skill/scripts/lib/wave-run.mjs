@@ -172,6 +172,9 @@ export async function runWaves(opts) {
   const syncEnv = withStdoutSync(env);
   const childEnv = { ...syncEnv, NODE_OPTIONS: nodeOptionsWithHeap(syncEnv.NODE_OPTIONS, heapMb) };
   delete childEnv.NODE_TEST_CONTEXT;
+  // A hook of a commit made from a linked worktree gets GIT_DIR and GIT_INDEX_FILE, both absolute: a fixture's git that inherits them works in the repository being committed to, whatever
+  // folder it is started in. So no test file gets a GIT_ name; a test that needs one hands it to its own child.
+  for (const k of Object.keys(childEnv)) if (/^GIT_/i.test(k)) delete childEnv[k];
   // A name is shown relative to the folder only after BOTH sides are real paths: a temp folder can be a symlink (macOS /var is /private/var), so one folder has two spellings and
   // the lexical relative of a file named by one against a cwd spelled by the other leaves the folder. Fail closed: a path that cannot be resolved is shown as the caller wrote it.
   let realCwd = null;
