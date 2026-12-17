@@ -334,8 +334,8 @@ test('defaultRead hands the reader child the environment it is given, and inheri
   assert.equal(given.raw.home, SANDBOX, 'the reader got the sandbox HOME');
   // The inherit leg runs inside a parent this test sandboxes (its own HOME), so the reader inherits that, never the operator's HOME and TEMP
   const parentHome = path.join(SANDBOX, 'inherit-home');
-  const code = `const { defaultRead } = await import(${JSON.stringify(pathToFileURL(WAVE_RUN).href)}); const r = await defaultRead({ readerPath: ${JSON.stringify(probe)}, timeoutMs: ${LIMITS.fileTimeoutMs} })({ running: 1 }); console.log(JSON.stringify(r.raw));`;
-  const parent = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', code], { encoding: 'utf8', timeout: 60000, env: { ...sandboxEnv(), HOME: parentHome } });
+  const code = 'const [, probe, waveRun, timeoutMs] = process.argv; const { defaultRead } = await import(waveRun); const r = await defaultRead({ readerPath: probe, timeoutMs: Number(timeoutMs) })({ running: 1 }); console.log(JSON.stringify(r.raw));';
+  const parent = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', code, probe, pathToFileURL(WAVE_RUN).href, String(LIMITS.fileTimeoutMs)], { encoding: 'utf8', timeout: 60000, env: { ...sandboxEnv(), HOME: parentHome } });
   assert.equal(parent.status, 0, parent.stderr);
   assert.equal(JSON.parse(parent.stdout.trim()).home, parentHome, 'with no environment given, the reader inherits its parent\'s (here a sandboxed parent)');
 });
@@ -439,7 +439,7 @@ const SLOW_START_MS = 1500;
 // The preload also writes its node's arguments to a log, so the slow-start test can prove the preload reached the file's own node and its kill is not
 // only a slow runner's.
 const SLOW_START_LOG = path.join(SANDBOX, 'slow-start.log');
-fs.writeFileSync(path.join(SANDBOX, 'slow-start.preload.mjs'), "import fs from 'node:fs';" + String.fromCharCode(10) + 'fs.appendFileSync(' + JSON.stringify(SLOW_START_LOG) + ', JSON.stringify(process.argv.slice(1)) + String.fromCharCode(10));' + String.fromCharCode(10) + 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ' + SLOW_START_MS + ');' + String.fromCharCode(10));
+fs.writeFileSync(path.join(SANDBOX, 'slow-start.preload.mjs'), "import fs from 'node:fs';" + String.fromCharCode(10) + "fs.appendFileSync(new URL('./slow-start.log', import.meta.url), " + 'JSON.stringify(process.argv.slice(1)) + String.fromCharCode(10));' + String.fromCharCode(10) + 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ' + SLOW_START_MS + ');' + String.fromCharCode(10));
 const SLOW_START_ENV = { NODE_OPTIONS: '--import ' + pathToFileURL(path.join(SANDBOX, 'slow-start.preload.mjs')).href };
 // A slow RUNNER spends time in node's own start before any preload runs, and on a hosted Windows runner that time
 // passed the 1,000 ms file clock, so the passing file was killed before the preload wrote its log line. That start made deterministic: a preload that sleeps
@@ -729,6 +729,29 @@ test('every file that ran carries its wall time, and a green run prints one TIME
   const cliRun = cli(['--heap-mb', '512', '--file-timeout-ms', '20000', '--deadline-ms', '60000', '--serial', '--', ...fx('pass')]);
   assert.equal(cliRun.status, 0, cliRun.stdout + cliRun.stderr);
   assert.match(cliRun.stdout, /^TIME .*pass\.fixture\.mjs: \d+\.\d s\nwave-run: 1 file · pass 1 /m, 'the command line prints the TIME line on a green run, before the summary');
+});
+
+// Under a file's TIME line, its slow tests. The reader is fed TAP text, so no test here waits ten seconds.
+const tapTest = (ok, n, name, ms, pad = '') => [`${pad}${ok ? 'ok' : 'not ok'} ${n} - ${name}`, `${pad}  ---`, `${pad}  duration_ms: ${ms}`, `${pad}  ...`];
+test('slowTests: the top-level tests at or past SLOW_TEST_MS, slowest first, at most five; a nested test and a duration with no test line are not read -- RED before the slow-test lines', async () => {
+  const { slowTests, SLOW_TEST_MS } = await import(pathToFileURL(WAVE_RUN).href);
+  assert.equal(typeof slowTests, 'function', 'wave-run.mjs exports slowTests');
+  const text = ['TAP version 13', `  duration_ms: ${SLOW_TEST_MS * 9}`, ...tapTest(true, 1, 'nested', SLOW_TEST_MS * 8, '    '), ...tapTest(true, 1, 'quick', SLOW_TEST_MS - 0.5), ...tapTest(true, 2, 'at the line', SLOW_TEST_MS), ...tapTest(false, 3, 'red and slow', SLOW_TEST_MS + 400.25)];
+  for (const eol of ['\n', '\r\n']) assert.deepEqual(slowTests(text.join(eol)), [{ name: 'red and slow', ms: SLOW_TEST_MS + 400.25 }, { name: 'at the line', ms: SLOW_TEST_MS }]);
+  const seven = Array.from({ length: 7 }, (_, i) => tapTest(true, i + 1, 't' + i, SLOW_TEST_MS + i)).flat().join('\n');
+  assert.deepEqual(slowTests(seven).map((s) => s.name), ['t6', 't5', 't4', 't3', 't2']);
+  assert.deepEqual(slowTests(''), []);
+});
+test('a run carries each file\'s slow tests from its TAP to timeLines, under that file\'s own line, the name as a JSON string -- RED before the slow-test lines', async () => {
+  const { timeLines } = await import(pathToFileURL(WAVE_RUN).href);
+  // A preload stands in for a slow test: the runner's own node, the one started with --test, prints one TAP test of 12.5 s, so the run reads it and nothing waits (--require, since --import does not reach that node).
+  const preload = path.join(SANDBOX, 'slow-tap.preload.cjs');
+  fs.writeFileSync(preload, "if (process.execArgv.includes('--test')) require('node:fs').writeSync(1, " + JSON.stringify(tapTest(true, 1, 'a "slow" one', 12500).join('\n') + '\n') + ');');
+  const r = await runWaves({ files: fx('pass'), cwd: SANDBOX, ...LIMITS, serial: true, read: scripted('BREATHE'), env: { ...SANDBOX_ENV, NODE_OPTIONS: '--require ' + JSON.stringify(preload), HOME: SANDBOX, USERPROFILE: SANDBOX, TEMP: SANDBOX, TMP: SANDBOX, TMPDIR: SANDBOX } });
+  assert.equal(r.results[0].status, STATUS.PASS, r.results[0].reason);
+  assert.deepEqual(r.results[0].slow, [{ name: 'a "slow" one', ms: 12500 }]);
+  const lines = timeLines(r.results);
+  assert.equal(lines.length, 2); assert.equal(lines[1], 'TIME pass.fixture.mjs > ' + JSON.stringify('a "slow" one') + ': 12.5 s');
 });
 
 // The default file clock was Date.now, the time of day, so a clock stepped back during a file printed a negative TIME.

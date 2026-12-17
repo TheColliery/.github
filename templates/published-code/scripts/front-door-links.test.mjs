@@ -572,13 +572,22 @@ test('checkFiles: the pause before a 408 is retried is one retryMs, the same as 
     assert.deepEqual(asked, [7777], `${first}: one pause of retryMs before the one retry`);
   }
 });
-test('checkFiles: with no sleepFn the retry still waits on a timer: a shorter one armed at the first fetch has fired by the second', async () => {
+// The timers are the runner's mock, so the default pause is read to the millisecond and costs no wall time.
+test('checkFiles: with no sleepFn the retry waits on a timer of exactly retryMs: one millisecond short of it there is no second fetch', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
   const m = sequenceFor(503, 200);
-  let shorter = false;
-  const atCall = [];
-  const fetchFn = (...args) => { if (!atCall.length) setTimeout(() => { shorter = true; }, 1); atCall.push(shorter); return m.fetchFn(...args); };
-  await checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn, retryMs: 20 });
-  assert.deepEqual(atCall, [false, true], 'the pause is a timer of retryMs, not a bare tick');
+  let fetches = 0;
+  const fetchFn = (...args) => { fetches++; return m.fetchFn(...args); };
+  const done = checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn, retryMs: 7777 });
+  await settle();
+  assert.equal(fetches, 1, 'the pause is a timer, not a bare tick');
+  t.mock.timers.tick(7776);
+  await settle();
+  assert.equal(fetches, 1, 'the pause is not shorter than retryMs');
+  t.mock.timers.tick(1);
+  await done;
+  assert.equal(fetches, 2);
 });
 test('checkFiles: a 408 on a LINK is a finding whichever host names it, a badge host included; only an IMAGE of that host is a warning', async () => {
   const m = sequenceFor(408, 408, 99);
@@ -623,7 +632,7 @@ test('checkFiles: a badge IMAGE whose host times out is a warning, never a findi
   assert.deepEqual([r.warnings[0].file, r.warnings[0].line, r.warnings[0].url], ['README.md', 1, BADGE]);
   assert.match(r.warnings[0].message, /no answer \(timeout\)/);
 });
-test('checkFiles: an image whose host answers 5xx or 429 after the retry is a warning; an image that answers 404 is still a finding', async () => {
+test('checkFiles: an image whose host answers 5xx after the retry, or 429, is a warning; an image that answers 404 is still a finding', async () => {
   for (const status of [503, 504, 429]) {
     const r = await checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn: timeoutsFor([], { 'https://img.shields.io/': status }), retryMs: 0 });
     assert.deepEqual(r.findings, [], `an image answering ${status} is not a finding`);
@@ -848,7 +857,7 @@ function unlinkFolderLink(link) {
 }
 // An import of the CLI through `node -e`, as e0eba02's test imports the five scripts; awaited, since the server it might fetch from is this process's.
 const importRun = (args, env = {}) => new Promise((resolve) => {
-  const child = spawn(process.execPath, ['--max-old-space-size=512', '--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(CLI).href)})`, ...args], { timeout: 60000, cwd: os.tmpdir(), env: childEnv(env) });
+  const child = spawn(process.execPath, ['--max-old-space-size=512', '--input-type=module', '-e', 'await import(process.env.IMPORT_URL)', ...args], { timeout: 60000, cwd: os.tmpdir(), env: childEnv({ ...env, IMPORT_URL: pathToFileURL(CLI).href }) });
   let out = '';
   child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
   child.on('close', (status) => resolve({ status, out }));

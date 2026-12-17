@@ -760,8 +760,8 @@ test('release-notes.mjs: importing it runs nothing -- no output, no files, exit 
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), ENTRY_FOR_IMPORT);
   const probe = path.join(dir, 'import-probe.mjs');
-  fs.writeFileSync(probe, `await import(${JSON.stringify(pathToFileURL(SCRIPT).href)});\nconsole.log('imported');\n`);
-  const res = spawnIn(dir, probe, [], { env: { GITHUB_REF_NAME: 'v1.2.0' } });
+  fs.writeFileSync(probe, "await import(process.argv[2]);\nconsole.log('imported');\n");
+  const res = spawnIn(dir, probe, [pathToFileURL(SCRIPT).href], { env: { GITHUB_REF_NAME: 'v1.2.0' } });
   assert.equal(res.status, 0, res.stdout + res.stderr);
   assert.equal(res.stdout, 'imported\n'); assert.equal(res.stderr, '');
   assert.equal(fs.existsSync(path.join(dir, 'release-title.txt')), false, 'the import wrote nothing');
