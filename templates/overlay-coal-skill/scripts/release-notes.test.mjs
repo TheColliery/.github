@@ -742,7 +742,7 @@ test('release-notes.mjs back-fill: a heading absent from BOTH trees is refused n
   assert.equal(big.status, 1, big.stdout + big.stderr); assert.match(big.stderr, /past the byte bound/);
   fs.rmSync(path.join(dir, 'canon', 'CHANGELOG.md')); fs.mkdirSync(path.join(dir, 'canon', 'CHANGELOG.md'));
   const dirLike = run(dir, { GITHUB_REF_NAME: 'py-v0.0.1', ...FALLBACK });
-  assert.equal(dirLike.status, 1, dirLike.stdout + dirLike.stderr); assert.match(dirLike.stderr, /not a regular file|EISDIR|EPERM|EACCES/);
+  assert.equal(dirLike.status, 1, dirLike.stdout + dirLike.stderr); assert.match(dirLike.stderr, /is not a regular file/); // the open of a folder succeeds on Linux, macOS and Windows (measured on Windows, Node 26), so the refusal is the script's own
 });
 
 // The harness rail -- a spawned child carries a heap cap. The probe prints the flags the child was started with.
