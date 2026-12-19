@@ -2,8 +2,8 @@
 //
 // THE CLASS. Windows refuses to remove a directory a live process holds as its cwd. When spawnSync kills Git for Windows' launcher (cmd\git.exe) on a timeout,
 // on ENOBUFS, or on a stdin error, the real git.exe the launcher started lives on with its cwd inside the test project, and spawnSync cannot wait for a
-// grandchild. A plain fs.rmSync in the test's teardown then raises EBUSY or EPERM (CI: windows-latest, where the launcher is first on PATH; this box finds the
-// real git first and never shows it).
+// grandchild. A plain fs.rmSync in the test's teardown then raises EBUSY, EPERM or ENOTEMPTY (CI: windows-latest, where the launcher is first on PATH; a machine whose PATH
+// finds the real git first never shows it).
 // The cure is removeTree below: fresh rmSync calls, retried on a hold code until a budget, then a throw so a real leak stays loud.
 // Provenance: a sibling room's copy of this helper, kept here once for the rooms to adopt by blob. Its measured readings (the linger time, why node's own retry
 // option did not fit) are in that room's records, not in this copy. The held-cwd test is test-teardown.test.mjs beside this file.
@@ -37,7 +37,7 @@ function resolveForContainment(target) {
     }
   }
 }
-// A '.' or '..' segment is refused before any path is judged. Measured on this Windows box: realpath.native of R\missing\..\kept returns R\kept, so the spelling
+// A '.' or '..' segment is refused before any path is judged. Measured once on Windows (Node 26): realpath.native of R\missing\..\kept returns R\kept, so the spelling
 // would be judged one way here and another way where the system follows a link. A final '.' names a folder as a trailing separator does, so it is refused too.
 // A caller names the folder itself; path.join, which every caller uses, has already removed both segments where it could collapse them.
 function assertNoDotSegment(dir) {

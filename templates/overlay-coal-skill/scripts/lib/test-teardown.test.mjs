@@ -11,7 +11,7 @@ import { removeTree } from './test-teardown.mjs';
 
 const hold = (code) => Object.assign(new Error(`${code}: held`), { code });
 // The containment check accepts only a target under the OS temp folder, so the injected-rm legs name a path there (the target string is the only change).
-const UNUSED = path.join(os.tmpdir(), 'cb-teardown-unused');
+const UNUSED = path.join(os.tmpdir(), 'teardown-test-unused');
 
 // Every folder this file makes is removed when the file ends, even where a failed assertion skipped a test's own removal. The remover is the helper itself,
 // so a folder a child still holds gets its wait.
@@ -27,7 +27,7 @@ test.after(() => {
 // Whether a live child's cwd blocks a plain removal is a property of the volume, so the leg PROBES it with one plain rmSync and skips visibly where it
 // does not block (POSIX, usually). The injected-clock legs below prove the loop on every platform; this is the one skippable leg and it stands alone.
 test('removeTree removes a temp project while a child process still holds it as its cwd', async (t) => {
-  const made = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-teardown-held-'));
+  const made = fs.mkdtempSync(path.join(os.tmpdir(), 'teardown-test-held-'));
   MADE.push(made);
   const dir = fs.realpathSync(made);
   let child = null;
@@ -79,7 +79,7 @@ test('removeTree never retries a code that is not a hold: it throws at once', ()
 });
 
 test('removeTree on a path that is already gone is a no-op (force)', () => {
-  const gone = path.join(os.tmpdir(), 'cb-teardown-never-made-' + process.pid);
+  const gone = path.join(os.tmpdir(), 'teardown-test-never-made-' + process.pid);
   assert.doesNotThrow(() => removeTree(gone));
 });
 
@@ -110,10 +110,21 @@ test('removeTree refuses the root itself as a target', () => {
   assert.equal(calls, 0);
 });
 
+// The root's parent is the one target whose relative path is a bare '..', which a '..' + separator test never reaches: the clause that refuses it stands alone.
+test('removeTree refuses the parent of its root and never calls rm', () => {
+  const parent = parentFolder('root-parent');
+  const root = path.join(parent, 'root');
+  fs.mkdirSync(root);
+  let calls = 0;
+  assert.throws(() => removeTree(path.dirname(root), { root, rm: () => { calls += 1; } }), (e) => e instanceof Error);
+  assert.equal(calls, 0, 'rm was never called for the root\'s parent');
+  assert.equal(fs.existsSync(root), true, 'the root survives');
+});
+
 test('removeTree with no root option refuses a target outside the OS temp folder', () => {
   let calls = 0;
   const rm = () => { calls += 1; };
-  assert.throws(() => removeTree(path.join(os.tmpdir(), '..', 'cb-teardown-outside'), { rm }), (e) => e instanceof Error);
+  assert.throws(() => removeTree(path.join(os.tmpdir(), '..', 'teardown-test-outside'), { rm }), (e) => e instanceof Error);
   assert.equal(calls, 0);
 });
 
@@ -135,7 +146,7 @@ function makeLink(target, link) {
 }
 // The folder is made under its own name and joins the file's list; the caller gets its real path.
 function parentFolder(tag) {
-  const made = fs.mkdtempSync(path.join(os.tmpdir(), `cb-teardown-${tag}-`));
+  const made = fs.mkdtempSync(path.join(os.tmpdir(), `teardown-test-${tag}-`));
   MADE.push(made);
   return fs.realpathSync(made);
 }
@@ -264,4 +275,65 @@ test('removeTree refuses an empty target even when the working folder sits insid
     process.chdir(before);
   }
   assert.equal(calls, 0, 'rm was never called for the empty target');
+});
+
+// path.relative returns the target itself when it sits on another volume, so one clause alone (path.isAbsolute) refuses it. A second volume is found by asking the
+// system, never by assuming a drive letter; where none resolves, or the platform has none, the leg skips visibly.
+function otherVolume(rootReal) {
+  const mine = path.parse(rootReal).root.toUpperCase();
+  for (const letter of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
+    const volume = `${letter}:\\`;
+    if (volume === mine) continue;
+    try { fs.realpathSync.native(volume); return volume; } catch { /* no such volume here */ }
+  }
+  return null;
+}
+test('removeTree refuses a target on another volume and never calls rm', (t) => {
+  const parent = parentFolder('other-volume');
+  const root = path.join(parent, 'root');
+  fs.mkdirSync(root);
+  const volume = otherVolume(root);
+  if (!volume) { t.skip('no second volume resolves here, so the other-volume cell cannot be built'); return; }
+  let calls = 0;
+  assert.throws(() => removeTree(path.join(volume, 'teardown-test-other-volume'), { root, rm: () => { calls += 1; } }), (e) => e instanceof Error);
+  assert.equal(calls, 0, 'rm was never called for a target on another volume');
+});
+
+// The same folder spelled through the machine's own admin share is another volume to path.relative. The teardown refuses it (the safe side) instead of judging the text.
+// The spelling is probed: it is built only where the system keeps it as a UNC path that path.relative reads as another volume.
+function uncSpelling(folder, rootReal) {
+  const m = /^([A-Za-z]):\\(.*)$/.exec(folder);
+  if (!m) return null;
+  const unc = '\\\\localhost\\' + m[1] + '$\\' + m[2];
+  try { return path.isAbsolute(path.relative(rootReal, fs.realpathSync.native(unc))) ? unc : null; } catch { return null; }
+}
+test('removeTree refuses a UNC spelling of a folder inside its root and never calls rm', (t) => {
+  const parent = parentFolder('unc');
+  const root = path.join(parent, 'root');
+  const inner = path.join(root, 'inner');
+  fs.mkdirSync(inner, { recursive: true });
+  const unc = uncSpelling(inner, root);
+  if (!unc) { t.skip('no \\\\localhost\\<drive>$ spelling of a temp folder resolves here as another volume, so the UNC cell cannot be built'); return; }
+  let calls = 0;
+  assert.throws(() => removeTree(unc, { root, rm: () => { calls += 1; } }), (e) => e instanceof Error);
+  assert.equal(calls, 0, 'rm was never called for a UNC spelling');
+  assert.equal(fs.existsSync(inner), true, 'the folder survives');
+});
+
+// Where the system reports ENOTDIR for a path through a file (POSIX; Windows reports ENOENT), the walk must not step up on it and reduce the target to the file:
+// the target is refused as unresolvable. The code is probed with the system's own answer, never read off the platform name.
+test('removeTree refuses a target that runs through a file, where the system reports ENOTDIR, and never calls rm', (t) => {
+  const parent = parentFolder('not-a-dir');
+  const root = path.join(parent, 'root');
+  fs.mkdirSync(root);
+  const file = path.join(root, 'file.txt');
+  fs.writeFileSync(file, 'x');
+  const through = file + '/x';
+  let code = 'none';
+  try { fs.realpathSync.native(through); } catch (e) { code = e.code; }
+  if (code !== 'ENOTDIR') { t.skip(`a path through a file reads ${code} here, not ENOTDIR, so the ENOTDIR step cannot be built`); return; }
+  let calls = 0;
+  assert.throws(() => removeTree(through, { root, rm: () => { calls += 1; } }), (e) => e instanceof Error && e.message.includes('cannot be resolved'));
+  assert.equal(calls, 0, 'rm was never called for a target through a file');
+  assert.equal(fs.existsSync(file), true, 'the file survives');
 });
