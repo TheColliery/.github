@@ -1902,3 +1902,108 @@ test('a stateless GitHub App token written in a wide spelling inside a binary fi
     assert.deepStrictEqual(spelledHits(bytes, 'b.bin').map((h) => h.pattern), ['github-token'], name + ': the spelled search finds the key in its wide spelling');
   }
 });
+
+// ------------------------------------------------------------ THE CLASS, at the gate: no tracked entry, acknowledgement or rendering lets a key through
+// Every value below is made up at run time; the key is KEY, assembled from fragments above.
+
+test('a key in an executable file or in a symlink\'s target is scanned like any other tracked file', () => {
+  const dir = repo([{ 'a.txt': 'one\n' }]);
+  fs.writeFileSync(path.join(dir, 'deploy.sh'), `#!/bin/sh\nexport AWS_ACCESS_KEY_ID=${KEY}\n`);
+  git(dir, 'add', 'deploy.sh');
+  git(dir, 'update-index', '--chmod=+x', 'deploy.sh');
+  // a symlink is a blob that holds its target; it is staged by its mode, so the test needs no symlink support from the file system
+  fs.writeFileSync(path.join(dir, 'link-body'), KEY);
+  const target = git(dir, 'hash-object', '-w', 'link-body');
+  fs.rmSync(path.join(dir, 'link-body'));
+  git(dir, 'update-index', '--add', '--cacheinfo', `120000,${target},link-to-key`);
+  const staged = git(dir, 'ls-files', '-s');
+  assert.match(staged, /^100755 [0-9a-f]+ 0\tdeploy\.sh$/m);
+  assert.match(staged, /^120000 [0-9a-f]+ 0\tlink-to-key$/m);
+  const r = run(dir);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.match(r.out, /tree "deploy\.sh":2 aws-access-key-id/);
+  assert.match(r.out, /tree "link-to-key":1 aws-access-key-id/);
+});
+
+test('a NUL-bearing blob is scanned when any of its paths has a text name, and a text-named file with a NUL in its first bytes is scanned', () => {
+  const body = Buffer.concat([Buffer.from([0, 1, 2, 0]), Buffer.from(`aws_access_key_id = ${KEY}\n`)]);
+  for (const names of [['notes.txt', 'zz.png'], ['aa.png', 'notes.txt'], ['notes.txt']]) {
+    const dir = repo([{ 'a.txt': 'one\n' }]);
+    for (const n of names) fs.writeFileSync(path.join(dir, n), body);
+    git(dir, 'add', '-A');
+    const r = run(dir);
+    assert.strictEqual(r.code, 1, names.join(' + ') + ': ' + r.out + r.err);
+    assert.match(r.out, /tree "notes\.txt":1 aws-access-key-id/, names.join(' + '));
+  }
+});
+
+test('--pre-push judges a pushed ref by the acknowledgements that ref carries, never by those of the checked-out branch', async () => {
+  const { fingerprint } = await import(pathToFileURL(LIB).href);
+  const dir = repo([{ 'a.txt': 'one\n' }]);
+  git(dir, 'checkout', '-q', '-b', 'leak');
+  fs.writeFileSync(path.join(dir, 'k.txt'), `${KEY}\n`);
+  git(dir, 'add', 'k.txt');
+  git(dir, 'commit', '-q', '-m', 'add');
+  fs.rmSync(path.join(dir, 'k.txt'));
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'remove');
+  const leak = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'checkout', '-q', 'main');
+  // the acknowledgement exists only on the checked-out branch, never on the pushed one
+  fs.writeFileSync(path.join(dir, 'secret-scan.acks'), fingerprint('k.txt', 'aws-access-key-id', KEY) + '\n');
+  git(dir, 'add', 'secret-scan.acks');
+  git(dir, 'commit', '-q', '-m', 'ack on main');
+  const r = run(dir, ['--pre-push'], `refs/heads/leak ${leak} refs/heads/leak ${ZERO}\n`);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.match(r.out, /pushed [0-9a-f]{12} "k\.txt":1 aws-access-key-id/);
+});
+
+test('an acknowledgement of 15 or 17 hex characters is not a fingerprint and fails loud', () => {
+  for (const line of ['0123456789abcde', '0123456789abcdef0']) {
+    const r = run(repo([{ 'secret-scan.acks': line + '\n', 'a.txt': 'x\n' }]));
+    assert.strictEqual(r.code, 1, line.length + ': ' + r.out);
+    assert.match(r.out, /FAIL SECRETS: secret-scan\.acks line\(s\) .* are not a 16-hex fingerprint/, String(line.length));
+  }
+});
+
+test('--pre-push reads the pushed bytes, never a textconv rendering of them', () => {
+  const dir = repo([{ 'a.txt': 'one\n' }]);
+  // a textconv driver that renders every .txt file as its name alone would hide the key from a patch that honours it
+  git(dir, 'config', 'diff.hide.textconv', 'echo');
+  fs.writeFileSync(path.join(dir, '.gitattributes'), '*.txt diff=hide\n');
+  fs.writeFileSync(path.join(dir, 'k.txt'), `${KEY}\n`);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'add');
+  const tip = git(dir, 'rev-parse', 'HEAD');
+  const r = run(dir, ['--pre-push'], `refs/heads/main ${tip} refs/heads/main ${ZERO}\n`);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.match(r.out, /pushed [0-9a-f]{12} "k\.txt":1 aws-access-key-id/);
+});
+
+// A DER private key (PKCS#1 shape) and a PKCS#12 store, built from their structure with made-up bodies.
+const derSeqOf = (inner) => Buffer.concat([Buffer.from([0x30, 0x82, inner.length >> 8, inner.length & 0xff]), Buffer.from(inner)]);
+const bodyOf = (n) => Array.from({ length: n }, (_, i) => (i * 37 + 11) & 0xff);
+const DER_KEY = derSeqOf([0x02, 0x01, 0x00, 0x02, 0x81, 0x80, ...bodyOf(128), 0x02, 0x03, 1, 0, 1]);
+const P12 = derSeqOf([0x02, 0x01, 0x03, 0x30, 0x40, ...bodyOf(64)]);
+// a second key (SEC1 shape), so the binary-named file holds a blob of its own: a blob also staged under a text name is read whole without the probe
+const DER_KEY_2 = derSeqOf([0x02, 0x01, 0x01, 0x04, 0x20, ...bodyOf(32), ...bodyOf(40)]);
+test('a private key in a binary container is found in the tree, under a binary name too, and in a pushed commit', () => {
+  const dir = repo([{ 'a.txt': 'one\n' }]);
+  fs.writeFileSync(path.join(dir, 'key.bin'), DER_KEY_2);
+  fs.writeFileSync(path.join(dir, 'id.der'), DER_KEY);
+  git(dir, 'add', '-A');
+  const tree = run(dir);
+  assert.strictEqual(tree.code, 1, tree.out + tree.err);
+  assert.match(tree.out, /tree "key\.bin":1 der-private-key/);
+  assert.match(tree.out, /tree "id\.der":1 der-private-key/);
+  git(dir, 'rm', '-q', '--cached', 'key.bin', 'id.der');
+  fs.rmSync(path.join(dir, 'key.bin'));
+  fs.rmSync(path.join(dir, 'id.der'));
+  fs.writeFileSync(path.join(dir, 'vault.p12'), P12);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'add a store');
+  const tip = git(dir, 'rev-parse', 'HEAD');
+  const pushed = run(dir, ['--pre-push'], `refs/heads/main ${tip} refs/heads/main ${ZERO}\n`);
+  assert.strictEqual(pushed.code, 1, pushed.out + pushed.err);
+  assert.match(pushed.out, /pushed [0-9a-f]{12} "vault\.p12":1 pkcs12-key-store/);
+});

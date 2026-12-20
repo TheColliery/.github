@@ -1,10 +1,11 @@
 #!/bin/sh
 # {{REPO_NAME}} pre-push fence.
 #
-# THIS IS THE REAL FENCE, not CI. A private repo of this org has no required status checks
-# (the org ruleset private-main-guard blocks deletion and force-push only, SERIES-CANON.md) —
-# a red CI run cannot block anything, it can only report after the fact. This hook runs
-# BEFORE the push, on the one machine that exists, at no Actions cost. CI is the second opinion.
+# THIS IS THE FIRST FENCE, before CI. The org ruleset private-main-guard blocks deletion and
+# force-push only and requires no status check (SERIES-CANON.md); a repository may add a ruleset
+# of its own that requires its CI check on the default branch. Either way CI reads the bytes only
+# after they have left this machine. This hook runs BEFORE the push, on the one machine that
+# exists, at no Actions cost. CI is the second opinion.
 #
 # Fails CLOSED, like the published-code gate: a fence that skips itself when it cannot run
 # is no fence, so a missing node or a missing scripts/gate.mjs REFUSES the push with a
@@ -14,10 +15,12 @@
 #   This file must be committed executable (mode 100755): git silently SKIPS a hook that is
 #   not, on Linux and macOS, so the fence would simply not exist there.
 # BYPASS (and it is a real hole, named rather than hidden): git push --no-verify
-#   Nothing the org sets on a private repo closes that: its ruleset (private-main-guard, GitHub Team)
-#   blocks deletion and force-push of the default branch and requires no status check, because a private
-#   repo's CI stops when the plan's monthly Actions allowance (dollars) is spent and the organization's Actions budget permits no overage, and a required check would
-#   freeze every room (SERIES-CANON.md). The fence is a discipline with a machine behind it, not a wall.
+#   The org ruleset (private-main-guard, GitHub Team) does not close that: it blocks deletion and
+#   force-push of the default branch and requires no status check, because a private repo's CI stops
+#   when the plan's monthly Actions allowance (dollars) is spent and the organization's Actions budget
+#   permits no overage, and an org-wide required check would freeze every room (SERIES-CANON.md). A
+#   repository ruleset that requires the CI check refuses a red result on the default branch, but the
+#   pushed bytes have already reached GitHub by then. The fence is a discipline with a machine behind it, not a wall.
 
 if ! command -v node >/dev/null 2>&1; then
   echo "pre-push: node not found — push refused (this fence fails CLOSED). Install node, or --no-verify if you mean it." >&2

@@ -268,6 +268,7 @@ async function main() {
 
   let scanned = 0;
   const spelledOf = (b, name) => (typeof scan.spelledHits === 'function' ? scan.spelledHits(b, name) : []); // a scanner copy from before the wide-spelling search has none
+  const containersOf = (b, name) => (typeof scan.keyContainerHits === 'function' ? scan.keyContainerHits(b, name) : []); // nor one from before the key-container rule
   const unreadable = [];
   const wanted = tracked.filter((e) => e.mode !== '160000'); // a gitlink is a submodule commit, not a file
   let blobs = null;
@@ -276,7 +277,8 @@ async function main() {
     for (const e of wanted) allBinaryNamed.set(e.sha, allBinaryNamed.get(e.sha) !== false && BINARY.test(e.name));
     const probe = new Set([...allBinaryNamed].filter(([, b]) => b).map(([id]) => id));
     const nameOf = new Map(wanted.map((e) => [e.sha, e.name]));
-    const prefixBinary = (b) => scan.looksBinary(b) && !scan.wideKinds(b).length;
+    // a key container's first bytes keep the blob for a whole read, where the scanner judges it (a scanner copy from before the container rule has no keyContainerAt)
+    const prefixBinary = (b) => scan.looksBinary(b) && !scan.wideKinds(b).length && !(typeof scan.keyContainerAt === 'function' && scan.keyContainerAt(b));
     try {
       const first = await readBlobs(wanted.map((e) => e.sha), probe, prefixBinary, nameOf, scan.spelledProbe);
       // A blob whose NUL totals read as wide text is read again, one at a time, and judged on its whole bytes. It is text by the gate's own rule, so the held-bytes
@@ -314,9 +316,9 @@ async function main() {
     // only a Buffer is bytes: anything else (a marker that leaked, an undefined) fails by name and is never counted as scanned or read as text
     if (!Buffer.isBuffer(bytes)) { fails.push(`${esc(e.name)} reached the scan as something other than its bytes (an internal error); it was NOT scanned`); return; }
     // a binary-looking name with NUL-bearing bytes is still text when the scanner's wide-text rule reads its first bytes as UTF-16 or UTF-32 (the bytes the stream probe judged)
-    // Such a blob reached here only because it holds a key in a wide spelling; only that search runs on it, never the text rules, so its noise draws no hit
+    // Such a blob reached here only because it holds a key in a wide spelling or opens like a key container; only those two searches run on it, never the text rules, so its noise draws no hit
     if (BINARY.test(e.name) && scan.looksBinary(bytes) && !scan.wideKinds(bytes).length) {
-      for (const h of spelledOf(bytes, e.name)) keep(h, `tree ${esc(e.name)}:${h.line}`, headAcks);
+      for (const h of [...containersOf(bytes, e.name), ...spelledOf(bytes, e.name)]) keep(h, `tree ${esc(e.name)}:${h.line}`, headAcks);
       return;
     }
     scanned++;

@@ -30,8 +30,8 @@
 // a provider key glued to a following word character
 // (a glued run of keys of ONE provider is found, one hit per key, for aws, github classic, google, sendgrid, stripe-live and the PEM header,
 // and as one hit for the open-ended providers (github fine-grained is the exception, see GLUED KEYS); two keys of DIFFERENT providers glued together are not,
-// e.g. aws then github or google then aws: the guards are per provider, a named limit), or a value whose body is hex-only or
-// single-case (the generic rule excludes hex; the `sk-` pattern requires mixed case). For the
+// e.g. aws then github or google then aws: the guards are per provider, a named limit), a hex-only value shorter than 32
+// characters, with dashes, or under a name that says hash (HEX KEYS, below), or a single-case `sk-` body (that pattern requires mixed case). For the
 // generic rule only, two residues (THREE STEPS, below): a generic key inside a secret-named value is
 // reported only if the whole value passes the content test; and a secret name glued onto the end
 // of the preceding value, with no whitespace, quote, `,` `;` `)` or `&` between, is read as part
@@ -119,6 +119,28 @@ const SENDGRID_KEY = b`S` + b`G\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`;
 // every position of the line, and an unbounded one would cost the length of a long alphanumeric run at each of them.
 const STRIPE_HEAD = b`(?:sk|rk)` + b`_live_`;
 const STRIPE_KEY = STRIPE_HEAD + b`[A-Za-z0-9]{24,}`;
+// PRIVATE-KEY CONTAINERS WITH NO PEM HEADER. A scanner is judged by the containers it knows, not by one header: each container below has
+// its own marker, and the marker alone names the file a private key, whatever its body holds (a made-up body is found as a real one is).
+// The containers, each with the format's own marker: PuTTY's .ppk (its first line, `PuTTY-User-Key-File-<n>: <type>`), the ssh.com/Tectia
+// SSH2 block (four dashes, `BEGIN SSH2 ... PRIVATE KEY`), an age identity (`AGE-SECRET-KEY-1` and its bech32 body, upper case), a JWK
+// private member (`"d": "<base64url>"`, 40 characters or more), a minisign or signify secret key file (its `untrusted comment:` line names a
+// secret or private key), a BIP-32 extended private key (`xprv`, `tprv` and the other prefixes, then base58), a Nostr secret key (`nsec1`
+// and its bech32 body), a WireGuard `PrivateKey = <44 base64>` line (a low-entropy body included, which the generic rule would not judge),
+// and a GnuPG private key in its s-expression form (an open parenthesis, protected-private-key or private-key, then the next open parenthesis).
+// Binary containers are KEY CONTAINERS below.
+const DASH4 = '-'.repeat(4);
+const BECH32_UPPER = '[02-9AC-HJ-NP-Z]';
+const BECH32_LOWER = '[02-9ac-hj-np-z]';
+const BASE58 = '[1-9A-HJ-NP-Za-km-z]';
+const PUTTY_HEAD = b`PuTTY` + b`-User-Key-File-`;
+const SSH2_HEAD = DASH4 + b` BEGIN SSH2 `;
+const AGE_HEAD = b`AGE-SECRET` + b`-KEY-1`;
+const JWK_HEAD = b`"d"`;
+const SIGNIFY_HEAD = b`untrusted` + b` comment: `;
+const BIP32_HEAD = b`[tuvxyzYZUV]` + b`prv`;
+const NSEC_HEAD = b`nsec` + b`1`;
+const WIREGUARD_HEAD = b`Private` + b`Key`;
+const GNUPG_HEAD = b`private` + b`-key`;
 
 export const PATTERNS = Object.freeze([
   { name: 'aws-access-key-id', re: new RegExp(b`(?=${AWS_PREFIX})` + GLUE_START(b`${AWS_KEY}_?`) + AWS_PREFIX + b`[0-9A-Z]{16}(?:\b|(?=_?${AWS_KEY}))`) },
@@ -144,6 +166,15 @@ export const PATTERNS = Object.freeze([
   { name: 'stripe-live-key', re: new RegExp(b`(?=${STRIPE_HEAD})` + GLUE_START(b`${STRIPE_HEAD}[A-Za-z0-9]{24,256}_?`) + STRIPE_KEY + b`(?:\b|(?=_?${STRIPE_KEY}))`) },
   { name: 'google-api-key', re: new RegExp(b`(?=${GOOGLE_PREFIX})` + GLUE_START(GOOGLE_KEY) + GOOGLE_PREFIX + b`[0-9A-Za-z_-]{35}(?:(?![0-9A-Za-z_-])|(?=[_-]?${GOOGLE_PREFIX}[0-9A-Za-z_-]{35}))`) },
   { name: 'private-key-pem', re: new RegExp(DASH5 + b`BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?` + DASH5) },
+  { name: 'putty-private-key', re: new RegExp(L + PUTTY_HEAD + b`[0-9]+:[ \t]*[A-Za-z0-9]`) },
+  { name: 'ssh2-private-key', re: new RegExp(SSH2_HEAD + b`(?:[A-Z0-9]+ )*PRIVATE KEY ` + DASH4) },
+  { name: 'age-secret-key', re: new RegExp(L + AGE_HEAD + BECH32_UPPER + b`{50,}`) },
+  { name: 'jwk-private-key', re: new RegExp(JWK_HEAD + b`[ \t]*:[ \t]*"[A-Za-z0-9_-]{40,}"`) },
+  { name: 'signify-secret-key', re: new RegExp(SIGNIFY_HEAD + b`[^\r\n]{0,80}?\b(?:secret|private) key\b`) },
+  { name: 'bip32-private-key', re: new RegExp(L + BIP32_HEAD + BASE58 + b`{100,}`) },
+  { name: 'nostr-secret-key', re: new RegExp(L + NSEC_HEAD + BECH32_LOWER + b`{58,}`) },
+  { name: 'wireguard-private-key', re: new RegExp(b`(?<![A-Za-z0-9_])` + WIREGUARD_HEAD + b`[ \t]*=[ \t]*[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=(?![A-Za-z0-9+/=])`) },
+  { name: 'gnupg-private-key', re: new RegExp(b`\((?:protected-)?` + GNUPG_HEAD + b`[ \t]*\(`) },
 ]);
 
 // ------------------------------------------------------------ GENERIC ENTROPY
@@ -153,16 +184,27 @@ export const PATTERNS = Object.freeze([
 //   - length >= 20;
 //   - at least one digit AND one letter (a 20+ char random base62 value lacks a digit ~3% of
 //     the time; a word-like config value almost always does);
-//   - NOT hex-only (dashes allowed): a sha256 pin, a git SHA or a UUID lives in a 16-symbol
-//     alphabet, and the maximum entropy of a hex string is log2(16) = 4.0 bits/char, so the
-//     hex exclusion removes them STRUCTURALLY rather than by a threshold that happens to sit
-//     above them;
+//   - a HEX-ONLY value (dashes allowed) is judged by its own rule, HEX KEYS below: a sha256 pin, a git SHA or a UUID lives in a
+//     16-symbol alphabet too, and the maximum entropy of a hex string is log2(16) = 4.0 bits/char, so no threshold on entropy alone
+//     tells a hex key from a hash;
 //   - NOT a reference: a value opening with `$`, `<`, `%`, `{` or `[` names a secret, it is not one.
 // 3.5 sits below random base62/base64 of length 20-40 (typically ~4.0-5.0) and above repetitive
 // or word-like values. It was calibrated against every added line in the first host repo's
 // history (the caller's return records the count); raise it only against such a measurement.
 export const ENTROPY_THRESHOLD = 3.5;
 export const ENTROPY_MIN_LENGTH = 20;
+// HEX KEYS. Some providers issue keys that are hex only (an object-storage access key id of 32 hex characters and its secret of 64), so a
+// hex-only value under a secret name is a key when ALL of these hold: it has no dash (a UUID keeps its dashes, and stays out); it is at
+// least HEX_KEY_MIN_LENGTH characters (a 16-character framework token or a short id stays out); the left name says nothing of a hash
+// (HASH_NAME: sha, hash, digest, checksum, fingerprint, integrity, commit, etag, cache), as `api_token_sha256 = <64 hex>` or
+// `secret_commit: <40 hex>` does; and its entropy is at least HEX_ENTROPY_MIN, below the 3.5 of other values because a random hex string
+// of 32 characters often reads under 3.5 (its ceiling is 4.0), and above a repeated pattern such as `deadbeef` (about 2.2). The price, the
+// safe direction: a hash assigned to a secret name with none of those words (`api_key = <a sha256>`) is reported; acknowledge it by its
+// fingerprint.
+export const HEX_KEY_MIN_LENGTH = 32;
+export const HEX_ENTROPY_MIN = 3;
+const HASH_NAME = /sha|hash|digest|checksum|fingerprint|integrity|commit|etag|cache/i;
+const isHexKey = (v, name) => !v.includes('-') && v.length >= HEX_KEY_MIN_LENGTH && !HASH_NAME.test(name);
 const NAME = String.raw`(?:secret|token|passw(?:or)?d|passwd|pwd|credential|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?key|(?:^|[_.-])key)`;
 // A value ends at whitespace, a quote, `,` `;` `)` or `&`. The `&` matters: in a query string
 // (`token=...&api_key=...`) a value that ran on would swallow the next assignment.
@@ -348,9 +390,10 @@ function genericValues(line) {
     nameOp.lastIndex = end; // judged on content from here: consumed, hit or not
     const v = line.slice(start, end);
     if (!/[0-9]/.test(v) || !/[A-Za-z]/.test(v)) continue;
-    if (/^[0-9a-f-]+$/i.test(v)) continue;
+    const hex = /^[0-9a-f-]+$/i.test(v);
+    if (hex && !isHexKey(v, m[1])) continue;
     if (isEnvName(v) && isPointerName(m[1]) && NAME_RE.test(v)) continue; // a constant that names a secret's environment variable holds a name
-    if (shannon(v) < ENTROPY_THRESHOLD) continue;
+    if (shannon(v) < (hex ? HEX_ENTROPY_MIN : ENTROPY_THRESHOLD)) continue;
     out.push({ value: v, start, end });
   }
   return out;
@@ -499,6 +542,8 @@ const SPELL_LITERAL = {
   'aws-access-key-id': AWS_PREFIX, 'github-token': b`gh[pousr]_`, 'github-fine-grained-pat': b`github` + b`_pat_`, 'gitlab-pat': b`gl` + b`pat-`,
   'sendgrid-api-key': b`S` + b`G\.`, 'square-access-token': b`sq0` + b`atp-`, 'square-oauth-secret': b`sq0` + b`csp-`, 'anthropic-api-key': b`sk` + b`-ant-`,
   'openai-style-api-key': b`sk` + b`-`, 'slack-token': b`xo` + b`x`, 'stripe-live-key': STRIPE_HEAD, 'google-api-key': GOOGLE_PREFIX, 'private-key-pem': DASH5 + b`BEGIN `,
+  'putty-private-key': PUTTY_HEAD, 'ssh2-private-key': SSH2_HEAD, 'age-secret-key': AGE_HEAD, 'jwk-private-key': JWK_HEAD, 'signify-secret-key': SIGNIFY_HEAD,
+  'bip32-private-key': BIP32_HEAD, 'nostr-secret-key': NSEC_HEAD, 'wireguard-private-key': WIREGUARD_HEAD, 'gnupg-private-key': GNUPG_HEAD,
 };
 const SPELL_GATE = PATTERNS.every((p) => SPELL_LITERAL[p.name]) ? new RegExp(PATTERNS.map((p) => `(?:${SPELL_LITERAL[p.name]})`).join('|')) : null;
 // The keys in wide spellings in a latin1 view of bytes: onMatch(pattern, value, offset of the key's first character in the view). Native regex passes, no loop a byte.
@@ -725,11 +770,12 @@ function mergeWide(raw, readings, keyOf, lineOf) {
 // does not read as wide text give exactly the UTF-8 reading; wide text past WIDE_DECODE_MAX_BYTES gives the UTF-8 reading and a
 // WIDE_TOO_LARGE hit at line 1. hits: [{ line, pattern, fp }]
 export function scanBytes(bytes, file = '') {
+  const boxes = keyContainerHits(bytes, file); // a binary key container is judged on the whole file's bytes, whatever else the file reads as
   const wide = wideKinds(bytes).length > 0;
   if (wide && bytes.length > WIDE_DECODE_MAX_BYTES) {
-    return [...scanText(bytes.toString('utf8'), file, { nulDrop: false }), { line: 1, pattern: WIDE_TOO_LARGE, fp: tooLarge(bytes, file) }];
+    return [...boxes, ...scanText(bytes.toString('utf8'), file, { nulDrop: false }), { line: 1, pattern: WIDE_TOO_LARGE, fp: tooLarge(bytes, file) }];
   }
-  const hits = scanText(bytes.toString('utf8'), file, { nulDrop: wide });
+  const hits = [...boxes, ...scanText(bytes.toString('utf8'), file, { nulDrop: wide })];
   if (!wide) return [...hits, ...spelledHits(bytes, file)]; // Not wide text, so its keys are searched in their wide spellings, never decoded
   const layouts = wideLayouts(bytes);
   const breaks = [];
@@ -793,6 +839,8 @@ function scanPatchWide(bytes, opts) {
   const flush = () => {
     if (file !== null && run.length) {
       const runBytes = Buffer.from(run.join(''), 'latin1');
+      // A file's first hunk that starts at line 1 holds the file's first bytes: a key container is judged on them (a new file's run is its whole content)
+      if (fileHunks === 1 && start === 1) for (const h of keyContainerHits(runBytes, file)) hits.push({ commit, file, line: 1, pattern: h.pattern, fp: h.fp });
       // The mark sits on line 1: a run holding line 1 carries it in its own bytes. A wide key always carries NUL bytes (ASCII in UTF-16 or UTF-32 does),
       // so a run with none takes no mark and no git call.
       const mark = (fileHunks === 1 && start === 1) || !runBytes.includes(0) ? { kinds: [] } : markOf();
@@ -884,6 +932,90 @@ export function looksBinary(bytes) {
   const n = Math.min(bytes.length, BINARY_PROBE_BYTES);
   for (let i = 0; i < n; i++) if (bytes[i] === 0) return true;
   return false;
+}
+
+// ------------------------------------------------------------ KEY CONTAINERS (binary)
+// A private key kept in a binary file has no text marker for a line scanner to find, so the FIRST BYTES of a whole file are read for the
+// container's own structure. Four kinds, each judged by its structure, never by a file name:
+//   - a DER private key: one SEQUENCE that spans the whole file (its declared length ends exactly at the file's end), whose first element is
+//     the version INTEGER 0 or 1 followed by the next element a key format puts there (PKCS#1 and DSA: an INTEGER; PKCS#8: a SEQUENCE; SEC1:
+//     an OCTET STRING), or whose first element is the algorithm SEQUENCE of an ENCRYPTED PKCS#8 key (its OID is PBES2 or a PKCS#12 PBE id).
+//     A certificate, a public key or a signature opens with another element, so none of them is read as a key;
+//   - a PKCS#12 key store (.p12, .pfx): the same whole-file SEQUENCE, with version INTEGER 3 and then a SEQUENCE;
+//   - a Java key store: the JKS magic FE ED FE ED or the JCEKS magic CE CE CE CE, then a version 1 or 2;
+//   - an OpenPGP secret key or secret subkey packet (a GnuPG secret keyring, an exported binary secret key): the packet tag 5 or 7 in its old
+//     or new header form, a length that fits the file, then a key version 3 to 6.
+// A hit is at line 1, and its fingerprint is that of the file and its exact bytes (as WIDE_TOO_LARGE's), so an acknowledgement covers those
+// bytes only. LIMITS: a container inside another file (an archive, a base64 text), a DER key with trailing bytes past its SEQUENCE, and the
+// containers not listed (a BKS or UBER key store, a keychain database) are not found.
+const KEY_CONTAINER_MIN_BYTES = 40; // the smallest real DER private key is an Ed25519 PKCS#8 key of 48 bytes
+const ENCRYPTED_PKCS8_OIDS = [[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d], [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x01]];
+// A DER definite length at b[i]: { len, at } with `at` the first byte after it, or null.
+function derLength(b, i) {
+  if (i >= b.length) return null;
+  if (b[i] < 0x80) return { len: b[i], at: i + 1 };
+  const n = b[i] & 0x7f;
+  if (n < 1 || n > 3 || i + 1 + n > b.length) return null;
+  let len = 0;
+  for (let k = 0; k < n; k++) len = len * 256 + b[i + 1 + k];
+  return { len, at: i + 1 + n };
+}
+const startsWith = (b, at, bytes) => at + bytes.length <= b.length && bytes.every((x, k) => b[at + k] === x);
+// whole: the bytes are the whole file, so the outer SEQUENCE must end exactly at their end; a prefix (the gate's first-bytes probe) is read without that test.
+function derKind(b, whole) {
+  if (b[0] !== 0x30) return null;
+  const outer = derLength(b, 1);
+  if (!outer || (whole && outer.at + outer.len !== b.length)) return null;
+  const at = outer.at;
+  if (b[at] === 0x02 && b[at + 1] === 0x01) {
+    const version = b[at + 2];
+    const next = b[at + 3];
+    if (version === 0 && (next === 0x02 || next === 0x30)) return 'der-private-key';
+    if (version === 1 && (next === 0x04 || next === 0x30)) return 'der-private-key';
+    if (version === 3 && next === 0x30) return 'pkcs12-key-store';
+    return null;
+  }
+  if (b[at] !== 0x30) return null;
+  const alg = derLength(b, at + 1);
+  if (!alg || b[alg.at] !== 0x06) return null;
+  const oid = derLength(b, alg.at + 1);
+  return oid && ENCRYPTED_PKCS8_OIDS.some((o) => startsWith(b, oid.at, o)) ? 'der-private-key' : null;
+}
+// whole: as for derKind, the packet must fit inside the file.
+function pgpKind(b, whole) {
+  const h = b[0];
+  let tag;
+  let len;
+  let body;
+  if ((h & 0xc0) === 0xc0) { // the new header form: the tag in the low six bits, then a one-, two- or five-octet length
+    tag = h & 0x3f;
+    const o = b[1];
+    if (o < 192) { len = o; body = 2; } else if (o < 224) { len = ((o - 192) << 8) + b[2] + 192; body = 3; } else if (o === 255) { len = b.readUInt32BE(2); body = 6; } else return null;
+  } else if ((h & 0xc0) === 0x80) { // the old header form: the tag in bits 5 to 2, the length's size in the low two bits (3, an indeterminate length, is refused)
+    tag = (h >> 2) & 0x0f;
+    const n = [1, 2, 4, 0][h & 3];
+    if (!n) return null;
+    len = 0;
+    for (let k = 0; k < n; k++) len = len * 256 + b[1 + k];
+    body = 1 + n;
+  } else return null;
+  if ((tag !== 5 && tag !== 7) || len < 12 || (whole && body + len > b.length)) return null;
+  return b[body] >= 3 && b[body] <= 6 ? 'pgp-private-key' : null;
+}
+function containerKind(b, whole) {
+  if (!b || b.length < (whole ? KEY_CONTAINER_MIN_BYTES : 8)) return null;
+  if (startsWith(b, 0, [0xfe, 0xed, 0xfe, 0xed]) || startsWith(b, 0, [0xce, 0xce, 0xce, 0xce])) return b[4] === 0 && b[5] === 0 && b[6] === 0 && (b[7] === 1 || b[7] === 2) ? 'java-key-store' : null;
+  return derKind(b, whole) ?? pgpKind(b, whole);
+}
+// The key containers a whole file holds: [{ line: 1, pattern, fp }], or none.
+export function keyContainerHits(bytes, file = '') {
+  const kind = containerKind(bytes, true);
+  return kind ? [{ line: 1, pattern: kind, fp: fingerprint(file, kind, createHash('sha256').update(bytes).digest('hex')) }] : [];
+}
+// Whether a file's FIRST bytes open a key container, for a caller that reads only a prefix before deciding to hold a file (the gate's probe):
+// true keeps the file for a whole read, where keyContainerHits judges it.
+export function keyContainerAt(prefix) {
+  return containerKind(prefix, false) !== null;
 }
 
 // Scan the ADDED lines of a `git log -p --unified=0` patch stream whose commits are introduced by

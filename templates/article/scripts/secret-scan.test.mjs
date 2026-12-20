@@ -28,6 +28,16 @@ const SAMPLES = {
   'stripe-live-key': 'sk' + '_live_' + 'A1b2'.repeat(7),
   'google-api-key': 'AI' + 'za' + 'A1b2C3d4E5'.repeat(3) + 'F6g7H',
   'private-key-pem': '-'.repeat(5) + 'BEGIN RSA PRIVATE KEY' + '-'.repeat(5),
+  // the private-key containers that open with no PEM header (THE CLASS, at the end of this file)
+  'putty-private-key': 'PuTTY' + '-User-Key-File-3: ssh-ed25519',
+  'ssh2-private-key': '-'.repeat(4) + ' BEGIN SSH2 ' + 'ENCRYPTED PRIVATE KEY ' + '-'.repeat(4),
+  'age-secret-key': 'AGE-SECRET-' + 'KEY' + '-1' + 'QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L'.repeat(2).slice(0, 58),
+  'jwk-private-key': '"d": "' + 'A1b2_-'.repeat(8) + '"',
+  'signify-secret-key': 'untrusted' + ' comment: signify secret key',
+  'bip32-private-key': 'x' + 'prv' + 'A1b2C3d4E5'.repeat(11).slice(0, 107),
+  'nostr-secret-key': 'nsec' + '1' + 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'.repeat(2).slice(0, 58),
+  'wireguard-private-key': 'Private' + 'Key = ' + 'MADEUP'.repeat(7) + 'E=',
+  'gnupg-private-key': '(protected' + '-private-key (rsa (n #00#)',
 };
 
 test('every named pattern fires on its own runtime-assembled sample, and names only itself', () => {
@@ -787,8 +797,13 @@ test('a literal carrying the eight distinct flags is still read whole and is not
 // rule in its own words: a generic candidate is dropped only when one provider match covers it whole. The candidate decision is
 // restated from the lib's own exported gates (below), NOT read from scanLine: scanLine applies the containment rule itself, so a
 // reference built on it would agree with the old overlap rule and could never catch it.
-const isCandidate = (v) => v.length >= ENTROPY_MIN_LENGTH && /[0-9]/.test(v) && /[A-Za-z]/.test(v) && !/^[0-9a-f-]+$/i.test(v) && shannon(v) >= ENTROPY_THRESHOLD;
-const KEYS = [...Object.values(SAMPLES).filter((k) => !k.includes('BEGIN')), GLUE_AWS_B, GLUE_GH_B, GLUE_G_B, GLUE_SG_B, GLUE_STRIPE_B];
+// The reference models the rule, not the samples: a hex-only value is a candidate by the HEX KEYS rule (no dash, 32 or more characters, a name
+// that says nothing of a hash, entropy of 3 or more); every left name in these lines is `api_secret`, so the name condition always holds here.
+const isCandidate = (v) => v.length >= ENTROPY_MIN_LENGTH && /[0-9]/.test(v) && /[A-Za-z]/.test(v)
+  && (/^[0-9a-f-]+$/i.test(v) ? !v.includes('-') && v.length >= 32 && shannon(v) >= 3 : shannon(v) >= ENTROPY_THRESHOLD);
+// The provider keys only: a private-key container is a marker of a file's kind, with spaces, quotes or brackets around it, and has its own table (THE CLASS, below).
+const CONTAINER_SAMPLES = new Set(['putty-private-key', 'ssh2-private-key', 'age-secret-key', 'jwk-private-key', 'signify-secret-key', 'bip32-private-key', 'nostr-secret-key', 'wireguard-private-key', 'gnupg-private-key']);
+const KEYS = [...Object.entries(SAMPLES).filter(([n, k]) => !k.includes('BEGIN') && !CONTAINER_SAMPLES.has(n)).map(([, k]) => k), GLUE_AWS_B, GLUE_GH_B, GLUE_G_B, GLUE_SG_B, GLUE_STRIPE_B];
 function randomLine(rnd) {
   const pieces = [];
   let contains = 0;
@@ -1669,3 +1684,145 @@ test('push path guard: a pushed wide hunk reports the key on the decoded line (l
     assert.ok(hits.every((h) => h.line === 1), 'both keys sit on line 1');
   });
 }
+
+// ------------------------------------------------------------ THE CLASS: does the scanner know every container and every floor?
+// A scanner is judged by the containers it knows, not by one header, and a pattern's floor or alphabet is pinned only by a sample AT it.
+// Every value below is made up at run time (seeded, so each run reads the same bytes); none is a real key, and no fixed key-shaped text is in this file.
+const classRandom = seededRandom(20261221);
+const pickFrom = (alpha, n) => Array.from({ length: n }, () => alpha[Math.floor(classRandom() * alpha.length)]).join('');
+const HEX_ALPHA = '0123456789abcdef';
+const B62_ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+const B58_ALPHA = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+const B32_UPPER = '023456789ACDEFGHJKLMNPQRSTUVWXYZ';
+const B64URL_ALPHA = B62_ALPHA + '-_';
+// a made-up value with a digit and a letter at its head, so the generic rule always judges it (as generatedSecret above)
+const mixed = (n) => '7q' + pickFrom(B62_ALPHA, n - 2);
+const hexOf = (n) => '7a' + pickFrom(HEX_ALPHA, n - 2);
+
+test('a hex-only key of 32 or more characters under a secret name is found; a hash, a UUID, a short or repeated hex value is not', () => {
+  for (const line of [`R2_ACCESS_KEY_ID = ${hexOf(32)}`, `secret_access_key: "${hexOf(64)}"`, `export API_TOKEN=${hexOf(40).toUpperCase()}`]) {
+    assert.deepStrictEqual(scanLine(line), ['generic-high-entropy-assignment'], line);
+  }
+  for (const line of [
+    `api_token_sha256 = ${hexOf(64)}`, `secret_commit: ${hexOf(40)}`, `cache_key = ${hexOf(64)}`, `token = ${hexOf(31)}`,
+    `access_key_id = ${hexOf(8)}-${hexOf(4)}-${hexOf(4)}-${hexOf(4)}-${hexOf(12)}`, `secret = ${'deadbeef'.repeat(4)}12`,
+  ]) assert.deepStrictEqual(scanLine(line), [], line);
+});
+
+test('every private-key container a developer can commit as text is found by its own marker, a made-up body included', () => {
+  const D5 = '-'.repeat(5);
+  const rows = [
+    ['putty-private-key', 'PuTTY' + '-User-Key-File-2: ssh-rsa'],
+    ['putty-private-key', 'PuTTY' + '-User-Key-File-3: ssh-ed25519'],
+    ['ssh2-private-key', '-'.repeat(4) + ' BEGIN SSH2 ' + 'ENCRYPTED PRIVATE KEY ' + '-'.repeat(4)],
+    ['age-secret-key', 'AGE-SECRET-' + 'KEY' + '-1' + pickFrom(B32_UPPER, 58)],
+    ['jwk-private-key', '{"kty": "OKP", "crv": "Ed25519", "d": "' + pickFrom(B64URL_ALPHA, 43) + '"}'],
+    ['signify-secret-key', 'untrusted' + ' comment: minisign encrypted secret key'],
+    ['signify-secret-key', 'untrusted' + ' comment: signify secret key'],
+    ['bip32-private-key', 'x' + 'prv' + pickFrom(B58_ALPHA, 107)],
+    ['bip32-private-key', 't' + 'prv' + pickFrom(B58_ALPHA, 107)],
+    ['nostr-secret-key', 'nsec' + '1' + pickFrom(B32_UPPER, 58).toLowerCase()],
+    // a low-entropy body, which the generic rule would not judge
+    ['wireguard-private-key', 'Private' + 'Key = ' + 'MADEUP'.repeat(7) + 'E='],
+    ['gnupg-private-key', '(protected' + '-private-key (rsa (n #00#)'],
+    ['gnupg-private-key', 'Key: (private' + '-key (ecc (curve Ed25519)'],
+    // the PEM header's word list: a digit word, two words, and the BLOCK of OpenPGP armour
+    ['private-key-pem', D5 + 'BEGIN TSS2 PRIVATE KEY' + D5],
+    ['private-key-pem', D5 + 'BEGIN SSH2 ENCRYPTED PRIVATE KEY' + D5],
+    ['private-key-pem', D5 + 'BEGIN PGP PRIVATE KEY BLOCK' + D5],
+  ];
+  for (const [name, line] of rows) assert.deepStrictEqual(scanLine(line), [name], line.slice(0, 40));
+  for (const line of [
+    'untrusted' + ' comment: minisign public key 0A1B2C3D', '-'.repeat(4) + ' BEGIN SSH2 PUBLIC KEY ' + '-'.repeat(4),
+    'a PuTTY key file opens with PuTTY-User-Key-File and a version', '"d": "short"', 'nsec1 is the prefix of a Nostr secret',
+  ]) assert.deepStrictEqual(scanLine(line), [], line);
+});
+
+test('each provider shape is found at its issued floor and in each of its letters, and each generic name and terminator holds', () => {
+  const rows = [
+    ['square-access-token', 's = sq0' + 'atp-' + pickFrom(B62_ALPHA, 22)],
+    ['square-oauth-secret', 's = sq0' + 'csp-' + pickFrom(B62_ALPHA, 43)],
+    ['slack-token', 's = xo' + 'xs-' + mixed(30)],
+    ['slack-token', 's = xo' + 'xr-' + mixed(30)],
+    ['github-fine-grained-pat', 't = github' + '_pat_' + mixed(50)],
+    ['anthropic-api-key', 'k = sk' + '-ant-' + mixed(32)],
+    ['google-api-key', 'g = AI' + 'za' + mixed(35)],
+    ['google-api-key', 'g = "AI' + 'za' + mixed(35) + '"'],
+    ['google-api-key', 'g = AI' + 'za' + mixed(35) + '.'],
+    ['generic-high-entropy-assignment', `password = ${mixed(20)}`],
+    ['generic-high-entropy-assignment', `pwd: ${mixed(24)}`],
+    ['generic-high-entropy-assignment', `db_credential= ${mixed(24)}`],
+    ['generic-high-entropy-assignment', `key = ${mixed(30)}`],
+    ['generic-high-entropy-assignment', `token = (${mixed(24)}`],
+    // random values that a looser code rule or regex-literal rule would read as code (made-up, from no file); the name is split so no line of this file is an assignment
+    ['generic-high-entropy-assignment', 'to' + 'ken = Cng_mrlb(0Bgi3g7om(tNgbvua.aajuuisqa'],
+    ['generic-high-entropy-assignment', 'to' + 'ken = n9cCs[wua(seojmvpc_c8grblh.SvtHu[zktpsgC'],
+    ['generic-high-entropy-assignment', 'to' + 'ken = /Bwx524xCWKsZU0U6lNembT4/'],
+    ['generic-high-entropy-assignment', 'to' + 'ken = /cH]Smn8w[RPha0h=0h9an7/'],
+  ];
+  for (const [name, line] of rows) assert.deepStrictEqual(scanLine(line), [name], line.slice(0, 40));
+  // `&` ends a value, so the second secret of a query string is its own hit
+  assert.deepStrictEqual(scanLine(`url: https://h/p?token=${mixed(24)}&api_key=${mixed(24)}`), ['generic-high-entropy-assignment', 'generic-high-entropy-assignment']);
+  // two glued classic tokens are two keys, whichever of the five letters they carry
+  for (const pair of [['ghp_', 'ghs_'], ['ghr_', 'ghr_'], ['ghs_', 'ghs_']]) {
+    const line = 't = ' + pair.map((p) => 'g' + p.slice(1) + pickFrom(B62_ALPHA, 36)).join('');
+    assert.deepStrictEqual(scanLine(line), ['github-token', 'github-token'], pair.join('+'));
+  }
+  // a password that holds a provider key and more is the password AND the key: overlapping a match is not being covered by it
+  assert.deepStrictEqual(scanLine(`password = ${SAMPLES['aws-access-key-id']}.${mixed(20)}`).sort(), ['aws-access-key-id', 'generic-high-entropy-assignment']);
+});
+
+test('a file is binary by a NUL among its first bytes, never by another control byte', () => {
+  assert.strictEqual(scanLib.looksBinary(Buffer.from([0x61, 0x07, 0x62, 0x08, 0x01])), false);
+  assert.strictEqual(scanLib.looksBinary(Buffer.from([0x61, 0x00, 0x62])), true);
+});
+
+// KEY CONTAINERS (binary). Each container is built here from its format's structure with a made-up body.
+const derSeq = (inner) => Buffer.concat([Buffer.from([0x30, 0x82, inner.length >> 8, inner.length & 0xff]), Buffer.from(inner)]);
+const filler = (n) => Array.from({ length: n }, (_, i) => (i * 37 + 11) & 0xff);
+const CONTAINERS = {
+  'der-private-key': [
+    derSeq([0x02, 0x01, 0x00, 0x02, 0x81, 0x80, ...filler(128), 0x02, 0x03, 1, 0, 1]), // PKCS#1
+    derSeq([0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20, ...filler(32)]), // PKCS#8, an Ed25519 shape
+    derSeq([0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32), ...filler(40)]), // SEC1
+    derSeq([0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d, 0x30, 0x00, 0x04, 0x40, ...filler(64)]), // encrypted PKCS#8
+  ],
+  'pkcs12-key-store': [derSeq([0x02, 0x01, 0x03, 0x30, 0x40, ...filler(64)])],
+  'java-key-store': [Buffer.from([0xfe, 0xed, 0xfe, 0xed, 0, 0, 0, 2, ...filler(64)]), Buffer.from([0xce, 0xce, 0xce, 0xce, 0, 0, 0, 2, ...filler(64)])],
+  'pgp-private-key': [Buffer.from([0x95, 0x01, 0x40, 0x04, 1, 2, 3, 4, 22, ...filler(0x13c)]), Buffer.from([0xc5, 0x40, 0x04, 1, 2, 3, 4, 22, ...filler(0x40)])],
+};
+test('a private key kept in a binary container is found from the file\'s own structure, and a certificate or a public key is not', () => {
+  for (const [name, list] of Object.entries(CONTAINERS)) {
+    for (const bytes of list) {
+      assert.deepStrictEqual(scanLib.keyContainerHits(bytes, 'k').map((h) => h.pattern), [name], name);
+      assert.ok(scanLib.scanBytes(bytes, 'k').some((h) => h.pattern === name && h.line === 1), name + ' through scanBytes');
+      assert.strictEqual(scanLib.keyContainerAt(bytes.subarray(0, 32)), true, name + ' by its first bytes');
+    }
+  }
+  const pkcs1 = CONTAINERS['der-private-key'][0];
+  for (const [what, bytes] of [
+    ['a certificate', derSeq([0x30, 0x40, ...filler(64), 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70])],
+    ['an OpenPGP public key', Buffer.from([0x99, 0x01, 0x40, 0x04, 1, 2, 3, 4, 22, ...filler(0x140)])],
+    ['a DER key cut short', pkcs1.subarray(0, pkcs1.length - 1)],
+    ['a DER key with bytes after it', Buffer.concat([pkcs1, Buffer.from([0x0a])])],
+    ['text', Buffer.from('0123456789 a plain text file that opens with a digit\n'.repeat(3))],
+  ]) assert.deepStrictEqual(scanLib.keyContainerHits(bytes, 'k'), [], what);
+  // one fingerprint for the file and its exact bytes
+  const a = scanLib.keyContainerHits(pkcs1, 'k')[0].fp;
+  assert.strictEqual(scanLib.keyContainerHits(Buffer.from(pkcs1), 'k')[0].fp, a);
+  assert.notStrictEqual(scanLib.keyContainerHits(pkcs1, 'other')[0].fp, a);
+});
+
+test('a key container added as a new file in a pushed commit is found in the patch', () => {
+  const bytes = CONTAINERS['der-private-key'][0];
+  const pieces = bytes.toString('latin1').split('\n');
+  const endsWithBreak = pieces[pieces.length - 1] === '';
+  if (endsWithBreak) pieces.pop();
+  const lines = pieces.map((p) => '+' + p);
+  const patch = ['\0COMMIT ' + 'c'.repeat(40), 'diff --git a/k.der b/k.der', 'new file mode 100644', '--- /dev/null', '+++ b/k.der', `@@ -0,0 +1,${lines.length} @@`, ...lines,
+    ...(endsWithBreak ? [] : ['\\ No newline at end of file']), ''].join('\n');
+  const hits = scanPatch(Buffer.from(patch, 'latin1'));
+  assert.ok(hits.some((h) => h.file === 'k.der' && h.line === 1 && h.pattern === 'der-private-key'), JSON.stringify(hits));
+  // the fingerprint is the tree scan's for the same file and bytes, so one acknowledgement covers both
+  assert.strictEqual(hits.find((h) => h.pattern === 'der-private-key').fp, scanLib.keyContainerHits(bytes, 'k.der')[0].fp);
+});
