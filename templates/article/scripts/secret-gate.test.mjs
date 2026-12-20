@@ -1984,7 +1984,7 @@ test('--pre-push reads the pushed bytes, never a textconv rendering of them', ()
 const derSeqOf = (inner) => Buffer.concat([Buffer.from([0x30, 0x82, inner.length >> 8, inner.length & 0xff]), Buffer.from(inner)]);
 const bodyOf = (n) => Array.from({ length: n }, (_, i) => (i * 37 + 11) & 0xff);
 const DER_KEY = derSeqOf([0x02, 0x01, 0x00, 0x02, 0x81, 0x80, ...bodyOf(128), 0x02, 0x03, 1, 0, 1]);
-const P12 = derSeqOf([0x02, 0x01, 0x03, 0x30, 0x40, ...bodyOf(64)]);
+const P12 = derSeqOf([0x02, 0x01, 0x03, ...derSeqOf([0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01, 0xa0, 0x40, ...bodyOf(64)])]);
 // a second key (SEC1 shape), so the binary-named file holds a blob of its own: a blob also staged under a text name is read whole without the probe
 const DER_KEY_2 = derSeqOf([0x02, 0x01, 0x01, 0x04, 0x20, ...bodyOf(32), ...bodyOf(40)]);
 test('a private key in a binary container is found in the tree, under a binary name too, and in a pushed commit', () => {

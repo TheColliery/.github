@@ -967,6 +967,8 @@ function derLength(b, i) {
   for (let k = 0; k < n; k++) len = len * 256 + b[i + 1 + k];
   return { len, at: i + 1 + n };
 }
+// 1.2.840.113549.1.7 (PKCS #7 content types), as a DER OID header and value without its last arc
+const PKCS7_CONTENT_OID = [0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07];
 const startsWith = (b, at, bytes) => at + bytes.length <= b.length && bytes.every((x, k) => b[at + k] === x);
 // whole: the bytes are the whole file, so the outer SEQUENCE must end exactly at their end; a prefix (the gate's first-bytes probe) is read without that test.
 function derKind(b, whole) {
@@ -980,7 +982,12 @@ function derKind(b, whole) {
     if (version === 0 && (next === 0x02 || next === 0x30)) return 'der-private-key';
     // version 1: PKCS#1 multi-prime (RFC 8017, then the modulus INTEGER), SEC1 (then the key OCTET STRING), PKCS#8 v2 (then the algorithm SEQUENCE)
     if (version === 1 && (next === 0x02 || next === 0x04 || next === 0x30)) return 'der-private-key';
-    if (version === 3 && next === 0x30) return 'pkcs12-key-store';
+    // version 3: a PFX (RFC 7292) only when the authSafe ContentInfo follows, typed id-data or id-signedData (1.2.840.113549.1.7.1 or .2); an
+    // SNMPv3 message is SEQUENCE { INTEGER 3, SEQUENCE ... } too, and its SEQUENCE opens with an INTEGER
+    if (version === 3 && next === 0x30) {
+      const auth = derLength(b, at + 4);
+      return auth && startsWith(b, auth.at, PKCS7_CONTENT_OID) && (b[auth.at + PKCS7_CONTENT_OID.length] === 1 || b[auth.at + PKCS7_CONTENT_OID.length] === 2) ? 'pkcs12-key-store' : null;
+    }
     return null;
   }
   if (b[at] !== 0x30) return null;
@@ -1010,9 +1017,37 @@ function pgpKind(b, whole) {
   if ((tag !== 5 && tag !== 7) || len < 12 || (whole && body + len > b.length)) return null;
   return b[body] >= 3 && b[body] <= 6 ? 'pgp-private-key' : null;
 }
+// A Java key store (JKS or JCEKS) whose every entry is a trusted certificate (tag 2) holds nothing secret: a truststore. The walk follows
+// sun.security.provider.JavaKeyStore's layout (count; per entry a tag, an alias, a date and, for tag 2, a certificate type (version 2) and its
+// bytes) and says so only when every entry is tag 2 and a 20-byte digest ends the file right after the last one. Any other shape, a body it
+// cannot read included, is not a truststore, so the store stays reported (fail closed toward finding).
+function javaStoreCertsOnly(b, version) {
+  const u16 = (i) => (i + 2 <= b.length ? b.readUInt16BE(i) : -1);
+  const u32 = (i) => (i + 4 <= b.length ? b.readUInt32BE(i) : -1);
+  const count = u32(8);
+  let i = 12;
+  for (let e = 0; e < count; e++) {
+    if (u32(i) !== 2) return false;
+    const alias = u16(i + 4);
+    if (alias < 0) return false;
+    i += 4 + 2 + alias + 8;
+    if (version === 2) {
+      const type = u16(i);
+      if (type < 0) return false;
+      i += 2 + type;
+    }
+    const len = u32(i);
+    if (len < 0 || i + 4 + len > b.length) return false;
+    i += 4 + len;
+  }
+  return count >= 0 && i + 20 === b.length;
+}
 function containerKind(b, whole) {
   if (!b || b.length < (whole ? KEY_CONTAINER_MIN_BYTES : 8)) return null;
-  if (startsWith(b, 0, [0xfe, 0xed, 0xfe, 0xed]) || startsWith(b, 0, [0xce, 0xce, 0xce, 0xce])) return b[4] === 0 && b[5] === 0 && b[6] === 0 && (b[7] === 1 || b[7] === 2) ? 'java-key-store' : null;
+  if (startsWith(b, 0, [0xfe, 0xed, 0xfe, 0xed]) || startsWith(b, 0, [0xce, 0xce, 0xce, 0xce])) {
+    if (!(b[4] === 0 && b[5] === 0 && b[6] === 0 && (b[7] === 1 || b[7] === 2))) return null;
+    return whole && javaStoreCertsOnly(b, b[7]) ? null : 'java-key-store';
+  }
   return derKind(b, whole) ?? pgpKind(b, whole);
 }
 // The key containers a whole file holds: [{ line: 1, pattern, fp }], or none.

@@ -1783,6 +1783,22 @@ test('a file is binary by a NUL among its first bytes, never by another control 
 // KEY CONTAINERS (binary). Each container is built here from its format's structure with a made-up body.
 const derSeq = (inner) => Buffer.concat([Buffer.from([0x30, 0x82, inner.length >> 8, inner.length & 0xff]), Buffer.from(inner)]);
 const filler = (n) => Array.from({ length: n }, (_, i) => (i * 37 + 11) & 0xff);
+// a made-up Java key store in sun.security.provider.JavaKeyStore's layout: magic, version, count, then per entry a tag, an alias, a date and,
+// for a trusted certificate (tag 2) or a key's chain, a certificate type (version 2) and its bytes; a private-key entry (tag 1) holds a key blob
+// and a chain of one; the store ends with a 20-byte digest
+const javaStore = (magic, version, tags) => {
+  const u16 = (n) => [n >> 8, n & 0xff];
+  const u32 = (n) => [(n >>> 24) & 0xff, (n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
+  const utf = (t) => [...u16(t.length), ...Buffer.from(t)];
+  const cert = [...(version === 2 ? utf('X.509') : []), ...u32(40), ...filler(40)];
+  const out = [...u32(magic), ...u32(version), ...u32(tags.length)];
+  tags.forEach((tag, k) => {
+    out.push(...u32(tag), ...utf('entry' + k), ...filler(8));
+    if (tag === 1) out.push(...u32(48), ...filler(48), ...u32(1), ...cert);
+    else out.push(...cert);
+  });
+  return Buffer.from([...out, ...filler(20)]);
+};
 const CONTAINERS = {
   'der-private-key': [
     derSeq([0x02, 0x01, 0x00, 0x02, 0x81, 0x80, ...filler(128), 0x02, 0x03, 1, 0, 1]), // PKCS#1
@@ -1791,8 +1807,12 @@ const CONTAINERS = {
     derSeq([0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32), ...filler(40)]), // SEC1
     derSeq([0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d, 0x30, 0x00, 0x04, 0x40, ...filler(64)]), // encrypted PKCS#8
   ],
-  'pkcs12-key-store': [derSeq([0x02, 0x01, 0x03, 0x30, 0x40, ...filler(64)])],
-  'java-key-store': [Buffer.from([0xfe, 0xed, 0xfe, 0xed, 0, 0, 0, 2, ...filler(64)]), Buffer.from([0xce, 0xce, 0xce, 0xce, 0, 0, 0, 2, ...filler(64)])],
+  // a PFX: version 3, then the authSafe ContentInfo, whose type is id-data (1.2.840.113549.1.7.1)
+  'pkcs12-key-store': [derSeq([0x02, 0x01, 0x03, ...derSeq([0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01, 0xa0, 0x40, ...filler(64)])])],
+  // a body the entry walk cannot read keeps the hit (fail closed); a well-formed store with a private-key entry (tag 1) is found too, and so is a
+  // truststore with a byte after its digest or its digest cut short: only the exact truststore shape is passed
+  'java-key-store': [Buffer.from([0xfe, 0xed, 0xfe, 0xed, 0, 0, 0, 2, ...filler(64)]), Buffer.from([0xce, 0xce, 0xce, 0xce, 0, 0, 0, 2, ...filler(64)]), javaStore(0xfeedfeed, 2, [1, 2]),
+    Buffer.concat([javaStore(0xfeedfeed, 2, [2]), Buffer.from([0])]), javaStore(0xfeedfeed, 2, [2]).subarray(0, -1)],
   'pgp-private-key': [Buffer.from([0x95, 0x01, 0x40, 0x04, 1, 2, 3, 4, 22, ...filler(0x13c)]), Buffer.from([0xc5, 0x40, 0x04, 1, 2, 3, 4, 22, ...filler(0x40)])],
 };
 test('a private key kept in a binary container is found from the file\'s own structure, and a certificate or a public key is not', () => {
@@ -1810,6 +1830,12 @@ test('a private key kept in a binary container is found from the file\'s own str
     ['a DER key cut short', pkcs1.subarray(0, pkcs1.length - 1)],
     ['a DER key with bytes after it', Buffer.concat([pkcs1, Buffer.from([0x0a])])],
     ['text', Buffer.from('0123456789 a plain text file that opens with a digit\n'.repeat(3))],
+    // an SNMPv3 message is SEQUENCE { INTEGER 3, SEQUENCE ... } too, with no PFX ContentInfo after the version
+    ['an SNMPv3 message', derSeq([0x02, 0x01, 0x03, ...derSeq([0x02, 0x01, 0x01, 0x02, 0x02, 0x05, 0xdc, 0x04, 0x01, 0x04, 0x02, 0x01, 0x03]), 0x04, 0x20, ...filler(32)])],
+    // a truststore holds trusted certificates only (tag 2), which are public
+    ['a JKS truststore', javaStore(0xfeedfeed, 2, [2, 2])],
+    ['a JKS version 1 truststore', javaStore(0xfeedfeed, 1, [2])],
+    ['a JCEKS truststore', javaStore(0xcececece, 2, [2])],
   ]) assert.deepStrictEqual(scanLib.keyContainerHits(bytes, 'k'), [], what);
   // one fingerprint for the file and its exact bytes
   const a = scanLib.keyContainerHits(pkcs1, 'k')[0].fp;
