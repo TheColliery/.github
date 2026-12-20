@@ -832,7 +832,7 @@ function scanPatchWide(bytes, opts) {
   const skip = typeof opts.skipFile === 'function' ? opts.skipFile : null;
   const bomOf = typeof opts.bomOf === 'function' ? opts.bomOf : null;
   const hits = [];
-  let commit = '', file = null, start = 0, inHeader = false, run = [], lastAdded = false, fileHunks = 0, wholeFile = false;
+  let commit = '', file = null, start = 0, inHeader = false, run = [], lastAdded = false, fileHunks = 0, wholeFile = false, newFile = false;
   // Each file's committed mark is read once, and only when a run needs it (see flush).
   const marks = new Map();
   const markOf = () => {
@@ -843,8 +843,9 @@ function scanPatchWide(bytes, opts) {
   const flush = () => {
     if (file !== null && run.length) {
       const runBytes = Buffer.from(run.join(''), 'latin1');
-      // A key container is judged on a new file's one hunk only ("@@ -0,0 +1,N @@"): that run is the whole file, so its fingerprint is the tree's. An edit's
-      // first hunk at line 1 is a fragment of the file, and judging it would name a fingerprint no acknowledgement of the whole file matches
+      // A key container is judged on a new file's one hunk only ("--- /dev/null", then "@@ -0,0 +1,N @@"): that run is the whole file, so its fingerprint is
+      // the tree's. An edit's first hunk is a fragment of the file (with no context lines, an insertion before line 1 is "-0,0" too), and judging it would
+      // name a fingerprint no acknowledgement of the whole file matches
       if (wholeFile && fileHunks === 1) for (const h of keyContainerHits(runBytes, file)) hits.push({ commit, file, line: 1, pattern: h.pattern, fp: h.fp });
       // The mark sits on line 1: a run holding line 1 carries it in its own bytes. A wide key always carries NUL bytes (ASCII in UTF-16 or UTF-32 does),
       // so a run with none takes no mark and no git call.
@@ -869,7 +870,8 @@ function scanPatchWide(bytes, opts) {
   for (const raw of bytes.toString('latin1').split('\n')) {
     const l = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
     if (l.startsWith('\0COMMIT ')) { flush(); commit = l.slice(8).trim(); file = null; inHeader = false; fileHunks = 0; continue; }
-    if (l.startsWith('diff --git ') || l.startsWith('diff --cc ')) { flush(); file = null; inHeader = true; fileHunks = 0; continue; }
+    if (l.startsWith('diff --git ') || l.startsWith('diff --cc ')) { flush(); file = null; inHeader = true; fileHunks = 0; newFile = false; continue; }
+    if (inHeader && l.startsWith('--- ')) { newFile = dropOneTab(l.slice(4)) === '/dev/null'; continue; }
     if (inHeader && l.startsWith('+++ ')) {
       const p = utf8Path(Buffer.from(dropOneTab(l.slice(4)), 'latin1'));
       file = p === '/dev/null' ? null : unquotePath(p).replace(/^b\//, '');
@@ -878,7 +880,7 @@ function scanPatchWide(bytes, opts) {
     }
     if (l.startsWith('@@') && (inHeader || file !== null)) {
       const m = /^@@(@?) -(\d+)(?:,(\d+))? (?:-\d+(?:,\d+)? )?\+(\d+)(?:,\d+)? @@/.exec(l);
-      if (m) { flush(); start = Number(m[4]); fileHunks++; wholeFile = m[1] === '' && m[2] === '0' && m[3] === '0'; inHeader = false; lastAdded = false; continue; }
+      if (m) { flush(); start = Number(m[4]); fileHunks++; wholeFile = newFile && m[1] === '' && m[2] === '0' && m[3] === '0'; inHeader = false; lastAdded = false; continue; }
     }
     if (inHeader) continue;
     // "\ No newline at end of file" after an added line: that line had no break, so the run drops the one it was given
@@ -976,7 +978,8 @@ function derKind(b, whole) {
     const version = b[at + 2];
     const next = b[at + 3];
     if (version === 0 && (next === 0x02 || next === 0x30)) return 'der-private-key';
-    if (version === 1 && (next === 0x04 || next === 0x30)) return 'der-private-key';
+    // version 1: PKCS#1 multi-prime (RFC 8017, then the modulus INTEGER), SEC1 (then the key OCTET STRING), PKCS#8 v2 (then the algorithm SEQUENCE)
+    if (version === 1 && (next === 0x02 || next === 0x04 || next === 0x30)) return 'der-private-key';
     if (version === 3 && next === 0x30) return 'pkcs12-key-store';
     return null;
   }
