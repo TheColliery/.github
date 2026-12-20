@@ -31,7 +31,9 @@
 // (a glued run of keys of ONE provider is found, one hit per key, for aws, github classic, google, sendgrid, stripe-live and the PEM header,
 // and as one hit for the open-ended providers (github fine-grained is the exception, see GLUED KEYS); two keys of DIFFERENT providers glued together are not,
 // e.g. aws then github or google then aws: the guards are per provider, a named limit), a hex-only value shorter than 32
-// characters, with dashes, or under a name that says hash (HEX KEYS, below), or a single-case `sk-` body (that pattern requires mixed case). For the
+// characters, with dashes, or under a name that says hash (HEX KEYS, below), or a single-case `sk-` body (that pattern requires mixed case), and,
+// in a pushed range, a binary key container that a commit EDITED rather than added and a later commit removed before the push (the push scan
+// judges a container only on a new file's whole content; the tree scan finds one that is still tracked). For the
 // generic rule only, two residues (THREE STEPS, below): a generic key inside a secret-named value is
 // reported only if the whole value passes the content test; and a secret name glued onto the end
 // of the preceding value, with no whitespace, quote, `,` `;` `)` or `&` between, is read as part
@@ -197,14 +199,16 @@ export const ENTROPY_MIN_LENGTH = 20;
 // hex-only value under a secret name is a key when ALL of these hold: it has no dash (a UUID keeps its dashes, and stays out); it is at
 // least HEX_KEY_MIN_LENGTH characters (a 16-character framework token or a short id stays out); the left name says nothing of a hash
 // (HASH_NAME: sha, hash, digest, checksum, fingerprint, integrity, commit, etag, cache), as `api_token_sha256 = <64 hex>` or
-// `secret_commit: <40 hex>` does; and its entropy is at least HEX_ENTROPY_MIN, below the 3.5 of other values because a random hex string
+// `secret_commit: <40 hex>` does, each word a whole segment of the name (split at `_` `-` `.` and a lower-to-upper case change, so
+// `apiTokenSha256` names a hash while `shared_secret` does not); and its entropy is at least HEX_ENTROPY_MIN, below the 3.5 of other values because a random hex string
 // of 32 characters often reads under 3.5 (its ceiling is 4.0), and above a repeated pattern such as `deadbeef` (about 2.2). The price, the
 // safe direction: a hash assigned to a secret name with none of those words (`api_key = <a sha256>`) is reported; acknowledge it by its
 // fingerprint.
 export const HEX_KEY_MIN_LENGTH = 32;
 export const HEX_ENTROPY_MIN = 3;
-const HASH_NAME = /sha|hash|digest|checksum|fingerprint|integrity|commit|etag|cache/i;
-const isHexKey = (v, name) => !v.includes('-') && v.length >= HEX_KEY_MIN_LENGTH && !HASH_NAME.test(name);
+const HASH_WORD = /^(?:sha[0-9]*|hash(?:es|ed)?|digest|checksum|fingerprint|integrity|commit|etag|cache[d]?)$/;
+const nameSegments = (name) => name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/);
+const isHexKey = (v, name) => !v.includes('-') && v.length >= HEX_KEY_MIN_LENGTH && !nameSegments(name).some((w) => HASH_WORD.test(w));
 const NAME = String.raw`(?:secret|token|passw(?:or)?d|passwd|pwd|credential|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?key|(?:^|[_.-])key)`;
 // A value ends at whitespace, a quote, `,` `;` `)` or `&`. The `&` matters: in a query string
 // (`token=...&api_key=...`) a value that ran on would swallow the next assignment.
@@ -828,7 +832,7 @@ function scanPatchWide(bytes, opts) {
   const skip = typeof opts.skipFile === 'function' ? opts.skipFile : null;
   const bomOf = typeof opts.bomOf === 'function' ? opts.bomOf : null;
   const hits = [];
-  let commit = '', file = null, start = 0, inHeader = false, run = [], lastAdded = false, fileHunks = 0;
+  let commit = '', file = null, start = 0, inHeader = false, run = [], lastAdded = false, fileHunks = 0, wholeFile = false;
   // Each file's committed mark is read once, and only when a run needs it (see flush).
   const marks = new Map();
   const markOf = () => {
@@ -839,8 +843,9 @@ function scanPatchWide(bytes, opts) {
   const flush = () => {
     if (file !== null && run.length) {
       const runBytes = Buffer.from(run.join(''), 'latin1');
-      // A file's first hunk that starts at line 1 holds the file's first bytes: a key container is judged on them (a new file's run is its whole content)
-      if (fileHunks === 1 && start === 1) for (const h of keyContainerHits(runBytes, file)) hits.push({ commit, file, line: 1, pattern: h.pattern, fp: h.fp });
+      // A key container is judged on a new file's one hunk only ("@@ -0,0 +1,N @@"): that run is the whole file, so its fingerprint is the tree's. An edit's
+      // first hunk at line 1 is a fragment of the file, and judging it would name a fingerprint no acknowledgement of the whole file matches
+      if (wholeFile && fileHunks === 1) for (const h of keyContainerHits(runBytes, file)) hits.push({ commit, file, line: 1, pattern: h.pattern, fp: h.fp });
       // The mark sits on line 1: a run holding line 1 carries it in its own bytes. A wide key always carries NUL bytes (ASCII in UTF-16 or UTF-32 does),
       // so a run with none takes no mark and no git call.
       const mark = (fileHunks === 1 && start === 1) || !runBytes.includes(0) ? { kinds: [] } : markOf();
@@ -872,8 +877,8 @@ function scanPatchWide(bytes, opts) {
       continue;
     }
     if (l.startsWith('@@') && (inHeader || file !== null)) {
-      const m = /^@@@? -\d+(?:,\d+)? (?:-\d+(?:,\d+)? )?\+(\d+)(?:,\d+)? @@/.exec(l);
-      if (m) { flush(); start = Number(m[1]); fileHunks++; inHeader = false; lastAdded = false; continue; }
+      const m = /^@@(@?) -(\d+)(?:,(\d+))? (?:-\d+(?:,\d+)? )?\+(\d+)(?:,\d+)? @@/.exec(l);
+      if (m) { flush(); start = Number(m[4]); fileHunks++; wholeFile = m[1] === '' && m[2] === '0' && m[3] === '0'; inHeader = false; lastAdded = false; continue; }
     }
     if (inHeader) continue;
     // "\ No newline at end of file" after an added line: that line had no break, so the run drops the one it was given

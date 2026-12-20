@@ -1700,11 +1700,14 @@ const mixed = (n) => '7q' + pickFrom(B62_ALPHA, n - 2);
 const hexOf = (n) => '7a' + pickFrom(HEX_ALPHA, n - 2);
 
 test('a hex-only key of 32 or more characters under a secret name is found; a hash, a UUID, a short or repeated hex value is not', () => {
-  for (const line of [`R2_ACCESS_KEY_ID = ${hexOf(32)}`, `secret_access_key: "${hexOf(64)}"`, `export API_TOKEN=${hexOf(40).toUpperCase()}`]) {
+  // a secret name that holds a hash word only inside a longer word (shared, shadow, shard) is still a secret name
+  for (const line of [`R2_ACCESS_KEY_ID = ${hexOf(32)}`, `secret_access_key: "${hexOf(64)}"`, `export API_TOKEN=${hexOf(40).toUpperCase()}`,
+    `shared_secret = ${hexOf(32)}`, `shadow_token = ${hexOf(40)}`, `shard_key = ${hexOf(64)}`, `sharedSecret: ${hexOf(32)}`]) {
     assert.deepStrictEqual(scanLine(line), ['generic-high-entropy-assignment'], line);
   }
   for (const line of [
-    `api_token_sha256 = ${hexOf(64)}`, `secret_commit: ${hexOf(40)}`, `cache_key = ${hexOf(64)}`, `token = ${hexOf(31)}`,
+    `api_token_sha256 = ${hexOf(64)}`, `apiTokenSha256 = ${hexOf(64)}`, `secret_commit: ${hexOf(40)}`, `cache_key = ${hexOf(64)}`, `token = ${hexOf(31)}`,
+    `secret_sha1: ${hexOf(40)}`, `TOKEN_HASH = ${hexOf(64)}`, `key.fingerprint = ${hexOf(40)}`,
     `access_key_id = ${hexOf(8)}-${hexOf(4)}-${hexOf(4)}-${hexOf(4)}-${hexOf(12)}`, `secret = ${'deadbeef'.repeat(4)}12`,
   ]) assert.deepStrictEqual(scanLine(line), [], line);
 });
@@ -1825,4 +1828,12 @@ test('a key container added as a new file in a pushed commit is found in the pat
   assert.ok(hits.some((h) => h.file === 'k.der' && h.line === 1 && h.pattern === 'der-private-key'), JSON.stringify(hits));
   // the fingerprint is the tree scan's for the same file and bytes, so one acknowledgement covers both
   assert.strictEqual(hits.find((h) => h.pattern === 'der-private-key').fp, scanLib.keyContainerHits(bytes, 'k.der')[0].fp);
+});
+
+test('an edited key container whose first hunk starts at line 1 is not judged on that hunk: the hunk is a fragment, not the file', () => {
+  // the Java key store header with a made-up body: an edit to it yields a first hunk that holds the header and only the changed bytes
+  const lines = ['+' + CONTAINERS['java-key-store'][0].toString('latin1').split('\n')[0]];
+  assert.ok(scanLib.keyContainerHits(Buffer.from(lines[0].slice(1), 'latin1'), 'k.jks').length, 'the fragment alone reads as a container, so the patch must not judge it');
+  const patch = ['\0COMMIT ' + 'c'.repeat(40), 'diff --git a/k.jks b/k.jks', 'index 1111111..2222222 100644', '--- a/k.jks', '+++ b/k.jks', '@@ -1 +1 @@', '-old', ...lines, ''].join('\n');
+  assert.deepStrictEqual(scanPatch(Buffer.from(patch, 'latin1')).filter((h) => h.pattern === 'java-key-store'), []);
 });
