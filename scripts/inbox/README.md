@@ -1,6 +1,6 @@
 # GitHub event inbox
 
-A Cloudflare Worker that receives the TheColliery org's webhook deliveries and keeps only the events GitHub's own notifications do not cover (owner ruling, UMB-445 (2)). It is the machine feed for the config-audit program (UMB-214), because the org audit log's REST endpoint is Enterprise Cloud only.
+A Cloudflare Worker that receives the TheColliery org's webhook deliveries and keeps only the events it is subscribed to: the org changes GitHub's own notifications do not cover (owner ruling, UMB-445 (2)), and eight security and access events (the owner, 2026-12-20). It is the machine feed for the config-audit program (UMB-214), because the org audit log's REST endpoint is Enterprise Cloud only.
 
 ## What it does
 
@@ -12,7 +12,7 @@ No address of anyone is read from a payload, and the digest holds GitHub logins 
 
 ## Events
 
-Subscribe the org webhook to exactly these ten events (a GitHub webhook's event list, the "Let me select individual events" choice):
+Subscribe the org webhook to exactly these eighteen events (a GitHub webhook's event list, the "Let me select individual events" choice):
 
 | Event | Kept actions |
 | --- | --- |
@@ -26,6 +26,16 @@ Subscribe the org webhook to exactly these ten events (a GitHub webhook's event 
 | `organization` | all |
 | `team` | all |
 | `security_and_analysis` | all |
+| `repository_advisory` | all |
+| `secret_scanning_alert` | all |
+| `exemption_request_push_ruleset` | all |
+| `bypass_request_secret_scanning` | all |
+| `dependabot_alert` | all |
+| `org_block` | all |
+| `personal_access_token_request` | all |
+| `meta` | all (the hook itself was deleted) |
+
+For the eight security and access events (from `repository_advisory` on) the digest line carries the event, its action, the repository or org, the actor, and identifiers only: an advisory's GHSA id, severity and state; an alert's number, plus a secret scanning alert's secret type or a Dependabot alert's severity and GHSA id; a bypass request's number and status; the blocked user's login; a token request's id and owner login; the deleted hook's id. Nothing else in those payloads is read: never an alert's secret, an advisory's summary or description, a free-text comment, a token's name or permissions, or the hook's configuration (which holds the hook's secret). The secret scanning bypass event is `bypass_request_secret_scanning`, and it and `exemption_request_push_ruleset` are documented on the Enterprise Cloud version of GitHub's "Webhook events and payloads" page. A `meta` delivery goes through the same signature check as every other delivery, before its event name is read.
 
 GitHub documents `installation` and `installation_repositories` (app installations and their repository selection) as GitHub-App-only: an organization webhook is never sent them, so this inbox cannot see those changes. Reading them needs `GET /orgs/{org}/installations`, which needs a credential, and no credential rides this Worker.
 
