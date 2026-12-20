@@ -22,6 +22,14 @@ const ADDRESS = 'owner-address-fixture@example.invalid';
 const ARGS = { name: 'demo-github-inbox', from: 'inbox@example.invalid', org: 'DemoOrg', cron: '41 * * * *' };
 const FILES = { 'worker.mjs': 'export default {};\n', 'inbox.mjs': 'export const x = `a${1}b\\n`;\n// back\\slash "quotes"\n' };
 
+// The Email Routing addresses list as Cloudflare pages it: `page` from 1, `per_page` default 20 and at most `clamp` (the API's own max is 50), and result_info.
+const addressPage = (all, q = {}, clamp = 50) => {
+  const per = Math.min(q.per_page ?? 20, clamp); const page = q.page ?? 1;
+  const result = all.slice((page - 1) * per, page * per);
+  return { success: true, status: 200, result, result_info: { page, per_page: per, count: result.length, total_count: all.length } };
+};
+const many = (n, verified = true) => Array.from({ length: n }, (_, i) => ({ email: `filler-${i}@example.invalid`, verified: verified ? '2026-01-01T00:00:00Z' : null }));
+
 // `existing` = the Worker's current bindings (null = no such Worker yet).
 function fakeCloudflare({ existing = null, addresses = [{ email: ADDRESS, verified: true }], uploadOk = true } = {}) {
   const calls = [];
@@ -31,7 +39,7 @@ function fakeCloudflare({ existing = null, addresses = [{ email: ADDRESS, verifi
       const key = `${o.method} ${o.path.replace(/^\/accounts\/[^/]+/, '')}`;
       if (key === 'GET /storage/kv/namespaces') return { success: true, status: 200, result: [] };
       if (key === 'POST /storage/kv/namespaces') return { success: true, status: 200, result: { id: 'b'.repeat(32), title: o.body.title } };
-      if (key === 'GET /email/routing/addresses') return { success: true, status: 200, result: addresses };
+      if (key === 'GET /email/routing/addresses') return addressPage(addresses, o.query);
       if (o.method === 'GET' && o.path.endsWith('/settings')) {
         if (existing === null && !calls.some((c) => c.method === 'PUT' && /\/workers\/scripts\/[^/]+$/.test(c.path))) throw new Error('Cloudflare API error: 10007: not found');
         return { success: true, status: 200, result: { bindings: (existing ?? ['STATE', 'EMAIL', 'DIGEST_TO', 'DIGEST_FROM', 'ORG', 'WEBHOOK_SECRET']).map((n) => ({ name: n, type: 'x' })) } };
@@ -129,6 +137,152 @@ test('no verified destination address writes nothing', async () => {
   assert.ok(!fake.calls.some((c) => c.method === 'PUT' || c.method === 'POST'));
 });
 
+// The destination is NAMED when the account holds more than one verified address: "the first" is no choice once a second one is verified.
+const OTHER = 'second-fixture@example.invalid';
+const writes = (calls) => calls.filter((c) => c.method === 'PUT' || c.method === 'POST');
+
+test('--to picks the verified destination whose email matches, compared without case, and the binding carries the account\'s own spelling', async () => {
+  const fake = fakeCloudflare({ addresses: [{ email: OTHER, verified: true }, { email: ADDRESS, verified: true }] });
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS, to: ADDRESS.toUpperCase() }), fake);
+  const b = metadataOf(fake.calls).bindings;
+  assert.strictEqual(b.find((x) => x.name === 'EMAIL').destination_address, ADDRESS);
+  assert.strictEqual(b.find((x) => x.name === 'DIGEST_TO').text, ADDRESS);
+  assert.ok(!JSON.stringify(out).toLowerCase().includes(ADDRESS), 'the chosen destination is never returned');
+});
+
+test('--to naming no verified address writes nothing and says which address it could not find', async () => {
+  for (const addresses of [[{ email: ADDRESS, verified: true }], [{ email: ADDRESS, verified: true }, { email: OTHER, verified: false }]]) {
+    const fake = fakeCloudflare({ addresses });
+    const out = await runPayload(buildPayload({ files: FILES, ...ARGS, to: OTHER }), fake);
+    assert.strictEqual(out.stage, `destination ${OTHER} is not a verified Email Routing address, nothing written`);
+    assert.deepStrictEqual(writes(fake.calls), []);
+    assert.ok(!JSON.stringify(out).includes(ADDRESS), 'the addresses the account does hold are never returned');
+  }
+});
+
+test('two verified destinations and no --to writes nothing and asks for one by name', async () => {
+  const fake = fakeCloudflare({ addresses: [{ email: ADDRESS, verified: true }, { email: OTHER, verified: true }] });
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
+  assert.strictEqual(out.stage, '2 verified destination addresses, name one with --to, nothing written');
+  assert.deepStrictEqual(writes(fake.calls), []);
+  assert.ok(!JSON.stringify(out).includes(ADDRESS) && !JSON.stringify(out).includes(OTHER), 'neither address is returned');
+});
+
+test('one verified destination and no --to keeps the old behaviour: that address, whatever unverified ones sit beside it', async () => {
+  const fake = fakeCloudflare({ addresses: [{ email: OTHER, verified: false }, { email: ADDRESS, verified: true }] });
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
+  assert.strictEqual(out.upload.ok, true);
+  assert.strictEqual(metadataOf(fake.calls).bindings.find((x) => x.name === 'EMAIL').destination_address, ADDRESS);
+});
+
+test('the CLI takes --to and refuses a malformed one', () => {
+  const run = (a) => spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, ...a], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 30000 });
+  const ok = run(['--from', 'inbox@example.invalid', '--org', 'DemoOrg', '--to', ADDRESS]);
+  assert.strictEqual(ok.status, 0, ok.stderr);
+  assert.ok(ok.stdout.includes(JSON.stringify(ADDRESS)), 'the named address travels in the payload as data');
+  const bad = run(['--from', 'inbox@example.invalid', '--org', 'DemoOrg', '--to', 'not-an-address']);
+  assert.strictEqual(bad.status, 1);
+  assert.match(bad.stderr, /to must be/);
+});
+
+// CodeRabbit on the --to change: an address list longer than one page lost its tail, so --to could miss a destination on page 2 and the "more than one"
+// count could see one where the account holds two. The sandbox now reads every page before it matches or counts.
+test('--to finds a verified destination past the first page of the addresses list', async () => {
+  const fake = fakeCloudflare({ addresses: [...many(57, false), { email: ADDRESS, verified: '2026-01-01T00:00:00Z' }] });
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS, to: ADDRESS }), fake);
+  assert.strictEqual(out.upload.ok, true, JSON.stringify(out.stage ?? ''));
+  assert.strictEqual(metadataOf(fake.calls).bindings.find((x) => x.name === 'EMAIL').destination_address, ADDRESS);
+  assert.deepStrictEqual(fake.calls.filter((c) => c.path.endsWith('/email/routing/addresses')).map((c) => c.query?.page), [1, 2]);
+});
+
+test('a second verified destination on a later page is counted, so no --to writes nothing', async () => {
+  const fake = fakeCloudflare({ addresses: [{ email: ADDRESS, verified: '2026-01-01T00:00:00Z' }, ...many(60, false), { email: OTHER, verified: '2026-01-01T00:00:00Z' }] });
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
+  assert.strictEqual(out.stage, '2 verified destination addresses, name one with --to, nothing written');
+  assert.deepStrictEqual(writes(fake.calls), []);
+});
+
+// Main measured the live endpoint (2026-12-20): a requested per_page of 2 came back as 5 in result_info. A server that clamps the page size is read whole,
+// because the reader ends on a page shorter than the size the SERVER reports, never the size it asked for.
+test('a server that clamps the page size is read whole: pages of 5 reported in result_info are read on to the last', async () => {
+  const addresses = [...many(12, false), { email: ADDRESS, verified: '2026-01-01T00:00:00Z' }];
+  const fake = fakeCloudflare({ addresses });
+  const real = fake.cloudflare.request;
+  fake.cloudflare.request = async (o) => (o.path.endsWith('/email/routing/addresses') ? (fake.calls.push(o), addressPage(addresses, o.query, 5)) : real(o));
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS, to: ADDRESS }), fake);
+  assert.strictEqual(out.upload.ok, true, JSON.stringify(out.stage ?? ''));
+  assert.deepStrictEqual(fake.calls.filter((c) => c.path.endsWith('/email/routing/addresses')).map((c) => c.query?.page), [1, 2, 3]);
+});
+
+test('an answer with no result_info is read on until an empty page, never assumed to be 50 a page', async () => {
+  const addresses = [{ email: OTHER, verified: '2026-01-01T00:00:00Z' }, ...many(19, false), { email: ADDRESS, verified: '2026-01-01T00:00:00Z' }];
+  const bare = (q = {}) => { const { result_info, ...rest } = addressPage(addresses, q, 20); return rest; };
+  for (const to of [ADDRESS, null]) {
+    const fake = fakeCloudflare({ addresses });
+    const real = fake.cloudflare.request;
+    fake.cloudflare.request = async (o) => (o.path.endsWith('/email/routing/addresses') ? (fake.calls.push(o), bare(o.query)) : real(o));
+    const out = await runPayload(buildPayload({ files: FILES, ...ARGS, to }), fake);
+    if (to) assert.strictEqual(out.upload.ok, true, 'a --to on page 2 is found: ' + JSON.stringify(out.stage ?? ''));
+    else assert.strictEqual(out.stage, '2 verified destination addresses, name one with --to, nothing written');
+    assert.deepStrictEqual(fake.calls.filter((c) => c.path.endsWith('/email/routing/addresses')).map((c) => c.query?.page), [1, 2, 3]);
+  }
+});
+
+test('a page shorter than asked ends the read only when the API used that page size: a clamped page of 20 still reads on', async () => {
+  const addresses = [...many(20, false), { email: ADDRESS, verified: '2026-01-01T00:00:00Z' }];
+  const fake = fakeCloudflare({ addresses });
+  const real = fake.cloudflare.request;
+  fake.cloudflare.request = async (o) => (o.path.endsWith('/email/routing/addresses') ? (fake.calls.push(o), addressPage(addresses, o.query, 20)) : real(o));
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS, to: ADDRESS }), fake);
+  assert.strictEqual(out.upload.ok, true, JSON.stringify(out.stage ?? ''));
+});
+
+test('a list that is still full at the page cap is refused as unread, never matched on a part', async () => {
+  const fake = fakeCloudflare({ addresses: many(1000, false) });
+  const real = fake.cloudflare.request;
+  fake.cloudflare.request = async (o) => (o.path.endsWith('/email/routing/addresses') ? (fake.calls.push(o), { ...addressPage(many(5000, false), o.query) }) : real(o));
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS, to: ADDRESS }), fake);
+  assert.strictEqual(out.stage, CAP_STAGE);
+  assert.deepStrictEqual(writes(fake.calls), []);
+});
+
+// The refusal names the page limit, never an address count: a server paging at 20 stops at 400 rows, not 1,000, so a count would be false.
+const CAP_STAGE = 'the destination address list was still full at the page limit (20 pages), so it could not be confirmed complete, nothing written';
+test('a server paging at 20 past the page limit gets the page-limit refusal, with no address count', async () => {
+  const all = many(450, false);
+  const fake = fakeCloudflare({ addresses: all });
+  const real = fake.cloudflare.request;
+  fake.cloudflare.request = async (o) => (o.path.endsWith('/email/routing/addresses') ? (fake.calls.push(o), addressPage(all, o.query, 20)) : real(o));
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS, to: ADDRESS }), fake);
+  assert.strictEqual(out.stage, CAP_STAGE);
+  assert.doesNotMatch(out.stage, /\d{3,}/, 'no address count in the refusal');
+  assert.strictEqual(fake.calls.filter((c) => c.path.endsWith('/email/routing/addresses')).length, 20);
+  assert.deepStrictEqual(writes(fake.calls), []);
+});
+
+test('an addresses read the API refuses writes nothing', async () => {
+  const fake = fakeCloudflare();
+  const real = fake.cloudflare.request;
+  fake.cloudflare.request = async (o) => (o.path.endsWith('/email/routing/addresses') ? { success: false, status: 403, errors: [{ code: 10000, message: 'Authentication error' }], result: null } : real(o));
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
+  assert.strictEqual(out.stage, 'destination addresses could not be read, nothing written');
+  assert.deepStrictEqual(writes(fake.calls), []);
+});
+
+// CodeRabbit on the --to change: the old shape let malformed domain labels through. Each shape below is refused for --to and for --from alike.
+const MALFORMED = ['a@-x.com', 'a@x-.com', 'a@.x.com', 'a@x.com.', 'a@x..com', 'a@.com', 'a@x', 'a@x.c_m'];
+const WELL_FORMED = ['a@x.com', 'inbox@example.invalid', 'security@example.com', 'antenna-coal@thecolliery.org', 'a@sub.x-y.co', 'a@xn--bcher-kva.example'];
+test('buildPayload refuses an empty label, a hyphen at either end of a label, a dot at either end and two dots together, for --to and --from', () => {
+  for (const bad of MALFORMED) {
+    assert.throws(() => buildPayload({ files: FILES, ...ARGS, to: bad }), /to must be/, `to ${bad}`);
+    assert.throws(() => buildPayload({ files: FILES, ...ARGS, from: bad }), /from must be/, `from ${bad}`);
+  }
+  for (const good of WELL_FORMED) {
+    assert.doesNotThrow(() => buildPayload({ files: FILES, ...ARGS, to: good }), `to ${good}`);
+    assert.doesNotThrow(() => buildPayload({ files: FILES, ...ARGS, from: good }), `from ${good}`);
+  }
+});
+
 test('a refused upload stops before the secret is written or the schedule set', async () => {
   const fake = fakeCloudflare({ uploadOk: false });
   const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
@@ -137,7 +291,7 @@ test('a refused upload stops before the secret is written or the schedule set', 
 });
 
 test('buildPayload refuses a bad name, cron, sender or org', () => {
-  for (const bad of [{ name: 'Bad Name' }, { cron: '* *' }, { cron: '1 2 3 4 5;rm' }, { from: 'not-an-address' }, { org: 'bad org' }, { org: '' }]) {
+  for (const bad of [{ name: 'Bad Name' }, { cron: '* *' }, { cron: '1 2 3 4 5;rm' }, { from: 'not-an-address' }, { org: 'bad org' }, { org: '' }, { to: 'not-an-address' }, { to: 'a@b.c"' }]) {
     assert.throws(() => buildPayload({ files: FILES, ...ARGS, ...bad }));
   }
 });

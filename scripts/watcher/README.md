@@ -35,7 +35,7 @@ No credential rides this Worker. A source that needs one is a gap to report, nev
 One command prints the whole deploy as the body of a Cloudflare MCP `execute` call. The MCP sandbox cannot fetch from GitHub, so the modules travel inside the payload, and the payload checks each module's git blob id before it writes anything.
 
 ```text
-node scripts/watcher/deploy-payload.mjs <instance> --from <sender address> [--name <worker>] [--cron "<5 fields>"] [--kv-id <32 hex>] [--out <file>]
+node scripts/watcher/deploy-payload.mjs <instance> --from <sender address> [--to <destination address>] [--name <worker>] [--cron "<5 fields>"] [--kv-id <32 hex>] [--out <file>]
 ```
 
 The payload finds the KV namespace `<name>-state` (creates it only with `--create-kv`), uploads `worker.mjs`, `watcher.mjs` and `sources/<instance>.mjs` (as `sources.mjs`), sets the schedule (default hourly, `17 * * * *`), switches the workers.dev route off, and reads the bindings and the schedule back. It reads no credential: the MCP session holds the grant, and the account's verified destination address is read inside the sandbox and never returned.
@@ -46,6 +46,8 @@ The payload finds the KV namespace `<name>-state` (creates it only with `--creat
 | `kolwen` | `node scripts/watcher/deploy-payload.mjs kolwen --from antenna-llm@kolwen.com` | Kolwen |
 
 `--server` names the MCP server that runs the payload: `claude-ai` (the default, the claude.ai Cloudflare connector, which took the upload with `contentType` and `rawBody` on 2026-11-20) or `cloudflare-api` (the Cloudflare API MCP server, which also needed the upload's Content-Type in `headers`). A missing `<name>-state` KV namespace is created only with `--create-kv`; without it the payload answers "nothing written", so a run on the wrong account or under a drifted name cannot mint a second, empty state store.
+
+The destination is a verified Email Routing destination address of the Cloudflare account, read inside the sandbox (every page of the account's address list, before anything is matched or counted) and never returned. `--to` names it, matched without regard to case; if no verified address matches, the payload returns `destination <address> is not a verified Email Routing address, nothing written` and writes nothing. Without `--to`, an account with one verified address uses it, and an account with more than one returns `<N> verified destination addresses, name one with --to, nothing written` and writes nothing.
 
 Bindings of the deployed Worker: `STATE` (KV namespace), `EMAIL` (`send_email`, restricted to the verified destination address), `DIGEST_TO` (secret text, that address), `DIGEST_FROM` (plain text, the sender).
 

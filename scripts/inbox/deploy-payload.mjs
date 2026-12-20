@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gitBlobId } from '../watcher/deploy-payload.mjs';
+import { ADDRESS_SHAPE, PICK_DESTINATION } from '../lib/email-destination.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const SECRET_KEY = 'setup:webhook-secret';
@@ -19,10 +20,11 @@ export const SECRET_TTL = 259200; // 3 days, in seconds
 const lf = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
 export const loadFiles = (dir = HERE) => ({ 'worker.mjs': lf(path.join(dir, 'worker.mjs')), 'inbox.mjs': lf(path.join(dir, 'inbox.mjs')) });
 
-export function buildPayload({ files, name, from, org, cron = '41 * * * *', rotate = false }) {
+export function buildPayload({ files, name, from, org, to = null, cron = '41 * * * *', rotate = false }) {
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(name ?? '')) throw new Error('name must be a lowercase worker name (letters, digits, hyphens)');
   if (!/^(\S+\s+){4}\S+$/.test(cron ?? '') || /[^0-9*/,\-\sA-Za-z]/.test(cron)) throw new Error('cron must be five fields, for example "41 * * * *"');
-  if (!/^[^\s@"'\\]+@[^\s@"'\\]+\.[^\s@"'\\]+$/.test(from ?? '')) throw new Error('from must be a sender address such as inbox@your-domain');
+  if (!ADDRESS_SHAPE.test(from ?? '')) throw new Error('from must be a sender address such as inbox@your-domain');
+  if (to !== null && !ADDRESS_SHAPE.test(to)) throw new Error('to must be a destination address such as security@your-domain');
   if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(org ?? '')) throw new Error('org must be a GitHub organization name');
   const expected = Object.fromEntries(Object.entries(files).map(([k, t]) => [k, gitBlobId(t)]));
   return `async () => {
@@ -30,6 +32,7 @@ export function buildPayload({ files, name, from, org, cron = '41 * * * *', rota
   const expected = ${JSON.stringify(expected)};
   const NAME = ${JSON.stringify(name)};
   const ROTATE = ${rotate ? 'true' : 'false'};
+  const TO = ${JSON.stringify(to)};
   const blobs = {};
   for (const [part, t] of Object.entries(texts)) {
     const bytes = new TextEncoder().encode(t);
@@ -40,9 +43,11 @@ export function buildPayload({ files, name, from, org, cron = '41 * * * *', rota
   const mismatch = Object.keys(expected).filter(k => blobs[k] !== expected[k]);
   if (mismatch.length) return { stage: 'blob mismatch, nothing written', mismatch, blobs };
   const acct = '/accounts/' + accountId;
-  const addrs = await cloudflare.request({ method: 'GET', path: acct + '/email/routing/addresses' });
-  const dest = (addrs.result || []).find(a => a.verified);
-  if (!dest) return { stage: 'no verified destination address, nothing written', blobs };
+  // every page of the account's destination addresses is read before --to is matched or the verified ones counted; the chosen one is never returned
+  ${PICK_DESTINATION}
+  const picked = await pickDestination(acct, TO);
+  if (picked.stage) return { ...picked, blobs };
+  const dest = picked.dest;
   let hadSecret = false;
   try {
     const cur = await cloudflare.request({ method: 'GET', path: acct + '/workers/scripts/' + NAME + '/settings' });
@@ -115,9 +120,11 @@ export function buildPayload({ files, name, from, org, cron = '41 * * * *', rota
 }`;
 }
 
-const USAGE = `usage: node scripts/inbox/deploy-payload.mjs --from <sender> --org <github org> [--name <worker>] [--cron "<5 fields>"] [--rotate] [--out <file>]
+const USAGE = `usage: node scripts/inbox/deploy-payload.mjs --from <sender> --org <github org> [--to <address>] [--name <worker>] [--cron "<5 fields>"] [--rotate] [--out <file>]
   Prints the body of the Cloudflare MCP execute call that deploys the GitHub event inbox (modules embedded, git blob guard, KV namespace found or created,
   webhook secret drawn in the sandbox and left for the owner in a 3-day KV key, schedule set, workers.dev on, bindings and schedule read back, two probes).
+  The digest goes to a verified Email Routing destination address of the account: --to names it (matched without case; an address that is not verified
+  writes nothing); without --to the account's one verified address is used, and more than one writes nothing until one is named.
   --name defaults to <org lowercased>-github-inbox; --cron to "41 * * * *" (hourly digest); --rotate draws a new webhook secret.
   example: node scripts/inbox/deploy-payload.mjs --from inbox@thecolliery.org --org TheColliery --out payload.js
   exit 0 done · 1 refused`;
@@ -126,7 +133,7 @@ function main() {
   const args = process.argv.slice(2);
   if (args.includes('-h') || args.includes('--help')) { console.log(USAGE); return; }
   const opts = {};
-  const flags = { '--from': 'from', '--org': 'org', '--name': 'name', '--cron': 'cron', '--out': 'out' };
+  const flags = { '--from': 'from', '--org': 'org', '--to': 'to', '--name': 'name', '--cron': 'cron', '--out': 'out' };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--rotate') opts.rotate = true;
@@ -136,7 +143,7 @@ function main() {
   if (!opts.from || !opts.org) { console.error(`deploy-payload: --from and --org are required\n${USAGE}`); process.exitCode = 1; return; }
   try {
     const files = loadFiles();
-    const code = buildPayload({ files, name: opts.name ?? `${opts.org.toLowerCase()}-github-inbox`, from: opts.from, org: opts.org, cron: opts.cron, rotate: !!opts.rotate });
+    const code = buildPayload({ files, name: opts.name ?? `${opts.org.toLowerCase()}-github-inbox`, from: opts.from, org: opts.org, to: opts.to ?? null, cron: opts.cron, rotate: !!opts.rotate });
     if (opts.out) {
       fs.writeFileSync(opts.out, code, 'utf8');
       console.log(`deploy-payload: inbox, ${code.length} characters written to ${opts.out}; blob ids ${Object.entries(files).map(([k, t]) => `${k}=${gitBlobId(t)}`).join(' ')}`);

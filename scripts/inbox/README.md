@@ -1,6 +1,6 @@
 # GitHub event inbox
 
-A Cloudflare Worker that receives the TheColliery org's webhook deliveries and keeps only the events GitHub's own notifications do not cover (owner ruling, UMB-445 (2)). It is the machine feed for the config-audit program (UMB-214), because the org audit log's REST endpoint is Enterprise Cloud only.
+A Cloudflare Worker that receives the TheColliery org's webhook deliveries and keeps only the events it is subscribed to: the org changes GitHub's own notifications do not cover (owner ruling, UMB-445 (2)), and eight security and access events (the owner, 2026-12-20). It is the machine feed for the config-audit program (UMB-214), because the org audit log's REST endpoint is Enterprise Cloud only.
 
 ## What it does
 
@@ -12,7 +12,7 @@ No address of anyone is read from a payload, and the digest holds GitHub logins 
 
 ## Events
 
-Subscribe the org webhook to exactly these ten events (a GitHub webhook's event list, the "Let me select individual events" choice):
+Subscribe the org webhook to exactly these eighteen events (a GitHub webhook's event list, the "Let me select individual events" choice):
 
 | Event | Kept actions |
 | --- | --- |
@@ -26,16 +26,35 @@ Subscribe the org webhook to exactly these ten events (a GitHub webhook's event 
 | `organization` | all |
 | `team` | all |
 | `security_and_analysis` | all |
+| `repository_advisory` | all |
+| `secret_scanning_alert` | all |
+| `exemption_request_push_ruleset` | all |
+| `bypass_request_secret_scanning` | all |
+| `dependabot_alert` | all |
+| `org_block` | all |
+| `personal_access_token_request` | all |
+| `meta` | all (the hook itself was deleted) |
+
+For the eight security and access events (from `repository_advisory` on) the digest line carries the event, its action, the repository or org, the actor, and identifiers only: an advisory's GHSA id, severity and state; an alert's number, plus a secret scanning alert's secret type or a Dependabot alert's severity and GHSA id; a bypass request's number and status; the blocked user's login; a token request's id and owner login; the deleted hook's id. Nothing else in those payloads is read: never an alert's secret, an advisory's summary or description, a free-text comment, a token's name or permissions, or the hook's configuration (which holds the hook's secret). The secret scanning bypass event is `bypass_request_secret_scanning`, and it and `exemption_request_push_ruleset` are documented on the Enterprise Cloud version of GitHub's "Webhook events and payloads" page. A `meta` delivery goes through the same signature check as every other delivery, before its event name is read.
 
 GitHub documents `installation` and `installation_repositories` (app installations and their repository selection) as GitHub-App-only: an organization webhook is never sent them, so this inbox cannot see those changes. Reading them needs `GET /orgs/{org}/installations`, which needs a credential, and no credential rides this Worker.
 
 ## Deploy
 
 ```text
-node scripts/inbox/deploy-payload.mjs --from <sender address> --org <github org> [--name <worker>] [--cron "<5 fields>"] [--rotate] [--out <file>]
+node scripts/inbox/deploy-payload.mjs --from <sender address> --org <github org> [--to <destination address>] [--name <worker>] [--cron "<5 fields>"] [--rotate] [--out <file>]
 ```
 
 The output is the body of a Cloudflare MCP `execute` call: the modules embedded (the MCP sandbox cannot fetch from GitHub) behind a git blob guard, the KV namespace `<name>-state` found or created, the Worker uploaded, the schedule set, workers.dev switched on (the Worker has a `fetch` handler), and the bindings, schedule and two probes read back. Bindings: `STATE` (KV), `EMAIL` (`send_email`, restricted to the verified destination address), `DIGEST_TO` (secret), `DIGEST_FROM` and `ORG` (plain text), `WEBHOOK_SECRET` (secret).
+
+The digest goes to a verified Email Routing destination address of the Cloudflare account, read inside the sandbox (every page of the account's address list, before anything is matched or counted) and never returned. `--to` names it, matched without regard to case; if no verified address matches, the payload returns `destination <address> is not a verified Email Routing address, nothing written` and writes nothing. Without `--to`, an account with one verified address uses it, and an account with more than one returns `<N> verified destination addresses, name one with --to, nothing written` and writes nothing.
+
+Going back to an older payload (one without `--to`) needs the queue sent first. The records the current Worker has kept wait in KV as `ev:` keys, and the next scheduled run of whichever Worker is deployed mails them and deletes them. An older payload sends to the first verified destination address of the account, not the one chosen with `--to`, and its digest does not check an event against its own, shorter list. The webhook keeps delivering while you work, and any event it delivers, of any of the subscribed types, is a record the older Worker would mail to that first address. So the procedure is:
+
+1. Disable the org webhook (untick Active in its settings), so no event is delivered at all; unticking only some events leaves the others arriving. In its Recent Deliveries, check that the last delivery has its response: the Worker writes a record before it answers, so a delivery with a response is a record already written.
+2. Let the current Worker send the queue: wait for its scheduled run (by default minute 41 of each hour, or the schedule set with `--cron`). A run sends at most 50 records, so wait for further runs until the `<name>-state` namespace lists no `ev:` key.
+3. Read the namespace again a few minutes later, and again after the next scheduled run, before you restore. Workers KV is eventually consistent: Cloudflare states that a change "may take up to 60 seconds or more to be visible in other global network locations" ([How KV works](https://developers.cloudflare.com/kv/concepts/how-kv-works/)), and that a key list may take "up to 60 seconds (or the value set with `cacheTtl`...)" to reflect a change ([List keys](https://developers.cloudflare.com/kv/api/list-keys/)). A first empty read can miss a record written just before it.
+4. Restore the old payload only when those later reads are empty too, and enable the webhook again only after the old payload is up. While the webhook is disabled GitHub sends nothing (its `active` setting "determines if notifications are sent when the webhook is triggered", [REST API, organization webhooks](https://docs.github.com/en/rest/orgs/webhooks)), so events raised in that window do not reach the inbox.
 
 ## The webhook secret never passes through chat
 

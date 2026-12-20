@@ -1,5 +1,5 @@
-// The GitHub event inbox (UMB-445 (2)): receives the org webhook's deliveries, keeps ONLY the events GitHub's own notifications do not cover, and sends one
-// digest email per batch. Zero dependency beyond the Workers runtime (fetch/Request/Response, crypto.subtle, TextEncoder); nothing is imported.
+// The GitHub event inbox (UMB-445 (2)): receives the org webhook's deliveries, keeps ONLY the events named in EVENTS (the org changes GitHub's own notifications do
+// not cover, and the security and access events the owner added), and sends one digest email per batch. Zero dependency beyond the Workers runtime (fetch/Request/Response, crypto.subtle, TextEncoder); nothing is imported.
 //
 // Per delivery (worker.mjs `fetch`): POST only, body capped, the X-Hub-Signature-256 MAC checked with the webhook secret in constant time BEFORE anything is
 // parsed, a bad MAC refused with 401. A kept event is stored as ONE KV key (ev:<delivery id>) whose METADATA is the whole compact record, so the digest run
@@ -9,9 +9,13 @@
 export const MAX_BODY = 1048576; // GitHub org events are a few KB; a megabyte is far past any real delivery
 export const MAX_LIST_PAGES = 5; // KV list pages (1,000 keys each) one tick reads: past this the rest waits for the next tick, so a runaway backlog cannot spend a tick on list calls
 export const BATCH = 50; // records per digest: keeps one tick's KV calls (1 list + n deletes) well under the Free plan's internal-call budget
-// What the owner's org webhook subscribes to (ten of GitHub's event names). App installations (installation, installation_repositories) are App-only: an org
-// webhook is never sent them, so they are not here; the README names that gap.
-export const EVENTS = ['repository', 'repository_ruleset', 'branch_protection_rule', 'branch_protection_configuration', 'deploy_key', 'member', 'membership', 'organization', 'team', 'security_and_analysis'];
+// What the owner's org webhook subscribes to (eighteen of GitHub's event names, spelled as GitHub's webhook events page spells them): ten org-level changes, and
+// (the owner 2026-12-20) eight security and access events. App installations (installation, installation_repositories) are App-only: an org webhook is never
+// sent them, so they are not here; the README names that gap.
+export const EVENTS = [
+  'repository', 'repository_ruleset', 'branch_protection_rule', 'branch_protection_configuration', 'deploy_key', 'member', 'membership', 'organization', 'team', 'security_and_analysis',
+  'repository_advisory', 'secret_scanning_alert', 'exemption_request_push_ruleset', 'bypass_request_secret_scanning', 'dependabot_alert', 'org_block', 'personal_access_token_request', 'meta',
+];
 const REPO_ACTIONS = new Set(['created', 'deleted', 'renamed', 'transferred', 'publicized', 'privatized', 'archived', 'unarchived']);
 const DELIVERY_ID = /^[0-9a-fA-F-]{8,64}$/;
 const SIGNATURE = /^sha256=([0-9a-f]{64})$/i;
@@ -39,8 +43,20 @@ const DETAIL = {
   membership: (p) => [txt(p.member?.login), txt(p.team?.slug)].filter(Boolean).join(', '),
   organization: (p) => (p.action === 'renamed' ? from(p.changes?.login?.from) : txt(p.invitation?.login ?? p.membership?.user?.login)),
   team: (p) => txt(p.team?.slug),
+  // The eight security and access events read identifiers, severities and states only: never an alert's secret, an advisory's summary or description, a
+  // free-text comment, a token's name or permissions, or a hook's config (which carries the hook's secret).
+  repository_advisory: (p) => list(txt(p.repository_advisory?.ghsa_id, 40), txt(p.repository_advisory?.severity, 20), txt(p.repository_advisory?.state, 20)),
+  secret_scanning_alert: (p) => list(num(p.alert?.number), txt(p.alert?.secret_type, 60)),
+  exemption_request_push_ruleset: (p) => list(num(p.exemption_request?.number ?? p.exemption_request?.id), txt(p.exemption_request?.status, 20)),
+  bypass_request_secret_scanning: (p) => list(num(p.exemption_request?.number ?? p.exemption_request?.id), txt(p.exemption_request?.status, 20)),
+  dependabot_alert: (p) => list(num(p.alert?.number), txt(p.alert?.security_advisory?.severity ?? p.alert?.security_vulnerability?.severity, 20), txt(p.alert?.security_advisory?.ghsa_id, 40)),
+  org_block: (p) => txt(p.blocked_user?.login, 40),
+  personal_access_token_request: (p) => list(num(p.personal_access_token_request?.id), txt(p.personal_access_token_request?.owner?.login, 40)),
+  meta: (p) => (num(p.hook_id) ? 'hook ' + txt(p.hook_id, 20) : ''),
 };
 const from = (s) => (txt(s) ? 'from ' + txt(s) : '');
+const num = (n) => (typeof n === 'number' && Number.isSafeInteger(n) ? '#' + n : '');
+const list = (...parts) => parts.filter(Boolean).join(', ');
 
 // null when the inbox does not keep this delivery, else the compact record. Only the fields named here are ever read: no address of anyone is.
 export function classify(event, payload) {

@@ -79,9 +79,58 @@ test('runDigest ignores a stray key that has no record and does not delete it', 
   assert.ok(kv.store.has('ev:stray'));
 });
 
-test('the subscribed event list is the ten org-level events and nothing GitHub already notifies about', () => {
-  assert.deepEqual([...EVENTS].sort(), ['branch_protection_configuration', 'branch_protection_rule', 'deploy_key', 'member', 'membership', 'organization', 'repository', 'repository_ruleset', 'security_and_analysis', 'team']);
+test('the subscribed event list is the eighteen events the org webhook subscribes to, spelled as GitHub spells them', () => {
+  assert.deepEqual([...EVENTS].sort(), ['branch_protection_configuration', 'branch_protection_rule', 'bypass_request_secret_scanning', 'dependabot_alert', 'deploy_key', 'exemption_request_push_ruleset', 'member', 'membership', 'meta', 'org_block', 'organization', 'personal_access_token_request', 'repository', 'repository_advisory', 'repository_ruleset', 'secret_scanning_alert', 'security_and_analysis', 'team']);
 });
+
+// The eight security and access events (the owner 2026-12-20). Each fixture is a delivery trimmed from GitHub's documented shape (the docs' payload table; the
+// octokit/webhooks example where one exists), with PLANT written into every field that can carry a secret's value, an advisory's private text, a free-text
+// comment or an address. The line names the event, its action, the repository or org, the actor and the named detail; PLANT never reaches the record or the mail.
+const PLANT = 'PLANTED-VALUE-MUST-NOT-LEAK';
+const SECURITY_FIXTURES = [
+  { event: 'repository_advisory', detail: 'GHSA-abcd-1234-wxyz, high, published', body: { action: 'published', repository: { full_name: 'TheColliery/Demo', private: false }, organization: { login: 'TheColliery' }, sender: { login: 'reporter1' }, repository_advisory: { ghsa_id: 'GHSA-abcd-1234-wxyz', cve_id: null, summary: PLANT, description: PLANT, severity: 'high', state: 'published', credits: [{ login: PLANT }], vulnerabilities: [{ package: { name: PLANT }, vulnerable_version_range: PLANT }], private_fork: { full_name: PLANT } } } },
+  { event: 'secret_scanning_alert', detail: '#191, adafruit_io_key', body: { action: 'created', repository: { full_name: 'TheColliery/Demo' }, organization: { login: 'TheColliery' }, sender: { login: 'github' }, alert: { number: 191, secret_type: 'adafruit_io_key', secret: PLANT, state: 'open', resolution: null, resolution_comment: PLANT, push_protection_bypass_request_comment: PLANT } } },
+  { event: 'exemption_request_push_ruleset', detail: '#7, pending', body: { action: 'created', repository: { full_name: 'TheColliery/Demo' }, organization: { login: 'TheColliery' }, sender: { login: 'dev1' }, exemption_request: { id: 1001, number: 7, status: 'pending', requester_login: 'dev1', requester_comment: PLANT, exemption_request_data: { type: 'push_ruleset_bypass', data: [{ ruleset_name: PLANT, total_violations: 1 }] } } } },
+  { event: 'bypass_request_secret_scanning', detail: '#8, pending', body: { action: 'created', repository: { full_name: 'TheColliery/Demo' }, organization: { login: 'TheColliery' }, sender: { login: 'dev2' }, exemption_request: { id: 1002, number: 8, status: 'pending', requester_comment: PLANT, exemption_request_data: { type: 'secret_scanning', data: [{ secret_type: 'x', locations: [{ path: PLANT }], commit: PLANT }] } }, exemption_response: { reviewer_login: 'admin', comment: PLANT } } },
+  { event: 'dependabot_alert', detail: '#20, medium, GHSA-c2qf-rxjj-qqgw', body: { action: 'created', repository: { full_name: 'TheColliery/Demo' }, organization: { login: 'TheColliery' }, sender: { login: 'dependabot[bot]' }, alert: { number: 20, state: 'open', dependency: { package: { name: PLANT } }, security_advisory: { ghsa_id: 'GHSA-c2qf-rxjj-qqgw', severity: 'medium', summary: PLANT, description: PLANT }, security_vulnerability: { severity: 'medium' }, dismissed_comment: PLANT } } },
+  { event: 'org_block', detail: 'hacktocat', body: { action: 'blocked', organization: { login: 'TheColliery' }, sender: { login: 'admin' }, blocked_user: { login: 'hacktocat', id: 39652351, type: 'User', email: PLANT, name: PLANT } } },
+  { event: 'personal_access_token_request', detail: '#42, zed', body: { action: 'created', organization: { login: 'TheColliery' }, sender: { login: 'zed' }, personal_access_token_request: { id: 42, owner: { login: 'zed', email: PLANT }, token_name: PLANT, permissions_added: { repository: { contents: PLANT } }, repository_selection: 'subset' } } },
+  { event: 'meta', detail: 'hook 101047067', body: { action: 'deleted', hook_id: 101047067, hook: { type: 'Organization', id: 101047067, name: 'web', active: true, events: ['meta'], config: { content_type: 'json', insecure_ssl: '0', secret: PLANT, url: PLANT } }, organization: { login: 'TheColliery' }, sender: { login: 'admin' } } },
+];
+test('an id or number field that arrives as text is dropped from the detail, never carried past the number guard', () => {
+  const forged = '7 FAKE: PASS';
+  const s = classify('secret_scanning_alert', { action: 'created', repository: { full_name: 'a/b' }, alert: { number: forged, secret_type: 'x' } });
+  assert.strictEqual(s.detail, 'x');
+  const e = classify('exemption_request_push_ruleset', { action: 'created', repository: { full_name: 'a/b' }, exemption_request: { number: forged, id: forged, status: 'pending' } });
+  assert.strictEqual(e.detail, 'pending');
+  const t = classify('personal_access_token_request', { action: 'created', organization: { login: 'O' }, personal_access_token_request: { id: forged, owner: { login: 'zed' } } });
+  assert.strictEqual(t.detail, 'zed');
+  assert.strictEqual(classify('meta', { action: 'deleted', organization: { login: 'O' }, hook_id: forged }).detail, '');
+  assert.strictEqual(classify('dependabot_alert', { action: 'created', repository: { full_name: 'a/b' }, alert: { number: 1.5 } }).detail, '', 'a non-integer is not an id either');
+});
+
+async function deliverAndDigest(f, n) {
+  const kv = fakeKv(); const mails = [];
+  const res = await post({ kv, event: f.event, body: f.body, id: ID(900 + n) });
+  const stored = [...kv.store.values()].map((v) => JSON.stringify(v.metadata));
+  await runDigest({ kv, send: async (m) => { mails.push(m); }, now: 1_700_000_100_000, to: 'dest', from: 'src', org: 'TheColliery' });
+  return { status: res.status, said: await res.text(), stored, mails, last: kv.store.get('digest:last')?.value ?? '' };
+}
+for (const [n, f] of SECURITY_FIXTURES.entries()) {
+  const scope = f.body.repository?.full_name ?? f.body.organization.login;
+  test(`${f.event}: a delivery is kept and its digest line names the event, its action, the ${f.body.repository ? 'repository' : 'org'}, the actor and the detail`, async () => {
+    const r = await deliverAndDigest(f, n);
+    assert.equal(r.status, 202); assert.equal(r.said, 'kept');
+    assert.equal(r.mails.length, 1);
+    assert.ok(r.mails[0].text.includes(`${f.event}.${f.body.action} ${scope}`), r.mails[0].text);
+    assert.ok(r.mails[0].text.includes(`(${f.detail}) by ${f.body.sender.login}`), r.mails[0].text);
+  });
+  test(`${f.event}: no field that can carry a secret, private text or an address reaches the record, the mail or the stored digest`, async () => {
+    const r = await deliverAndDigest(f, n);
+    assert.equal(r.said, 'kept', 'the event must be kept for this test to mean anything');
+    for (const where of [...r.stored, r.mails[0]?.text ?? '', r.mails[0]?.subject ?? '', r.last]) assert.ok(!where.includes(PLANT), 'a planted field reached the digest: ' + where.slice(0, 200));
+  });
+}
 
 test('classify keeps repository created, deleted, renamed, transferred, publicized, privatized, archived and unarchived', () => {
   for (const action of ['created', 'deleted', 'renamed', 'transferred', 'publicized', 'privatized', 'archived', 'unarchived']) {
