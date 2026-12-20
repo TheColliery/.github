@@ -24,15 +24,17 @@ The run stops at 45 external requests (the Free plan allows 50 per invocation); 
 
 ## The failure mail (UMB-454)
 
-After every run the Worker counts consecutive runs that had an error. At the third it sends ONE mail through its `send_email` binding, from `DIGEST_FROM` (the beat's antenna address) to `DIGEST_TO` (the account's verified address). The mail names the run, the number of failed runs and each failing repository with its error, one line each (ten at most, then a count). It is sent once per trouble spell: a clean run ends the spell, and three failed runs after it start the next. A failed send leaves the spell unreported, so the next failed run tries again; a Worker with no `EMAIL` binding only counts. A run that merely deferred work (the request budget) is not a failure. The streak file is written only when it changes.
+After every run the Worker counts consecutive runs that had an error. At the third it sends ONE mail through its `send_email` binding, from `DIGEST_FROM` (the beat's antenna address) to `DIGEST_TO` (the verified destination address chosen at deploy). The mail names the run, the number of failed runs and each failing repository with its error, one line each (ten at most, then a count). It is sent once per trouble spell: a clean run ends the spell, and three failed runs after it start the next. A failed send leaves the spell unreported, so the next failed run tries again; a Worker with no `EMAIL` binding only counts. A run that merely deferred work (the request budget) is not a failure. The streak file is written only when it changes.
 
 ## Deploy
 
 ```text
-node scripts/mirror/deploy-payload.mjs --bucket <name> --domain <host> --zone <zone> --from <sender> [--name <worker>] [--cron "<5 fields>"] [--out <file>]
+node scripts/mirror/deploy-payload.mjs --bucket <name> --domain <host> --zone <zone> --from <sender> [--to <destination address>] [--name <worker>] [--cron "<5 fields>"] [--out <file>]
 ```
 
-The output is the body of a Cloudflare MCP `execute` call: modules embedded behind a git blob guard, the R2 bucket found or created, the Worker uploaded with the `BUCKET` binding (the binding is the grant: no R2 token exists) and the mail bindings `EMAIL` (restricted to the account's verified destination address, read in the sandbox and never returned), `DIGEST_TO` (secret) and `DIGEST_FROM` (the `--from` sender, plain text), the schedule set (default hourly, `23 * * * *`), workers.dev switched off, the bucket's custom domain attached on the zone, and everything read back. Attaching the domain creates that hostname's own DNS record and nothing else. R2 must be enabled on the account first, which is the account owner's step.
+The output is the body of a Cloudflare MCP `execute` call: modules embedded behind a git blob guard, the R2 bucket found or created, the Worker uploaded with the `BUCKET` binding (the binding is the grant: no R2 token exists) and the mail bindings `EMAIL` (restricted to the verified destination address, chosen as the next paragraph says), `DIGEST_TO` (secret) and `DIGEST_FROM` (the `--from` sender, plain text), the schedule set (default hourly, `23 * * * *`), workers.dev switched off, the bucket's custom domain attached on the zone, and everything read back. Attaching the domain creates that hostname's own DNS record and nothing else. R2 must be enabled on the account first, which is the account owner's step.
+
+The destination is a verified Email Routing destination address of the Cloudflare account, read inside the sandbox (every page of the account's address list, before anything is matched or counted) and never returned. `--to` names it, matched without regard to case; if no verified address matches, the payload returns `destination <address> is not a verified Email Routing address, nothing written` and writes nothing. Without `--to`, an account with one verified address uses it, and an account with more than one returns `<N> verified destination addresses, name one with --to, nothing written` and writes nothing.
 
 ## Tests
 

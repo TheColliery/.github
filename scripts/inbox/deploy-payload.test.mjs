@@ -22,6 +22,14 @@ const ADDRESS = 'owner-address-fixture@example.invalid';
 const ARGS = { name: 'demo-github-inbox', from: 'inbox@example.invalid', org: 'DemoOrg', cron: '41 * * * *' };
 const FILES = { 'worker.mjs': 'export default {};\n', 'inbox.mjs': 'export const x = `a${1}b\\n`;\n// back\\slash "quotes"\n' };
 
+// The Email Routing addresses list as Cloudflare pages it: `page` from 1, `per_page` default 20 and at most `clamp` (the API's own max is 50), and result_info.
+const addressPage = (all, q = {}, clamp = 50) => {
+  const per = Math.min(q.per_page ?? 20, clamp); const page = q.page ?? 1;
+  const result = all.slice((page - 1) * per, page * per);
+  return { success: true, status: 200, result, result_info: { page, per_page: per, count: result.length, total_count: all.length } };
+};
+const many = (n, verified = true) => Array.from({ length: n }, (_, i) => ({ email: `filler-${i}@example.invalid`, verified: verified ? '2026-01-01T00:00:00Z' : null }));
+
 // `existing` = the Worker's current bindings (null = no such Worker yet).
 function fakeCloudflare({ existing = null, addresses = [{ email: ADDRESS, verified: true }], uploadOk = true } = {}) {
   const calls = [];
@@ -31,7 +39,7 @@ function fakeCloudflare({ existing = null, addresses = [{ email: ADDRESS, verifi
       const key = `${o.method} ${o.path.replace(/^\/accounts\/[^/]+/, '')}`;
       if (key === 'GET /storage/kv/namespaces') return { success: true, status: 200, result: [] };
       if (key === 'POST /storage/kv/namespaces') return { success: true, status: 200, result: { id: 'b'.repeat(32), title: o.body.title } };
-      if (key === 'GET /email/routing/addresses') return { success: true, status: 200, result: addresses };
+      if (key === 'GET /email/routing/addresses') return addressPage(addresses, o.query);
       if (o.method === 'GET' && o.path.endsWith('/settings')) {
         if (existing === null && !calls.some((c) => c.method === 'PUT' && /\/workers\/scripts\/[^/]+$/.test(c.path))) throw new Error('Cloudflare API error: 10007: not found');
         return { success: true, status: 200, result: { bindings: (existing ?? ['STATE', 'EMAIL', 'DIGEST_TO', 'DIGEST_FROM', 'ORG', 'WEBHOOK_SECRET']).map((n) => ({ name: n, type: 'x' })) } };
@@ -175,6 +183,64 @@ test('the CLI takes --to and refuses a malformed one', () => {
   const bad = run(['--from', 'inbox@example.invalid', '--org', 'DemoOrg', '--to', 'not-an-address']);
   assert.strictEqual(bad.status, 1);
   assert.match(bad.stderr, /to must be/);
+});
+
+// CodeRabbit on the --to change: an address list longer than one page lost its tail, so --to could miss a destination on page 2 and the "more than one"
+// count could see one where the account holds two. The sandbox now reads every page before it matches or counts.
+test('--to finds a verified destination past the first page of the addresses list', async () => {
+  const fake = fakeCloudflare({ addresses: [...many(57, false), { email: ADDRESS, verified: '2026-01-01T00:00:00Z' }] });
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS, to: ADDRESS }), fake);
+  assert.strictEqual(out.upload.ok, true, JSON.stringify(out.stage ?? ''));
+  assert.strictEqual(metadataOf(fake.calls).bindings.find((x) => x.name === 'EMAIL').destination_address, ADDRESS);
+  assert.deepStrictEqual(fake.calls.filter((c) => c.path.endsWith('/email/routing/addresses')).map((c) => c.query?.page), [1, 2]);
+});
+
+test('a second verified destination on a later page is counted, so no --to writes nothing', async () => {
+  const fake = fakeCloudflare({ addresses: [{ email: ADDRESS, verified: '2026-01-01T00:00:00Z' }, ...many(30, false), { email: OTHER, verified: '2026-01-01T00:00:00Z' }] });
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
+  assert.strictEqual(out.stage, '2 verified destination addresses, name one with --to, nothing written');
+  assert.deepStrictEqual(writes(fake.calls), []);
+});
+
+test('a page shorter than asked ends the read only when the API used that page size: a clamped page of 20 still reads on', async () => {
+  const addresses = [...many(20, false), { email: ADDRESS, verified: '2026-01-01T00:00:00Z' }];
+  const fake = fakeCloudflare({ addresses });
+  const real = fake.cloudflare.request;
+  fake.cloudflare.request = async (o) => (o.path.endsWith('/email/routing/addresses') ? (fake.calls.push(o), addressPage(addresses, o.query, 20)) : real(o));
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS, to: ADDRESS }), fake);
+  assert.strictEqual(out.upload.ok, true, JSON.stringify(out.stage ?? ''));
+});
+
+test('a list that is still full at the page cap is refused as unread, never matched on a part', async () => {
+  const fake = fakeCloudflare({ addresses: many(1000, false) });
+  const real = fake.cloudflare.request;
+  fake.cloudflare.request = async (o) => (o.path.endsWith('/email/routing/addresses') ? (fake.calls.push(o), { ...addressPage(many(5000, false), o.query) }) : real(o));
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS, to: ADDRESS }), fake);
+  assert.strictEqual(out.stage, 'more than 1000 destination addresses, not all read, nothing written');
+  assert.deepStrictEqual(writes(fake.calls), []);
+});
+
+test('an addresses read the API refuses writes nothing', async () => {
+  const fake = fakeCloudflare();
+  const real = fake.cloudflare.request;
+  fake.cloudflare.request = async (o) => (o.path.endsWith('/email/routing/addresses') ? { success: false, status: 403, errors: [{ code: 10000, message: 'Authentication error' }], result: null } : real(o));
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
+  assert.strictEqual(out.stage, 'destination addresses could not be read, nothing written');
+  assert.deepStrictEqual(writes(fake.calls), []);
+});
+
+// CodeRabbit on the --to change: the old shape let malformed domain labels through. Each shape below is refused for --to and for --from alike.
+const MALFORMED = ['a@-x.com', 'a@x-.com', 'a@.x.com', 'a@x.com.', 'a@x..com', 'a@.com', 'a@x', 'a@x.c_m'];
+const WELL_FORMED = ['a@x.com', 'inbox@example.invalid', 'security@kolwen.com', 'antenna-coal@thecolliery.org', 'a@sub.x-y.co', 'a@xn--bcher-kva.example'];
+test('buildPayload refuses an empty label, a hyphen at either end of a label, a dot at either end and two dots together, for --to and --from', () => {
+  for (const bad of MALFORMED) {
+    assert.throws(() => buildPayload({ files: FILES, ...ARGS, to: bad }), /to must be/, `to ${bad}`);
+    assert.throws(() => buildPayload({ files: FILES, ...ARGS, from: bad }), /from must be/, `from ${bad}`);
+  }
+  for (const good of WELL_FORMED) {
+    assert.doesNotThrow(() => buildPayload({ files: FILES, ...ARGS, to: good }), `to ${good}`);
+    assert.doesNotThrow(() => buildPayload({ files: FILES, ...ARGS, from: good }), `from ${good}`);
+  }
 });
 
 test('a refused upload stops before the secret is written or the schedule set', async () => {

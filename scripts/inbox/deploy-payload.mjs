@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gitBlobId } from '../watcher/deploy-payload.mjs';
+import { ADDRESS_SHAPE, PICK_DESTINATION } from '../lib/email-destination.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const SECRET_KEY = 'setup:webhook-secret';
@@ -18,8 +19,6 @@ export const SECRET_TTL = 259200; // 3 days, in seconds
 
 const lf = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
 export const loadFiles = (dir = HERE) => ({ 'worker.mjs': lf(path.join(dir, 'worker.mjs')), 'inbox.mjs': lf(path.join(dir, 'inbox.mjs')) });
-
-const ADDRESS_SHAPE = /^[^\s@"'\\]+@[^\s@"'\\]+\.[^\s@"'\\]+$/;
 
 export function buildPayload({ files, name, from, org, to = null, cron = '41 * * * *', rotate = false }) {
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(name ?? '')) throw new Error('name must be a lowercase worker name (letters, digits, hyphens)');
@@ -44,18 +43,11 @@ export function buildPayload({ files, name, from, org, to = null, cron = '41 * *
   const mismatch = Object.keys(expected).filter(k => blobs[k] !== expected[k]);
   if (mismatch.length) return { stage: 'blob mismatch, nothing written', mismatch, blobs };
   const acct = '/accounts/' + accountId;
-  const addrs = await cloudflare.request({ method: 'GET', path: acct + '/email/routing/addresses' });
-  // with more than one verified address "the first" is no choice, so the destination is named (--to) or refused; the chosen one is never returned
-  const verified = (addrs.result || []).filter(a => a.verified);
-  let dest;
-  if (TO !== null) {
-    dest = verified.find(a => String(a.email).toLowerCase() === TO.toLowerCase());
-    if (!dest) return { stage: 'destination ' + TO + ' is not a verified Email Routing address, nothing written', blobs };
-  } else {
-    if (!verified.length) return { stage: 'no verified destination address, nothing written', blobs };
-    if (verified.length > 1) return { stage: verified.length + ' verified destination addresses, name one with --to, nothing written', blobs };
-    dest = verified[0];
-  }
+  // every page of the account's destination addresses is read before --to is matched or the verified ones counted; the chosen one is never returned
+  ${PICK_DESTINATION}
+  const picked = await pickDestination(acct, TO);
+  if (picked.stage) return { ...picked, blobs };
+  const dest = picked.dest;
   let hadSecret = false;
   try {
     const cur = await cloudflare.request({ method: 'GET', path: acct + '/workers/scripts/' + NAME + '/settings' });

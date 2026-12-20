@@ -21,6 +21,23 @@ const ADDRESS = 'owner-address-fixture@example.invalid';
 const ARGS = { name: 'demo-release-mirror', bucket: 'demo-releases', domain: 'dl.example.org', zone: 'example.org', cron: '23 * * * *', from: 'antenna@example.invalid' };
 const FILES = { 'worker.mjs': 'export default {};\n', 'mirror.mjs': 'export const x = `a${1}b\\n`;\n', 'config.mjs': 'export default { org: "O" };\n' };
 
+// The Email Routing addresses list as Cloudflare pages it: `page` from 1, `per_page` default 20 and at most 50, and result_info.
+const addressPage = (all, q = {}) => {
+  const per = Math.min(q.per_page ?? 20, 50); const page = q.page ?? 1;
+  const result = all.slice((page - 1) * per, page * per);
+  return { success: true, status: 200, result, result_info: { page, per_page: per, count: result.length, total_count: all.length } };
+};
+const many = (n) => Array.from({ length: n }, (_, i) => ({ email: `filler-${i}@example.invalid`, verified: null }));
+const OTHER = 'second-fixture@example.invalid';
+const VERIFIED = '2026-01-01T00:00:00Z';
+const writes = (calls) => calls.filter((c) => c.method === 'PUT' || c.method === 'POST');
+const destOf = (calls) => {
+  const body = calls.find((c) => c.method === 'PUT' && /\/workers\/scripts\/[^/]+$/.test(c.path)).body;
+  const text = typeof body === 'string' ? body : String(body);
+  const lines = text.split('\r\n');
+  return JSON.parse(lines[lines.indexOf('Content-Type: application/json') + 2]).bindings.find((x) => x.name === 'EMAIL').destination_address;
+};
+
 function fakeCloudflare({ buckets = [], zones = [{ id: 'z'.repeat(32), name: 'example.org' }], domains = [], uploadOk = true, addresses = [{ email: ADDRESS, verified: true }] } = {}) {
   const calls = [];
   const cloudflare = {
@@ -28,7 +45,7 @@ function fakeCloudflare({ buckets = [], zones = [{ id: 'z'.repeat(32), name: 'ex
       calls.push(o);
       const key = `${o.method} ${o.path.replace(/^\/accounts\/[^/]+/, '')}`;
       if (key === 'GET /zones') return { success: true, status: 200, result: zones };
-      if (key === 'GET /email/routing/addresses') return { success: true, status: 200, result: addresses };
+      if (key === 'GET /email/routing/addresses') return addressPage(addresses, o.query);
       if (key === 'GET /r2/buckets') return { success: true, status: 200, result: { buckets: buckets.map((name) => ({ name })) } };
       if (key === 'POST /r2/buckets') return { success: true, status: 200, result: { name: o.body.name } };
       if (o.method === 'PUT' && /\/workers\/scripts\/[^/]+$/.test(o.path)) return { success: uploadOk, status: uploadOk ? 200 : 400, errors: uploadOk ? [] : [{ code: 1, message: 'bad' }], result: {} };
@@ -155,4 +172,45 @@ test('deploy-payload.mjs imported with an argv path that does not exist does not
     const r = spawnSync(process.execPath, ['--max-old-space-size=512', '--input-type=module', '-e', `await import(${JSON.stringify(new URL('./deploy-payload.mjs', import.meta.url).href)})`, 'nosuchfile'], { encoding: 'utf8', timeout: 60000, cwd: dir, env: sandboxEnv(dir, { PAT_TOKEN: '' }) });
     assert.strictEqual(r.stdout + r.stderr, '', 'the import ran the script: ' + (r.stdout + r.stderr).slice(0, 120));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// One flock, one color with the inbox (CodeRabbit on the inbox's --to change): an account with more than one verified Email Routing address has no "first"
+// to pick, so the destination is named with --to or nothing is written, and every page of the addresses list is read before the match or the count.
+test('--to picks the named verified destination, compared without case, even past the first page of the list', async () => {
+  const fake = fakeCloudflare({ addresses: [{ email: OTHER, verified: VERIFIED }, ...many(57), { email: ADDRESS, verified: VERIFIED }] });
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS, to: ADDRESS.toUpperCase() }), fake);
+  assert.strictEqual(destOf(fake.calls), ADDRESS, JSON.stringify(out.stage ?? ''));
+  assert.ok(!JSON.stringify(out).toLowerCase().includes(ADDRESS), 'the chosen destination is never returned');
+});
+
+test('two verified destinations and no --to writes nothing, even when the second sits on a later page', async () => {
+  const fake = fakeCloudflare({ addresses: [{ email: ADDRESS, verified: VERIFIED }, ...many(30), { email: OTHER, verified: VERIFIED }] });
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
+  assert.strictEqual(out.stage, '2 verified destination addresses, name one with --to, nothing written');
+  assert.deepStrictEqual(writes(fake.calls), []);
+  assert.ok(!JSON.stringify(out).includes(ADDRESS) && !JSON.stringify(out).includes(OTHER), 'neither address is returned');
+});
+
+test('--to naming no verified address writes nothing and names only the address asked for', async () => {
+  const fake = fakeCloudflare({ addresses: [{ email: ADDRESS, verified: VERIFIED }, { email: OTHER, verified: null }] });
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS, to: OTHER }), fake);
+  assert.strictEqual(out.stage, `destination ${OTHER} is not a verified Email Routing address, nothing written`);
+  assert.deepStrictEqual(writes(fake.calls), []);
+  assert.ok(!JSON.stringify(out).includes(ADDRESS));
+});
+
+test('buildPayload refuses a malformed --to or --from: an empty label, a hyphen at either end of a label, a dot at either end, two dots together', () => {
+  for (const bad of ['a@-x.com', 'a@x-.com', 'a@.x.com', 'a@x.com.', 'a@x..com', 'a@x']) {
+    assert.throws(() => buildPayload({ files: FILES, ...ARGS, to: bad }), /to must be/, bad);
+    assert.throws(() => buildPayload({ files: FILES, ...ARGS, from: bad }), /from must be/, bad);
+  }
+});
+
+test('the CLI takes --to and carries it into the payload as data; a malformed one is exit 1', () => {
+  const ok = spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, '--from', 'antenna-coal@example.invalid', '--bucket', 'demo-bucket', '--domain', 'dl.example.org', '--zone', 'example.org', '--to', ADDRESS], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 30000 });
+  assert.strictEqual(ok.status, 0, ok.stderr);
+  assert.ok(ok.stdout.includes(JSON.stringify(ADDRESS)));
+  const bad = spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, '--from', 'antenna-coal@example.invalid', '--bucket', 'demo-bucket', '--domain', 'dl.example.org', '--zone', 'example.org', '--to', 'a@x..com'], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 30000 });
+  assert.strictEqual(bad.status, 1);
+  assert.match(bad.stderr, /to must be/);
 });

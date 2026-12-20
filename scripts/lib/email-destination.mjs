@@ -1,0 +1,35 @@
+// email-destination.mjs -- the one address shape and the one destination picker for the three Cloudflare deploy payloads (scripts/inbox, scripts/watcher,
+// scripts/mirror). Each payload binds a Worker's send_email to ONE verified Email Routing destination address of the account; an account with more than one
+// verified address has no "first" to pick, so the destination is named (--to) or the payload writes nothing. Three callers, one copy: before this file each
+// builder kept its own shape and its own lookup, and two of them still took the first verified address of the first page.
+
+// A sender or destination address: a local part with no space, @, quote or backslash, then a domain of two or more labels, each 1 to 63 letters, digits or
+// hyphens that neither starts nor ends with a hyphen. So an empty label, a dot at either end of the domain and two dots together are all refused.
+export const ADDRESS_SHAPE = /^[^\s@"'\\]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+
+export const ADDRESS_PER_PAGE = 50; // the endpoint's maximum per_page (Cloudflare API reference, List destination addresses: default 20, max 50; read 2026-12-20)
+export const ADDRESS_MAX_PAGES = 20; // 1,000 addresses: an account past that is refused as unread, never matched on a part
+
+// Source text of `pickDestination(acct, TO)`, embedded in a payload and run in the MCP sandbox (where `cloudflare` is the session's API client). It reads
+// EVERY page of the account's destination addresses before it matches TO or counts the verified ones, and answers { dest } or { stage } (nothing written).
+// A page ends the read when it is shorter than the page size the API says it used; a full page at the cap is refused, so a long list is never half-read.
+// The chosen address is never returned by the payload, and only the address the caller named (TO) appears in a refusal.
+export const PICK_DESTINATION = `async function pickDestination(acct, TO) {
+    const verified = [];
+    for (let page = 1; ; page++) {
+      if (page > ${ADDRESS_MAX_PAGES}) return { stage: 'more than ${ADDRESS_PER_PAGE * ADDRESS_MAX_PAGES} destination addresses, not all read, nothing written' };
+      const res = await cloudflare.request({ method: 'GET', path: acct + '/email/routing/addresses', query: { page, per_page: ${ADDRESS_PER_PAGE} } });
+      if (res && res.success === false) return { stage: 'destination addresses could not be read, nothing written', errors: res.errors };
+      const rows = (res && res.result) || [];
+      for (const a of rows) if (a && a.verified) verified.push(a);
+      const size = Number((res && res.result_info && res.result_info.per_page) || ${ADDRESS_PER_PAGE});
+      if (rows.length === 0 || rows.length < size) break;
+    }
+    if (TO !== null) {
+      const dest = verified.find(a => String(a.email).toLowerCase() === TO.toLowerCase());
+      return dest ? { dest } : { stage: 'destination ' + TO + ' is not a verified Email Routing address, nothing written' };
+    }
+    if (!verified.length) return { stage: 'no verified destination address, nothing written' };
+    if (verified.length > 1) return { stage: verified.length + ' verified destination addresses, name one with --to, nothing written' };
+    return { dest: verified[0] };
+  }`;
