@@ -129,6 +129,54 @@ test('no verified destination address writes nothing', async () => {
   assert.ok(!fake.calls.some((c) => c.method === 'PUT' || c.method === 'POST'));
 });
 
+// The destination is NAMED when the account holds more than one verified address: "the first" is no choice once a second one is verified.
+const OTHER = 'second-fixture@example.invalid';
+const writes = (calls) => calls.filter((c) => c.method === 'PUT' || c.method === 'POST');
+
+test('--to picks the verified destination whose email matches, compared without case, and the binding carries the account\'s own spelling', async () => {
+  const fake = fakeCloudflare({ addresses: [{ email: OTHER, verified: true }, { email: ADDRESS, verified: true }] });
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS, to: ADDRESS.toUpperCase() }), fake);
+  const b = metadataOf(fake.calls).bindings;
+  assert.strictEqual(b.find((x) => x.name === 'EMAIL').destination_address, ADDRESS);
+  assert.strictEqual(b.find((x) => x.name === 'DIGEST_TO').text, ADDRESS);
+  assert.ok(!JSON.stringify(out).toLowerCase().includes(ADDRESS), 'the chosen destination is never returned');
+});
+
+test('--to naming no verified address writes nothing and says which address it could not find', async () => {
+  for (const addresses of [[{ email: ADDRESS, verified: true }], [{ email: ADDRESS, verified: true }, { email: OTHER, verified: false }]]) {
+    const fake = fakeCloudflare({ addresses });
+    const out = await runPayload(buildPayload({ files: FILES, ...ARGS, to: OTHER }), fake);
+    assert.strictEqual(out.stage, `destination ${OTHER} is not a verified Email Routing address, nothing written`);
+    assert.deepStrictEqual(writes(fake.calls), []);
+    assert.ok(!JSON.stringify(out).includes(ADDRESS), 'the addresses the account does hold are never returned');
+  }
+});
+
+test('two verified destinations and no --to writes nothing and asks for one by name', async () => {
+  const fake = fakeCloudflare({ addresses: [{ email: ADDRESS, verified: true }, { email: OTHER, verified: true }] });
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
+  assert.strictEqual(out.stage, '2 verified destination addresses, name one with --to, nothing written');
+  assert.deepStrictEqual(writes(fake.calls), []);
+  assert.ok(!JSON.stringify(out).includes(ADDRESS) && !JSON.stringify(out).includes(OTHER), 'neither address is returned');
+});
+
+test('one verified destination and no --to keeps the old behaviour: that address, whatever unverified ones sit beside it', async () => {
+  const fake = fakeCloudflare({ addresses: [{ email: OTHER, verified: false }, { email: ADDRESS, verified: true }] });
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
+  assert.strictEqual(out.upload.ok, true);
+  assert.strictEqual(metadataOf(fake.calls).bindings.find((x) => x.name === 'EMAIL').destination_address, ADDRESS);
+});
+
+test('the CLI takes --to and refuses a malformed one', () => {
+  const run = (a) => spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, ...a], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 30000 });
+  const ok = run(['--from', 'inbox@example.invalid', '--org', 'DemoOrg', '--to', ADDRESS]);
+  assert.strictEqual(ok.status, 0, ok.stderr);
+  assert.ok(ok.stdout.includes(JSON.stringify(ADDRESS)), 'the named address travels in the payload as data');
+  const bad = run(['--from', 'inbox@example.invalid', '--org', 'DemoOrg', '--to', 'not-an-address']);
+  assert.strictEqual(bad.status, 1);
+  assert.match(bad.stderr, /to must be/);
+});
+
 test('a refused upload stops before the secret is written or the schedule set', async () => {
   const fake = fakeCloudflare({ uploadOk: false });
   const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
@@ -137,7 +185,7 @@ test('a refused upload stops before the secret is written or the schedule set', 
 });
 
 test('buildPayload refuses a bad name, cron, sender or org', () => {
-  for (const bad of [{ name: 'Bad Name' }, { cron: '* *' }, { cron: '1 2 3 4 5;rm' }, { from: 'not-an-address' }, { org: 'bad org' }, { org: '' }]) {
+  for (const bad of [{ name: 'Bad Name' }, { cron: '* *' }, { cron: '1 2 3 4 5;rm' }, { from: 'not-an-address' }, { org: 'bad org' }, { org: '' }, { to: 'not-an-address' }, { to: 'a@b.c"' }]) {
     assert.throws(() => buildPayload({ files: FILES, ...ARGS, ...bad }));
   }
 });

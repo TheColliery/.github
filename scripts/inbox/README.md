@@ -32,10 +32,12 @@ GitHub documents `installation` and `installation_repositories` (app installatio
 ## Deploy
 
 ```text
-node scripts/inbox/deploy-payload.mjs --from <sender address> --org <github org> [--name <worker>] [--cron "<5 fields>"] [--rotate] [--out <file>]
+node scripts/inbox/deploy-payload.mjs --from <sender address> --org <github org> [--to <destination address>] [--name <worker>] [--cron "<5 fields>"] [--rotate] [--out <file>]
 ```
 
 The output is the body of a Cloudflare MCP `execute` call: the modules embedded (the MCP sandbox cannot fetch from GitHub) behind a git blob guard, the KV namespace `<name>-state` found or created, the Worker uploaded, the schedule set, workers.dev switched on (the Worker has a `fetch` handler), and the bindings, schedule and two probes read back. Bindings: `STATE` (KV), `EMAIL` (`send_email`, restricted to the verified destination address), `DIGEST_TO` (secret), `DIGEST_FROM` and `ORG` (plain text), `WEBHOOK_SECRET` (secret).
+
+The digest goes to a verified Email Routing destination address of the Cloudflare account, read inside the sandbox and never returned. `--to` names it, matched without regard to case; if no verified address matches, the payload returns `destination <address> is not a verified Email Routing address, nothing written` and writes nothing. Without `--to`, an account with one verified address uses it, and an account with more than one returns `<N> verified destination addresses, name one with --to, nothing written` and writes nothing.
 
 ## The webhook secret never passes through chat
 
