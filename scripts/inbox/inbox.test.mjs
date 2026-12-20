@@ -97,6 +97,18 @@ const SECURITY_FIXTURES = [
   { event: 'personal_access_token_request', detail: '#42, zed', body: { action: 'created', organization: { login: 'TheColliery' }, sender: { login: 'zed' }, personal_access_token_request: { id: 42, owner: { login: 'zed', email: PLANT }, token_name: PLANT, permissions_added: { repository: { contents: PLANT } }, repository_selection: 'subset' } } },
   { event: 'meta', detail: 'hook 101047067', body: { action: 'deleted', hook_id: 101047067, hook: { type: 'Organization', id: 101047067, name: 'web', active: true, events: ['meta'], config: { content_type: 'json', insecure_ssl: '0', secret: PLANT, url: PLANT } }, organization: { login: 'TheColliery' }, sender: { login: 'admin' } } },
 ];
+test('an id or number field that arrives as text is dropped from the detail, never carried past the number guard', () => {
+  const forged = '7 FAKE: PASS';
+  const s = classify('secret_scanning_alert', { action: 'created', repository: { full_name: 'a/b' }, alert: { number: forged, secret_type: 'x' } });
+  assert.strictEqual(s.detail, 'x');
+  const e = classify('exemption_request_push_ruleset', { action: 'created', repository: { full_name: 'a/b' }, exemption_request: { number: forged, id: forged, status: 'pending' } });
+  assert.strictEqual(e.detail, 'pending');
+  const t = classify('personal_access_token_request', { action: 'created', organization: { login: 'O' }, personal_access_token_request: { id: forged, owner: { login: 'zed' } } });
+  assert.strictEqual(t.detail, 'zed');
+  assert.strictEqual(classify('meta', { action: 'deleted', organization: { login: 'O' }, hook_id: forged }).detail, '');
+  assert.strictEqual(classify('dependabot_alert', { action: 'created', repository: { full_name: 'a/b' }, alert: { number: 1.5 } }).detail, '', 'a non-integer is not an id either');
+});
+
 async function deliverAndDigest(f, n) {
   const kv = fakeKv(); const mails = [];
   const res = await post({ kv, event: f.event, body: f.body, id: ID(900 + n) });

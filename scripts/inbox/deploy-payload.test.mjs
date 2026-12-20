@@ -196,10 +196,36 @@ test('--to finds a verified destination past the first page of the addresses lis
 });
 
 test('a second verified destination on a later page is counted, so no --to writes nothing', async () => {
-  const fake = fakeCloudflare({ addresses: [{ email: ADDRESS, verified: '2026-01-01T00:00:00Z' }, ...many(30, false), { email: OTHER, verified: '2026-01-01T00:00:00Z' }] });
+  const fake = fakeCloudflare({ addresses: [{ email: ADDRESS, verified: '2026-01-01T00:00:00Z' }, ...many(60, false), { email: OTHER, verified: '2026-01-01T00:00:00Z' }] });
   const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
   assert.strictEqual(out.stage, '2 verified destination addresses, name one with --to, nothing written');
   assert.deepStrictEqual(writes(fake.calls), []);
+});
+
+// Main measured the live endpoint (2026-12-20): a requested per_page of 2 came back as 5 in result_info. A server that clamps the page size is read whole,
+// because the reader ends on a page shorter than the size the SERVER reports, never the size it asked for.
+test('a server that clamps the page size is read whole: pages of 5 reported in result_info are read on to the last', async () => {
+  const addresses = [...many(12, false), { email: ADDRESS, verified: '2026-01-01T00:00:00Z' }];
+  const fake = fakeCloudflare({ addresses });
+  const real = fake.cloudflare.request;
+  fake.cloudflare.request = async (o) => (o.path.endsWith('/email/routing/addresses') ? (fake.calls.push(o), addressPage(addresses, o.query, 5)) : real(o));
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS, to: ADDRESS }), fake);
+  assert.strictEqual(out.upload.ok, true, JSON.stringify(out.stage ?? ''));
+  assert.deepStrictEqual(fake.calls.filter((c) => c.path.endsWith('/email/routing/addresses')).map((c) => c.query?.page), [1, 2, 3]);
+});
+
+test('an answer with no result_info is read on until an empty page, never assumed to be 50 a page', async () => {
+  const addresses = [{ email: OTHER, verified: '2026-01-01T00:00:00Z' }, ...many(19, false), { email: ADDRESS, verified: '2026-01-01T00:00:00Z' }];
+  const bare = (q = {}) => { const { result_info, ...rest } = addressPage(addresses, q, 20); return rest; };
+  for (const to of [ADDRESS, null]) {
+    const fake = fakeCloudflare({ addresses });
+    const real = fake.cloudflare.request;
+    fake.cloudflare.request = async (o) => (o.path.endsWith('/email/routing/addresses') ? (fake.calls.push(o), bare(o.query)) : real(o));
+    const out = await runPayload(buildPayload({ files: FILES, ...ARGS, to }), fake);
+    if (to) assert.strictEqual(out.upload.ok, true, 'a --to on page 2 is found: ' + JSON.stringify(out.stage ?? ''));
+    else assert.strictEqual(out.stage, '2 verified destination addresses, name one with --to, nothing written');
+    assert.deepStrictEqual(fake.calls.filter((c) => c.path.endsWith('/email/routing/addresses')).map((c) => c.query?.page), [1, 2, 3]);
+  }
 });
 
 test('a page shorter than asked ends the read only when the API used that page size: a clamped page of 20 still reads on', async () => {
@@ -231,7 +257,7 @@ test('an addresses read the API refuses writes nothing', async () => {
 
 // CodeRabbit on the --to change: the old shape let malformed domain labels through. Each shape below is refused for --to and for --from alike.
 const MALFORMED = ['a@-x.com', 'a@x-.com', 'a@.x.com', 'a@x.com.', 'a@x..com', 'a@.com', 'a@x', 'a@x.c_m'];
-const WELL_FORMED = ['a@x.com', 'inbox@example.invalid', 'security@kolwen.com', 'antenna-coal@thecolliery.org', 'a@sub.x-y.co', 'a@xn--bcher-kva.example'];
+const WELL_FORMED = ['a@x.com', 'inbox@example.invalid', 'security@example.com', 'antenna-coal@thecolliery.org', 'a@sub.x-y.co', 'a@xn--bcher-kva.example'];
 test('buildPayload refuses an empty label, a hyphen at either end of a label, a dot at either end and two dots together, for --to and --from', () => {
   for (const bad of MALFORMED) {
     assert.throws(() => buildPayload({ files: FILES, ...ARGS, to: bad }), /to must be/, `to ${bad}`);

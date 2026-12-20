@@ -12,7 +12,8 @@ export const ADDRESS_MAX_PAGES = 20; // 1,000 addresses: an account past that is
 
 // Source text of `pickDestination(acct, TO)`, embedded in a payload and run in the MCP sandbox (where `cloudflare` is the session's API client). It reads
 // EVERY page of the account's destination addresses before it matches TO or counts the verified ones, and answers { dest } or { stage } (nothing written).
-// A page ends the read when it is shorter than the page size the API says it used; a full page at the cap is refused, so a long list is never half-read.
+// A page ends the read when it is empty, or shorter than the page size the API's result_info says it used (never the size asked for: the server clamps it;
+// measured 2026-12-20, a requested per_page 2 came back as 5). A full page at the cap is refused, so a long list is never half-read.
 // The chosen address is never returned by the payload, and only the address the caller named (TO) appears in a refusal.
 export const PICK_DESTINATION = `async function pickDestination(acct, TO) {
     const verified = [];
@@ -22,8 +23,9 @@ export const PICK_DESTINATION = `async function pickDestination(acct, TO) {
       if (res && res.success === false) return { stage: 'destination addresses could not be read, nothing written', errors: res.errors };
       const rows = (res && res.result) || [];
       for (const a of rows) if (a && a.verified) verified.push(a);
-      const size = Number((res && res.result_info && res.result_info.per_page) || ${ADDRESS_PER_PAGE});
-      if (rows.length === 0 || rows.length < size) break;
+      // the page size the server says it USED (it clamps a requested size); with no result_info only an empty page ends the list
+      const size = Number(res && res.result_info && res.result_info.per_page) || 0;
+      if (rows.length === 0 || (size > 0 && rows.length < size)) break;
     }
     if (TO !== null) {
       const dest = verified.find(a => String(a.email).toLowerCase() === TO.toLowerCase());

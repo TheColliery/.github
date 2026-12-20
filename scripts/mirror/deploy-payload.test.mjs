@@ -184,7 +184,7 @@ test('--to picks the named verified destination, compared without case, even pas
 });
 
 test('two verified destinations and no --to writes nothing, even when the second sits on a later page', async () => {
-  const fake = fakeCloudflare({ addresses: [{ email: ADDRESS, verified: VERIFIED }, ...many(30), { email: OTHER, verified: VERIFIED }] });
+  const fake = fakeCloudflare({ addresses: [{ email: ADDRESS, verified: VERIFIED }, ...many(60), { email: OTHER, verified: VERIFIED }] });
   const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
   assert.strictEqual(out.stage, '2 verified destination addresses, name one with --to, nothing written');
   assert.deepStrictEqual(writes(fake.calls), []);
