@@ -101,5 +101,47 @@ export default {
     { id: 'hfapi-eleutherai', name: 'EleutherAI · newest model on the Hub', url: 'https://huggingface.co/api/models?author=EleutherAI&sort=createdAt&direction=-1&limit=2&expand[]=createdAt', kind: 'raw', everyHours: 24 },
     { id: 'hfapi-marin', name: 'Marin · newest model on the Hub', url: 'https://huggingface.co/api/models?author=marin-community&sort=createdAt&direction=-1&limit=2&expand[]=createdAt', kind: 'raw', everyHours: 24 },
     { id: 'marin-releases', name: 'Marin · releases', url: 'https://github.com/marin-community/marin/releases.atom', kind: 'atom', everyHours: 24 },
+    // UMB4-383 (the owner 2026-12-20: "ทำเลย"): provider legal pages, each read on 2026-12-20, so a change to a provider's terms
+    // reaches the digest as an event. A row keys on the page's own date where the raw HTML carries one (a bodyCap where it stands past 64 KB, with
+    // about 32 KB to spare); a page with no date is a plain hash only where two reads minutes apart were byte-equal (Cloudflare's Terms, the Antigravity terms, NVIDIA's PDF).
+    // Left out: Google's Terms of Service and its Generative AI Prohibited Use Policy (the date stands
+    // past the 256 KB ceiling and the first bytes differ between reads), Meta's Llama 3.3 use policy (no date, first bytes differ), and OpenAI's Business Terms (the
+    // URL redirects to the Services Agreement, which has its own row). Anthropic's /legal/terms, Paddle's checkout-buyer-terms and Antigravity's terms are written
+    // at the address they redirect to.
+    { id: 'terms-anthropic-consumer', name: 'Anthropic · Consumer Terms', url: 'https://www.anthropic.com/legal/consumer-terms', kind: 'raw', keyPattern: '(?<=Effective</dt><dd[^>]*><time dateTime=")[^"]+', everyHours: 24 },
+    { id: 'terms-anthropic-commercial', name: 'Anthropic · Commercial Terms', url: 'https://www.anthropic.com/legal/commercial-terms', kind: 'raw', keyPattern: '(?<=Effective</dt><dd[^>]*><time dateTime=")[^"]+', everyHours: 24 },
+    { id: 'terms-anthropic-aup', name: 'Anthropic · Usage Policy', url: 'https://www.anthropic.com/legal/aup', kind: 'raw', keyPattern: '(?<=Effective</dt><dd[^>]*><time dateTime=")[^"]+', everyHours: 24 },
+    { id: 'terms-anthropic-credit', name: 'Anthropic · Credit Terms', url: 'https://www.anthropic.com/legal/credit-terms', kind: 'raw', keyPattern: '(?<=Effective</dt><dd[^>]*><time dateTime=")[^"]+', everyHours: 24 },
+    { id: 'terms-anthropic-directory-terms', name: 'Anthropic · Software Directory Terms', url: 'https://support.claude.com/en/articles/13145338-anthropic-software-directory-terms', kind: 'raw', keyPattern: '(?<=dateTime=")[^"]+(?=" title="Updated)', bodyCap: 81920, everyHours: 24 },
+    { id: 'terms-anthropic-directory-policy', name: 'Anthropic · Software Directory Policy', url: 'https://support.claude.com/en/articles/13145358-anthropic-software-directory-policy', kind: 'raw', keyPattern: '(?<=dateTime=")[^"]+(?=" title="Updated)', bodyCap: 81920, everyHours: 24 },
+    { id: 'terms-claude-code-legal', name: 'Anthropic · Claude Code legal and compliance', url: 'https://code.claude.com/docs/en/legal-and-compliance', kind: 'raw', keyPattern: '(?<="dateModified":")[^"]+', everyHours: 24 },
+    { id: 'terms-resend-aup', name: 'Resend · Acceptable Use', url: 'https://resend.com/legal/acceptable-use', kind: 'raw', keyPattern: '(?<=updated_at[^0-9]{1,12})\\d{4}-\\d{2}-\\d{2}', bodyCap: 163840, everyHours: 24 },
+    { id: 'terms-cloudflare', name: 'Cloudflare · Terms', url: 'https://www.cloudflare.com/terms/', kind: 'raw', bodyCap: 229376, everyHours: 24 },
+    { id: 'terms-cloudflare-devplatform', name: 'Cloudflare · Developer Platform service-specific terms', url: 'https://www.cloudflare.com/service-specific-terms-developer-platform/', kind: 'raw', keyPattern: 'Last updated: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 131072, everyHours: 24 },
+    { id: 'terms-mega', name: 'MEGA · Terms', url: 'https://mega.io/terms', kind: 'raw', keyPattern: 'come into force on \\d{1,2}(?:st|nd|rd|th)? [A-Z][a-z]+ \\d{4}', everyHours: 24 },
+    { id: 'terms-coderabbit', name: 'CodeRabbit · Terms', url: 'https://tos.coderabbit.ai/', kind: 'raw', keyPattern: 'Effective Date: [A-Z][a-z]+ \\d{1,2}, \\d{4}', everyHours: 24 },
+    { id: 'terms-paddle-seller', name: 'Paddle · Seller Terms', url: 'https://www.paddle.com/legal/terms', kind: 'raw', keyPattern: 'Last updated: \\d{1,2} [A-Z][a-z]+ \\d{4}', bodyCap: 131072, everyHours: 24 },
+    // The two Paddle rows below key on the date that closes the article (its last bold text, right before the page's </main>), not the first bold date on the page.
+    { id: 'terms-paddle-refund', name: 'Paddle · Refund Policy', url: 'https://www.paddle.com/legal/refund-policy', kind: 'raw', keyPattern: '\\d{1,2} [A-Z][a-z]+ \\d{4}(?=</strong></p></div></div></div></main>)', bodyCap: 147456, everyHours: 24 },
+    { id: 'terms-paddle-buyer', name: 'Paddle · Checkout Buyer Terms', url: 'https://www.paddle.com/legal/buyer-terms', kind: 'raw', keyPattern: '\\d{1,2} [A-Z][a-z]+ \\d{4}(?=</strong></p></div></div></div></main>)', bodyCap: 147456, everyHours: 24 },
+    { id: 'terms-paddle-prohibited', name: 'Paddle · What you cannot sell', url: 'https://www.paddle.com/help/start/intro-to-paddle/what-am-i-not-allowed-to-sell-on-paddle', kind: 'raw', keyPattern: 'Last Updated \\d{1,2} [A-Z][a-z]+ \\d{4}', bodyCap: 163840, everyHours: 24 },
+    { id: 'terms-runpod', name: 'RunPod · Terms of Service', url: 'https://www.runpod.io/legal/terms-of-service', kind: 'raw', keyPattern: 'Last Updated: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 131072, everyHours: 24 },
+    { id: 'terms-fourcorners', name: 'FourCorners (T-LEX) · Terms', url: 'https://fourcorners.law/terms', kind: 'raw', keyPattern: '(?<=มีผลบังคับใช้<!-- --> <!-- -->)\\d{1,2} \\S+ \\d{4}', everyHours: 24 },
+    { id: 'terms-google-apis', name: 'Google · APIs Terms', url: 'https://developers.google.com/terms', kind: 'raw', keyPattern: 'Last modified: [A-Z][a-z]+ \\d{1,2}, \\d{4}', everyHours: 24 },
+    { id: 'terms-google-antigravity', name: 'Google · Antigravity Terms', url: 'https://antigravity.google/terms/', kind: 'raw', bodyCap: 180224, everyHours: 24 },
+    { id: 'terms-gemini-api', name: 'Google · Gemini API Additional Terms', url: 'https://aistudio.google.com/docs/terms', kind: 'raw', keyPattern: 'Effective [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 81920, everyHours: 24 },
+    { id: 'terms-google-one', name: 'Google · Google One Terms', url: 'https://one.google.com/terms-of-service', kind: 'raw', keyPattern: 'Last Modified: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 262144, everyHours: 24 },
+    { id: 'terms-cursor-aup', name: 'Cursor · Acceptable Use', url: 'https://cursor.com/acceptable-use-policy', kind: 'raw', keyPattern: '(?<=Last updated<!-- --> <time dateTime=")[^"]+', everyHours: 24 },
+    { id: 'terms-groq', name: 'Groq · Services Agreement', url: 'https://console.groq.com/docs/legal/services-agreement', kind: 'raw', keyPattern: 'Last Modified: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 114688, everyHours: 24 },
+    { id: 'terms-nvidia-api-trial', name: 'NVIDIA · API Trial Terms (PDF)', url: 'https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf', kind: 'raw', bodyCap: 262144, everyHours: 24 },
+    { id: 'terms-openrouter', name: 'OpenRouter · Terms', url: 'https://openrouter.ai/terms', kind: 'raw', keyPattern: 'Last Updated: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 81920, everyHours: 24 },
+    { id: 'terms-openrouter-privacy', name: 'OpenRouter · Privacy', url: 'https://openrouter.ai/privacy', kind: 'raw', keyPattern: 'Last Updated: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 81920, everyHours: 24 },
+    { id: 'terms-openrouter-dpa', name: 'OpenRouter · Data Processing Agreement', url: 'https://openrouter.ai/data-processing-agreement', kind: 'raw', keyPattern: 'Last Updated: [A-Z][a-z]+ \\d{1,2}, \\d{4}(?: \\(effective [A-Z][a-z]+ \\d{1,2}, \\d{4}\\))?', bodyCap: 81920, everyHours: 24 },
+    { id: 'terms-sealion', name: 'AI Singapore · SEA-LION Terms of Use', url: 'https://sea-lion.ai/terms-of-use/', kind: 'raw', keyPattern: 'Last updated on \\d{1,2}(?:st|nd|rd|th)? [A-Z][a-z]+ \\d{4}', bodyCap: 180224, everyHours: 24 },
+    { id: 'terms-gemma', name: 'Google · Gemma Terms', url: 'https://gemma.ai/resources/terms/', kind: 'raw', keyPattern: 'Last modified: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 131072, everyHours: 24 },
+    { id: 'terms-openai-usage', name: 'OpenAI · Usage Policies', url: 'https://openai.com/policies/usage-policies/', kind: 'raw', keyPattern: 'Effective: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 131072, everyHours: 24 },
+    { id: 'terms-openai-services', name: 'OpenAI · Services Agreement (Business Terms redirect here)', url: 'https://openai.com/policies/services-agreement/', kind: 'raw', keyPattern: 'Effective: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 131072, everyHours: 24 },
+    { id: 'terms-thaillm', name: 'ThaiLLM · Terms', url: 'https://playground.thaillm.or.th/terms/', kind: 'raw', keyPattern: '(?<=วันที่แก้ไขล่าสุด )\\d{1,2} \\S+ \\S+ \\d{4}', everyHours: 24 },
+    { id: 'terms-github-site-policy', name: 'GitHub · Site policy (commits)', url: 'https://github.com/github/site-policy/commits/main.atom', kind: 'atom', everyHours: 24 },
   ],
 };

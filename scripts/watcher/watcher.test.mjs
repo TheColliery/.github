@@ -1153,7 +1153,8 @@ test('thecolliery.mjs, the editor\'s survey of 2026-11-19: Claude Code\'s raw CH
 test('kolwen.mjs, 2026-11-23: the Google Cloud, Colab, Gemini pricing, OSI and fully open maker rows close the list, each read at its final address -- RED before 2026-11-23', async () => {
   const c = await load('kolwen.mjs');
   const want = ['gcp-compute-notes', 'gcp-run-notes', 'gcp-bigquery-notes', 'colab-blog', 'gemini-api-pricing', 'osi-news', 'hfapi-common-pile', 'hfapi-pleias', 'hfapi-huggingfacetb', 'hfapi-eleutherai', 'hfapi-marin', 'marin-releases'];
-  assert.deepStrictEqual(idsOf(c).slice(-want.length), want);
+  // UMB4-383: these rows closed the list until the provider legal pages were appended after them, so the test pins the slots they were appended at (64 on), which no later row moves
+  assert.deepStrictEqual(idsOf(c).slice(64, 64 + want.length), want);
   const byId = Object.fromEntries(c.sources.map((s) => [s.id, s]));
   for (const id of want) assert.ok([12, 24].includes(byId[id].everyHours), id);
   for (const id of ['gcp-compute-notes', 'gcp-run-notes', 'gcp-bigquery-notes']) assert.match(byId[id].url, /^https:\/\/docs\.cloud\.google\.com\/feeds\//, id + ' is read where cloud.google.com redirects');
@@ -1161,7 +1162,7 @@ test('kolwen.mjs, 2026-11-23: the Google Cloud, Colab, Gemini pricing, OSI and f
   // 23b (the LLM chief's c221): the changelog row of the beat redirected the same way (ai.google.dev .md.txt -> aistudio .md.txt -> aistudio .md); its slot and kind stay
   assert.deepStrictEqual([byId['gemini-api-changelog'].url, byId['gemini-api-changelog'].kind, idsOf(c).indexOf('gemini-api-changelog')], ['https://aistudio.google.com/docs/changelog.md', 'raw', 10], 'the changelog at the end of its two redirects, same kind and slot');
   assert.strictEqual(byId['hfapi-swiss-ai'] && byId['hfapi-allenai'] ? 1 : 0, 1, 'swiss-ai and allenai were already rows, not added twice');
-  assert.strictEqual(idsOf(c).indexOf('anthropic-engineering'), idsOf(c).length - want.length - 1, 'no earlier slot moved');
+  assert.strictEqual(idsOf(c).indexOf('anthropic-engineering'), 63, 'no earlier slot moved');
 });
 // 27e (CWK3-020 (a), main's ruling 2026-11-27; the row as the umbrella auditor's 27f return gives it): the detector for the SkillEvaluator mover. The feed holds
 // three kinds of entry today (read 2026-11-27): a release (`SkillEvaluator v1.2.1`), a `stable:` channel commit and a bare tag (`v1.1.0: feat...`). Only a
@@ -1484,5 +1485,51 @@ test('the bound those words state is the code\'s: a slug stays recalled through 
     const before = sent.length;
     await run(newer + 1, 'entry-a', 'entry-0');
     assert.strictEqual(sent.length - before, news ? 1 : 0, `A after ${newer} newer slugs ${news ? 'is news again' : 'is still recalled'}`);
+  }
+});
+// UMB4-383 (the owner 2026-12-20): the provider legal pages sit at the slots they were appended at (76 on), so a later append moves none of them and re-pins
+// nothing here; read once a day. A row keys on the page's own date (or, where the page has none and
+// two reads were byte-equal, a hash of the page; the GitHub site policy on its commit feed), so a new date is ONE change and a page that only re-renders is quiet.
+test('kolwen.mjs, UMB4-383: the provider legal pages sit at slots 76 on, daily; a moved date is one change, a re-render around the same date is quiet, a date past 64 KB is read -- RED before UMB4-383', async () => {
+  const c = await load('kolwen.mjs');
+  const want = ['terms-anthropic-consumer', 'terms-anthropic-commercial', 'terms-anthropic-aup', 'terms-anthropic-credit', 'terms-anthropic-directory-terms', 'terms-anthropic-directory-policy', 'terms-claude-code-legal', 'terms-resend-aup', 'terms-cloudflare', 'terms-cloudflare-devplatform', 'terms-mega', 'terms-coderabbit', 'terms-paddle-seller', 'terms-paddle-refund', 'terms-paddle-buyer', 'terms-paddle-prohibited', 'terms-runpod', 'terms-fourcorners', 'terms-google-apis', 'terms-google-antigravity', 'terms-gemini-api', 'terms-google-one', 'terms-cursor-aup', 'terms-groq', 'terms-nvidia-api-trial', 'terms-openrouter', 'terms-openrouter-privacy', 'terms-openrouter-dpa', 'terms-sealion', 'terms-gemma', 'terms-openai-usage', 'terms-openai-services', 'terms-thaillm', 'terms-github-site-policy'];
+  assert.deepStrictEqual(idsOf(c).slice(76, 76 + want.length), want);
+  assert.strictEqual(idsOf(c).indexOf('marin-releases'), 75, 'appended after the last row as it stood: no earlier slot moved');
+  const byId = Object.fromEntries(c.sources.map((s) => [s.id, s]));
+  const { BODY_CAP_MAX } = await import('./watcher.mjs');
+  for (const id of want) {
+    const s = byId[id];
+    assert.strictEqual(s.everyHours, 24, id);
+    assert.ok(id === 'terms-github-site-policy' ? s.kind === 'atom' : s.kind === 'raw', id + ' kind');
+    if (s.bodyCap !== undefined) assert.ok(s.bodyCap > BODY_CAP && s.bodyCap <= BODY_CAP_MAX, id + ' bodyCap inside the ceiling');
+  }
+  for (const gone of ['policies.google.com/terms', 'dev.meta.ai/', 'openai.com/policies/business-terms']) assert.ok(!c.sources.some((s) => s.url.includes(gone)), gone + ' is left out (no date in reach, or a redirect to another row)');
+  assert.strictEqual(validateConfig(c), null);
+
+  // end to end through a real row: baseline, a re-render with the same date, then a new date
+  const row = byId['terms-openrouter'];
+  const page = (noise, date) => '<html><head>' + 'x'.repeat(47000) + noise + '</head><body><h1>Terms of Service</h1><p><em>Last Updated: ' + date + '</em></p><p>Welcome.</p></body></html>';
+  const kv = fakeKv(); const { sent, send } = counted();
+  const config = { instance: 'kolwen', maxPerRun: 5, sources: [{ ...row, everyHours: 1 }] };
+  const run = (n, noise, date) => runWith({ kv, routes: { [row.url]: { body: page(noise, date) } }, send, now: DT0 + n * HOUR, config });
+  await run(0, 'build-a', 'August 31, 2026');
+  const base = sent.length;
+  await run(1, 'build-b', 'August 31, 2026');
+  assert.strictEqual(sent.length, base, 'a re-render around the same date is quiet');
+  await run(2, 'build-c', 'September 9, 2026');
+  assert.strictEqual(sent.length, base + 1, 'a new date is one change');
+  assert.ok(sent.at(-1).text.includes('Last Updated: August 31, 2026 -> Last Updated: September 9, 2026'), sent.at(-1).text);
+
+  // a date that stands past the default 64 KB is read through the row's own bodyCap
+  const one = byId['terms-google-one'];
+  const far = 'y'.repeat(221000) + '<h1>Additional Terms of Service</h1><span>Last Modified: October 1, 2026 |</span>';
+  const r = await fetchSource(one, null, fakeFetch({ [one.url]: { body: far } }));
+  assert.deepStrictEqual([r.status, r.to], ['new', 'Last Modified: October 1, 2026']);
+
+  // the two Paddle rows key on the date that closes the article, so a bold date added higher up the page does not take the key
+  for (const id of ['terms-paddle-refund', 'terms-paddle-buyer']) {
+    const paddle = (top) => '<main><div><div><div><p><strong>' + top + '</strong></p><p>Terms text.</p><p><strong>31 March 2026</strong></p></div></div></div></main><footer></footer>';
+    const k = await keyFor(byId[id], paddle('1 January 2027'), null);
+    assert.strictEqual(k?.key, '31 March 2026', id + ' keys on the closing date, not the first bold date');
   }
 });
