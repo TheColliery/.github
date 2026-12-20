@@ -8,7 +8,7 @@
 export const ADDRESS_SHAPE = /^[^\s@"'\\]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 
 export const ADDRESS_PER_PAGE = 50; // the endpoint's maximum per_page (Cloudflare API reference, List destination addresses: default 20, max 50; read 2026-12-20)
-export const ADDRESS_MAX_PAGES = 20; // 1,000 addresses: an account past that is refused as unread, never matched on a part
+export const ADDRESS_MAX_PAGES = 20; // a list still full at this page is refused as unread, never matched on a part
 
 // Source text of `pickDestination(acct, TO)`, embedded in a payload and run in the MCP sandbox (where `cloudflare` is the session's API client). It reads
 // EVERY page of the account's destination addresses before it matches TO or counts the verified ones, and answers { dest } or { stage } (nothing written).
@@ -18,7 +18,8 @@ export const ADDRESS_MAX_PAGES = 20; // 1,000 addresses: an account past that is
 export const PICK_DESTINATION = `async function pickDestination(acct, TO) {
     const verified = [];
     for (let page = 1; ; page++) {
-      if (page > ${ADDRESS_MAX_PAGES}) return { stage: 'more than ${ADDRESS_PER_PAGE * ADDRESS_MAX_PAGES} destination addresses, not all read, nothing written' };
+      // the server sets the page size, so the rows read by the limit are not a count of the list: the refusal names the limit only
+      if (page > ${ADDRESS_MAX_PAGES}) return { stage: 'the destination address list was still full at the page limit (${ADDRESS_MAX_PAGES} pages), so it could not be confirmed complete, nothing written' };
       const res = await cloudflare.request({ method: 'GET', path: acct + '/email/routing/addresses', query: { page, per_page: ${ADDRESS_PER_PAGE} } });
       if (res && res.success === false) return { stage: 'destination addresses could not be read, nothing written', errors: res.errors };
       const rows = (res && res.result) || [];

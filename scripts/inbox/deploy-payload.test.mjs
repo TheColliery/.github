@@ -242,7 +242,21 @@ test('a list that is still full at the page cap is refused as unread, never matc
   const real = fake.cloudflare.request;
   fake.cloudflare.request = async (o) => (o.path.endsWith('/email/routing/addresses') ? (fake.calls.push(o), { ...addressPage(many(5000, false), o.query) }) : real(o));
   const out = await runPayload(buildPayload({ files: FILES, ...ARGS, to: ADDRESS }), fake);
-  assert.strictEqual(out.stage, 'more than 1000 destination addresses, not all read, nothing written');
+  assert.strictEqual(out.stage, CAP_STAGE);
+  assert.deepStrictEqual(writes(fake.calls), []);
+});
+
+// The refusal names the page limit, never an address count: a server paging at 20 stops at 400 rows, not 1,000, so a count would be false.
+const CAP_STAGE = 'the destination address list was still full at the page limit (20 pages), so it could not be confirmed complete, nothing written';
+test('a server paging at 20 past the page limit gets the page-limit refusal, with no address count', async () => {
+  const all = many(450, false);
+  const fake = fakeCloudflare({ addresses: all });
+  const real = fake.cloudflare.request;
+  fake.cloudflare.request = async (o) => (o.path.endsWith('/email/routing/addresses') ? (fake.calls.push(o), addressPage(all, o.query, 20)) : real(o));
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS, to: ADDRESS }), fake);
+  assert.strictEqual(out.stage, CAP_STAGE);
+  assert.doesNotMatch(out.stage, /\d{3,}/, 'no address count in the refusal');
+  assert.strictEqual(fake.calls.filter((c) => c.path.endsWith('/email/routing/addresses')).length, 20);
   assert.deepStrictEqual(writes(fake.calls), []);
 });
 
