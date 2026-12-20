@@ -143,6 +143,11 @@ const BIP32_HEAD = b`[tuvxyzYZUV]` + b`prv`;
 const NSEC_HEAD = b`nsec` + b`1`;
 const WIREGUARD_HEAD = b`Private` + b`Key`;
 const GNUPG_HEAD = b`private` + b`-key`;
+// A whole PEM wrapped in base64 (a Kubernetes secret's tls.key, a CI variable): the run opens with the base64 of the five dashes and BEGIN, and
+// within 80 characters holds the base64 of " PRIVATE KEY" in one of base64's three alignments (the label before it decides which). A base64
+// certificate or public key holds none of the three. A run that starts inside a PEM rather than at its first dash is not read.
+const B64_PEM_HEAD = b`LS0t` + b`LS1CRUdJTi`;
+const B64_PRIVATE_KEY = [b`IFBSSVZB` + b`VEUgS0VZ`, b`BQUklWQV` + b`RFIEtF`, b`UFJJVkFU` + b`RSBLRV`];
 
 export const PATTERNS = Object.freeze([
   { name: 'aws-access-key-id', re: new RegExp(b`(?=${AWS_PREFIX})` + GLUE_START(b`${AWS_KEY}_?`) + AWS_PREFIX + b`[0-9A-Z]{16}(?:\b|(?=_?${AWS_KEY}))`) },
@@ -177,6 +182,7 @@ export const PATTERNS = Object.freeze([
   { name: 'nostr-secret-key', re: new RegExp(L + NSEC_HEAD + BECH32_LOWER + b`{58,}`) },
   { name: 'wireguard-private-key', re: new RegExp(b`(?<![A-Za-z0-9_])` + WIREGUARD_HEAD + b`[ \t]*=[ \t]*[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=(?![A-Za-z0-9+/=])`) },
   { name: 'gnupg-private-key', re: new RegExp(b`\((?:protected-)?` + GNUPG_HEAD + b`[ \t]*\(`) },
+  { name: 'private-key-pem-base64', re: new RegExp(B64_PEM_HEAD + b`[A-Za-z0-9+/]{0,80}?(?:` + B64_PRIVATE_KEY.join('|') + ')') },
 ]);
 
 // ------------------------------------------------------------ GENERIC ENTROPY
@@ -548,6 +554,7 @@ const SPELL_LITERAL = {
   'openai-style-api-key': b`sk` + b`-`, 'slack-token': b`xo` + b`x`, 'stripe-live-key': STRIPE_HEAD, 'google-api-key': GOOGLE_PREFIX, 'private-key-pem': DASH5 + b`BEGIN `,
   'putty-private-key': PUTTY_HEAD, 'ssh2-private-key': SSH2_HEAD, 'age-secret-key': AGE_HEAD, 'jwk-private-key': JWK_HEAD, 'signify-secret-key': SIGNIFY_HEAD,
   'bip32-private-key': BIP32_HEAD, 'nostr-secret-key': NSEC_HEAD, 'wireguard-private-key': WIREGUARD_HEAD, 'gnupg-private-key': GNUPG_HEAD,
+  'private-key-pem-base64': B64_PEM_HEAD,
 };
 const SPELL_GATE = PATTERNS.every((p) => SPELL_LITERAL[p.name]) ? new RegExp(PATTERNS.map((p) => `(?:${SPELL_LITERAL[p.name]})`).join('|')) : null;
 // The keys in wide spellings in a latin1 view of bytes: onMatch(pattern, value, offset of the key's first character in the view). Native regex passes, no loop a byte.

@@ -38,6 +38,7 @@ const SAMPLES = {
   'nostr-secret-key': 'nsec' + '1' + 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'.repeat(2).slice(0, 58),
   'wireguard-private-key': 'Private' + 'Key = ' + 'MADEUP'.repeat(7) + 'E=',
   'gnupg-private-key': '(protected' + '-private-key (rsa (n #00#)',
+  'private-key-pem-base64': Buffer.from('-'.repeat(5) + 'BEGIN RSA PRIVATE KEY' + '-'.repeat(5) + '\nMIIEmadeup').toString('base64'),
 };
 
 test('every named pattern fires on its own runtime-assembled sample, and names only itself', () => {
@@ -802,7 +803,7 @@ test('a literal carrying the eight distinct flags is still read whole and is not
 const isCandidate = (v) => v.length >= ENTROPY_MIN_LENGTH && /[0-9]/.test(v) && /[A-Za-z]/.test(v)
   && (/^[0-9a-f-]+$/i.test(v) ? !v.includes('-') && v.length >= 32 && shannon(v) >= 3 : shannon(v) >= ENTROPY_THRESHOLD);
 // The provider keys only: a private-key container is a marker of a file's kind, with spaces, quotes or brackets around it, and has its own table (THE CLASS, below).
-const CONTAINER_SAMPLES = new Set(['putty-private-key', 'ssh2-private-key', 'age-secret-key', 'jwk-private-key', 'signify-secret-key', 'bip32-private-key', 'nostr-secret-key', 'wireguard-private-key', 'gnupg-private-key']);
+const CONTAINER_SAMPLES = new Set(['putty-private-key', 'ssh2-private-key', 'age-secret-key', 'jwk-private-key', 'signify-secret-key', 'bip32-private-key', 'nostr-secret-key', 'wireguard-private-key', 'gnupg-private-key', 'private-key-pem-base64']);
 const KEYS = [...Object.entries(SAMPLES).filter(([n, k]) => !k.includes('BEGIN') && !CONTAINER_SAMPLES.has(n)).map(([, k]) => k), GLUE_AWS_B, GLUE_GH_B, GLUE_G_B, GLUE_SG_B, GLUE_STRIPE_B];
 function randomLine(rnd) {
   const pieces = [];
@@ -1733,11 +1734,15 @@ test('every private-key container a developer can commit as text is found by its
     ['private-key-pem', D5 + 'BEGIN TSS2 PRIVATE KEY' + D5],
     ['private-key-pem', D5 + 'BEGIN SSH2 ENCRYPTED PRIVATE KEY' + D5],
     ['private-key-pem', D5 + 'BEGIN PGP PRIVATE KEY BLOCK' + D5],
+    // a whole PEM wrapped in base64 (a Kubernetes secret's data): each label length puts " PRIVATE KEY" in one of base64's three alignments
+    ...['OPENSSH ', '', 'EC ', 'RSA ', 'ENCRYPTED '].map((label) => ['private-key-pem-base64', 'data: ' + Buffer.from(D5 + 'BEGIN ' + label + 'PRIVATE KEY' + D5 + '\nMIIEmadeup').toString('base64')]),
   ];
   for (const [name, line] of rows) assert.deepStrictEqual(scanLine(line), [name], line.slice(0, 40));
   for (const line of [
     'untrusted' + ' comment: minisign public key 0A1B2C3D', '-'.repeat(4) + ' BEGIN SSH2 PUBLIC KEY ' + '-'.repeat(4),
     'a PuTTY key file opens with PuTTY-User-Key-File and a version', '"d": "short"', 'nsec1 is the prefix of a Nostr secret',
+    // a certificate or a public key wrapped in base64 is public
+    ...['CERTIFICATE', 'PUBLIC KEY'].map((label) => 'tls.crt: ' + Buffer.from(D5 + 'BEGIN ' + label + D5 + '\nMIIEmadeup').toString('base64')),
   ]) assert.deepStrictEqual(scanLine(line), [], line);
 });
 
