@@ -101,10 +101,10 @@ export default {
     { id: 'hfapi-eleutherai', name: 'EleutherAI · newest model on the Hub', url: 'https://huggingface.co/api/models?author=EleutherAI&sort=createdAt&direction=-1&limit=2&expand[]=createdAt', kind: 'raw', everyHours: 24 },
     { id: 'hfapi-marin', name: 'Marin · newest model on the Hub', url: 'https://huggingface.co/api/models?author=marin-community&sort=createdAt&direction=-1&limit=2&expand[]=createdAt', kind: 'raw', everyHours: 24 },
     { id: 'marin-releases', name: 'Marin · releases', url: 'https://github.com/marin-community/marin/releases.atom', kind: 'atom', everyHours: 24 },
-    // UMB4-383 (the owner 2026-12-20: "ทำเลย"): the providers' legal pages from the house's provider-terms register, each read on 2026-12-20, so a change to a
-    // provider's terms reaches the house as an event. A row keys on the page's own date where the raw HTML carries one (a bodyCap where it stands past 64 KB, with
+    // UMB4-383 (the owner 2026-12-20: "ทำเลย"): provider legal pages, each read on 2026-12-20, so a change to a provider's terms
+    // reaches the digest as an event. A row keys on the page's own date where the raw HTML carries one (a bodyCap where it stands past 64 KB, with
     // about 32 KB to spare); a page with no date is a plain hash only where two reads minutes apart were byte-equal (Cloudflare's Terms, the Antigravity terms, NVIDIA's PDF).
-    // Left out, kept on the mail route and the register's own revalidation dates: Google's Terms of Service and its Generative AI Prohibited Use Policy (the date stands
+    // Left out: Google's Terms of Service and its Generative AI Prohibited Use Policy (the date stands
     // past the 256 KB ceiling and the first bytes differ between reads), Meta's Llama 3.3 use policy (no date, first bytes differ), and OpenAI's Business Terms (the
     // URL redirects to the Services Agreement, which has its own row). Anthropic's /legal/terms, Paddle's checkout-buyer-terms and Antigravity's terms are written
     // at the address they redirect to.
@@ -121,8 +121,9 @@ export default {
     { id: 'terms-mega', name: 'MEGA · Terms', url: 'https://mega.io/terms', kind: 'raw', keyPattern: 'come into force on \\d{1,2}(?:st|nd|rd|th)? [A-Z][a-z]+ \\d{4}', everyHours: 24 },
     { id: 'terms-coderabbit', name: 'CodeRabbit · Terms', url: 'https://tos.coderabbit.ai/', kind: 'raw', keyPattern: 'Effective Date: [A-Z][a-z]+ \\d{1,2}, \\d{4}', everyHours: 24 },
     { id: 'terms-paddle-seller', name: 'Paddle · Seller Terms', url: 'https://www.paddle.com/legal/terms', kind: 'raw', keyPattern: 'Last updated: \\d{1,2} [A-Z][a-z]+ \\d{4}', bodyCap: 131072, everyHours: 24 },
-    { id: 'terms-paddle-refund', name: 'Paddle · Refund Policy', url: 'https://www.paddle.com/legal/refund-policy', kind: 'raw', keyPattern: '(?<=<strong>)\\d{1,2} [A-Z][a-z]+ \\d{4}(?=</strong>)', bodyCap: 147456, everyHours: 24 },
-    { id: 'terms-paddle-buyer', name: 'Paddle · Checkout Buyer Terms', url: 'https://www.paddle.com/legal/buyer-terms', kind: 'raw', keyPattern: '(?<=<strong>)\\d{1,2} [A-Z][a-z]+ \\d{4}(?=</strong>)', bodyCap: 147456, everyHours: 24 },
+    // The two Paddle rows below key on the date that closes the article (its last bold text, right before the page's </main>), not the first bold date on the page.
+    { id: 'terms-paddle-refund', name: 'Paddle · Refund Policy', url: 'https://www.paddle.com/legal/refund-policy', kind: 'raw', keyPattern: '\\d{1,2} [A-Z][a-z]+ \\d{4}(?=</strong></p></div></div></div></main>)', bodyCap: 147456, everyHours: 24 },
+    { id: 'terms-paddle-buyer', name: 'Paddle · Checkout Buyer Terms', url: 'https://www.paddle.com/legal/buyer-terms', kind: 'raw', keyPattern: '\\d{1,2} [A-Z][a-z]+ \\d{4}(?=</strong></p></div></div></div></main>)', bodyCap: 147456, everyHours: 24 },
     { id: 'terms-paddle-prohibited', name: 'Paddle · What you cannot sell', url: 'https://www.paddle.com/help/start/intro-to-paddle/what-am-i-not-allowed-to-sell-on-paddle', kind: 'raw', keyPattern: 'Last Updated \\d{1,2} [A-Z][a-z]+ \\d{4}', bodyCap: 163840, everyHours: 24 },
     { id: 'terms-runpod', name: 'RunPod · Terms of Service', url: 'https://www.runpod.io/legal/terms-of-service', kind: 'raw', keyPattern: 'Last Updated: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 131072, everyHours: 24 },
     { id: 'terms-fourcorners', name: 'FourCorners (T-LEX) · Terms', url: 'https://fourcorners.law/terms', kind: 'raw', keyPattern: '(?<=มีผลบังคับใช้<!-- --> <!-- -->)\\d{1,2} \\S+ \\d{4}', everyHours: 24 },

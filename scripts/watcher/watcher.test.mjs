@@ -1487,13 +1487,14 @@ test('the bound those words state is the code\'s: a slug stays recalled through 
     assert.strictEqual(sent.length - before, news ? 1 : 0, `A after ${newer} newer slugs ${news ? 'is news again' : 'is still recalled'}`);
   }
 });
-// UMB4-383 (the owner 2026-12-20): the providers' legal pages close the Kolwen list, once a day. A row keys on the page's own date (or, where the page has none and
+// UMB4-383 (the owner 2026-12-20): the provider legal pages sit at the slots they were appended at (76 on), so a later append moves none of them and re-pins
+// nothing here; read once a day. A row keys on the page's own date (or, where the page has none and
 // two reads were byte-equal, a hash of the page; the GitHub site policy on its commit feed), so a new date is ONE change and a page that only re-renders is quiet.
-test('kolwen.mjs, UMB4-383: the provider legal pages close the list, daily; a moved date is one change, a re-render around the same date is quiet, a date past 64 KB is read -- RED before UMB4-383', async () => {
+test('kolwen.mjs, UMB4-383: the provider legal pages sit at slots 76 on, daily; a moved date is one change, a re-render around the same date is quiet, a date past 64 KB is read -- RED before UMB4-383', async () => {
   const c = await load('kolwen.mjs');
   const want = ['terms-anthropic-consumer', 'terms-anthropic-commercial', 'terms-anthropic-aup', 'terms-anthropic-credit', 'terms-anthropic-directory-terms', 'terms-anthropic-directory-policy', 'terms-claude-code-legal', 'terms-resend-aup', 'terms-cloudflare', 'terms-cloudflare-devplatform', 'terms-mega', 'terms-coderabbit', 'terms-paddle-seller', 'terms-paddle-refund', 'terms-paddle-buyer', 'terms-paddle-prohibited', 'terms-runpod', 'terms-fourcorners', 'terms-google-apis', 'terms-google-antigravity', 'terms-gemini-api', 'terms-google-one', 'terms-cursor-aup', 'terms-groq', 'terms-nvidia-api-trial', 'terms-openrouter', 'terms-openrouter-privacy', 'terms-openrouter-dpa', 'terms-sealion', 'terms-gemma', 'terms-openai-usage', 'terms-openai-services', 'terms-thaillm', 'terms-github-site-policy'];
-  assert.deepStrictEqual(idsOf(c).slice(-want.length), want);
-  assert.strictEqual(idsOf(c).indexOf('marin-releases'), idsOf(c).length - want.length - 1, 'appended at the end: no earlier slot moved');
+  assert.deepStrictEqual(idsOf(c).slice(76, 76 + want.length), want);
+  assert.strictEqual(idsOf(c).indexOf('marin-releases'), 75, 'appended after the last row as it stood: no earlier slot moved');
   const byId = Object.fromEntries(c.sources.map((s) => [s.id, s]));
   const { BODY_CAP_MAX } = await import('./watcher.mjs');
   for (const id of want) {
@@ -1524,4 +1525,11 @@ test('kolwen.mjs, UMB4-383: the provider legal pages close the list, daily; a mo
   const far = 'y'.repeat(221000) + '<h1>Additional Terms of Service</h1><span>Last Modified: October 1, 2026 |</span>';
   const r = await fetchSource(one, null, fakeFetch({ [one.url]: { body: far } }));
   assert.deepStrictEqual([r.status, r.to], ['new', 'Last Modified: October 1, 2026']);
+
+  // the two Paddle rows key on the date that closes the article, so a bold date added higher up the page does not take the key
+  for (const id of ['terms-paddle-refund', 'terms-paddle-buyer']) {
+    const paddle = (top) => '<main><div><div><div><p><strong>' + top + '</strong></p><p>Terms text.</p><p><strong>31 March 2026</strong></p></div></div></div></main><footer></footer>';
+    const k = await keyFor(byId[id], paddle('1 January 2027'), null);
+    assert.strictEqual(k?.key, '31 March 2026', id + ' keys on the closing date, not the first bold date');
+  }
 });
