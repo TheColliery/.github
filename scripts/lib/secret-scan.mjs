@@ -542,34 +542,45 @@ export function scanLine(line) {
 // is reported. A real password that opens with `<` and has a `>` later on the same line, with no keyword between, is still read as one placeholder.
 // A value in double quotes is read whole, its backslash escapes included (curl and Python read such a token, spaces and all), so two passwords that
 // differ only after a space have two fingerprints; an opening quote with no close reads to the end of the line, and only a matching pair of quotes
-// is taken off before the reference test (`$ABC"` and an unclosed `"$ABC` are real passwords). Tokens run across lines in this format, so a
-// `password` that ends its line takes the first token of the next line that holds one, unless that token is itself a keyword.
+// is taken off before the reference test (`$ABC"` and an unclosed `"$ABC` are real passwords).
+// The line is read token by token, as the format reads it: `machine`, `login`, `password`, `account` and `macdef` each take the next token as
+// their value, `default` takes none, and any other token is passed over. So on one line `login password` is a login named "password", and
+// `password password` a password of that word. Tokens run across lines, so a keyword whose value has not come by the end of its line takes the
+// first token of the next line that holds one, unless that token is itself a keyword (the value was left empty: a template).
 const NETRC_FILE = /(?:^|[\\/])[._]netrc$/i;
 const NETRC_KEYWORDS = '(?:machine|login|password|account|default|macdef)';
 // before each character inside a bracketed placeholder: not a space that opens a whole-word keyword (the bound keeps each attempt at 200 steps)
 const NETRC_IN = `(?!\\s${NETRC_KEYWORDS}\\s)`;
 const NETRC_VALUE = `"(?:[^"\\\\]|\\\\.)*"?|(?:\\$?\\{\\{(?:${NETRC_IN}(?:[^}]|\\}(?!\\}))){0,200}\\}\\}|<(?:${NETRC_IN}[^<>]){0,200}>|\\[(?:${NETRC_IN}[^\\]]){0,200}\\])\\S*|\\S+`;
-const NETRC_PASSWORD = new RegExp(`(?:^|\\s)password\\s+(${NETRC_VALUE})`, 'gi');
-const NETRC_LEAD = new RegExp(`^\\s*(${NETRC_VALUE})`, 'i'); // the first token of a line, the value of a keyword that ended the line before
+const NETRC_PASSWORD_AT = new RegExp(`\\s*(${NETRC_VALUE})`, 'y'); // a password's value, where the walk stands
+const NETRC_TOKEN_AT = /\s*("(?:[^"\\]|\\.)*"?|\S+)/y; // any other token, where the walk stands
 const NETRC_KEYWORD_TOKEN = new RegExp(`^${NETRC_KEYWORDS}$`, 'i');
-const NETRC_ENDS_KEYWORD = /(?:^|\s)password\s*$/i; // a line whose last token is the keyword, its value on a later line
-const NETRC_ENDS_PAIR = /(?:^|\s)password\s+password\s*$/i; // ...unless that last token is the value of a keyword before it
+const NETRC_TAKES_VALUE = /^(?:machine|login|password|account|macdef)$/i; // `default` takes none
 const NETRC_REFERENCE = /^(?:\$[A-Z_][A-Z0-9_]*|\$\{[^{}\s]+\}|\$?\{\{(?:[^}]|\}(?!\}))*\}\}|%[A-Za-z_]\w*%|<[^<>]+>|\[[^[\]]+\])$/;
 // only a matching pair of quotes comes off before the reference test: `$ABC"` and an unclosed `"$ABC` are values, not references
 const netrcUnquote = (v) => (v.length >= 2 && v[0] === '"' && v[v.length - 1] === '"' ? v.slice(1, -1) : v);
 const netrcHit = (v) => (NETRC_REFERENCE.test(netrcUnquote(v)) ? [] : [{ pattern: 'netrc-password', value: v }]);
-// One line of a .netrc file: { found, pending }. found: its password values, in the shape readLine returns; pending: the line ends with the keyword,
-// so the next line that holds a token opens with its value. `pending` in is that flag from the line before (a blank line passes it on).
-// The tree scan and the push scan's added lines both call it.
-function netrcLine(line, pending = false) {
+// One line of a .netrc file, read token by token: { found, wait }. found: its password values, in the shape readLine returns; wait: what the next
+// token is owed to at the line's end, 'password' (a password's value), 'value' (another keyword's) or null. `wait` in is that from the line
+// before (a blank line passes it on). The tree scan and the push scan's added lines both call it.
+function netrcLine(line, wait = null) {
   const found = [];
-  if (pending) {
-    const lead = NETRC_LEAD.exec(line);
-    if (!lead) return { found, pending: true };
-    if (!NETRC_KEYWORD_TOKEN.test(lead[1])) found.push(...netrcHit(lead[1]));
+  let carried = wait !== null; // the wait came from an earlier line: its first token may be a keyword instead (the value left empty)
+  for (let at = 0; ;) {
+    const re = wait === 'password' ? NETRC_PASSWORD_AT : NETRC_TOKEN_AT;
+    re.lastIndex = at;
+    const m = re.exec(line);
+    if (!m) break;
+    at = re.lastIndex;
+    const token = m[1];
+    if (wait !== null && !(carried && NETRC_KEYWORD_TOKEN.test(token))) {
+      if (wait === 'password') found.push(...netrcHit(token));
+      wait = null;
+    } else if (NETRC_TAKES_VALUE.test(token)) wait = /^password$/i.test(token) ? 'password' : 'value';
+    else wait = null; // `default`, or a token the format does not know
+    carried = false;
   }
-  for (const m of line.matchAll(NETRC_PASSWORD)) found.push(...netrcHit(m[1]));
-  return { found, pending: NETRC_ENDS_KEYWORD.test(line) && !NETRC_ENDS_PAIR.test(line) };
+  return { found, wait };
 }
 // Scan a whole text. hits: [{ line, pattern, fp }]. opts.nulDrop: false skips the NUL-removed second reading of each line (default on).
 export function scanText(text, file = '', opts = {}) {
@@ -577,12 +588,12 @@ export function scanText(text, file = '', opts = {}) {
   const hits = [];
   const lines = String(text).split(/\r?\n/);
   const netrc = NETRC_FILE.test(file);
-  let pending = false;
+  let wait = null;
   for (let i = 0; i < lines.length; i++) {
     for (const h of readLine(lines[i], nulDrop)) hits.push({ line: i + 1, pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) });
     if (!netrc) continue;
-    const r = netrcLine(lines[i], pending);
-    pending = r.pending;
+    const r = netrcLine(lines[i], wait);
+    wait = r.wait;
     for (const h of r.found) hits.push({ line: i + 1, pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) });
   }
   return hits;
@@ -1257,12 +1268,12 @@ function scanPatchText(patch, opts, nulDrop) {
   const hits = [];
   // inHeader: a `+++ ` line is a file header only between `diff --git` and the first `@@`. Inside
   // a hunk, an ADDED line whose content starts with "++ " reads as `+++ ` too, and must be scanned.
-  // netrcPending: the last added line of a .netrc file in this hunk ended with the `password` keyword (its value opens a later added line)
-  let commit = '', file = null, lineNo = 0, inHeader = false, netrcPending = false;
+  // netrcWait: what the next token of a .netrc file's added lines in this hunk is owed to (netrcLine's wait)
+  let commit = '', file = null, lineNo = 0, inHeader = false, netrcWait = null;
   for (const raw of String(patch).split('\n')) {
     const l = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
-    if (l.startsWith('\0COMMIT ')) { commit = l.slice(8).trim(); file = null; inHeader = false; netrcPending = false; continue; }
-    if (l.startsWith('diff --git ') || l.startsWith('diff --cc ')) { file = null; inHeader = true; netrcPending = false; continue; }
+    if (l.startsWith('\0COMMIT ')) { commit = l.slice(8).trim(); file = null; inHeader = false; netrcWait = null; continue; }
+    if (l.startsWith('diff --git ') || l.startsWith('diff --cc ')) { file = null; inHeader = true; netrcWait = null; continue; }
     if (inHeader && l.startsWith('+++ ')) {
       // git ends a `+++` path with ONE TAB when the name holds a space, quoted or not (git 2.56.0). An unquoted name never holds a
       // raw TAB (git writes it as \t), so that one trailing TAB is the separator and never part of the name.
@@ -1273,12 +1284,12 @@ function scanPatchText(patch, opts, nulDrop) {
     }
     if (l.startsWith('@@') && (inHeader || file !== null)) {
       const m = /^@@@? -\d+(?:,\d+)? (?:-\d+(?:,\d+)? )?\+(\d+)(?:,\d+)? @@/.exec(l);
-      if (m) { lineNo = Number(m[1]); inHeader = false; netrcPending = false; continue; }
+      if (m) { lineNo = Number(m[1]); inHeader = false; netrcWait = null; continue; }
     }
     if (inHeader) continue;
     if (l.startsWith('+') && file !== null) {
       const found = readLine(l.slice(1), nulDrop);
-      if (NETRC_FILE.test(file)) { const r = netrcLine(l.slice(1), netrcPending); netrcPending = r.pending; found.push(...r.found); }
+      if (NETRC_FILE.test(file)) { const r = netrcLine(l.slice(1), netrcWait); netrcWait = r.wait; found.push(...r.found); }
       for (const h of found) hits.push({ commit, file, line: lineNo, pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) });
       lineNo++;
     }
