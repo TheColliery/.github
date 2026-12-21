@@ -524,13 +524,16 @@ export function scanLine(line) {
 // A .netrc file (curl, git, ftp; `_netrc` on Windows) holds `machine <host> login <user> password <value>` with no operator, so the generic rule never
 // reads it. Its `password` token is read in a file of that name only: the same words in prose are English (a measured 2026-12-21 count over 18 trees found
 // every hit of the wider form on a sentence). The token is read in any case (curl compares it so). Any value is reported, whatever its length or
-// entropy, except one that is WHOLLY a reference: `$NAME` in capitals, `${...}`, a `${{` expression, `{{...}}`, `%NAME%`, `<...>` or `[...]`. The
-// file has no expansion, so a value that only opens with one of those characters is a real password.
+// entropy, except one that is WHOLLY one reference: `$NAME` in capitals, `${...}`, `${{ ... }}`, `{{ ... }}`, `%NAME%`, `<...>` or `[...]`, closed at
+// the value's end. The file has no expansion, so a value that only opens with one of those characters, or carries text after the reference
+// (`${{ x }}tail`), is a real password. An unquoted placeholder with spaces inside its brackets (`{{ secret }}`, `<your password>`,
+// `${{ secrets.X }}`) is read whole, up to 200 characters inside the brackets, so it is judged as one value; a real password that opens with `<` and has a
+// `>` later on the same line is read the same way (a named limit).
 // A value in double quotes is read whole, its backslash escapes included (curl and Python read such a token, spaces and all), so two passwords that
 // differ only after a space have two fingerprints; an opening quote with no close reads to the end of the line.
 const NETRC_FILE = /(?:^|[\\/])[._]netrc$/i;
-const NETRC_PASSWORD = /(?:^|\s)password\s+("(?:[^"\\]|\\.)*"?|\S+)/gi;
-const NETRC_REFERENCE = /^(?:\$[A-Z_][A-Z0-9_]*|\$\{[^{}\s]+\}|\$\{\{.*|\{\{.*\}\}|%[A-Za-z_]\w*%|<[^<>]+>|\[[^[\]]+\])$/;
+const NETRC_PASSWORD = /(?:^|\s)password\s+("(?:[^"\\]|\\.)*"?|(?:\$?\{\{[^}]{0,200}\}\}|<[^<>]{0,200}>|\[[^\]]{0,200}\])\S*|\S+)/gi;
+const NETRC_REFERENCE = /^(?:\$[A-Z_][A-Z0-9_]*|\$\{[^{}\s]+\}|\$?\{\{[^}]*\}\}|%[A-Za-z_]\w*%|<[^<>]+>|\[[^[\]]+\])$/;
 // One line of a .netrc file: its password values, in the shape readLine returns. The tree scan and the push scan's added lines both call it.
 const netrcLine = (line) => [...line.matchAll(NETRC_PASSWORD)].filter((m) => !NETRC_REFERENCE.test(m[1].replace(/^"|"$/g, ''))).map((m) => ({ pattern: 'netrc-password', value: m[1] }));
 // Scan a whole text. hits: [{ line, pattern, fp }]. opts.nulDrop: false skips the NUL-removed second reading of each line (default on).

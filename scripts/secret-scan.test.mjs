@@ -1846,7 +1846,11 @@ test('a password in a file named .netrc or _netrc is found, in any form of the f
     assert.strictEqual(scanText('machine h login u pass' + 'word ' + value + '\n', '.netrc').length, 1, `a value that opens with ${value[0]}`);
   }
   for (const token of ['PASS' + 'WORD', 'Pass' + 'word']) assert.strictEqual(scanText('machine h login u ' + token + ' ' + v + '\n', '.netrc').length, 1, token);
-  for (const ref of ['${NETRC_PASS}', '<your-password>', '%NETRC_PASS%', '[redacted]', '${{ secrets.NETRC }}', '"${{ secrets.NETRC }}"']) {
+  // a reference with text after it is a real password, quoted or not; a value of two references with text between them too
+  for (const value of ['"${{ placeholder }}' + v + '"', '${{ placeholder }}' + v, '{{a}}' + v + '{{b}}', '<a>' + v]) {
+    assert.strictEqual(scanText('machine h login u pass' + 'word ' + value + '\n', '.netrc').length, 1, `a reference with a literal tail: ${value.slice(0, 18)}`);
+  }
+  for (const ref of ['${NETRC_PASS}', '<your-password>', '%NETRC_PASS%', '[redacted]', '${{ secrets.NETRC }}', '"${{ secrets.NETRC }}"', '{{ secret }}', '<your password>', '[not set]']) {
     assert.deepStrictEqual(scanText('machine h login u pass' + 'word ' + ref + '\n', '.netrc'), [], `a whole reference: ${ref}`);
   }
   // the push scan reads the same file's added lines the same way, with the tree's fingerprint
