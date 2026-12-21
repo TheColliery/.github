@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { EVENTS, MAX_BODY, BATCH, MAX_LIST_PAGES, verifySignature, classify, buildDigest, handleRequest, runDigest } from './inbox.mjs';
+import { createHash } from 'node:crypto';
+import { EVENTS, IGNORED_TTL, MAX_BODY, BATCH, MAX_LIST_PAGES, verifySignature, classify, buildDigest, handleRequest, runDigest } from './inbox.mjs';
 import worker from './worker.mjs';
 
 const SECRET = 'test-secret-not-real';
@@ -18,7 +19,7 @@ function fakeKv() {
   return {
     store,
     async get(k) { return store.has(k) ? store.get(k).value : null; },
-    async put(k, value, opts = {}) { store.set(k, { value, metadata: opts.metadata }); },
+    async put(k, value, opts = {}) { store.set(k, { value, metadata: opts.metadata, opts }); },
     async delete(k) { store.delete(k); },
     lists: 0,
     async list({ prefix = '', limit = 1000, cursor } = {}) {
@@ -79,8 +80,50 @@ test('runDigest ignores a stray key that has no record and does not delete it', 
   assert.ok(kv.store.has('ev:stray'));
 });
 
-test('the subscribed event list is the eighteen events the org webhook subscribes to, spelled as GitHub spells them', () => {
-  assert.deepEqual([...EVENTS].sort(), ['branch_protection_configuration', 'branch_protection_rule', 'bypass_request_secret_scanning', 'dependabot_alert', 'deploy_key', 'exemption_request_push_ruleset', 'member', 'membership', 'meta', 'org_block', 'organization', 'personal_access_token_request', 'repository', 'repository_advisory', 'repository_ruleset', 'secret_scanning_alert', 'security_and_analysis', 'team']);
+test('the subscribed event list is the eighteen events the org webhook subscribes to, as nineteen names: the bypass event under its subscription and its header spelling', () => {
+  assert.deepEqual([...EVENTS].sort(), ['branch_protection_configuration', 'branch_protection_rule', 'bypass_request_secret_scanning', 'dependabot_alert', 'deploy_key', 'exemption_request_push_ruleset', 'exemption_request_secret_scanning', 'member', 'membership', 'meta', 'org_block', 'organization', 'personal_access_token_request', 'repository', 'repository_advisory', 'repository_ruleset', 'secret_scanning_alert', 'security_and_analysis', 'team']);
+});
+
+// Every name in EVENTS is one GitHub uses, checked against GitHub's own lists, never against our memory of them (UMB4-381). Three sources, each read
+// 2026-12-21; each list is pinned below by its count and a SHA-256 of its sorted names, so changing a list is a second, visible act (moving its pin),
+// never a side effect of a replace-all.
+// GITHUB_DOCS_EVENTS: the event headings of GitHub's "Webhook events and payloads" page, https://docs.github.com/en/webhooks/webhook-events-and-payloads,
+// read through https://docs.github.com/api/article/body?pathname=/en/webhooks/webhook-events-and-payloads (78 event headings; the page's other two
+// headings, "About webhook events and payloads" and "Common payload parameters", are not events).
+const GITHUB_DOCS_EVENTS = [
+  'branch_protection_configuration', 'branch_protection_rule', 'check_run', 'check_suite', 'code_scanning_alert', 'code_scanning_analysis', 'commit_comment', 'create',
+  'custom_property', 'custom_property_values', 'delete', 'dependabot_alert', 'deploy_key', 'deployment', 'deployment_protection_rule', 'deployment_review',
+  'deployment_status', 'discussion', 'discussion_comment', 'fork', 'github_app_authorization', 'gollum', 'installation', 'installation_repositories',
+  'installation_target', 'issue_comment', 'issue_dependencies', 'issue_relates_to', 'issues', 'label', 'marketplace_purchase', 'member',
+  'membership', 'merge_group', 'meta', 'milestone', 'org_block', 'organization', 'package', 'page_build',
+  'personal_access_token_request', 'ping', 'project', 'project_card', 'project_column', 'projects_v2', 'projects_v2_item', 'projects_v2_status_update',
+  'public', 'pull_request', 'pull_request_review', 'pull_request_review_comment', 'pull_request_review_thread', 'push', 'registry_package', 'release',
+  'repository', 'repository_advisory', 'repository_dispatch', 'repository_import', 'repository_ruleset', 'repository_vulnerability_alert', 'secret_scanning_alert', 'secret_scanning_alert_location',
+  'secret_scanning_custom_pattern', 'secret_scanning_scan', 'security_advisory', 'security_and_analysis', 'sponsorship', 'star', 'status', 'sub_issues',
+  'team', 'team_add', 'watch', 'workflow_dispatch', 'workflow_job', 'workflow_run',
+];
+// GITHUB_GHEC_EVENTS: event headings the page above does not carry and its Enterprise Cloud version does, read through
+// https://docs.github.com/api/article/body?pathname=/en/enterprise-cloud@latest/webhooks/webhook-events-and-payloads. Each one's X-GitHub-Event in GitHub's
+// REST description (github/rest-api-description, descriptions/ghec/ghec.json, x-webhooks) is the same name: the header a delivery carries.
+// GITHUB_HOOK_EVENTS: the names GitHub's API returns in the Kolwen-AI org hook's event list that this inbox reads (GET /orgs/Kolwen-AI/hooks/716527745,
+// 200, active, 18 events, read by main 2026-12-21 16:1x). `exemption_request_secret_scanning` is on neither page: it is the subscription spelling of
+// the event whose deliveries carry `bypass_request_secret_scanning`. When the events page adds a name, it moves to GITHUB_DOCS_EVENTS (the test says so).
+const GITHUB_GHEC_EVENTS = ['bypass_request_secret_scanning', 'exemption_request_push_ruleset'];
+const GITHUB_HOOK_EVENTS = ['exemption_request_push_ruleset', 'exemption_request_secret_scanning'];
+const listPin = (names) => `${names.length}:${createHash('sha256').update([...names].sort().join('\n')).digest('hex').slice(0, 16)}`;
+test('every name in EVENTS is on GitHub\'s own event lists: its webhook events page, the page\'s Enterprise Cloud version, or the org hook\'s event list as GitHub\'s API returns it', () => {
+  assert.equal(listPin(GITHUB_DOCS_EVENTS), '78:7928ae2d5ea0e9c0', 'the events page list changed: re-read the page and move this pin in the same edit');
+  assert.equal(listPin(GITHUB_GHEC_EVENTS), '2:de2780daae4bd587', 'the Enterprise Cloud list changed: re-read the page and move this pin in the same edit');
+  assert.equal(listPin(GITHUB_HOOK_EVENTS), '2:b0dda49609f673c9', 'the hook list changed: re-read the hook and move this pin in the same edit');
+  for (const n of [...GITHUB_GHEC_EVENTS, ...GITHUB_HOOK_EVENTS]) assert.ok(!GITHUB_DOCS_EVENTS.includes(n), `${n} is on the events page now: move it to GITHUB_DOCS_EVENTS`);
+  const known = new Set([...GITHUB_DOCS_EVENTS, ...GITHUB_GHEC_EVENTS, ...GITHUB_HOOK_EVENTS]);
+  assert.deepEqual(EVENTS.filter((n) => !known.has(n)), [], 'a name in EVENTS that GitHub does not use: its deliveries would be answered ignored');
+  for (const n of EVENTS) assert.notEqual(classify(n, { action: 'created', repository: { full_name: 'a/b' } }), null, `${n} is read by classify`);
+});
+
+test('a secret scanning bypass delivery is read under its header spelling and its subscription spelling alike', () => {
+  const body = { action: 'created', repository: { full_name: 'a/b' }, sender: { login: 'u' }, exemption_request: { id: 1002, number: 8, status: 'pending' } };
+  for (const name of ['bypass_request_secret_scanning', 'exemption_request_secret_scanning']) assert.equal(classify(name, body).detail, '#8, pending', name);
 });
 
 // The eight security and access events (the owner 2026-12-20). Each fixture is a delivery trimmed from GitHub's documented shape (the docs' payload table; the
@@ -91,7 +134,7 @@ const SECURITY_FIXTURES = [
   { event: 'repository_advisory', detail: 'GHSA-abcd-1234-wxyz, high, published', body: { action: 'published', repository: { full_name: 'TheColliery/Demo', private: false }, organization: { login: 'TheColliery' }, sender: { login: 'reporter1' }, repository_advisory: { ghsa_id: 'GHSA-abcd-1234-wxyz', cve_id: null, summary: PLANT, description: PLANT, severity: 'high', state: 'published', credits: [{ login: PLANT }], vulnerabilities: [{ package: { name: PLANT }, vulnerable_version_range: PLANT }], private_fork: { full_name: PLANT } } } },
   { event: 'secret_scanning_alert', detail: '#191, adafruit_io_key', body: { action: 'created', repository: { full_name: 'TheColliery/Demo' }, organization: { login: 'TheColliery' }, sender: { login: 'github' }, alert: { number: 191, secret_type: 'adafruit_io_key', secret: PLANT, state: 'open', resolution: null, resolution_comment: PLANT, push_protection_bypass_request_comment: PLANT } } },
   { event: 'exemption_request_push_ruleset', detail: '#7, pending', body: { action: 'created', repository: { full_name: 'TheColliery/Demo' }, organization: { login: 'TheColliery' }, sender: { login: 'dev1' }, exemption_request: { id: 1001, number: 7, status: 'pending', requester_login: 'dev1', requester_comment: PLANT, exemption_request_data: { type: 'push_ruleset_bypass', data: [{ ruleset_name: PLANT, total_violations: 1 }] } } } },
-  { event: 'bypass_request_secret_scanning', detail: '#8, pending', body: { action: 'created', repository: { full_name: 'TheColliery/Demo' }, organization: { login: 'TheColliery' }, sender: { login: 'dev2' }, exemption_request: { id: 1002, number: 8, status: 'pending', requester_comment: PLANT, exemption_request_data: { type: 'secret_scanning', data: [{ secret_type: 'x', locations: [{ path: PLANT }], commit: PLANT }] } }, exemption_response: { reviewer_login: 'admin', comment: PLANT } } },
+  { event: 'exemption_request_secret_scanning', detail: '#8, pending', body: { action: 'created', repository: { full_name: 'TheColliery/Demo' }, organization: { login: 'TheColliery' }, sender: { login: 'dev2' }, exemption_request: { id: 1002, number: 8, status: 'pending', requester_comment: PLANT, exemption_request_data: { type: 'secret_scanning', data: [{ secret_type: 'x', locations: [{ path: PLANT }], commit: PLANT }] } }, exemption_response: { reviewer_login: 'admin', comment: PLANT } } },
   { event: 'dependabot_alert', detail: '#20, medium, GHSA-c2qf-rxjj-qqgw', body: { action: 'created', repository: { full_name: 'TheColliery/Demo' }, organization: { login: 'TheColliery' }, sender: { login: 'dependabot[bot]' }, alert: { number: 20, state: 'open', dependency: { package: { name: PLANT } }, security_advisory: { ghsa_id: 'GHSA-c2qf-rxjj-qqgw', severity: 'medium', summary: PLANT, description: PLANT }, security_vulnerability: { severity: 'medium' }, dismissed_comment: PLANT } } },
   { event: 'org_block', detail: 'hacktocat', body: { action: 'blocked', organization: { login: 'TheColliery' }, sender: { login: 'admin' }, blocked_user: { login: 'hacktocat', id: 39652351, type: 'User', email: PLANT, name: PLANT } } },
   { event: 'personal_access_token_request', detail: '#42, zed', body: { action: 'created', organization: { login: 'TheColliery' }, sender: { login: 'zed' }, personal_access_token_request: { id: 42, owner: { login: 'zed', email: PLANT }, token_name: PLANT, permissions_added: { repository: { contents: PLANT } }, repository_selection: 'subset' } } },
@@ -239,11 +282,22 @@ test('handleRequest answers a ping 200 and stores nothing', async () => {
   assert.equal(kv.store.size, 0);
 });
 
-test('handleRequest accepts but does not store an event the inbox does not keep', async () => {
+test('handleRequest accepts but does not keep an event the inbox does not keep; a name outside EVENTS is counted by name alone, a known event\'s filter is not', async () => {
   const kv = fakeKv();
-  assert.equal((await post({ kv, event: 'issues', body: { action: 'opened' } })).status, 202);
-  assert.equal((await post({ kv, event: 'repository', body: { action: 'edited', repository: { full_name: 'a/b' } } })).status, 202);
-  assert.equal(kv.store.size, 0);
+  assert.equal((await post({ kv, event: 'issues', body: { action: 'opened', issue: { title: 'PLANTED-TITLE' } } })).status, 202);
+  assert.equal((await post({ kv, event: 'repository', id: ID(2), body: { action: 'edited', repository: { full_name: 'a/b' } } })).status, 202);
+  assert.deepEqual([...kv.store.keys()], ['ig:' + ID(1)], 'only the unknown name is counted; nothing is kept as an event');
+  assert.deepEqual(kv.store.get('ig:' + ID(1)).metadata, { event: 'issues', at: '2023-11-14T22:13:20.000Z' }, 'the name and the time, never the payload');
+  assert.equal(kv.store.get('ig:' + ID(1)).opts.expirationTtl, 7 * 24 * 3600, 'the key expires on its own after seven days');
+  assert.equal(IGNORED_TTL, 7 * 24 * 3600);
+  await post({ kv, event: 'issues', body: { action: 'opened' } });
+  assert.equal([...kv.store.keys()].length, 1, 'a redelivery is the same key');
+  await post({ kv, event: 'x\t' + 'y'.repeat(80), id: ID(3), body: {} });
+  assert.equal(kv.store.get('ig:' + ID(3)).metadata.event, 'x?' + 'y'.repeat(58), 'a control character is written ? and the name capped');
+  await post({ kv, event: 'push \u00d79, team', id: ID(5), body: {} });
+  assert.equal(kv.store.get('ig:' + ID(5)).metadata.event, 'push??9??team', 'the digest line\'s own punctuation is written ?, so one name never reads as two entries');
+  assert.equal((await post({ kv, event: 'issues', id: ID(4), sig: 'sha256=' + '0'.repeat(64), body: {} })).status, 401);
+  assert.ok(!kv.store.has('ig:' + ID(4)), 'a delivery that fails the MAC is never counted');
 });
 
 test('handleRequest refuses a signed body that is not JSON, and a malformed delivery id, with 400', async () => {
@@ -263,6 +317,79 @@ test('a redelivery of the same delivery id is one record', async () => {
 async function seed(kv, n) {
   for (let i = 1; i <= n; i++) await kv.put('ev:' + ID(i), '1', { metadata: { event: 'repository', action: 'created', scope: 'a/r' + i, sender: 'u', detail: '', at: new Date(1_700_000_000_000 + i * 1000).toISOString() } });
 }
+
+test('buildDigest carries one ignored-events line, names and counts only, and none when nothing was ignored', () => {
+  const rec = { event: 'team', action: 'created', scope: 'O', sender: 'u', detail: 't', at: '2026-10-04T10:00:00.000Z' };
+  const d = buildDigest({ at: 'x', org: 'O', records: [rec], more: 0, ignored: [['issues', 2], ['push', 1]] });
+  assert.ok(d.text.includes('\nignored events: issues \u00d72, push \u00d71\n'), d.text);
+  assert.equal(d.subject, '[O inbox] 1 org event, 3 ignored');
+  const plain = buildDigest({ at: 'x', org: 'O', records: [rec], more: 0 });
+  assert.ok(!plain.text.includes('ignored'));
+  assert.equal(plain.subject, '[O inbox] 1 org event');
+});
+
+test('runDigest sends a digest for ignored deliveries alone, counts them by name, deletes them with the batch, and keeps them when the email fails', async () => {
+  const kv = fakeKv();
+  for (const [i, event] of [[1, 'issues'], [2, 'bypass_request_secret_scanning'], [3, 'issues']]) kv.store.set('ig:' + ID(i), { value: '1', metadata: { event, at: '2026-12-21T00:00:00.000Z' } });
+  const fail = await runDigest({ kv, send: async () => { throw new Error('down'); }, now: 1, to: 't', from: 'f', org: 'O' });
+  assert.equal(fail.emailed, false); assert.equal(fail.ignored, 3);
+  assert.equal([...kv.store.keys()].filter((k) => k.startsWith('ig:')).length, 3, 'a failed send deletes nothing');
+  const mails = [];
+  const out = await runDigest({ kv, send: async (m) => { mails.push(m); }, now: 1, to: 't', from: 'f', org: 'O' });
+  assert.equal(mails.length, 1); assert.equal(out.emailed, true); assert.equal(out.sent, 0); assert.equal(out.ignored, 3);
+  assert.ok(mails[0].text.includes('ignored events: bypass_request_secret_scanning \u00d71, issues \u00d72'), mails[0].text);
+  assert.deepEqual([...kv.store.keys()], ['digest:last']);
+  await seed(kv, 2);
+  kv.store.set('ig:' + ID(9), { value: '1', metadata: { event: 'push', at: '2026-12-21T00:00:00.000Z' } });
+  const both = [];
+  await runDigest({ kv, send: async (m) => { both.push(m); }, now: 1, to: 't', from: 'f', org: 'O' });
+  assert.ok(both[0].subject.includes('2 org events, 1 ignored') && both[0].text.includes('ignored events: push \u00d71'));
+  assert.deepEqual([...kv.store.keys()], ['digest:last']);
+});
+
+test('runDigest walks past an empty ignored-keys page that says the list goes on, within the page cap', async () => {
+  const kv = fakeKv();
+  kv.store.set('ig:' + ID(1), { value: '1', metadata: { event: 'issues', at: '2026-12-21T00:00:00.000Z' } });
+  const list = kv.list.bind(kv);
+  let first = true;
+  kv.list = async (opts) => { if (opts.prefix === 'ig:' && first) { first = false; kv.lists++; return { keys: [], list_complete: false, cursor: '0' }; } return list(opts); };
+  const mails = [];
+  const out = await runDigest({ kv, send: async (m) => { mails.push(m); }, now: 1, to: 't', from: 'f', org: 'O' });
+  assert.equal(out.ignored, 1); assert.equal(mails.length, 1);
+  assert.ok(mails[0].text.includes('ignored events: issues \u00d71'));
+});
+
+test('runDigest reads at most BATCH ignored keys a tick and deletes only those; the rest wait for the next tick', async () => {
+  const kv = fakeKv();
+  const N = 1205;
+  for (let i = 1; i <= N; i++) kv.store.set('ig:' + ID(i), { value: '1', metadata: { event: 'issues', at: '2026-12-21T00:00:00.000Z' } });
+  const mails = [];
+  const out = await runDigest({ kv, send: async (m) => { mails.push(m); }, now: 1, to: 't', from: 'f', org: 'O' });
+  assert.equal(out.ignored, BATCH);
+  assert.ok(mails[0].text.includes(`ignored events: issues \u00d7${BATCH}`), mails[0].text);
+  assert.equal([...kv.store.keys()].filter((k) => k.startsWith('ig:')).length, N - BATCH);
+});
+
+test('runDigest stops the ignored-keys walk at the page cap when every page is empty and says the list goes on', async () => {
+  const kv = fakeKv();
+  const list = kv.list.bind(kv);
+  let igCalls = 0;
+  kv.list = async (opts) => { if (opts.prefix === 'ig:') { igCalls++; return { keys: [], list_complete: false, cursor: String(igCalls) }; } return list(opts); };
+  const out = await runDigest({ kv, send: async () => {}, now: 1, to: 't', from: 'f', org: 'O' });
+  assert.equal(igCalls, MAX_LIST_PAGES, 'stopped at the page cap: ' + igCalls + ' list calls');
+  assert.equal(out.emailed, false);
+});
+
+test('runDigest still deletes a sent batch when the stored digest cannot be written, and reports it', async () => {
+  const kv = fakeKv();
+  await seed(kv, 2);
+  kv.store.set('ig:' + ID(9), { value: '1', metadata: { event: 'push', at: '2026-12-21T00:00:00.000Z' } });
+  const put = kv.put.bind(kv);
+  kv.put = async (k, v, o) => { if (k === 'digest:last') throw Object.assign(new Error('kv down'), { code: 'E_KV' }); return put(k, v, o); };
+  const out = await runDigest({ kv, send: async () => {}, now: 1, to: 't', from: 'f', org: 'O' });
+  assert.equal(out.emailed, true); assert.equal(out.recordError, 'E_KV');
+  assert.deepEqual([...kv.store.keys()], [], 'the sent records and the counted names are gone, so the next tick does not email them again');
+});
 
 test('runDigest with nothing pending sends nothing', async () => {
   const kv = fakeKv(); let sent = 0;
@@ -372,7 +499,7 @@ test('B-3: paging stops at the cap, so a runaway backlog cannot spend the tick o
   const kv = fakeKv();
   for (let i = 1; i <= 5300; i++) kv.store.set('ev:' + ID(i), { value: '1', metadata: { event: 'team', action: 'created', scope: 'O', sender: 'u', detail: 'n', at: '2026-10-04T10:00:00.000Z' } });
   const out = await runDigest({ kv, send: async () => {}, now: 1, to: 't', from: 'f', org: 'O' });
-  assert.equal(kv.lists, MAX_LIST_PAGES, 'stopped at the cap: ' + kv.lists + ' list calls');
+  assert.equal(kv.lists, MAX_LIST_PAGES + 1, 'stopped at the cap, plus the one list call for the ignored names: ' + kv.lists + ' list calls');
   assert.equal(out.pending, MAX_LIST_PAGES * 1000);
   assert.equal(out.sent, BATCH);
 });
