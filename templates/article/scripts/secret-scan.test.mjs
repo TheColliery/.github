@@ -425,8 +425,9 @@ const BS = cc(92);
 // even ten times) passes unless it nears the kill timeout; backtracking steps inside a single regex call, which the meter charges as one span,
 // from the call's start to the end of its match (to the end of the line when it finds none); and any work that is not a regex call. Those last two reach only the hang guard.
 //  - The hang guard: a scan of 200k characters that backtracks without bound never ends, so the child's kill timeout ends it and
-//    `status === 0` fails. Linear scans take a fraction of a second, so the timeout is ~forty times slack, and a quadratic scan of 200k
-//    characters is minutes, far past it.
+//    `status === 0` fails. The timeout is LINEAR_HANG_MS, sized to end a hang and nothing else: the whole child ran in 1.1 s on the canon's
+//    own windows-latest Node 22 leg (run of 677d0ac, 2026-12-20), and a loaded runner has run it past 15 s with no change of its own
+//    (CoalBoard main at c513910, 2026-12-21, a red that the old 15 s clock caused). A quadratic scan of 200k characters is minutes, far past it.
 //  - The work guard: every RegExp.exec call is metered by the characters it had to read (a patched RegExp.prototype.exec sees test,
 //    matchAll, replace and split too), and each shape is scanned at N/2 and at N characters; linear work at most about doubles. A scan
 //    loop that restarts, or re-reads the rest of the line per match, grows about 4x and is caught here, without a clock. The meter
@@ -436,6 +437,10 @@ const BS = cc(92);
 //    failing, because it cannot read past its own pattern's reach), and every piece of work that is not a regex call (string loops,
 //    `indexOf`, slices). A native quadratic loop of that kind is invisible to the meter and is caught only by the kill timeout.
 //    Do not "fix" a shape that reads quadratic without first asking whether the meter or the lib is wrong.
+// The child's clock is a hang guard, never the linearity proof (the work ratio below is that): 90 s is about 80 times the 1.1 s measured above and
+// stays under the article runner's 120 s test clock, so only a hang reaches it. A quadratic regex shape fails the ratio long before; only a
+// quadratic loop the meter cannot see waits for this clock.
+const LINEAR_HANG_MS = 90000;
 test('a 200k-character line dense with key-like names scans in linear work (no catastrophic backtracking)', () => {
   const LIB_URL = new URL('./lib/secret-scan.mjs', import.meta.url).href;
   const script = [
@@ -492,9 +497,9 @@ test('a 200k-character line dense with key-like names scans in linear work (no c
   ].join('\n');
   // Capped at 512 MiB through NODE_OPTIONS: this child builds 200,000-character lines for every shape, and the cap ends it if a shape makes it grow; the timeout bounds its time.
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-    encoding: 'utf8', timeout: 15000, env: childEnv({ NODE_OPTIONS: '--max-old-space-size=512' }),
+    encoding: 'utf8', timeout: LINEAR_HANG_MS, env: childEnv({ NODE_OPTIONS: '--max-old-space-size=512' }),
   });
-  assert.strictEqual(r.status, 0, `every scan must finish inside the kill timeout; status ${r.status}, signal ${r.signal}\n${r.stderr}`);
+  assert.strictEqual(r.status, 0, `every scan must finish before the hang guard (${LINEAR_HANG_MS} ms); status ${r.status}, signal ${r.signal}\n${r.stderr}`);
   const { __reread: reread, ...counts } = JSON.parse(r.stdout);
   assert.ok(reread[1] > 3 * reread[0], `the meter's own control: a deliberate re-read read ${reread[0]} characters at 100k and ${reread[1]} at 200k, which is not the ~4x growth of a quadratic read, so the meter cannot be trusted to see one`);
   for (const [shape, [half, full]] of Object.entries(counts)) {
