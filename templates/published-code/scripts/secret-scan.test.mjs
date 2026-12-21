@@ -1812,6 +1812,12 @@ test('a password in a file named .netrc or _netrc is found, in any form of the f
   assert.notStrictEqual(a.fp, b.fp, 'each value has its own fingerprint');
   for (const name of ['notes.md', 'netrc', 'my.netrc', '.netrc.example', 'docs/.netrc/readme']) assert.deepStrictEqual(scanText(text, name), [], name);
   assert.deepStrictEqual(scanText('machine h login u password $NETRC_PASS\npassword {{secret}}\n', '.netrc'), [], 'a reference names a secret');
+  // a quoted value is read whole, escapes included: two that differ only after a space have two fingerprints, and a quoted reference is a reference
+  const quoted = (v) => scanText('machine h login u pass' + 'word "shared ' + v + '"\n', '.netrc');
+  assert.strictEqual(quoted('example').length, 1);
+  assert.notStrictEqual(quoted('example')[0].fp, quoted(pw)[0].fp, 'the whole quoted value is fingerprinted, not its first word');
+  assert.notStrictEqual(quoted('a\\" b')[0].fp, quoted('a\\" c')[0].fp, 'an escaped quote does not end the value');
+  assert.deepStrictEqual(scanText('password "$NETRC_PASS"\n', '.netrc'), [], 'a quoted reference names a secret');
   // the push scan reads the same file's added lines the same way, with the tree's fingerprint
   const patch = [cc(0) + 'COMMIT ' + 'c'.repeat(40), 'diff --git a/ci/.netrc b/ci/.netrc', '--- a/ci/.netrc', '+++ b/ci/.netrc', '@@ -1,0 +2,1 @@',
     '+machine example.com login ci pass' + 'word ' + pw, 'diff --git a/n.md b/n.md', '--- a/n.md', '+++ b/n.md', '@@ -1,0 +2,1 @@', '+password ' + pw, ''].join('\n');

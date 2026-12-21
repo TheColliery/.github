@@ -523,10 +523,12 @@ export function scanLine(line) {
 // A .netrc file (curl, git, ftp; `_netrc` on Windows) holds `machine <host> login <user> password <value>` with no operator, so the generic rule never
 // reads it. Its `password` token is read in a file of that name only: the same words in prose are English (a measured 2026-12-21 count over 18 trees found
 // every hit of the wider form on a sentence). Any value is reported except a reference (`$`, `<`, `%`, `{`, `[` first), whatever its length or entropy.
+// A value in double quotes is read whole, its backslash escapes included (curl and Python read such a token, spaces and all), so two passwords that
+// differ only after a space have two fingerprints; an opening quote with no close reads to the end of the line.
 const NETRC_FILE = /(?:^|[\\/])[._]netrc$/i;
-const NETRC_PASSWORD = /(?:^|\s)password\s+(\S+)/g;
+const NETRC_PASSWORD = /(?:^|\s)password\s+("(?:[^"\\]|\\.)*"?|\S+)/g;
 // One line of a .netrc file: its password values, in the shape readLine returns. The tree scan and the push scan's added lines both call it.
-const netrcLine = (line) => [...line.matchAll(NETRC_PASSWORD)].filter((m) => !/^[$<%{[]/.test(m[1])).map((m) => ({ pattern: 'netrc-password', value: m[1] }));
+const netrcLine = (line) => [...line.matchAll(NETRC_PASSWORD)].filter((m) => !/^"?[$<%{[]/.test(m[1])).map((m) => ({ pattern: 'netrc-password', value: m[1] }));
 // Scan a whole text. hits: [{ line, pattern, fp }]. opts.nulDrop: false skips the NUL-removed second reading of each line (default on).
 export function scanText(text, file = '', opts = {}) {
   const nulDrop = opts.nulDrop !== false;
