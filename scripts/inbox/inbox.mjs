@@ -141,8 +141,16 @@ export async function runDigest({ kv, send, now, to, from, org }) {
     cursor = res.cursor;
   }
   listed.sort((a, b) => (a.metadata.at < b.metadata.at ? -1 : a.metadata.at > b.metadata.at ? 1 : 0)); // the oldest go first
-  // the ignored deliveries: ONE list call of at most BATCH keys per tick (the rest are counted by the next digest), so the tick's KV calls stay bounded
-  const skipped = (await kv.list({ prefix: 'ig:', limit: BATCH })).keys.filter((k) => k.metadata).slice(0, BATCH);
+  // the ignored deliveries: at most BATCH keys per tick (the rest are counted by the next digest), read page by page within MAX_LIST_PAGES, because KV
+  // may answer a page with no keys and list_complete false (recently deleted keys still to walk past), so one empty page proves nothing
+  const skipped = [];
+  for (let page = 0, next; page < MAX_LIST_PAGES && skipped.length < BATCH; page++) {
+    const res = await kv.list({ prefix: 'ig:', limit: BATCH, cursor: next });
+    skipped.push(...res.keys.filter((k) => k.metadata));
+    if (res.list_complete || !res.cursor) break;
+    next = res.cursor;
+  }
+  skipped.splice(BATCH);
   if (!listed.length && !skipped.length) return { pending: 0, sent: 0, more: 0, ignored: 0, emailed: false };
   const counts = new Map();
   for (const k of skipped) { const name = txt(k.metadata.event, 60) || '(none)'; counts.set(name, (counts.get(name) ?? 0) + 1); }
@@ -153,7 +161,10 @@ export async function runDigest({ kv, send, now, to, from, org }) {
   const digest = buildDigest({ at, org, records: batch.map((k) => k.metadata), more, ignored });
   const out = { pending: listed.length, sent: batch.length, more, ignored: skipped.length, emailed: false };
   try { await send({ to, from, subject: digest.subject, text: digest.text }); out.emailed = true; } catch (e) { out.emailError = String(e?.code ?? e?.message ?? e).slice(0, 120); }
-  await kv.put('digest:last', JSON.stringify({ ...digest.json, subject: digest.subject, text: digest.text, emailed: out.emailed, emailError: out.emailError ?? '' }));
+  // the stored copy is a convenience: a failed write is reported and never stops the deletes below, or a sent batch would be emailed again next tick
+  try {
+    await kv.put('digest:last', JSON.stringify({ ...digest.json, subject: digest.subject, text: digest.text, emailed: out.emailed, emailError: out.emailError ?? '' }));
+  } catch (e) { out.recordError = String(e?.code ?? e?.message ?? e).slice(0, 120); }
   if (out.emailed) await Promise.all([...batch, ...skipped].map((k) => kv.delete(k.name)));
   return out;
 }

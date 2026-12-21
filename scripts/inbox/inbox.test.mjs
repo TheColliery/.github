@@ -329,6 +329,29 @@ test('runDigest sends a digest for ignored deliveries alone, counts them by name
   assert.deepEqual([...kv.store.keys()], ['digest:last']);
 });
 
+test('runDigest walks past an empty ignored-keys page that says the list goes on, within the page cap', async () => {
+  const kv = fakeKv();
+  kv.store.set('ig:' + ID(1), { value: '1', metadata: { event: 'issues', at: '2026-12-21T00:00:00.000Z' } });
+  const list = kv.list.bind(kv);
+  let first = true;
+  kv.list = async (opts) => { if (opts.prefix === 'ig:' && first) { first = false; kv.lists++; return { keys: [], list_complete: false, cursor: '0' }; } return list(opts); };
+  const mails = [];
+  const out = await runDigest({ kv, send: async (m) => { mails.push(m); }, now: 1, to: 't', from: 'f', org: 'O' });
+  assert.equal(out.ignored, 1); assert.equal(mails.length, 1);
+  assert.ok(mails[0].text.includes('ignored events: issues \u00d71'));
+});
+
+test('runDigest still deletes a sent batch when the stored digest cannot be written, and reports it', async () => {
+  const kv = fakeKv();
+  await seed(kv, 2);
+  kv.store.set('ig:' + ID(9), { value: '1', metadata: { event: 'push', at: '2026-12-21T00:00:00.000Z' } });
+  const put = kv.put.bind(kv);
+  kv.put = async (k, v, o) => { if (k === 'digest:last') throw Object.assign(new Error('kv down'), { code: 'E_KV' }); return put(k, v, o); };
+  const out = await runDigest({ kv, send: async () => {}, now: 1, to: 't', from: 'f', org: 'O' });
+  assert.equal(out.emailed, true); assert.equal(out.recordError, 'E_KV');
+  assert.deepEqual([...kv.store.keys()], [], 'the sent records and the counted names are gone, so the next tick does not email them again');
+});
+
 test('runDigest with nothing pending sends nothing', async () => {
   const kv = fakeKv(); let sent = 0;
   const out = await runDigest({ kv, send: async () => { sent++; }, now: 1, to: 't', from: 'f', org: 'O' });
