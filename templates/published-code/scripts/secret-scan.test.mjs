@@ -23,6 +23,7 @@ const SAMPLES = {
   'square-access-token': 'sq0' + 'atp-' + 'A1b2'.repeat(6),
   'square-oauth-secret': 'sq0' + 'csp-' + 'A1b2'.repeat(11),
   'anthropic-api-key': 'sk' + '-ant-' + 'api03-' + 'A1b2'.repeat(10),
+  'cloudflare-api-token': 'cf' + 'ut_' + 'A1b2'.repeat(10) + 'x',
   'openai-style-api-key': 'sk' + '-proj-' + 'A1b2C3'.repeat(7),
   'slack-token': 'xo' + 'xb-' + '1234567890-abcdef',
   'stripe-live-key': 'sk' + '_live_' + 'A1b2'.repeat(7),
@@ -33,7 +34,8 @@ const SAMPLES = {
   'ssh2-private-key': '-'.repeat(4) + ' BEGIN SSH2 ' + 'ENCRYPTED PRIVATE KEY ' + '-'.repeat(4),
   'age-secret-key': 'AGE-SECRET-' + 'KEY' + '-1' + 'QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L'.repeat(2).slice(0, 58),
   'jwk-private-key': '"d": "' + 'A1b2_-'.repeat(8) + '"',
-  'signify-secret-key': 'untrusted' + ' comment: signify secret key',
+  // a signify secret key line: the base64 of `EdBK` and 100 made-up bytes
+  'signify-secret-key': Buffer.concat([Buffer.from('Ed' + 'BK', 'latin1'), Buffer.alloc(100, 0x5a)]).toString('base64'),
   'bip32-private-key': 'x' + 'prv' + 'A1b2C3d4E5'.repeat(11).slice(0, 107),
   'nostr-secret-key': 'nsec' + '1' + 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'.repeat(2).slice(0, 58),
   'wireguard-private-key': 'Private' + 'Key = ' + 'MADEUP'.repeat(7) + 'E=',
@@ -1718,6 +1720,8 @@ test('a hex-only key of 32 or more characters under a secret name is found; a ha
   ]) assert.deepStrictEqual(scanLine(line), [], line);
 });
 
+// a key line: the base64 of a format's algorithm ids and n made-up bytes
+const keyLine = (head, n) => Buffer.concat([Buffer.from(head, 'latin1'), Buffer.from(Array.from({ length: n }, (_, i) => (i * 37 + 11) & 0xff))]).toString('base64');
 test('every private-key container a developer can commit as text is found by its own marker, a made-up body included', () => {
   const D5 = '-'.repeat(5);
   const rows = [
@@ -1725,9 +1729,15 @@ test('every private-key container a developer can commit as text is found by its
     ['putty-private-key', 'PuTTY' + '-User-Key-File-3: ssh-ed25519'],
     ['ssh2-private-key', '-'.repeat(4) + ' BEGIN SSH2 ' + 'ENCRYPTED PRIVATE KEY ' + '-'.repeat(4)],
     ['age-secret-key', 'AGE-SECRET-' + 'KEY' + '-1' + pickFrom(B32_UPPER, 58)],
+    // the post-quantum identity, and both identities in lower case (a Bech32 string is all upper or all lower case)
+    ['age-secret-key', 'AGE-SECRET-' + 'KEY' + '-PQ' + '-1' + pickFrom(B32_UPPER, 58)],
+    ['age-secret-key', ('AGE-SECRET-' + 'KEY' + '-1' + pickFrom(B32_UPPER, 58)).toLowerCase()],
+    ['age-secret-key', ('AGE-SECRET-' + 'KEY' + '-PQ' + '-1' + pickFrom(B32_UPPER, 58)).toLowerCase()],
     ['jwk-private-key', '{"kty": "OKP", "crv": "Ed25519", "d": "' + pickFrom(B64URL_ALPHA, 43) + '"}'],
-    ['signify-secret-key', 'untrusted' + ' comment: minisign encrypted secret key'],
-    ['signify-secret-key', 'untrusted' + ' comment: signify secret key'],
+    // the key line of a signify secret key, and of a minisign one for each signature algorithm, at each format's exact length
+    ['signify-secret-key', keyLine('Ed' + 'BK', 100)],
+    ['signify-secret-key', keyLine('Ed' + 'Sc' + 'B2', 152)],
+    ['signify-secret-key', keyLine('SL' + 'Sc' + 'B2', 152)],
     ['bip32-private-key', 'x' + 'prv' + pickFrom(B58_ALPHA, 107)],
     ['bip32-private-key', 't' + 'prv' + pickFrom(B58_ALPHA, 107)],
     ['nostr-secret-key', 'nsec' + '1' + pickFrom(B32_UPPER, 58).toLowerCase()],
@@ -1745,10 +1755,34 @@ test('every private-key container a developer can commit as text is found by its
   for (const [name, line] of rows) assert.deepStrictEqual(scanLine(line), [name], line.slice(0, 40));
   for (const line of [
     'untrusted' + ' comment: minisign public key 0A1B2C3D', '-'.repeat(4) + ' BEGIN SSH2 PUBLIC KEY ' + '-'.repeat(4),
+    // a comment line is free text: minisign's own signature file names the secret key in it, and the key line decides
+    'untrusted' + ' comment: signature from minisign secret key', 'untrusted' + ' comment: signify secret key',
+    // a signature (legacy `Ed` and prehashed `ED`) and a public key line, and a signify secret line of the wrong length
+    keyLine('Ed', 72), keyLine('E' + 'D', 72), keyLine('Ed', 40), keyLine('Ed' + 'BK', 101), keyLine('Ed' + 'Sc' + 'B2', 153),
+    // a line longer than the format's, which also ends in one `=`
+    keyLine('Ed' + 'BK', 103), keyLine('Ed' + 'Sc' + 'B2', 155),
+    // a mixed-case age string is not Bech32; a recipient is public
+    'AGE-SECRET-' + 'KEY' + '-1' + pickFrom(B32_UPPER, 58).toLowerCase(), 'age1' + pickFrom(B32_UPPER, 58).toLowerCase(),
+    'age1pq1' + pickFrom(B32_UPPER, 58).toLowerCase(),
     'a PuTTY key file opens with PuTTY-User-Key-File and a version', '"d": "short"', 'nsec1 is the prefix of a Nostr secret',
     // a certificate or a public key wrapped in base64 is public
     ...['CERTIFICATE', 'PUBLIC KEY'].map((label) => 'tls.crt: ' + Buffer.from(D5 + 'BEGIN ' + label + D5 + '\nMIIEmadeup').toString('base64')),
   ]) assert.deepStrictEqual(scanLine(line), [], line);
+});
+
+test('a Cloudflare credential is found by its prefix and the 41 characters after it; a shorter run and a page that names the format are not', () => {
+  for (const prefix of ['k', 'ut', 'at']) {
+    assert.deepStrictEqual(scanLine('CF = cf' + prefix + '_' + mixed(41)), ['cloudflare-api-token'], prefix);
+    assert.deepStrictEqual(scanLine('CF = cf' + prefix + '_' + mixed(40)), [], prefix + ' at 40 characters, the checksum missing');
+  }
+  assert.deepStrictEqual(scanLine('a user token reads cf' + 'ut_[40 characters][checksum]'), []);
+  assert.deepStrictEqual(scanLine('x = scf' + 'ut_' + mixed(41)), [], 'a prefix glued to a letter before it');
+});
+
+test('a hex key whose entropy sits between 3 and 3.3 is found: the floor is 3', () => {
+  const v = '1234567ab'.repeat(4).slice(0, 32);
+  assert.ok(shannon(v) > 3 && shannon(v) < 3.3, String(shannon(v)));
+  assert.deepStrictEqual(scanLine(`api_token = ${v}`), ['generic-high-entropy-assignment']);
 });
 
 test('each provider shape is found at its issued floor and in each of its letters, and each generic name and terminator holds', () => {
@@ -1814,7 +1848,9 @@ const CONTAINERS = {
     derSeq([0x02, 0x01, 0x00, 0x02, 0x81, 0x80, ...filler(128), 0x02, 0x03, 1, 0, 1]), // PKCS#1
     derSeq([0x02, 0x01, 0x01, 0x02, 0x81, 0x80, ...filler(128), 0x02, 0x03, 1, 0, 1]), // PKCS#1 multi-prime (RFC 8017: version multi(1), then the modulus)
     derSeq([0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20, ...filler(32)]), // PKCS#8, an Ed25519 shape
-    derSeq([0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32), ...filler(40)]), // SEC1
+    // SEC1 (RFC 5915): the key, then [0] the curve OID (prime256v1) and [1] the public key; and the key alone
+    derSeq([0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32), 0xa0, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0xa1, 0x44, 0x03, 0x42, 0x00, 0x04, ...filler(64)]),
+    derSeq([0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32)]),
     derSeq([0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d, 0x30, 0x00, 0x04, 0x40, ...filler(64)]), // encrypted PKCS#8
   ],
   // a PFX: version 3, then the authSafe ContentInfo, whose type is id-data (1.2.840.113549.1.7.1)
@@ -1842,6 +1878,12 @@ test('a private key kept in a binary container is found from the file\'s own str
     ['text', Buffer.from('0123456789 a plain text file that opens with a digit\n'.repeat(3))],
     // an SNMPv3 message is SEQUENCE { INTEGER 3, SEQUENCE ... } too, with no PFX ContentInfo after the version
     ['an SNMPv3 message', derSeq([0x02, 0x01, 0x03, ...derSeq([0x02, 0x01, 0x01, 0x02, 0x02, 0x05, 0xdc, 0x04, 0x01, 0x04, 0x02, 0x01, 0x03]), 0x04, 0x20, ...filler(32)])],
+    // an RFC 3161 timestamp request: version 1, then the messageImprint SEQUENCE, which opens with a SEQUENCE, not an OID
+    ['an RFC 3161 timestamp request', derSeq([0x02, 0x01, 0x01, ...derSeq([...derSeq([0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00]), 0x04, 0x20, ...filler(32)]), 0x01, 0x01, 0xff])],
+    // SNMPv2c: version 1, the community, then a GetRequest ([0]) or GetNextRequest ([1]) PDU, whose request id is an INTEGER; a short and a key-length community
+    ...[[6, 0xa0], [32, 0xa0], [32, 0xa1]].map(([n, pdu]) => ['an SNMPv2c message, community of ' + n + ', PDU ' + pdu, derSeq([0x02, 0x01, 0x01, 0x04, n, ...Array(n).fill(0x70), pdu, 0x0e, 0x02, 0x04, 1, 2, 3, 4, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00, 0x30, 0x00])]),
+    // a msgpack array of five reads as an old OpenPGP header of tag 5 and a version 4; its algorithm byte is not one RFC 9580 names
+    ['a msgpack array of five', Buffer.from([0x95, 0x00, 0x20, 0x04, 0xa4, 0x61, 0x62, 0x63, 0x64, 0xd9, 0x1e, ...Array(30).fill(0x71)])],
     // a truststore holds trusted certificates only (tag 2), which are public
     ['a JKS truststore', javaStore(0xfeedfeed, 2, [2, 2])],
     ['a JKS version 1 truststore', javaStore(0xfeedfeed, 1, [2])],
@@ -1867,6 +1909,25 @@ test('a key container added as a new file in a pushed commit is found in the pat
   assert.strictEqual(hits.find((h) => h.pattern === 'der-private-key').fp, scanLib.keyContainerHits(bytes, 'k.der')[0].fp);
 });
 
+test('a key container a pushed commit EDITED and a later commit removed is found, judged on the committed file with the tree\'s fingerprint', () => {
+  inTemp((root) => {
+    const d = repoIn(root, 'w');
+    const key = CONTAINERS['der-private-key'][0];
+    // and a Java key store whose edit changes only its second line: that run holds no NUL, only bytes that are not UTF-8
+    const store = (tail) => Buffer.from([0xfe, 0xed, 0xfe, 0xed, 0, 0, 0, 2, ...filler(64), 0x0a, ...Array(20).fill(tail)]);
+    const base = commitIn(d, { 'a.txt': 'hello\n', 'k.der': Buffer.from([0x30, 0x03, 0x02, 0x01, 0x07, 0x0a, ...filler(40)]), 'k.jks': store(0x41) }, 'base');
+    commitIn(d, { 'k.der': key, 'k.jks': store(0xff) }, 'edit');
+    const top = commitIn(d, { 'k.der': null, 'k.jks': null }, 'rm');
+    const hits = scanPushed(refLine(top, base), gitBytesAt(d)).hits.filter((h) => h.pattern === 'der-private-key' || h.pattern === 'java-key-store');
+    assert.deepStrictEqual(hits.map((h) => `${h.kind}:${h.file}:${h.line}:${h.pattern}`).sort(), ['diff:k.der:1:der-private-key', 'diff:k.jks:1:java-key-store']);
+    assert.strictEqual(hits.find((h) => h.file === 'k.der').fp, scanLib.keyContainerHits(key, 'k.der')[0].fp);
+    assert.strictEqual(hits.find((h) => h.file === 'k.jks').fp, scanLib.keyContainerHits(store(0xff), 'k.jks')[0].fp);
+    // a text file's edit is not read as a container
+    const t1 = commitIn(d, { 'a.txt': 'hello again\n' }, 'text');
+    assert.deepStrictEqual(scanPushed(refLine(t1, top), gitBytesAt(d)).hits, []);
+  });
+});
+
 test('an edited key container whose first hunk starts at line 1 is not judged on that hunk: the hunk is a fragment, not the file', () => {
   // the Java key store header with a made-up body: an edit to it yields a first hunk that holds the header and only the changed bytes
   const lines = ['+' + CONTAINERS['java-key-store'][0].toString('latin1').split('\n')[0]];
@@ -1876,4 +1937,47 @@ test('an edited key container whose first hunk starts at line 1 is not judged on
   // with no context lines, an insertion before an existing file's first line is also "@@ -0,0 +1,N @@": only "--- /dev/null" says the file is new
   const top = ['\0COMMIT ' + 'c'.repeat(40), 'diff --git a/k.jks b/k.jks', 'index 1111111..2222222 100644', '--- a/k.jks', '+++ b/k.jks', '@@ -0,0 +1 @@', ...lines, ''].join('\n');
   assert.deepStrictEqual(scanPatch(Buffer.from(top, 'latin1')).filter((h) => h.pattern === 'java-key-store'), []);
+});
+
+// A WIDE OR PUSHED KEY EACH GUARD MUST KEEP: five cases a carrier's review (its F8 and F9) rebuilt, each of which one guard alone decides.
+const u32le = (t) => { const o = Buffer.alloc(t.length * 4); [...t].forEach((c, i) => o.writeUInt32LE(c.codePointAt(0), i * 4)); return o; };
+test('UTF-32 text one stray byte off its alignment is still read as wide text, and its key found', () => {
+  const bytes = Buffer.concat([Buffer.from([0x41]), u32le('api_secret = ' + mixed(30) + '\n')]);
+  assert.ok(scanLib.scanBytes(bytes, 'w.txt').some((h) => h.pattern === 'generic-high-entropy-assignment'), 'the four alignments are all tried');
+});
+test('a key spelled in UTF-16 inside a binary is found by its own literal, a plain sk- key included', () => {
+  const head = Buffer.from(Array.from({ length: 4000 }, (_, i) => (i % 7 === 0 ? 0 : ((i * 37 + 11) % 255) + 1)));
+  const bytes = Buffer.concat([head, Buffer.from(' sk' + '-' + mixed(40) + '\n', 'utf16le')]);
+  assert.ok(scanLib.scanBytes(bytes, 'f.bin').some((h) => h.pattern === 'openai-style-api-key'), 'the spelled-key gate holds the plain prefix');
+});
+test('a pre-push line whose remote object id is not a hex id is refused, never read as a range', () => {
+  assert.throws(() => parsePushRefs('refs/heads/x ' + 'a'.repeat(40) + ' refs/heads/x not-a-sha\n'), /malformed pre-push ref line/);
+});
+test('a merge pushed on a new branch shows its first-parent diff, so a key whose commit sits under a stale remote-tracking ref is still found', () => {
+  inTemp((root) => {
+    const d = repoIn(root, 'w');
+    commitIn(d, { 'a.txt': 'base\n' }, 'base');
+    run(d, ['checkout', '-q', '-b', 'feature']);
+    const k = commitIn(d, { 'leak.txt': 'aws = ' + SAMPLES['aws-access-key-id'] + '\n' }, 'key');
+    run(d, ['update-ref', 'refs/remotes/origin/feature', k]);
+    run(d, ['checkout', '-q', 'main']);
+    commitIn(d, { 'b.txt': 'other\n' }, 'other');
+    run(d, ['merge', '-q', '--no-ff', '-m', 'merge', 'feature']);
+    const m = run(d, ['rev-parse', 'HEAD']).trim();
+    assert.deepStrictEqual(where(scanPushed(refLine(m, ZERO40), gitAt(d)).hits), ['diff:leak.txt:aws-access-key-id']);
+  });
+});
+test('a key in a commit message and the same key in a file named commit-message get different fingerprints', () => {
+  inTemp((root) => {
+    const d = repoIn(root, 'w');
+    const aws = SAMPLES['aws-access-key-id'];
+    fs.writeFileSync(path.join(d, 'commit-message'), 'aws = ' + aws + '\n');
+    run(d, ['add', '-A']);
+    run(d, ['commit', '-q', '-m', 'note ' + aws]);
+    const c = run(d, ['rev-parse', 'HEAD']).trim();
+    const hits = scanPushed(refLine(c, ZERO40), gitAt(d)).hits;
+    const file = hits.find((h) => h.kind === 'diff'), message = hits.find((h) => h.kind === 'message');
+    assert.ok(file && message, JSON.stringify(where(hits)));
+    assert.notStrictEqual(file.fp, message.fp, 'an acknowledgement of the file must not cover the message');
+  });
 });
