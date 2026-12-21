@@ -8,7 +8,7 @@
 
 export const MAX_BODY = 1048576; // GitHub org events are a few KB; a megabyte is far past any real delivery
 export const MAX_LIST_PAGES = 5; // KV list pages (1,000 keys each) one tick reads: past this the rest waits for the next tick, so a runaway backlog cannot spend a tick on list calls
-export const BATCH = 50; // records per digest: keeps one tick's KV calls (1 list + n deletes) well under the Free plan's internal-call budget
+export const BATCH = 50; // records per digest, and ignored names per tick: one tick's KV calls (at most 10 lists, 100 deletes and 1 put) stay well under the Free plan's internal-call budget
 // What the owner's org webhook subscribes to: eighteen subscriptions, ten org-level changes and (the owner 2026-12-20) eight security and access events,
 // held as nineteen names, because GitHub spells one of them two ways. The secret scanning bypass event is SUBSCRIBED as
 // `exemption_request_secret_scanning` (the name GitHub's API returns in the org hook's event list) and DELIVERED with the header
@@ -30,7 +30,9 @@ const enc = new TextEncoder();
 const exemption = (p) => list(num(p.exemption_request?.number ?? p.exemption_request?.id), txt(p.exemption_request?.status, 20));
 // An event name as the digest prints it: GitHub's event names are letters, digits and `_`, so any other character (the digest line's own `,` and `×`,
 // a control character) is written `?`, and one name can never read as two entries.
-const eventName = (s) => String(s ?? '').replace(/[^A-Za-z0-9_]/g, '?').slice(0, 60) || '(none)';
+// NO_EVENT marks a delivery with no event header: it is set once, at the write, and passed through at the read, never cleaned into `?none?`.
+const NO_EVENT = '(none)';
+const eventName = (s) => (s === NO_EVENT ? s : String(s ?? '').replace(/[^A-Za-z0-9_]/g, '?').slice(0, 60) || NO_EVENT);
 // An ignored name's key expires on its own after seven days, so a tick that cannot mail, or a hook ticked wider than EVENTS, cannot fill KV.
 export const IGNORED_TTL = 7 * 24 * 3600;
 const txt = (s, n = 100) => (typeof s === 'string' || typeof s === 'number' ? String(s).replace(CONTROL, ' ').replace(/\s+/g, ' ').trim().slice(0, n) : '');
@@ -158,7 +160,7 @@ export async function runDigest({ kv, send, now, to, from, org }) {
   // may answer a page with no keys and list_complete false (recently deleted keys still to walk past), so one empty page proves nothing
   const skipped = [];
   for (let page = 0, next; page < MAX_LIST_PAGES && skipped.length < BATCH; page++) {
-    const res = await kv.list({ prefix: 'ig:', limit: BATCH, cursor: next });
+    const res = await kv.list({ prefix: 'ig:', limit: BATCH - skipped.length, cursor: next }); // a page that came back short is followed by one asking only for the rest
     skipped.push(...res.keys.filter((k) => k.metadata));
     if (res.list_complete || !res.cursor) break;
     next = res.cursor;

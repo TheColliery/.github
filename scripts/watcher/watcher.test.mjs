@@ -132,6 +132,37 @@ test('fetchSource: a non-2xx status, a thrown fetch and an unreadable body are e
   assert.deepStrictEqual([empty.status, empty.error], ['error', 'no entry found']);
 });
 
+// UMB4-388: a feed cut by its body cap before its first kept entry is an error that names the cap, never a quiet same. The three shapes measured
+// on 2026-12-21, as fixtures (no network): one long first entry (scubagear), a first entry the filter skips that the cap cuts (skillevaluator), and
+// a whole skipped entry with the kept one cut (crush). Each row's own bodyCap reaches its entry.
+const capEntry = (title, size) => `<entry><id>tag:github.com,2008:Repository/1/${title}</id><updated>2026-12-01T00:00:00Z</updated><link rel="alternate" href="https://example.invalid/r/${encodeURIComponent(title)}"/><title>${title}</title><content>${'x'.repeat(size)}</content></entry>`;
+const capFeed = (...entries) => `<?xml version="1.0"?><feed><title>Release notes</title>${entries.join('')}</feed>`;
+const CAP_SHAPES = {
+  scubagear: capFeed(capEntry('v2.0.0', 95000), capEntry('v1.8.0', 100)),
+  skillevaluator: capFeed(capEntry('stable: ci: bump the runner', 70000), capEntry('SkillEvaluator v1.5.0', 20000)),
+  crush: capFeed(capEntry('nightly', 60000), capEntry('v1.1.0', 24000)),
+};
+test('fetchSource: a feed cut by its body cap before its first kept entry is an error that names the cap, never same; each named row reads to its entry (UMB4-388)', async () => {
+  const rows = (await load('thecolliery.mjs')).sources;
+  for (const [id, body] of Object.entries(CAP_SHAPES)) {
+    const row = rows.find((x) => x.id === id);
+    assert.ok(row, id);
+    const { bodyCap, ...atDefault } = row;
+    const cut = await fetchSource(atDefault, { key: 'old', title: 'v0' }, fakeFetch({ [row.url]: { body } }));
+    assert.deepStrictEqual([cut.status, cut.error], ['error', `no entry found inside bodyCap ${BODY_CAP} (the body was cut there)`], `${id} at the default cap`);
+    const reached = await fetchSource(row, undefined, fakeFetch({ [row.url]: { body } }));
+    assert.strictEqual(reached.status, 'new', `${id} at its own bodyCap ${bodyCap}`);
+  }
+});
+
+test('fetchSource: a cut feed whose first ten entries are whole and all ignored is quiet; a cut feed of fewer whole entries is not', async () => {
+  const s = { id: 'a', url: 'https://example.invalid/a.atom', kind: 'atom', ignoreTitle: 'nightly' };
+  const ten = capFeed(...Array.from({ length: 12 }, (_, i) => capEntry('nightly ' + i, 6000)));
+  assert.strictEqual((await fetchSource(s, { key: 'k', title: 'v1' }, fakeFetch({ [s.url]: { body: ten } }))).status, 'same', 'ten whole ignored entries inside the cap: no news');
+  const three = capFeed(...Array.from({ length: 3 }, (_, i) => capEntry('nightly ' + i, 6000)), capEntry('v2.0.0', 70000));
+  assert.strictEqual((await fetchSource(s, { key: 'k', title: 'v1' }, fakeFetch({ [s.url]: { body: three } }))).status, 'error', 'three whole ignored entries, then the cut: no entry found');
+});
+
 test('fetchSource: a feed whose first entries are ALL ignored (an alpha-only run of tags) is quiet, same, never an error', async () => {
   const s = { id: 'a', url: 'https://example.invalid/a.atom', kind: 'atom', ignoreTitle: 'alpha' };
   const r = await fetchSource(s, { key: 'old', title: 'v1' }, fakeFetch({ [s.url]: { body: atom('v2-alpha.1', 'v2-alpha.2') } }));
