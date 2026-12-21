@@ -2228,7 +2228,12 @@ test('a bracketed .netrc placeholder ends at a keyword inside it, so the passwor
   for (const [open, close] of [['<', '>'], ['[', ']'], ['{{', '}}'], ['${{', '}}']]) {
     assert.strictEqual(n('machine a login u pass' + 'word ' + open + v + ' machine b login v pass' + 'word OTHER' + v + close), 2, `two machines, the first password opening with ${open}`);
     assert.strictEqual(n('machine a login u pass' + 'word ' + open + v + ' account a' + close), 1, `one machine, a keyword inside ${open}`);
+    // a keyword is a keyword in any letter case, inside a bracket too
+    assert.strictEqual(n('machine a login u pass' + 'word ' + open + v + ' MACHINE b LOGIN v PASS' + 'WORD OTHER' + v + close), 2, `two machines in upper case, the first password opening with ${open}`);
+    assert.strictEqual(n('machine a login u pass' + 'word ' + open + v + ' Account a' + close), 1, `one machine, a capitalised keyword inside ${open}`);
   }
+  const hunk = (line) => [cc(0) + 'COMMIT ' + 'c'.repeat(40), 'diff --git a/ci/.netrc b/ci/.netrc', '--- a/ci/.netrc', '+++ b/ci/.netrc', '@@ -1,0 +1 @@', '+' + line, ''].join('\n');
+  assert.strictEqual(scanPatch(hunk('machine a login u pass' + 'word {{x} MACHINE b LOGIN v PASS' + 'WORD OTHER' + v + '}}')).length, 2, 'the push: upper-case keywords inside {{');
   assert.strictEqual(n('machine a login u pass' + 'word ' + v + ' machine b login v pass' + 'word OTHER' + v), 2, 'the control: no bracket');
   // the 200-character bound decides what a long spaced placeholder is: past it the value is read only to its first space, and reported
   for (const [open, close] of [['<', '>'], ['[', ']'], ['{{', '}}']]) {

@@ -552,7 +552,7 @@ const NETRC_KEYWORDS = '(?:machine|login|password|account|default|macdef)';
 // before each character inside a bracketed placeholder: not a space that opens a whole-word keyword (the bound keeps each attempt at 200 steps)
 const NETRC_IN = `(?!\\s${NETRC_KEYWORDS}\\s)`;
 const NETRC_VALUE = `"(?:[^"\\\\]|\\\\.)*"?|(?:\\$?\\{\\{(?:${NETRC_IN}(?:[^}]|\\}(?!\\}))){0,200}\\}\\}|<(?:${NETRC_IN}[^<>]){0,200}>|\\[(?:${NETRC_IN}[^\\]]){0,200}\\])\\S*|\\S+`;
-const NETRC_PASSWORD_AT = new RegExp(`\\s*(${NETRC_VALUE})`, 'y'); // a password's value, where the walk stands
+const NETRC_PASSWORD_AT = new RegExp(`\\s*(${NETRC_VALUE})`, 'iy'); // a password's value, where the walk stands; a keyword in any case ends a bracket
 const NETRC_TOKEN_AT = /\s*("(?:[^"\\]|\\.)*"?|\S+)/y; // any other token, where the walk stands
 const NETRC_KEYWORD_TOKEN = new RegExp(`^${NETRC_KEYWORDS}$`, 'i');
 const NETRC_TAKES_VALUE = /^(?:machine|login|password|account|macdef)$/i; // `default` takes none
