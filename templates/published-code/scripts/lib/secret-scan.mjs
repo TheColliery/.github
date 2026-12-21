@@ -31,9 +31,14 @@
 // (a glued run of keys of ONE provider is found, one hit per key, for aws, github classic, google, sendgrid, stripe-live and the PEM header,
 // and as one hit for the open-ended providers (github fine-grained is the exception, see GLUED KEYS); two keys of DIFFERENT providers glued together are not,
 // e.g. aws then github or google then aws: the guards are per provider, a named limit), a hex-only value shorter than 32
-// characters, with dashes, or under a name that says hash (HEX KEYS, below), or a single-case `sk-` body (that pattern requires mixed case), and,
-// in a pushed range, a binary key container that a commit EDITED rather than added and a later commit removed before the push (the push scan
-// judges a container only on a new file's whole content; the tree scan finds one that is still tracked). For the
+// characters, with dashes, or under a name that says hash (HEX KEYS, below), or a single-case `sk-` body (that pattern requires mixed case), and
+// these forms inside a named container: a GnuPG private key written as a canonical s-expression (each token led by its length) or with a line
+// break after its first token, an encrypted PKCS#8 key under a PBES1 scheme, a JWK whose `"d"` value is on the next line, a WireGuard
+// `PresharedKey`, and a Cloudflare token made before its prefixed format; a `password` written in .netrc syntax (no `=` or `:`) in a file not
+// named `.netrc` or `_netrc` (in prose the same words are English, so the rule reads only those files), or one in such a file whose value is on
+// the line after the keyword; and, in a pushed range, a binary key container that a commit EDITED
+// only in printable UTF-8 bytes with no NUL and a later commit removed before the push (the push scan reads an edited file's committed bytes only
+// when a hunk holds a NUL or bytes that are not UTF-8; the tree scan finds one still tracked). For the
 // generic rule only, two residues (THREE STEPS, below): a generic key inside a secret-named value is
 // reported only if the whole value passes the content test; and a secret name glued onto the end
 // of the preceding value, with no whitespace, quote, `,` `;` `)` or `&` between, is read as part
@@ -80,7 +85,7 @@
 // load time, so a gate that scans its own tree scans this file and passes because nothing here
 // matches, never because this file is skipped.
 
-import { Buffer } from 'node:buffer';
+import { Buffer, isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 
 // ------------------------------------------------------------------ PATTERNS
@@ -124,9 +129,9 @@ const STRIPE_KEY = STRIPE_HEAD + b`[A-Za-z0-9]{24,}`;
 // PRIVATE-KEY CONTAINERS WITH NO PEM HEADER. A scanner is judged by the containers it knows, not by one header: each container below has
 // its own marker, and the marker alone names the file a private key, whatever its body holds (a made-up body is found as a real one is).
 // The containers, each with the format's own marker: PuTTY's .ppk (its first line, `PuTTY-User-Key-File-<n>: <type>`), the ssh.com/Tectia
-// SSH2 block (four dashes, `BEGIN SSH2 ... PRIVATE KEY`), an age identity (`AGE-SECRET-KEY-1` and its bech32 body, upper case), a JWK
-// private member (`"d": "<base64url>"`, 40 characters or more), a minisign or signify secret key file (its `untrusted comment:` line names a
-// secret or private key), a BIP-32 extended private key (`xprv`, `tprv` and the other prefixes, then base58), a Nostr secret key (`nsec1`
+// SSH2 block (four dashes, `BEGIN SSH2 ... PRIVATE KEY`), an age identity (`AGE-SECRET-KEY-1`, or the post-quantum
+// `AGE-SECRET-KEY-PQ-1`, and its bech32 body, all upper case or all lower case), a JWK private member (`"d": "<base64url>"`, 40 characters or
+// more), a minisign or signify secret key (its key line: the base64 of the format's algorithm ids at the format's exact length, below), a BIP-32 extended private key (`xprv`, `tprv` and the other prefixes, then base58), a Nostr secret key (`nsec1`
 // and its bech32 body), a WireGuard `PrivateKey = <44 base64>` line (a low-entropy body included, which the generic rule would not judge),
 // and a GnuPG private key in its s-expression form (an open parenthesis, protected-private-key or private-key, then the next open parenthesis).
 // Binary containers are KEY CONTAINERS below.
@@ -136,9 +141,22 @@ const BECH32_LOWER = '[02-9ac-hj-np-z]';
 const BASE58 = '[1-9A-HJ-NP-Za-km-z]';
 const PUTTY_HEAD = b`PuTTY` + b`-User-Key-File-`;
 const SSH2_HEAD = DASH4 + b` BEGIN SSH2 `;
-const AGE_HEAD = b`AGE-SECRET` + b`-KEY-1`;
+// age (C2SP age.md, read 2026-12-21): the X25519 identity's HRP is `AGE-SECRET-KEY-`, the post-quantum one's `AGE-SECRET-KEY-PQ-`, and "Bech32
+// strings can only be all uppercase or all lowercase": both cases are read, a mixed-case string is not Bech32 and is not read. A recipient
+// (`age1`, `age1pq1`, `age1tag1`, `age1tagpq1`) is public and matches neither head.
+const AGE_HEAD = b`AGE-SECRET` + b`-KEY-(?:PQ-)?1`;
+const AGE_HEAD_LOWER = b`age-secret` + b`-key-(?:pq-)?1`;
 const JWK_HEAD = b`"d"`;
-const SIGNIFY_HEAD = b`untrusted` + b` comment: `;
+// A minisign or signify secret key is found by its KEY line, never by its comment line: the comment is free text, and minisign's own signature file
+// names the secret key in it ("signature from minisign secret key"). minisign (jedisct1.github.io/minisign, read 2026-12-21): base64 of
+// signature_algorithm `Ed` or `SL`, kdf_algorithm `Sc` (or two zero bytes, KDFNONE, for a key written without a password: minisign.h and
+// `-W`), cksum_algorithm `B2`, a 32-byte salt, two 8-byte limits and a 104-byte keynum_sk, 158 bytes, so 211 characters and one `=`, the first
+// eight fixed by the first six bytes. signify (OpenBSD signify.c 1.137, struct enckey): `Ed`,
+// `BK`, a 4-byte round count, a 16-byte salt, an 8-byte checksum, an 8-byte key number and a 64-byte secret key, 104 bytes, so 139 characters and
+// one `=`, the first five fixed by `EdBK`. A signature (74 bytes, 100 characters) or a public key (42 bytes, 56 characters) of either tool never
+// has those lengths. LIMIT: a secret key line wrapped or cut is not found.
+const SIGNIFY_HEAD = b`RWRC` + b`S`;
+const MINISIGN_HEAD = b`(?:(?:RWRT|U0xT)Y0` + b`Iy|(?:RWQA|U0wA)AE` + b`Iy)`;
 const BIP32_HEAD = b`[tuvxyzYZUV]` + b`prv`;
 const NSEC_HEAD = b`nsec` + b`1`;
 const WIREGUARD_HEAD = b`Private` + b`Key`;
@@ -165,6 +183,12 @@ export const PATTERNS = Object.freeze([
   { name: 'square-access-token', re: new RegExp(L + b`sq0` + b`atp-[A-Za-z0-9_-]{22,}`) },
   { name: 'square-oauth-secret', re: new RegExp(L + b`sq0` + b`csp-[A-Za-z0-9_-]{43,}`) },
   { name: 'anthropic-api-key', re: new RegExp(L + b`sk` + b`-ant-[A-Za-z0-9_-]{32,}`) },
+  // Cloudflare's prefixed credentials (developers.cloudflare.com/fundamentals/api/get-started/token-formats, updated 2026-10-23, read 2026-12-21):
+  // `cfk_` a global API key, `cfut_` a user API token, `cfat_` an account API token, each "followed by 40 characters and a checksum". The page
+  // states no character set and no checksum length, so the body is any run of 41 or more characters up to a value's end (whitespace, a quote,
+  // `,` `;` `)` `&` `<` `>`), never a set of ours. A token made before the format has no prefix and is not found here; Wrangler's OAuth token
+  // (`cfoat_`) has no stated length and is not read.
+  { name: 'cloudflare-api-token', re: new RegExp(L + b`cf` + b`(?:k|ut|at)_[^\s"'\x60,;)&<>]{41,}`) },
   // `sk-` opens ordinary hyphenated words, so the body must look issued: long, and mixing
   // digits with both letter cases. A 32-char random base62 body lacks one class ~5% of the time;
   // that miss is the price of not flagging every long hyphenated identifier.
@@ -175,9 +199,9 @@ export const PATTERNS = Object.freeze([
   { name: 'private-key-pem', re: new RegExp(DASH5 + b`BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?` + DASH5) },
   { name: 'putty-private-key', re: new RegExp(L + PUTTY_HEAD + b`[0-9]+:[ \t]*[A-Za-z0-9]`) },
   { name: 'ssh2-private-key', re: new RegExp(SSH2_HEAD + b`(?:[A-Z0-9]+ )*PRIVATE KEY ` + DASH4) },
-  { name: 'age-secret-key', re: new RegExp(L + AGE_HEAD + BECH32_UPPER + b`{50,}`) },
+  { name: 'age-secret-key', re: new RegExp(L + b`(?:` + AGE_HEAD + BECH32_UPPER + b`{50,}|` + AGE_HEAD_LOWER + BECH32_LOWER + b`{50,})`) },
   { name: 'jwk-private-key', re: new RegExp(JWK_HEAD + b`[ \t]*:[ \t]*"[A-Za-z0-9_-]{40,}"`) },
-  { name: 'signify-secret-key', re: new RegExp(SIGNIFY_HEAD + b`[^\r\n]{0,80}?\b(?:secret|private) key\b`) },
+  { name: 'signify-secret-key', re: new RegExp(b`(?<![A-Za-z0-9+/])(?:` + SIGNIFY_HEAD + b`[A-Za-z0-9+/]{134}|` + MINISIGN_HEAD + b`[A-Za-z0-9+/]{203})=(?![A-Za-z0-9+/=])`) },
   { name: 'bip32-private-key', re: new RegExp(L + BIP32_HEAD + BASE58 + b`{100,}`) },
   { name: 'nostr-secret-key', re: new RegExp(L + NSEC_HEAD + BECH32_LOWER + b`{58,}`) },
   { name: 'wireguard-private-key', re: new RegExp(b`(?<![A-Za-z0-9_])` + WIREGUARD_HEAD + b`[ \t]*=[ \t]*[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=(?![A-Za-z0-9+/=])`) },
@@ -333,7 +357,10 @@ const isRegexLiteralAt = (line, start) => {
 // NAME's bare `key` alternative matches only at the start of a run that opens the line, as it
 // always has: `key = ...` at the top of a file is a key, `map(key => value)` is not.
 const NAME_RE = new RegExp(NAME, 'i');
-const namesSecret = (name, runStart) => NAME_RE.test(runStart === 0 ? name : ` ${name}`);
+// `auth` as a WHOLE segment of the name (split as HEX KEYS splits it) also names a secret: Docker's config.json member `"auth"` (base64 of
+// user:password), `basic_auth`, `AUTH_VALUE`, `proxyAuth`. A segment, never a substring: `author`, `oauth_state` and `authorization` are other words
+// (an `oauth_token` is named by `token`). Its value is judged like any other: a bare value with no digit, or one that reads as code, stays quiet.
+const namesSecret = (name, runStart) => NAME_RE.test(runStart === 0 ? name : ` ${name}`) || nameSegments(name).includes('auth');
 
 export function shannon(s) {
   const n = s.length;
@@ -494,13 +521,30 @@ export function scanLine(line) {
   return readLine(line).map((h) => h.pattern);
 }
 
+// A .netrc file (curl, git, ftp; `_netrc` on Windows) holds `machine <host> login <user> password <value>` with no operator, so the generic rule never
+// reads it. Its `password` token is read in a file of that name only: the same words in prose are English (a measured 2026-12-21 count over 18 trees found
+// every hit of the wider form on a sentence). The token is read in any case (curl compares it so). Any value is reported, whatever its length or
+// entropy, except one that is WHOLLY one reference: `$NAME` in capitals, `${...}`, `${{ ... }}`, `{{ ... }}`, `%NAME%`, `<...>` or `[...]`, closed at
+// the value's end. The file has no expansion, so a value that only opens with one of those characters, or carries text after the reference
+// (`${{ x }}tail`), is a real password. An unquoted placeholder with spaces inside its brackets (`{{ secret }}`, `<your password>`,
+// `${{ secrets.X }}`) is read whole, up to 200 characters inside the brackets, so it is judged as one value; a real password that opens with `<` and has a
+// `>` later on the same line is read the same way (a named limit).
+// A value in double quotes is read whole, its backslash escapes included (curl and Python read such a token, spaces and all), so two passwords that
+// differ only after a space have two fingerprints; an opening quote with no close reads to the end of the line.
+const NETRC_FILE = /(?:^|[\\/])[._]netrc$/i;
+const NETRC_PASSWORD = /(?:^|\s)password\s+("(?:[^"\\]|\\.)*"?|(?:\$?\{\{[^}]{0,200}\}\}|<[^<>]{0,200}>|\[[^\]]{0,200}\])\S*|\S+)/gi;
+const NETRC_REFERENCE = /^(?:\$[A-Z_][A-Z0-9_]*|\$\{[^{}\s]+\}|\$?\{\{[^}]*\}\}|%[A-Za-z_]\w*%|<[^<>]+>|\[[^[\]]+\])$/;
+// One line of a .netrc file: its password values, in the shape readLine returns. The tree scan and the push scan's added lines both call it.
+const netrcLine = (line) => [...line.matchAll(NETRC_PASSWORD)].filter((m) => !NETRC_REFERENCE.test(m[1].replace(/^"|"$/g, ''))).map((m) => ({ pattern: 'netrc-password', value: m[1] }));
 // Scan a whole text. hits: [{ line, pattern, fp }]. opts.nulDrop: false skips the NUL-removed second reading of each line (default on).
 export function scanText(text, file = '', opts = {}) {
   const nulDrop = opts.nulDrop !== false;
   const hits = [];
   const lines = String(text).split(/\r?\n/);
+  const netrc = NETRC_FILE.test(file);
   for (let i = 0; i < lines.length; i++) {
     for (const h of readLine(lines[i], nulDrop)) hits.push({ line: i + 1, pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) });
+    if (netrc) for (const h of netrcLine(lines[i])) hits.push({ line: i + 1, pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) });
   }
   return hits;
 }
@@ -550,9 +594,10 @@ const SPELLINGS = [
 // run, so a rule added to PATTERNS is never passed over here.
 const SPELL_LITERAL = {
   'aws-access-key-id': AWS_PREFIX, 'github-token': b`gh[pousr]_`, 'github-fine-grained-pat': b`github` + b`_pat_`, 'gitlab-pat': b`gl` + b`pat-`,
-  'sendgrid-api-key': b`S` + b`G\.`, 'square-access-token': b`sq0` + b`atp-`, 'square-oauth-secret': b`sq0` + b`csp-`, 'anthropic-api-key': b`sk` + b`-ant-`,
+  'sendgrid-api-key': b`S` + b`G\.`, 'square-access-token': b`sq0` + b`atp-`, 'square-oauth-secret': b`sq0` + b`csp-`, 'anthropic-api-key': b`sk` + b`-ant-`, 'cloudflare-api-token': b`cf` + b`(?:k|ut|at)_`,
   'openai-style-api-key': b`sk` + b`-`, 'slack-token': b`xo` + b`x`, 'stripe-live-key': STRIPE_HEAD, 'google-api-key': GOOGLE_PREFIX, 'private-key-pem': DASH5 + b`BEGIN `,
-  'putty-private-key': PUTTY_HEAD, 'ssh2-private-key': SSH2_HEAD, 'age-secret-key': AGE_HEAD, 'jwk-private-key': JWK_HEAD, 'signify-secret-key': SIGNIFY_HEAD,
+  'putty-private-key': PUTTY_HEAD, 'ssh2-private-key': SSH2_HEAD, 'age-secret-key': b`(?:` + AGE_HEAD + '|' + AGE_HEAD_LOWER + ')', 'jwk-private-key': JWK_HEAD,
+  'signify-secret-key': b`(?:` + SIGNIFY_HEAD + '|' + MINISIGN_HEAD + ')',
   'bip32-private-key': BIP32_HEAD, 'nostr-secret-key': NSEC_HEAD, 'wireguard-private-key': WIREGUARD_HEAD, 'gnupg-private-key': GNUPG_HEAD,
   'private-key-pem-base64': B64_PEM_HEAD,
 };
@@ -832,8 +877,8 @@ export function scanBytes(bytes, file = '') {
 // 0x0A byte, even inside a wide character, and marks a last line with no line break with a "\ No newline" line), and each run the rule reads as
 // wide text is decoded and scanned, and its UTF-8 reading scanned again with its NULs removed; a run past WIDE_DECODE_MAX_BYTES gets the
 // WIDE_TOO_LARGE hit instead (a new file's run is its whole content, so the fingerprint matches the tree's). A line in a decoded run is numbered
-// from the hunk's first line. The committed file's mark (opts.bomOf, a git read) is read once per file, and only for a run past line 1 that holds a
-// NUL byte; a plain run takes no read. A file whose mark says it is past WIDE_DECODE_MAX_BYTES gets one WIDE_TOO_LARGE hit, keyed by the SHA-256 of its bytes.
+// from the hunk's first line. The committed file (opts.bomOf, a git read) is read once per file, and only for a run of an edited file that holds a
+// NUL byte or bytes that are not UTF-8 (its mark, and the key containers of its whole bytes); a plain UTF-8 run takes no read. A file whose mark says it is past WIDE_DECODE_MAX_BYTES gets one WIDE_TOO_LARGE hit, keyed by the SHA-256 of its bytes.
 // hits: [{ commit, file, line, pattern, fp }]
 function scanPatchWide(bytes, opts) {
   const skip = typeof opts.skipFile === 'function' ? opts.skipFile : null;
@@ -854,6 +899,10 @@ function scanPatchWide(bytes, opts) {
       // the tree's. An edit's first hunk is a fragment of the file (with no context lines, an insertion before line 1 is "-0,0" too), and judging it would
       // name a fingerprint no acknowledgement of the whole file matches
       if (wholeFile && fileHunks === 1) for (const h of keyContainerHits(runBytes, file)) hits.push({ commit, file, line: 1, pattern: h.pattern, fp: h.fp });
+      // An EDITED file's committed post-image is judged instead (opts.bomOf's `containers`, read once per file) when a run holds a NUL or bytes that are
+      // not UTF-8, as a binary file's edit does: a container a commit edited and a later commit removed is found, with the tree's fingerprint for those
+      // bytes (a second hunk of the same file repeats the hit, and scanPatch keeps one).
+      else if (bomOf && (runBytes.includes(0) || !isUtf8(runBytes))) for (const h of markOf().containers ?? []) hits.push({ commit, file, line: 1, pattern: h.pattern, fp: h.fp });
       // The mark sits on line 1: a run holding line 1 carries it in its own bytes. A wide key always carries NUL bytes (ASCII in UTF-16 or UTF-32 does),
       // so a run with none takes no mark and no git call.
       const mark = (fileHunks === 1 && start === 1) || !runBytes.includes(0) ? { kinds: [] } : markOf();
@@ -977,6 +1026,23 @@ function derLength(b, i) {
 // 1.2.840.113549.1.7 (PKCS #7 content types), as a DER OID header and value without its last arc
 const PKCS7_CONTENT_OID = [0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07];
 const startsWith = (b, at, bytes) => at + bytes.length <= b.length && bytes.every((x, k) => b[at + k] === x);
+// Whether the element at b[i] holds, as its first inner byte, one of the tags `firsts`; true when the bytes end before that byte (a first-bytes read).
+function derOpensWith(b, i, ...firsts) {
+  const inner = derLength(b, i + 1);
+  if (!inner) return i + 1 >= b.length;
+  return inner.at >= b.length || firsts.includes(b[inner.at]);
+}
+// A SEC1 ECPrivateKey after its version: the OCTET STRING at b[i], then (before end) nothing, [0] holding ECParameters (RFC 5480: a named curve's
+// OID, an implicit curve's NULL, or a specified curve's SEQUENCE), or [1] holding a BIT STRING.
+function sec1Key(b, i, end) {
+  const key = derLength(b, i + 1);
+  if (!key) return i + 1 >= b.length;
+  const after = key.at + key.len;
+  if (after >= end) return true;
+  if (b[after] === 0xa0) return derOpensWith(b, after, 0x06, 0x05, 0x30);
+  if (b[after] === 0xa1) return derOpensWith(b, after, 0x03);
+  return false;
+}
 // whole: the bytes are the whole file, so the outer SEQUENCE must end exactly at their end; a prefix (the gate's first-bytes probe) is read without that test.
 function derKind(b, whole) {
   if (b[0] !== 0x30) return null;
@@ -986,9 +1052,14 @@ function derKind(b, whole) {
   if (b[at] === 0x02 && b[at + 1] === 0x01) {
     const version = b[at + 2];
     const next = b[at + 3];
-    if (version === 0 && (next === 0x02 || next === 0x30)) return 'der-private-key';
-    // version 1: PKCS#1 multi-prime (RFC 8017, then the modulus INTEGER), SEC1 (then the key OCTET STRING), PKCS#8 v2 (then the algorithm SEQUENCE)
-    if (version === 1 && (next === 0x02 || next === 0x04 || next === 0x30)) return 'der-private-key';
+    // version 0: PKCS#1 (then the modulus INTEGER) or PKCS#8 (then the algorithm SEQUENCE); version 1: PKCS#1 multi-prime (RFC 8017, then the
+    // modulus INTEGER), PKCS#8 v2 (then the algorithm SEQUENCE) or SEC1 (then the key OCTET STRING). An algorithm SEQUENCE opens with its OID: an
+    // RFC 3161 timestamp request is SEQUENCE { INTEGER 1, SEQUENCE { SEQUENCE ...} } and is not a key. A SEC1 key (RFC 5915) holds its key and then
+    // nothing, [0] parameters or [1] a public key (a BIT STRING): an SNMPv2c message is
+    // SEQUENCE { INTEGER 1, OCTET STRING community, a PDU } and is not a key. A first-bytes read that ends before the deciding byte keeps the file.
+    if ((version === 0 || version === 1) && next === 0x02) return 'der-private-key';
+    if ((version === 0 || version === 1) && next === 0x30) return derOpensWith(b, at + 3, 0x06) ? 'der-private-key' : null;
+    if (version === 1 && next === 0x04) return sec1Key(b, at + 3, Math.min(outer.at + outer.len, b.length)) ? 'der-private-key' : null;
     // version 3: a PFX (RFC 7292) only when the authSafe ContentInfo follows, typed id-data or id-signedData (1.2.840.113549.1.7.1 or .2); an
     // SNMPv3 message is SEQUENCE { INTEGER 3, SEQUENCE ... } too, and its SEQUENCE opens with an INTEGER
     if (version === 3 && next === 0x30) {
@@ -1003,6 +1074,9 @@ function derKind(b, whole) {
   const oid = derLength(b, alg.at + 1);
   return oid && ENCRYPTED_PKCS8_OIDS.some((o) => startsWith(b, oid.at, o)) ? 'der-private-key' : null;
 }
+// RFC 9580 section 9.1: RSA (1, 2, 3), Elgamal (16), DSA (17), ECDH (18), ECDSA (19), the retired Elgamal sign-or-encrypt (20), EdDSALegacy (22),
+// X25519 (25), X448 (26), Ed25519 (27), Ed448 (28).
+const PGP_KEY_ALGORITHMS = new Set([1, 2, 3, 16, 17, 18, 19, 20, 22, 25, 26, 27, 28]);
 // whole: as for derKind, the packet must fit inside the file.
 function pgpKind(b, whole) {
   const h = b[0];
@@ -1022,7 +1096,11 @@ function pgpKind(b, whole) {
     body = 1 + n;
   } else return null;
   if ((tag !== 5 && tag !== 7) || len < 12 || (whole && body + len > b.length)) return null;
-  return b[body] >= 3 && b[body] <= 6 ? 'pgp-private-key' : null;
+  if (b[body] < 3 || b[body] > 6) return null;
+  // the public-key algorithm id follows the version and a 4-byte time (and, in version 3, a 2-byte validity): an id RFC 9580's table names, or the
+  // bytes end first (a first-bytes read). Any other byte is not a key packet: a msgpack array of five reads as the old header of tag 5.
+  const alg = body + (b[body] === 3 ? 7 : 5);
+  return alg >= b.length || PGP_KEY_ALGORITHMS.has(b[alg]) ? 'pgp-private-key' : null;
 }
 // A Java key store (JKS or JCEKS) whose every entry is a trusted certificate (tag 2) holds nothing secret: a truststore. The walk follows
 // sun.security.provider.JavaKeyStore's layout (count; per entry a tag, an alias, a date and, for tag 2, a certificate type (version 2) and its
@@ -1074,7 +1152,7 @@ export function keyContainerAt(prefix) {
 // and the caller's explicit choice (e.g. a path it knows is a genuine binary). A skip decided by a NAME alone is a hole: a text file
 // named like a binary carries its secrets past the scan. Decide "binary" from the content, with looksBinary above.
 // A patch held as BYTES (the caller's git(args, { buffer: true }) returned a Buffer) is also read as wide text, hunk by hunk; a patch held as a
-// string is read as it always was. opts.bomOf(commit, file) gives a file's committed mark ({ kinds } or { tooLarge }; scanPushed supplies it). The wide reading adds only a key (by commit, file, pattern and fingerprint) the UTF-8 reading did not find.
+// string is read as it always was. opts.bomOf(commit, file) gives a file's committed mark ({ kinds } or { tooLarge }, each with `containers`, the key containers of the whole committed file; scanPushed supplies it). The wide reading adds only a key (by commit, file, pattern and fingerprint) the UTF-8 reading did not find.
 export function scanPatch(patch, opts = {}) {
   if (!Buffer.isBuffer(patch)) return scanPatchText(patch, opts, true);
   const hits = scanPatchText(patch.toString('utf8'), opts, false);
@@ -1109,7 +1187,9 @@ function scanPatchText(patch, opts, nulDrop) {
     }
     if (inHeader) continue;
     if (l.startsWith('+') && file !== null) {
-      for (const h of readLine(l.slice(1), nulDrop)) hits.push({ commit, file, line: lineNo, pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) });
+      const found = readLine(l.slice(1), nulDrop);
+      if (NETRC_FILE.test(file)) found.push(...netrcLine(l.slice(1)));
+      for (const h of found) hits.push({ commit, file, line: lineNo, pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) });
       lineNo++;
     }
   }
@@ -1227,7 +1307,8 @@ export function scanPushed(stdinText, git, opts = {}) {
   const bareUrl = opts.bareUrl === true;
   const hasCommit = holdsCommit(git);
   // The committed file's mark (its byte-order mark): a patch's zero-context hunk does not carry a mark on an unchanged line 1. Read once per file, and
-  // only for a run past line 1 that holds a NUL byte (see scanPatchWide): one git call, cat-file blob, which returns the whole blob (git has no head
+  // only for a run of an edited file that holds a NUL byte or bytes that are not UTF-8 (see scanPatchWide; the same read gives the key containers of
+  // the whole committed file): one git call, cat-file blob, which returns the whole blob (git has no head
   // read), so a blob past the caller's git buffer throws and the scan fails. A marked blob past WIDE_DECODE_MAX_BYTES is not decoded: it gets the
   // fail-closed WIDE_TOO_LARGE hit, keyed by the SHA-256 of its bytes, the tree scan's key for the same file (before that change, its git blob id, a second fingerprint
   // for one file). An unmarked blob past the bound passes on its bytes, as the tree scan passes it.
@@ -1236,13 +1317,14 @@ export function scanPushed(stdinText, git, opts = {}) {
     const head = git([...NO_REPLACE, 'cat-file', 'blob', spec], { buffer: true });
     if (!Buffer.isBuffer(head)) { const e = new Error('the committed file could not be read as bytes'); e.code = 'EBOMREAD'; throw e; }
     const kinds = bomKinds(head);
-    if (kinds.length && head.length > WIDE_DECODE_MAX_BYTES) return { tooLarge: createHash('sha256').update(head).digest('hex') }; // The tree scan's key for the same bytes
-    if (!kinds.length) return { kinds };
+    const containers = keyContainerHits(head, file);
+    if (kinds.length && head.length > WIDE_DECODE_MAX_BYTES) return { tooLarge: createHash('sha256').update(head).digest('hex'), containers }; // The tree scan's key for the same bytes
+    if (!kinds.length) return { kinds, containers };
     // A hunk's start is git's line number, which counts every 0x0A byte, one inside a wide character too, so it can sit past the decoded line a reader
     // sees. The mark gives the file's layout; its line map turns a raw line of the committed file into the decoded line where its bytes sit (as scanBytes maps a raw hit).
     const breaks = [];
     for (let i = head.indexOf(0x0a); i >= 0; i = head.indexOf(0x0a, i + 1)) breaks.push(i);
-    return { kinds, lineOf: decodedLineMap(head, breaks, { width: kinds[0] === 'utf32' ? 4 : 2, offset: 0, le: head[0] === 0xff }) };
+    return { kinds, containers, lineOf: decodedLineMap(head, breaks, { width: kinds[0] === 'utf32' ? 4 : 2, offset: 0, le: head[0] === 0xff }) };
   };
   // FAIL CLOSED on a pushed object that is not a commit. `rev-list` returns NOTHING, with no error,
   // for a blob, a tree, or a tag of either, so a range scan would pass it unread
