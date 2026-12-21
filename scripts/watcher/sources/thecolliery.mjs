@@ -29,7 +29,8 @@ export default {
     { id: 'qwen-code', name: 'Qwen Code', url: 'https://registry.npmjs.org/@qwen-code/qwen-code/latest', kind: 'raw', everyHours: 6 },
     { id: 'openhands', name: 'OpenHands', url: 'https://github.com/OpenHands/OpenHands/releases.atom', kind: 'atom', everyHours: 6, ignoreTitle: '-r[0-9]+$' },
     { id: 'mistral-vibe', name: 'Mistral Vibe', url: 'https://github.com/mistralai/mistral-vibe/releases.atom', kind: 'atom', everyHours: 6, tier: 'cold' },
-    { id: 'crush', name: 'Crush', url: 'https://github.com/charmbracelet/crush/releases.atom', kind: 'atom', everyHours: 12, ignoreTitle: 'nightly' },
+    // crush, skillevaluator and scubagear read to 192 KB: their first kept entry ended at 84,287, 91,319 and 95,627 bytes on 2026-12-21, past the 64 KB default (UMB4-388)
+    { id: 'crush', name: 'Crush', url: 'https://github.com/charmbracelet/crush/releases.atom', kind: 'atom', everyHours: 12, ignoreTitle: 'nightly', bodyCap: 196608 },
     { id: 'zed', name: 'Zed', url: 'https://github.com/zed-industries/zed/releases.atom', kind: 'atom', everyHours: 12, ignoreTitle: 'nightly|staging|-pre|^[a-z]+-v' },
     // the Coal* editor's survey (2026-11-19a): Jules leaves after 2026-12-31, a dated drop (the cron stops reading it on 2027-01-01; the row is deleted later)
     { id: 'jules', name: 'Google Jules', url: 'https://jules.google/docs/changelog.md', kind: 'raw', everyHours: 12, until: '2026-12-31' },
@@ -47,13 +48,13 @@ export default {
     // the Coal* editor's survey (2026-11-19a): the releases feed (claude-code, cold) omits the hook and -p lines that CHANGELOG.md carries; keyed on its newest version heading, so an edit inside an entry is no news
     { id: 'claude-code-changelog', name: 'Claude Code (CHANGELOG.md)', url: 'https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md', kind: 'raw', keyPattern: '## \\d+\\.\\d+\\.\\d+', everyHours: 24 },
     // CWK3-020 (a), main's ruling 2026-11-27 (order 27e): the detector for the SkillEvaluator mover row; only a release title is news, a `stable:` channel commit and a bare tag are not
-    { id: 'skillevaluator', name: 'NVIDIA SkillEvaluator', url: 'https://github.com/NVIDIA/SkillEvaluator/releases.atom', kind: 'atom', everyHours: 24, ignoreTitle: '^(?!SkillEvaluator v\\d)' },
+    { id: 'skillevaluator', name: 'NVIDIA SkillEvaluator', url: 'https://github.com/NVIDIA/SkillEvaluator/releases.atom', kind: 'atom', everyHours: 24, ignoreTitle: '^(?!SkillEvaluator v\\d)', bodyCap: 196608 },
     // UMB4-120 (the owner's BB-640, 2026-11-28): a new IANA tz release, the day it is published, because a refund window ends in the customer's own zone and a rule change inside an open window moves its end.
     // The maintainer's tags feed (public, no token, read 2026-11-28: HTTP 200, ten entries, every title a bare tag of four digits and a letter); only such a tag is news, a release candidate or any other tag is not.
     { id: 'iana-tz', name: 'IANA tz database releases', url: 'https://github.com/eggert/tz/tags.atom', kind: 'atom', everyHours: 24, ignoreTitle: '^(?!\\d{4}[a-z]{1,2}$)' },
     // UMB4-122 (a) (the owner 2026-11-28): a new release of CISA's ScubaGear, the week it is published. The SCuBA Microsoft 365 baselines live in the same repository as the tool and change with its releases (v2.0.0, 2026-10-22,
     // retired the Defender baseline into the Security Suite baseline), and the Kolwen tenant checklist is a snapshot of one baseline version. The releases feed is public, no token (read 2026-11-29: HTTP 200, ten entries, every title a bare tag).
-    { id: 'scubagear', name: 'CISA ScubaGear releases (the SCuBA Microsoft 365 baselines)', url: 'https://github.com/cisagov/ScubaGear/releases.atom', kind: 'atom', everyHours: 24 },
+    { id: 'scubagear', name: 'CISA ScubaGear releases (the SCuBA Microsoft 365 baselines)', url: 'https://github.com/cisagov/ScubaGear/releases.atom', kind: 'atom', everyHours: 24, bodyCap: 196608 },
     // UMB4-230 (the owner 2026-12-06 11:2x): Claude's product-wide changelog, "New features and improvements across Claude" (20 entries on its first page, each at /changelog/<slug>; no feed: /changelog/rss.xml, /feed,
     // .md and /rss each 404, read 2026-12-06). One HTML page of ~700 KB whose first entry link stands at ~78 KB, so the row reads further than the default 64 KB (bodyCap) and keys on the newest entry's OWN slug
     // (an entry is news once while it is among the source's last eight keys, whatever its heading says; the watcher keeps eight, so a slug that falls out of them and becomes newest again is reported again); a page whose first link leaves the cap is a loud "no entry found". The page lists newest first (read 2026-12-06: Dec 4, 2026 first). Every 6 hours, like the platform changelogs.

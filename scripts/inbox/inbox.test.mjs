@@ -374,10 +374,39 @@ test('runDigest stops the ignored-keys walk at the page cap when every page is e
   const kv = fakeKv();
   const list = kv.list.bind(kv);
   let igCalls = 0;
-  kv.list = async (opts) => { if (opts.prefix === 'ig:') { igCalls++; return { keys: [], list_complete: false, cursor: String(igCalls) }; } return list(opts); };
+  // bounded: with the cap gone the walk would never end, so the fake fails the test at 50 calls instead of hanging it
+  kv.list = async (opts) => { if (opts.prefix === 'ig:') { if (++igCalls > 50) throw new Error('the ignored-keys walk did not stop at its page cap'); return { keys: [], list_complete: false, cursor: String(igCalls) }; } return list(opts); };
   const out = await runDigest({ kv, send: async () => {}, now: 1, to: 't', from: 'f', org: 'O' });
   assert.equal(igCalls, MAX_LIST_PAGES, 'stopped at the page cap: ' + igCalls + ' list calls');
   assert.equal(out.emailed, false);
+});
+
+test('runDigest asks a page that follows a short one only for what is left of the 50, and reads 50 ignored keys in all', async () => {
+  const kv = fakeKv();
+  for (let i = 1; i <= 120; i++) kv.store.set('ig:' + ID(i), { value: '1', metadata: { event: 'issues', at: '2026-12-21T00:00:00.000Z' } });
+  const list = kv.list.bind(kv);
+  const limits = [];
+  let first = true;
+  kv.list = async (opts) => {
+    if (opts.prefix !== 'ig:') return list(opts);
+    limits.push(opts.limit);
+    if (first) { first = false; const page = await list({ ...opts, limit: 30 }); return { ...page, list_complete: false, cursor: page.cursor }; } // KV may return a short page
+    return list(opts);
+  };
+  const out = await runDigest({ kv, send: async () => {}, now: 1, to: 't', from: 'f', org: 'O' });
+  assert.deepStrictEqual(limits, [BATCH, BATCH - 30]);
+  assert.equal(out.ignored, BATCH);
+  assert.equal([...kv.store.keys()].filter((k) => k.startsWith('ig:')).length, 120 - BATCH);
+});
+
+test('a delivery with no event header is counted as (none), and a name stored by an older write is cleaned when it is read', async () => {
+  const kv = fakeKv();
+  await post({ kv, event: '', id: ID(1), body: {} });
+  assert.equal(kv.store.get('ig:' + ID(1)).metadata.event, '(none)');
+  kv.store.set('ig:' + ID(2), { value: '1', metadata: { event: 'push \u00d79, team', at: '2026-12-21T00:00:00.000Z' } });
+  const mails = [];
+  await runDigest({ kv, send: async (m) => { mails.push(m); }, now: 1, to: 't', from: 'f', org: 'O' });
+  assert.ok(mails[0].text.includes('ignored events: (none) \u00d71, push??9??team \u00d71'), mails[0].text);
 });
 
 test('runDigest still deletes a sent batch when the stored digest cannot be written, and reports it', async () => {

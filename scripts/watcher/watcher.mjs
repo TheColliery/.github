@@ -8,7 +8,7 @@
 // So a body is read to BODY_CAP bytes only, a feed is scanned for ENTRY_LOOKAHEAD entries, and validateConfig() holds maxPerRun under the subrequest budget.
 
 export const USER_AGENT = 'TheColliery-change-watcher/1 (+https://thecolliery.org)';
-export const BODY_CAP = 65536; // GitHub atom feeds run 6-780 KB with the newest entry first; 64 KB reaches the first stable entry of every list we ship
+export const BODY_CAP = 65536; // GitHub atom feeds run 6-780 KB with the newest entry first; 64 KB reaches the first kept entry of every feed we ship but three, which carry their own bodyCap (measured 2026-12-21, UMB4-388)
 // A source may read further than the default with `bodyCap` (UMB4-230): Claude's product-wide changelog is one HTML page of ~700 KB whose first entry link stands at ~78 KB. The ceiling keeps one source's
 // decode and scan inside the Free plan's 10 ms CPU per run (unmeasured, ANTENNA.md section 3); a page whose entry sits past its bodyCap is a loud `no entry found`, never a silent same.
 export const BODY_CAP_MAX = 262144;
@@ -43,10 +43,11 @@ const clean = (s) => entities(stripTags(unwrap(s))).replace(/\s+/g, ' ').trim();
 const tag = (block, name) => { const m = new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`, 'i').exec(block); return m ? clean(m[1]) : ''; };
 
 // atom or RSS: the first entry whose title is not ignored.
+const FEED_ENTRY = /<(entry|item)[\s>][\s\S]*?<\/\1>/gi; // one whole entry; matchAll copies it, so its lastIndex is never shared
 export function parseFeed(text, { ignoreTitle } = {}) {
   const skip = ignoreTitle ? new RegExp(ignoreTitle, 'i') : null;
   let seen = 0;
-  for (const m of text.matchAll(/<(entry|item)[\s>][\s\S]*?<\/\1>/gi)) {
+  for (const m of text.matchAll(FEED_ENTRY)) {
     if (seen++ >= ENTRY_LOOKAHEAD) break;
     const block = m[0];
     const title = tag(block, 'title');
@@ -146,20 +147,31 @@ export function pickRun(sources, hourNumber, max) {
   return { run: due.slice(0, max), deferred: due.slice(max) };
 }
 
+// The body to `cap` bytes, and whether it was cut there (the stream had more, or filled the cap exactly: read as cut, the side that cannot hide an entry).
 async function readCapped(response, cap = BODY_CAP) {
   const reader = response.body.getReader();
-  const chunks = []; let got = 0;
+  const chunks = []; let got = 0; let ended = false;
   while (got < cap) {
     const { done, value } = await reader.read();
-    if (done) break;
+    if (done) { ended = true; break; }
     chunks.push(value); got += value.length;
   }
   reader.cancel().catch(() => {});
   const all = new Uint8Array(got);
   let at = 0;
   for (const c of chunks) { all.set(c, at); at += c.length; }
-  return new TextDecoder().decode(all.subarray(0, cap));
+  return { text: new TextDecoder().decode(all.subarray(0, cap)), cut: !ended };
 }
+
+// "No new entry" against "no entry found" (UMB4-388): a feed whose entries are all ignored has no news, but only when every entry the reader is
+// owed was read whole: the whole feed, or the first ENTRY_LOOKAHEAD entries. A feed cut by its cap before its first kept entry is not quiet: the
+// kept entry may stand past the cut, and reading `same` there would hide every release for good.
+const feedIsQuiet = (source, body, cut) => {
+  if (source.kind !== 'atom' && source.kind !== 'rss') return false;
+  let whole = 0;
+  for (const _ of body.matchAll(FEED_ENTRY)) if (++whole >= ENTRY_LOOKAHEAD) break;
+  return whole > 0 && (!cut || whole >= ENTRY_LOOKAHEAD);
+};
 
 // one source, one conditional GET. Never throws: a failure is a result.
 export async function fetchSource(source, prev, fetchFn) {
@@ -170,10 +182,12 @@ export async function fetchSource(source, prev, fetchFn) {
     const r = await fetchFn(source.url, { headers, redirect: 'follow', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
     if (r.status === 304) return { source, status: 'same' };
     if (!r.ok) return { source, status: 'error', error: 'HTTP ' + r.status };
-    const body = await readCapped(r, source.bodyCap ?? BODY_CAP);
+    const cap = source.bodyCap ?? BODY_CAP;
+    const { text: body, cut } = await readCapped(r, cap);
     const found = await keyFor(source, body, prev);
-    // a feed of nothing but ignored entries (an alpha-only run of tags) has no news: quiet, not broken
-    if (!found) return (source.kind === 'atom' || source.kind === 'rss') && /<(entry|item)[\s>]/i.test(body) ? { source, status: 'same' } : { source, status: 'error', error: 'no entry found' };
+    // a feed of nothing but ignored entries (an alpha-only run of tags) has no news: quiet, not broken; a body cut before any kept entry is an error
+    // that names the cap, so the digest reports it once it repeats (feedIsQuiet)
+    if (!found) return feedIsQuiet(source, body, cut) ? { source, status: 'same' } : { source, status: 'error', error: cut ? `no entry found inside bodyCap ${cap} (the body was cut there)` : 'no entry found' };
     const base = { source, key: found.key, to: found.title.slice(0, TITLE_CAP), link: found.link, etag: r.headers.get('etag') || '', lastModified: r.headers.get('last-modified') || '' };
     if (!prev?.key) return { ...base, status: 'new' };
     if (prev.key === found.key) return { ...base, status: 'same' };
