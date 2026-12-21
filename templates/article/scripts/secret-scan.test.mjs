@@ -1738,6 +1738,9 @@ test('every private-key container a developer can commit as text is found by its
     ['signify-secret-key', keyLine('Ed' + 'BK', 100)],
     ['signify-secret-key', keyLine('Ed' + 'Sc' + 'B2', 152)],
     ['signify-secret-key', keyLine('SL' + 'Sc' + 'B2', 152)],
+    // a minisign key written without a password (`-W`): its kdf_algorithm is two zero bytes
+    ['signify-secret-key', keyLine('Ed' + cc(0) + cc(0) + 'B2', 152)],
+    ['signify-secret-key', keyLine('SL' + cc(0) + cc(0) + 'B2', 152)],
     ['bip32-private-key', 'x' + 'prv' + pickFrom(B58_ALPHA, 107)],
     ['bip32-private-key', 't' + 'prv' + pickFrom(B58_ALPHA, 107)],
     ['nostr-secret-key', 'nsec' + '1' + pickFrom(B32_UPPER, 58).toLowerCase()],
@@ -1770,6 +1773,7 @@ test('every private-key container a developer can commit as text is found by its
   ]) assert.deepStrictEqual(scanLine(line), [], line);
 });
 
+// Each value below is split inside its prefix (`'cf' + prefix`), so no line of this file holds the shape it tests; the split is not a missing space.
 test('a Cloudflare credential is found by its prefix and the 41 characters after it; a shorter run and a page that names the format are not', () => {
   for (const prefix of ['k', 'ut', 'at']) {
     assert.deepStrictEqual(scanLine('CF = cf' + prefix + '_' + mixed(41)), ['cloudflare-api-token'], prefix);
@@ -1851,6 +1855,9 @@ const CONTAINERS = {
     // SEC1 (RFC 5915): the key, then [0] the curve OID (prime256v1) and [1] the public key; and the key alone
     derSeq([0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32), 0xa0, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0xa1, 0x44, 0x03, 0x42, 0x00, 0x04, ...filler(64)]),
     derSeq([0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32)]),
+    // SEC1 with a specified curve ([0] holding a SEQUENCE) and with an implicit curve ([0] holding NULL)
+    derSeq([0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32), 0xa0, 0x07, 0x30, 0x05, 0x02, 0x01, 0x01, 0x30, 0x00]),
+    derSeq([0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32), 0xa0, 0x02, 0x05, 0x00]),
     derSeq([0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d, 0x30, 0x00, 0x04, 0x40, ...filler(64)]), // encrypted PKCS#8
   ],
   // a PFX: version 3, then the authSafe ContentInfo, whose type is id-data (1.2.840.113549.1.7.1)

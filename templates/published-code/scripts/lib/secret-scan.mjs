@@ -34,7 +34,9 @@
 // characters, with dashes, or under a name that says hash (HEX KEYS, below), or a single-case `sk-` body (that pattern requires mixed case), and
 // these forms inside a named container: a GnuPG private key written as a canonical s-expression (each token led by its length) or with a line
 // break after its first token, an encrypted PKCS#8 key under a PBES1 scheme, a JWK whose `"d"` value is on the next line, a WireGuard
-// `PresharedKey`, and a Cloudflare token made before its prefixed format. For the
+// `PresharedKey`, and a Cloudflare token made before its prefixed format; and, in a pushed range, a binary key container that a commit EDITED
+// only in printable UTF-8 bytes with no NUL and a later commit removed before the push (the push scan reads an edited file's committed bytes only
+// when a hunk holds a NUL or bytes that are not UTF-8; the tree scan finds one still tracked). For the
 // generic rule only, two residues (THREE STEPS, below): a generic key inside a secret-named value is
 // reported only if the whole value passes the content test; and a secret name glued onto the end
 // of the preceding value, with no whitespace, quote, `,` `;` `)` or `&` between, is read as part
@@ -145,13 +147,14 @@ const AGE_HEAD_LOWER = b`age-secret` + b`-key-(?:pq-)?1`;
 const JWK_HEAD = b`"d"`;
 // A minisign or signify secret key is found by its KEY line, never by its comment line: the comment is free text, and minisign's own signature file
 // names the secret key in it ("signature from minisign secret key"). minisign (jedisct1.github.io/minisign, read 2026-12-21): base64 of
-// signature_algorithm `Ed` or `SL`, kdf_algorithm `Sc`, cksum_algorithm `B2`, a 32-byte salt, two 8-byte limits and a 104-byte keynum_sk, 158
-// bytes, so 211 characters and one `=`, the first eight fixed by the first six bytes. signify (OpenBSD signify.c 1.137, struct enckey): `Ed`,
+// signature_algorithm `Ed` or `SL`, kdf_algorithm `Sc` (or two zero bytes, KDFNONE, for a key written without a password: minisign.h and
+// `-W`), cksum_algorithm `B2`, a 32-byte salt, two 8-byte limits and a 104-byte keynum_sk, 158 bytes, so 211 characters and one `=`, the first
+// eight fixed by the first six bytes. signify (OpenBSD signify.c 1.137, struct enckey): `Ed`,
 // `BK`, a 4-byte round count, a 16-byte salt, an 8-byte checksum, an 8-byte key number and a 64-byte secret key, 104 bytes, so 139 characters and
 // one `=`, the first five fixed by `EdBK`. A signature (74 bytes, 100 characters) or a public key (42 bytes, 56 characters) of either tool never
 // has those lengths. LIMIT: a secret key line wrapped or cut is not found.
 const SIGNIFY_HEAD = b`RWRC` + b`S`;
-const MINISIGN_HEAD = b`(?:RWRT|U0xT)` + b`Y0Iy`;
+const MINISIGN_HEAD = b`(?:(?:RWRT|U0xT)Y0` + b`Iy|(?:RWQA|U0wA)AE` + b`Iy)`;
 const BIP32_HEAD = b`[tuvxyzYZUV]` + b`prv`;
 const NSEC_HEAD = b`nsec` + b`1`;
 const WIREGUARD_HEAD = b`Private` + b`Key`;
@@ -1001,19 +1004,20 @@ function derLength(b, i) {
 // 1.2.840.113549.1.7 (PKCS #7 content types), as a DER OID header and value without its last arc
 const PKCS7_CONTENT_OID = [0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07];
 const startsWith = (b, at, bytes) => at + bytes.length <= b.length && bytes.every((x, k) => b[at + k] === x);
-// Whether the element at b[i] holds, as its first inner byte, the tag `first`; true when the bytes end before that byte (a first-bytes read).
-function derOpensWith(b, i, first) {
+// Whether the element at b[i] holds, as its first inner byte, one of the tags `firsts`; true when the bytes end before that byte (a first-bytes read).
+function derOpensWith(b, i, ...firsts) {
   const inner = derLength(b, i + 1);
   if (!inner) return i + 1 >= b.length;
-  return inner.at >= b.length || b[inner.at] === first;
+  return inner.at >= b.length || firsts.includes(b[inner.at]);
 }
-// A SEC1 ECPrivateKey after its version: the OCTET STRING at b[i], then (before end) nothing, [0] holding an OID, or [1] holding a BIT STRING.
+// A SEC1 ECPrivateKey after its version: the OCTET STRING at b[i], then (before end) nothing, [0] holding ECParameters (RFC 5480: a named curve's
+// OID, an implicit curve's NULL, or a specified curve's SEQUENCE), or [1] holding a BIT STRING.
 function sec1Key(b, i, end) {
   const key = derLength(b, i + 1);
   if (!key) return i + 1 >= b.length;
   const after = key.at + key.len;
   if (after >= end) return true;
-  if (b[after] === 0xa0) return derOpensWith(b, after, 0x06);
+  if (b[after] === 0xa0) return derOpensWith(b, after, 0x06, 0x05, 0x30);
   if (b[after] === 0xa1) return derOpensWith(b, after, 0x03);
   return false;
 }
@@ -1029,7 +1033,7 @@ function derKind(b, whole) {
     // version 0: PKCS#1 (then the modulus INTEGER) or PKCS#8 (then the algorithm SEQUENCE); version 1: PKCS#1 multi-prime (RFC 8017, then the
     // modulus INTEGER), PKCS#8 v2 (then the algorithm SEQUENCE) or SEC1 (then the key OCTET STRING). An algorithm SEQUENCE opens with its OID: an
     // RFC 3161 timestamp request is SEQUENCE { INTEGER 1, SEQUENCE { SEQUENCE ...} } and is not a key. A SEC1 key (RFC 5915) holds its key and then
-    // nothing, [0] parameters (an OID) or [1] a public key (a BIT STRING): an SNMPv2c message is
+    // nothing, [0] parameters or [1] a public key (a BIT STRING): an SNMPv2c message is
     // SEQUENCE { INTEGER 1, OCTET STRING community, a PDU } and is not a key. A first-bytes read that ends before the deciding byte keeps the file.
     if ((version === 0 || version === 1) && next === 0x02) return 'der-private-key';
     if ((version === 0 || version === 1) && next === 0x30) return derOpensWith(b, at + 3, 0x06) ? 'der-private-key' : null;
