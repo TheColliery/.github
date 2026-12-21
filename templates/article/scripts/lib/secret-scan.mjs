@@ -34,7 +34,8 @@
 // characters, with dashes, or under a name that says hash (HEX KEYS, below), or a single-case `sk-` body (that pattern requires mixed case), and
 // these forms inside a named container: a GnuPG private key written as a canonical s-expression (each token led by its length) or with a line
 // break after its first token, an encrypted PKCS#8 key under a PBES1 scheme, a JWK whose `"d"` value is on the next line, a WireGuard
-// `PresharedKey`, and a Cloudflare token made before its prefixed format; and, in a pushed range, a binary key container that a commit EDITED
+// `PresharedKey`, and a Cloudflare token made before its prefixed format; a `password` written in .netrc syntax (no `=` or `:`) in a file not
+// named `.netrc` or `_netrc` (in prose the same words are English, so the rule reads only those files); and, in a pushed range, a binary key container that a commit EDITED
 // only in printable UTF-8 bytes with no NUL and a later commit removed before the push (the push scan reads an edited file's committed bytes only
 // when a hunk holds a NUL or bytes that are not UTF-8; the tree scan finds one still tracked). For the
 // generic rule only, two residues (THREE STEPS, below): a generic key inside a secret-named value is
@@ -355,7 +356,10 @@ const isRegexLiteralAt = (line, start) => {
 // NAME's bare `key` alternative matches only at the start of a run that opens the line, as it
 // always has: `key = ...` at the top of a file is a key, `map(key => value)` is not.
 const NAME_RE = new RegExp(NAME, 'i');
-const namesSecret = (name, runStart) => NAME_RE.test(runStart === 0 ? name : ` ${name}`);
+// `auth` as a WHOLE segment of the name (split as HEX KEYS splits it) also names a secret: Docker's config.json member `"auth"` (base64 of
+// user:password), `basic_auth`, `AUTH_VALUE`, `proxyAuth`. A segment, never a substring: `author`, `oauth_state` and `authorization` are other words
+// (an `oauth_token` is named by `token`). Its value is judged like any other: a bare value with no digit, or one that reads as code, stays quiet.
+const namesSecret = (name, runStart) => NAME_RE.test(runStart === 0 ? name : ` ${name}`) || nameSegments(name).includes('auth');
 
 export function shannon(s) {
   const n = s.length;
@@ -516,13 +520,22 @@ export function scanLine(line) {
   return readLine(line).map((h) => h.pattern);
 }
 
+// A .netrc file (curl, git, ftp; `_netrc` on Windows) holds `machine <host> login <user> password <value>` with no operator, so the generic rule never
+// reads it. Its `password` token is read in a file of that name only: the same words in prose are English (a measured 2026-12-21 count over 18 trees found
+// every hit of the wider form on a sentence). Any value is reported except a reference (`$`, `<`, `%`, `{`, `[` first), whatever its length or entropy.
+const NETRC_FILE = /(?:^|[\\/])[._]netrc$/i;
+const NETRC_PASSWORD = /(?:^|\s)password\s+(\S+)/g;
+// One line of a .netrc file: its password values, in the shape readLine returns. The tree scan and the push scan's added lines both call it.
+const netrcLine = (line) => [...line.matchAll(NETRC_PASSWORD)].filter((m) => !/^[$<%{[]/.test(m[1])).map((m) => ({ pattern: 'netrc-password', value: m[1] }));
 // Scan a whole text. hits: [{ line, pattern, fp }]. opts.nulDrop: false skips the NUL-removed second reading of each line (default on).
 export function scanText(text, file = '', opts = {}) {
   const nulDrop = opts.nulDrop !== false;
   const hits = [];
   const lines = String(text).split(/\r?\n/);
+  const netrc = NETRC_FILE.test(file);
   for (let i = 0; i < lines.length; i++) {
     for (const h of readLine(lines[i], nulDrop)) hits.push({ line: i + 1, pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) });
+    if (netrc) for (const h of netrcLine(lines[i])) hits.push({ line: i + 1, pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) });
   }
   return hits;
 }
@@ -855,8 +868,8 @@ export function scanBytes(bytes, file = '') {
 // 0x0A byte, even inside a wide character, and marks a last line with no line break with a "\ No newline" line), and each run the rule reads as
 // wide text is decoded and scanned, and its UTF-8 reading scanned again with its NULs removed; a run past WIDE_DECODE_MAX_BYTES gets the
 // WIDE_TOO_LARGE hit instead (a new file's run is its whole content, so the fingerprint matches the tree's). A line in a decoded run is numbered
-// from the hunk's first line. The committed file's mark (opts.bomOf, a git read) is read once per file, and only for a run past line 1 that holds a
-// NUL byte; a plain run takes no read. A file whose mark says it is past WIDE_DECODE_MAX_BYTES gets one WIDE_TOO_LARGE hit, keyed by the SHA-256 of its bytes.
+// from the hunk's first line. The committed file (opts.bomOf, a git read) is read once per file, and only for a run of an edited file that holds a
+// NUL byte or bytes that are not UTF-8 (its mark, and the key containers of its whole bytes); a plain UTF-8 run takes no read. A file whose mark says it is past WIDE_DECODE_MAX_BYTES gets one WIDE_TOO_LARGE hit, keyed by the SHA-256 of its bytes.
 // hits: [{ commit, file, line, pattern, fp }]
 function scanPatchWide(bytes, opts) {
   const skip = typeof opts.skipFile === 'function' ? opts.skipFile : null;
@@ -1165,7 +1178,9 @@ function scanPatchText(patch, opts, nulDrop) {
     }
     if (inHeader) continue;
     if (l.startsWith('+') && file !== null) {
-      for (const h of readLine(l.slice(1), nulDrop)) hits.push({ commit, file, line: lineNo, pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) });
+      const found = readLine(l.slice(1), nulDrop);
+      if (NETRC_FILE.test(file)) found.push(...netrcLine(l.slice(1)));
+      for (const h of found) hits.push({ commit, file, line: lineNo, pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) });
       lineNo++;
     }
   }
@@ -1283,7 +1298,8 @@ export function scanPushed(stdinText, git, opts = {}) {
   const bareUrl = opts.bareUrl === true;
   const hasCommit = holdsCommit(git);
   // The committed file's mark (its byte-order mark): a patch's zero-context hunk does not carry a mark on an unchanged line 1. Read once per file, and
-  // only for a run past line 1 that holds a NUL byte (see scanPatchWide): one git call, cat-file blob, which returns the whole blob (git has no head
+  // only for a run of an edited file that holds a NUL byte or bytes that are not UTF-8 (see scanPatchWide; the same read gives the key containers of
+  // the whole committed file): one git call, cat-file blob, which returns the whole blob (git has no head
   // read), so a blob past the caller's git buffer throws and the scan fails. A marked blob past WIDE_DECODE_MAX_BYTES is not decoded: it gets the
   // fail-closed WIDE_TOO_LARGE hit, keyed by the SHA-256 of its bytes, the tree scan's key for the same file (before that change, its git blob id, a second fingerprint
   // for one file). An unmarked blob past the bound passes on its bytes, as the tree scan passes it.

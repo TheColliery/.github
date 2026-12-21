@@ -439,10 +439,17 @@ const BS = cc(92);
 //    failing, because it cannot read past its own pattern's reach), and every piece of work that is not a regex call (string loops,
 //    `indexOf`, slices). A native quadratic loop of that kind is invisible to the meter and is caught only by the kill timeout.
 //    Do not "fix" a shape that reads quadratic without first asking whether the meter or the lib is wrong.
-// The child's clock is a hang guard, never the linearity proof (the work ratio below is that): 90 s is about 80 times the 1.1 s measured above and
-// stays under the article runner's 120 s test clock, so only a hang reaches it. A quadratic regex shape fails the ratio long before; only a
-// quadratic loop the meter cannot see waits for this clock.
+// The child's clock is a hang guard, never the linearity proof (the two ratios below are that): 90 s is about 80 times the 1.1 s measured above and
+// stays under the article runner's 120 s test clock, so only a hang reaches it.
+//  - The time guard, for the work the meter cannot see (string loops, `indexOf`): each shape's own elapsed time at N against its time at N/2, a
+//    ratio against the same run's baseline, never a total. It is judged only when the shape's time at N reaches TIME_FLOOR_MS: a normal shape takes
+//    a few milliseconds (about 25 ms each, 1.1 s for the whole child with every shape twice), where one GC pause or a scheduler slice can double a
+//    reading, so it is never judged. Past the floor both sizes are timed twice more and the fastest of three kept, so one pause cannot fail it.
+//    Linear work about doubles; a quadratic loop about quadruples; TIME_RATIO_MAX sits between. What still reaches only the hang guard: a
+//    quadratic loop so cheap that 200k characters stay under the floor.
 const LINEAR_HANG_MS = 90000;
+const TIME_FLOOR_MS = 250;
+const TIME_RATIO_MAX = 3;
 test('a 200k-character line dense with key-like names scans in linear work (no catastrophic backtracking)', () => {
   const LIB_URL = new URL('./lib/secret-scan.mjs', import.meta.url).href;
   const script = [
@@ -488,8 +495,11 @@ test('a 200k-character line dense with key-like names scans in linear work (no c
     '};',
     'const out = {};',
     'for (const [k, unit] of Object.entries(shapes)) {',
-    '  const at = (n) => { const s = unit.repeat(Math.ceil(n / unit.length)).slice(0, n); work = 0; m.scanLine(s); return work; };',
-    '  out[k] = [at(N / 2), at(N)];',
+    '  const at = (n) => { const s = unit.repeat(Math.ceil(n / unit.length)).slice(0, n); work = 0; const t0 = performance.now(); m.scanLine(s); return [work, performance.now() - t0]; };',
+    '  const [[w1, t1], [w2, t2]] = [at(N / 2), at(N)];',
+    '  let best = [t1, t2];',
+    `  if (t2 >= ${TIME_FLOOR_MS}) for (let i = 0; i < 2; i++) best = [Math.min(best[0], at(N / 2)[1]), Math.min(best[1], at(N)[1])];`,
+    '  out[k] = [w1, w2, best[0], best[1]];',
     '}',
     // the meter's own control: a deliberate re-read of the rest of the line by a global regex that never matches, which is
     // quadratic by construction; the meter must read it as about 4x (a meter that lets a global miss through cheaply reads 2x)
@@ -504,9 +514,10 @@ test('a 200k-character line dense with key-like names scans in linear work (no c
   assert.strictEqual(r.status, 0, `every scan must finish before the hang guard (${LINEAR_HANG_MS} ms); status ${r.status}, signal ${r.signal}\n${r.stderr}`);
   const { __reread: reread, ...counts } = JSON.parse(r.stdout);
   assert.ok(reread[1] > 3 * reread[0], `the meter's own control: a deliberate re-read read ${reread[0]} characters at 100k and ${reread[1]} at 200k, which is not the ~4x growth of a quadratic read, so the meter cannot be trusted to see one`);
-  for (const [shape, [half, full]] of Object.entries(counts)) {
+  for (const [shape, [half, full, tHalf, tFull]] of Object.entries(counts)) {
     assert.ok(half > 0, `${shape}: the meter saw no regex call at 100k characters, so it measures nothing`);
     assert.ok(full <= 2.2 * half + 1000, `${shape}: ${half} characters read at 100k, but ${full} at 200k, more than linear growth`);
+    if (tFull >= TIME_FLOOR_MS) assert.ok(tFull <= TIME_RATIO_MAX * tHalf, `${shape}: ${Math.round(tHalf)} ms at 100k but ${Math.round(tFull)} ms at 200k (fastest of three), more than linear growth in work the meter does not see`);
   }
 });
 
@@ -1109,6 +1120,8 @@ test('a fixture call is handed GIT_CONFIG_NOSYSTEM and no other GIT_ name beyond
 // The named-keys environment reads a name that this OS may not have (SystemRoot on Linux). The claim in gitEnv's comment is that such a key is
 // left out of the child's environment and never becomes the string "undefined"; this proves it of the node running the suite, through a real child.
 // This child and the next are capped at 64 MiB in argv: each prints one value and allocates nothing of its own, and the cap ends one that grows.
+// Their 15 s clock is a hang guard, never the proof: each child is one `node -p` start, measured at 109 to 160 ms (median 135 ms, n = 7, this
+// Windows box, 2026-12-21), so the clock sits about 100 times above it and only a child that never ends reaches it.
 test('a named environment key whose value is undefined is left out of a child\'s environment, never passed as the string "undefined"', () => {
   const r = spawnSync(process.execPath, ['--max-old-space-size=64', '-p', "'SCAN_TEST_UNSET' in process.env"], {
     encoding: 'utf8', timeout: 15000, env: childEnv({ SCAN_TEST_UNSET: undefined }),
@@ -1764,6 +1777,8 @@ test('every private-key container a developer can commit as text is found by its
     keyLine('Ed', 72), keyLine('E' + 'D', 72), keyLine('Ed', 40), keyLine('Ed' + 'BK', 101), keyLine('Ed' + 'Sc' + 'B2', 153),
     // a line longer than the format's, which also ends in one `=`
     keyLine('Ed' + 'BK', 103), keyLine('Ed' + 'Sc' + 'B2', 155),
+    // a line shorter than the format's, which also ends in one `=`
+    keyLine('Ed' + 'BK', 97), keyLine('Ed' + 'Sc' + 'B2', 149),
     // a mixed-case age string is not Bech32; a recipient is public
     'AGE-SECRET-' + 'KEY' + '-1' + pickFrom(B32_UPPER, 58).toLowerCase(), 'age1' + pickFrom(B32_UPPER, 58).toLowerCase(),
     'age1pq1' + pickFrom(B32_UPPER, 58).toLowerCase(),
@@ -1771,6 +1786,38 @@ test('every private-key container a developer can commit as text is found by its
     // a certificate or a public key wrapped in base64 is public
     ...['CERTIFICATE', 'PUBLIC KEY'].map((label) => 'tls.crt: ' + Buffer.from(D5 + 'BEGIN ' + label + D5 + '\nMIIEmadeup').toString('base64')),
   ]) assert.deepStrictEqual(scanLine(line), [], line);
+});
+
+// The carrier names. Each value is assembled here, so no line of this file holds the shape it tests.
+test('a value under a name with auth as a whole segment is judged, Docker\'s "auth" member included; author, oauth and authorization are other words', () => {
+  const docker = Buffer.from('ci-user:' + mixed(24)).toString('base64');
+  for (const line of ['    "au' + 'th": "' + docker + '",', 'BASIC_AU' + 'TH=' + mixed(30), 'proxyAu' + 'th: "' + mixed(30) + '"', 'au' + 'th = ' + mixed(30)]) {
+    assert.deepStrictEqual(scanLine(line), ['generic-high-entropy-assignment'], line.slice(0, 24));
+  }
+  for (const line of [
+    'author = ' + mixed(30), 'oauth_state=' + mixed(30), 'authorization: ' + mixed(30),
+    // the canon's own carried shapes: a bare value with no digit, and a value that reads as code
+    'calls.push({ u, au' + 'th: init.headers.authorization });', 'const au' + 'thMode = process.env.GITHUB_TOKEN ? 1 : 0;',
+    'au' + 'th: resolveStateFor(profile)', '"au' + 'th": "short"',
+  ]) assert.deepStrictEqual(scanLine(line), [], line.slice(0, 24));
+});
+
+test('a password in a file named .netrc or _netrc is found, in any form of the file\'s name; the same words in any other file are not', () => {
+  const pw = 'hunter' + '2Qx9';
+  const text = 'machine example.com login ci password ' + pw + '\n' + 'default login anon\n  pass' + 'word ' + pw + '-2\n';
+  for (const name of ['.netrc', '_netrc', 'home/ci/.netrc', 'C:\\Users\\ci\\_netrc', '.NETRC']) {
+    assert.deepStrictEqual(scanText(text, name).map((h) => `${h.line}:${h.pattern}`), ['1:netrc-password', '3:netrc-password'], name);
+  }
+  const [a, b] = scanText(text, '.netrc');
+  assert.notStrictEqual(a.fp, b.fp, 'each value has its own fingerprint');
+  for (const name of ['notes.md', 'netrc', 'my.netrc', '.netrc.example', 'docs/.netrc/readme']) assert.deepStrictEqual(scanText(text, name), [], name);
+  assert.deepStrictEqual(scanText('machine h login u password $NETRC_PASS\npassword {{secret}}\n', '.netrc'), [], 'a reference names a secret');
+  // the push scan reads the same file's added lines the same way, with the tree's fingerprint
+  const patch = [cc(0) + 'COMMIT ' + 'c'.repeat(40), 'diff --git a/ci/.netrc b/ci/.netrc', '--- a/ci/.netrc', '+++ b/ci/.netrc', '@@ -1,0 +2,1 @@',
+    '+machine example.com login ci pass' + 'word ' + pw, 'diff --git a/n.md b/n.md', '--- a/n.md', '+++ b/n.md', '@@ -1,0 +2,1 @@', '+password ' + pw, ''].join('\n');
+  const pushed = scanPatch(patch);
+  assert.deepStrictEqual(pushed.map((h) => `${h.file}:${h.line}:${h.pattern}`), ['ci/.netrc:2:netrc-password']);
+  assert.strictEqual(pushed[0].fp, scanText('password ' + pw, 'ci/.netrc')[0].fp, 'the push and the tree name the value with one fingerprint');
 });
 
 // Each value below is split inside its prefix (`'cf' + prefix`), so no line of this file holds the shape it tests; the split is not a missing space.
@@ -1858,6 +1905,8 @@ const CONTAINERS = {
     // SEC1 with a specified curve ([0] holding a SEQUENCE) and with an implicit curve ([0] holding NULL)
     derSeq([0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32), 0xa0, 0x07, 0x30, 0x05, 0x02, 0x01, 0x01, 0x30, 0x00]),
     derSeq([0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32), 0xa0, 0x02, 0x05, 0x00]),
+    // SEC1 with only its public key ([1] holding a BIT STRING)
+    derSeq([0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32), 0xa1, 0x05, 0x03, 0x03, 0x00, 0x04, 0x01]),
     derSeq([0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d, 0x30, 0x00, 0x04, 0x40, ...filler(64)]), // encrypted PKCS#8
   ],
   // a PFX: version 3, then the authSafe ContentInfo, whose type is id-data (1.2.840.113549.1.7.1)
