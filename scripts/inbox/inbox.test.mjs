@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { EVENTS, MAX_BODY, BATCH, MAX_LIST_PAGES, verifySignature, classify, buildDigest, handleRequest, runDigest } from './inbox.mjs';
+import { createHash } from 'node:crypto';
+import { EVENTS, IGNORED_TTL, MAX_BODY, BATCH, MAX_LIST_PAGES, verifySignature, classify, buildDigest, handleRequest, runDigest } from './inbox.mjs';
 import worker from './worker.mjs';
 
 const SECRET = 'test-secret-not-real';
@@ -18,7 +19,7 @@ function fakeKv() {
   return {
     store,
     async get(k) { return store.has(k) ? store.get(k).value : null; },
-    async put(k, value, opts = {}) { store.set(k, { value, metadata: opts.metadata }); },
+    async put(k, value, opts = {}) { store.set(k, { value, metadata: opts.metadata, opts }); },
     async delete(k) { store.delete(k); },
     lists: 0,
     async list({ prefix = '', limit = 1000, cursor } = {}) {
@@ -79,14 +80,16 @@ test('runDigest ignores a stray key that has no record and does not delete it', 
   assert.ok(kv.store.has('ev:stray'));
 });
 
-test('the subscribed event list is the eighteen events the org webhook subscribes to, spelled as GitHub spells them', () => {
-  assert.deepEqual([...EVENTS].sort(), ['branch_protection_configuration', 'branch_protection_rule', 'dependabot_alert', 'deploy_key', 'exemption_request_push_ruleset', 'exemption_request_secret_scanning', 'member', 'membership', 'meta', 'org_block', 'organization', 'personal_access_token_request', 'repository', 'repository_advisory', 'repository_ruleset', 'secret_scanning_alert', 'security_and_analysis', 'team']);
+test('the subscribed event list is the eighteen events the org webhook subscribes to, as nineteen names: the bypass event under its subscription and its header spelling', () => {
+  assert.deepEqual([...EVENTS].sort(), ['branch_protection_configuration', 'branch_protection_rule', 'bypass_request_secret_scanning', 'dependabot_alert', 'deploy_key', 'exemption_request_push_ruleset', 'exemption_request_secret_scanning', 'member', 'membership', 'meta', 'org_block', 'organization', 'personal_access_token_request', 'repository', 'repository_advisory', 'repository_ruleset', 'secret_scanning_alert', 'security_and_analysis', 'team']);
 });
 
-// Every name in EVENTS is one GitHub uses, checked against GitHub's own lists, never against our memory of them (UMB4-381: `bypass_request_secret_scanning`
-// was ours, GitHub never sends it, and its deliveries were answered "ignored" with no trace).
+// Every name in EVENTS is one GitHub uses, checked against GitHub's own lists, never against our memory of them (UMB4-381). Three sources, each read
+// 2026-12-21; each list is pinned below by its count and a SHA-256 of its sorted names, so changing a list is a second, visible act (moving its pin),
+// never a side effect of a replace-all.
 // GITHUB_DOCS_EVENTS: the event headings of GitHub's "Webhook events and payloads" page, https://docs.github.com/en/webhooks/webhook-events-and-payloads,
-// read 2026-12-21 through https://docs.github.com/api/article/body?pathname=/en/webhooks/webhook-events-and-payloads (78 headings).
+// read through https://docs.github.com/api/article/body?pathname=/en/webhooks/webhook-events-and-payloads (78 event headings; the page's other two
+// headings, "About webhook events and payloads" and "Common payload parameters", are not events).
 const GITHUB_DOCS_EVENTS = [
   'branch_protection_configuration', 'branch_protection_rule', 'check_run', 'check_suite', 'code_scanning_alert', 'code_scanning_analysis', 'commit_comment', 'create',
   'custom_property', 'custom_property_values', 'delete', 'dependabot_alert', 'deploy_key', 'deployment', 'deployment_protection_rule', 'deployment_review',
@@ -99,17 +102,28 @@ const GITHUB_DOCS_EVENTS = [
   'secret_scanning_custom_pattern', 'secret_scanning_scan', 'security_advisory', 'security_and_analysis', 'sponsorship', 'star', 'status', 'sub_issues',
   'team', 'team_add', 'watch', 'workflow_dispatch', 'workflow_job', 'workflow_run',
 ];
-// GITHUB_HOOK_EVENTS: names GitHub's events page does not carry, each with the GitHub source that does. Neither is on that page, in the x-webhooks of
-// GitHub's REST description (github/rest-api-description, api.github.com.json) or in octokit/webhooks' schemas, and GitHub's docs search finds neither
-// (all read 2026-12-21). Both are in the event list GitHub's API returns for the Kolwen-AI org hook 716527745 (read back by main 2026-12-21, after the
-// owner ticked them in GitHub's own hook form). When the events page adds one, it moves to the list above (the test says so).
+// GITHUB_GHEC_EVENTS: event headings the page above does not carry and its Enterprise Cloud version does, read through
+// https://docs.github.com/api/article/body?pathname=/en/enterprise-cloud@latest/webhooks/webhook-events-and-payloads. Each one's X-GitHub-Event in GitHub's
+// REST description (github/rest-api-description, descriptions/ghec/ghec.json, x-webhooks) is the same name: the header a delivery carries.
+// GITHUB_HOOK_EVENTS: the names GitHub's API returns in the Kolwen-AI org hook's event list that this inbox reads (GET /orgs/Kolwen-AI/hooks/716527745,
+// 200, active, 18 events, read by main 2026-12-21 16:1x). `exemption_request_secret_scanning` is on neither page: it is the subscription spelling of
+// the event whose deliveries carry `bypass_request_secret_scanning`. When the events page adds a name, it moves to GITHUB_DOCS_EVENTS (the test says so).
+const GITHUB_GHEC_EVENTS = ['bypass_request_secret_scanning', 'exemption_request_push_ruleset'];
 const GITHUB_HOOK_EVENTS = ['exemption_request_push_ruleset', 'exemption_request_secret_scanning'];
-test('every name in EVENTS is on GitHub\'s own event list: its webhook events page, or the org hook\'s event list as GitHub\'s API returns it', () => {
-  assert.equal(GITHUB_DOCS_EVENTS.length, 78, 'the page held 78 event headings when it was read');
-  for (const n of GITHUB_HOOK_EVENTS) assert.ok(!GITHUB_DOCS_EVENTS.includes(n), `${n} is on the events page now: move it to GITHUB_DOCS_EVENTS`);
-  const known = new Set([...GITHUB_DOCS_EVENTS, ...GITHUB_HOOK_EVENTS]);
+const listPin = (names) => `${names.length}:${createHash('sha256').update([...names].sort().join('\n')).digest('hex').slice(0, 16)}`;
+test('every name in EVENTS is on GitHub\'s own event lists: its webhook events page, the page\'s Enterprise Cloud version, or the org hook\'s event list as GitHub\'s API returns it', () => {
+  assert.equal(listPin(GITHUB_DOCS_EVENTS), '78:7928ae2d5ea0e9c0', 'the events page list changed: re-read the page and move this pin in the same edit');
+  assert.equal(listPin(GITHUB_GHEC_EVENTS), '2:de2780daae4bd587', 'the Enterprise Cloud list changed: re-read the page and move this pin in the same edit');
+  assert.equal(listPin(GITHUB_HOOK_EVENTS), '2:b0dda49609f673c9', 'the hook list changed: re-read the hook and move this pin in the same edit');
+  for (const n of [...GITHUB_GHEC_EVENTS, ...GITHUB_HOOK_EVENTS]) assert.ok(!GITHUB_DOCS_EVENTS.includes(n), `${n} is on the events page now: move it to GITHUB_DOCS_EVENTS`);
+  const known = new Set([...GITHUB_DOCS_EVENTS, ...GITHUB_GHEC_EVENTS, ...GITHUB_HOOK_EVENTS]);
   assert.deepEqual(EVENTS.filter((n) => !known.has(n)), [], 'a name in EVENTS that GitHub does not use: its deliveries would be answered ignored');
   for (const n of EVENTS) assert.notEqual(classify(n, { action: 'created', repository: { full_name: 'a/b' } }), null, `${n} is read by classify`);
+});
+
+test('a secret scanning bypass delivery is read under its header spelling and its subscription spelling alike', () => {
+  const body = { action: 'created', repository: { full_name: 'a/b' }, sender: { login: 'u' }, exemption_request: { id: 1002, number: 8, status: 'pending' } };
+  for (const name of ['bypass_request_secret_scanning', 'exemption_request_secret_scanning']) assert.equal(classify(name, body).detail, '#8, pending', name);
 });
 
 // The eight security and access events (the owner 2026-12-20). Each fixture is a delivery trimmed from GitHub's documented shape (the docs' payload table; the
@@ -274,10 +288,14 @@ test('handleRequest accepts but does not keep an event the inbox does not keep; 
   assert.equal((await post({ kv, event: 'repository', id: ID(2), body: { action: 'edited', repository: { full_name: 'a/b' } } })).status, 202);
   assert.deepEqual([...kv.store.keys()], ['ig:' + ID(1)], 'only the unknown name is counted; nothing is kept as an event');
   assert.deepEqual(kv.store.get('ig:' + ID(1)).metadata, { event: 'issues', at: '2023-11-14T22:13:20.000Z' }, 'the name and the time, never the payload');
+  assert.equal(kv.store.get('ig:' + ID(1)).opts.expirationTtl, 7 * 24 * 3600, 'the key expires on its own after seven days');
+  assert.equal(IGNORED_TTL, 7 * 24 * 3600);
   await post({ kv, event: 'issues', body: { action: 'opened' } });
   assert.equal([...kv.store.keys()].length, 1, 'a redelivery is the same key');
   await post({ kv, event: 'x\t' + 'y'.repeat(80), id: ID(3), body: {} });
-  assert.equal(kv.store.get('ig:' + ID(3)).metadata.event, 'x ' + 'y'.repeat(58), 'a control character is cleaned and the name capped');
+  assert.equal(kv.store.get('ig:' + ID(3)).metadata.event, 'x?' + 'y'.repeat(58), 'a control character is written ? and the name capped');
+  await post({ kv, event: 'push \u00d79, team', id: ID(5), body: {} });
+  assert.equal(kv.store.get('ig:' + ID(5)).metadata.event, 'push??9??team', 'the digest line\'s own punctuation is written ?, so one name never reads as two entries');
   assert.equal((await post({ kv, event: 'issues', id: ID(4), sig: 'sha256=' + '0'.repeat(64), body: {} })).status, 401);
   assert.ok(!kv.store.has('ig:' + ID(4)), 'a delivery that fails the MAC is never counted');
 });
@@ -339,6 +357,27 @@ test('runDigest walks past an empty ignored-keys page that says the list goes on
   const out = await runDigest({ kv, send: async (m) => { mails.push(m); }, now: 1, to: 't', from: 'f', org: 'O' });
   assert.equal(out.ignored, 1); assert.equal(mails.length, 1);
   assert.ok(mails[0].text.includes('ignored events: issues \u00d71'));
+});
+
+test('runDigest reads at most BATCH ignored keys a tick and deletes only those; the rest wait for the next tick', async () => {
+  const kv = fakeKv();
+  const N = 1205;
+  for (let i = 1; i <= N; i++) kv.store.set('ig:' + ID(i), { value: '1', metadata: { event: 'issues', at: '2026-12-21T00:00:00.000Z' } });
+  const mails = [];
+  const out = await runDigest({ kv, send: async (m) => { mails.push(m); }, now: 1, to: 't', from: 'f', org: 'O' });
+  assert.equal(out.ignored, BATCH);
+  assert.ok(mails[0].text.includes(`ignored events: issues \u00d7${BATCH}`), mails[0].text);
+  assert.equal([...kv.store.keys()].filter((k) => k.startsWith('ig:')).length, N - BATCH);
+});
+
+test('runDigest stops the ignored-keys walk at the page cap when every page is empty and says the list goes on', async () => {
+  const kv = fakeKv();
+  const list = kv.list.bind(kv);
+  let igCalls = 0;
+  kv.list = async (opts) => { if (opts.prefix === 'ig:') { igCalls++; return { keys: [], list_complete: false, cursor: String(igCalls) }; } return list(opts); };
+  const out = await runDigest({ kv, send: async () => {}, now: 1, to: 't', from: 'f', org: 'O' });
+  assert.equal(igCalls, MAX_LIST_PAGES, 'stopped at the page cap: ' + igCalls + ' list calls');
+  assert.equal(out.emailed, false);
 });
 
 test('runDigest still deletes a sent batch when the stored digest cannot be written, and reports it', async () => {

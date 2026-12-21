@@ -6,8 +6,8 @@ A Cloudflare Worker that receives the TheColliery org's webhook deliveries and k
 
 - `fetch` is the webhook's payload URL. It takes POST only, reads at most 1 MiB, checks the `X-Hub-Signature-256` MAC with the webhook secret in constant time before parsing anything, and refuses a bad MAC with 401. A `ping` is answered 200.
 - A kept event becomes one KV key, `ev:<delivery id>`, whose metadata is the whole compact record (event, action, repository or org, sender login, one detail, time). A redelivery is the same key.
-- A delivery whose `X-GitHub-Event` name is not one of the events below is answered 202 and counted, not kept: one KV key, `ig:<delivery id>`, holding the event name and the time only. A known event's own filter (a repository edit) is not counted.
-- `scheduled` (hourly, minute 41) reads the pending keys with one list call, sends ONE digest email for the batch (at most 50; the rest wait for the next tick), then deletes those keys. A failed send deletes nothing, so the next tick retries. The last digest stays readable in KV (`digest:last`). The digest ends with one line, `ignored events: <name> ×<n>, ...`, whenever the tick read any `ig:` key (at most 50 a tick), so a name GitHub renamed or one this Worker spells wrong shows in the next digest; a tick with only ignored deliveries still sends one.
+- A delivery whose `X-GitHub-Event` name is not one of the events below is answered 202 and counted, not kept: one KV key, `ig:<delivery id>`, holding the event name (GitHub's names are letters, digits and `_`; any other character is written `?`) and the time only, and expiring on its own after seven days. A known event's own filter (a repository edit) is not counted.
+- `scheduled` (hourly, minute 41) reads the keys in two passes, `ev:` for the kept records and `ig:` for the ignored names, each of at most five list pages; it sends ONE digest email for the batch (at most 50 records; the rest wait for the next tick), then deletes those keys. A failed send deletes nothing, so the next tick retries. The last digest stays readable in KV (`digest:last`). The digest ends with one line, `ignored events: <name> ×<n>, ...`, whenever the tick read any `ig:` key (at most 50 a tick), so a name GitHub renamed or one this Worker spells wrong shows in the next digest; a tick with only ignored deliveries still sends one.
 
 No address of anyone is read from a payload, and the digest holds GitHub logins only.
 
@@ -30,13 +30,13 @@ Subscribe the org webhook to exactly these eighteen events (a GitHub webhook's e
 | `repository_advisory` | all |
 | `secret_scanning_alert` | all |
 | `exemption_request_push_ruleset` | all |
-| `exemption_request_secret_scanning` | all |
+| `exemption_request_secret_scanning` | all (the subscription name; deliveries carry the header `bypass_request_secret_scanning`, see below) |
 | `dependabot_alert` | all |
 | `org_block` | all |
 | `personal_access_token_request` | all |
 | `meta` | all (the hook itself was deleted) |
 
-For the eight security and access events (from `repository_advisory` on) the digest line carries the event, its action, the repository or org, the actor, and identifiers only: an advisory's GHSA id, severity and state; an alert's number, plus a secret scanning alert's secret type or a Dependabot alert's severity and GHSA id; a bypass request's number and status; the blocked user's login; a token request's id and owner login; the deleted hook's id. Nothing else in those payloads is read: never an alert's secret, an advisory's summary or description, a free-text comment, a token's name or permissions, or the hook's configuration (which holds the hook's secret). The secret scanning bypass event is `bypass_request_secret_scanning`, and it and `exemption_request_push_ruleset` are documented on the Enterprise Cloud version of GitHub's "Webhook events and payloads" page. A `meta` delivery goes through the same signature check as every other delivery, before its event name is read.
+For the eight security and access events (from `repository_advisory` on) the digest line carries the event, its action, the repository or org, the actor, and identifiers only: an advisory's GHSA id, severity and state; an alert's number, plus a secret scanning alert's secret type or a Dependabot alert's severity and GHSA id; a bypass request's number and status; the blocked user's login; a token request's id and owner login; the deleted hook's id. Nothing else in those payloads is read: never an alert's secret, an advisory's summary or description, a free-text comment, a token's name or permissions, or the hook's configuration (which holds the hook's secret). The secret scanning bypass event has two spellings, and the Worker reads both: the hook form and the hook's event list in GitHub's API name the subscription `exemption_request_secret_scanning`, while a delivery carries the header `bypass_request_secret_scanning`, the name the Enterprise Cloud version of GitHub's "Webhook events and payloads" page and GitHub's REST description give it. That page also documents `exemption_request_push_ruleset`, under the same name as its subscription. A `meta` delivery goes through the same signature check as every other delivery, before its event name is read.
 
 GitHub documents `installation` and `installation_repositories` (app installations and their repository selection) as GitHub-App-only: an organization webhook is never sent them, so this inbox cannot see those changes. Reading them needs `GET /orgs/{org}/installations`, which needs a credential, and no credential rides this Worker.
 
@@ -67,7 +67,8 @@ For those three days the value sits in KV in the clear. Anyone who holds a read 
 
 ## Limits
 
-- A tick reads at most five KV list pages (5,000 pending records) and mails the 50 oldest; the rest wait for the next tick. KV allows 1,000 list calls a day on the Free plan, and one tick is one to five.
+- A tick reads at most five KV list pages of `ev:` keys (5,000 pending records) and mails the 50 oldest; the rest wait for the next tick. It also reads at most five pages of `ig:` keys, and stops at 50 live ones. KV allows 1,000 list calls a day on the Free plan, and one tick is two to ten.
+- Each delivery whose event name is outside the list costs one KV write, from the same Free-plan budget of 1,000 writes a day that kept events use; its key expires after seven days, and a tick that mails deletes the 50 it read. A hook ticked wider than the eighteen events above would spend that budget, and a refused write answers the delivery 500.
 - A private repository's line carries `[private]`; the digest names the repository, the action, the sender's login and one detail, nothing else.
 - The MAC is checked over the raw bytes GitHub sent, before anything is decoded.
 
