@@ -9,12 +9,13 @@
 export const MAX_BODY = 1048576; // GitHub org events are a few KB; a megabyte is far past any real delivery
 export const MAX_LIST_PAGES = 5; // KV list pages (1,000 keys each) one tick reads: past this the rest waits for the next tick, so a runaway backlog cannot spend a tick on list calls
 export const BATCH = 50; // records per digest: keeps one tick's KV calls (1 list + n deletes) well under the Free plan's internal-call budget
-// What the owner's org webhook subscribes to (eighteen of GitHub's event names, spelled as GitHub's webhook events page spells them): ten org-level changes, and
-// (the owner 2026-12-20) eight security and access events. App installations (installation, installation_repositories) are App-only: an org webhook is never
+// What the owner's org webhook subscribes to (eighteen of GitHub's event names): ten org-level changes, and (the owner 2026-12-20) eight security and
+// access events. Sixteen are spelled as GitHub's webhook events page spells them; the two exemption-request events are on no page GitHub publishes (read
+// 2026-12-21), so they are spelled as the org hook's own event list reads them back from GitHub's API. inbox.test.mjs pins every name to those sources. App installations (installation, installation_repositories) are App-only: an org webhook is never
 // sent them, so they are not here; the README names that gap.
 export const EVENTS = [
   'repository', 'repository_ruleset', 'branch_protection_rule', 'branch_protection_configuration', 'deploy_key', 'member', 'membership', 'organization', 'team', 'security_and_analysis',
-  'repository_advisory', 'secret_scanning_alert', 'exemption_request_push_ruleset', 'bypass_request_secret_scanning', 'dependabot_alert', 'org_block', 'personal_access_token_request', 'meta',
+  'repository_advisory', 'secret_scanning_alert', 'exemption_request_push_ruleset', 'exemption_request_secret_scanning', 'dependabot_alert', 'org_block', 'personal_access_token_request', 'meta',
 ];
 const REPO_ACTIONS = new Set(['created', 'deleted', 'renamed', 'transferred', 'publicized', 'privatized', 'archived', 'unarchived']);
 const DELIVERY_ID = /^[0-9a-fA-F-]{8,64}$/;
@@ -48,7 +49,7 @@ const DETAIL = {
   repository_advisory: (p) => list(txt(p.repository_advisory?.ghsa_id, 40), txt(p.repository_advisory?.severity, 20), txt(p.repository_advisory?.state, 20)),
   secret_scanning_alert: (p) => list(num(p.alert?.number), txt(p.alert?.secret_type, 60)),
   exemption_request_push_ruleset: (p) => list(num(p.exemption_request?.number ?? p.exemption_request?.id), txt(p.exemption_request?.status, 20)),
-  bypass_request_secret_scanning: (p) => list(num(p.exemption_request?.number ?? p.exemption_request?.id), txt(p.exemption_request?.status, 20)),
+  exemption_request_secret_scanning: (p) => list(num(p.exemption_request?.number ?? p.exemption_request?.id), txt(p.exemption_request?.status, 20)),
   dependabot_alert: (p) => list(num(p.alert?.number), txt(p.alert?.security_advisory?.severity ?? p.alert?.security_vulnerability?.severity, 20), txt(p.alert?.security_advisory?.ghsa_id, 40)),
   org_block: (p) => txt(p.blocked_user?.login, 40),
   personal_access_token_request: (p) => list(num(p.personal_access_token_request?.id), txt(p.personal_access_token_request?.owner?.login, 40)),
@@ -72,13 +73,18 @@ export function classify(event, payload) {
   };
 }
 
-export function buildDigest({ at, org, records, more }) {
+// ignored: [[event name, count], ...], the deliveries this batch answered 202 "ignored" because their X-GitHub-Event name is not in EVENTS. One line names
+// them, names and counts only, so a name GitHub renamed or one spelled wrong here shows in the next digest instead of disappearing.
+export function buildDigest({ at, org, records, more, ignored = [] }) {
   const sorted = [...records].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
   const n = sorted.length;
+  const skipped = ignored.reduce((s, [, k]) => s + k, 0);
   const lines = [`${org} GitHub inbox, ${at}`, ''];
   for (const r of sorted) lines.push(`${r.at} ${r.event}${r.action ? '.' + r.action : ''} ${r.scope}${r.private ? ' [private]' : ''}${r.detail ? ' (' + r.detail + ')' : ''}${r.sender ? ' by ' + r.sender : ''}`);
   if (more > 0) lines.push('', `${more} more event(s) are waiting and go in the next digest.`);
-  return { subject: `[${org} inbox] ${n} org event${n === 1 ? '' : 's'}`, text: lines.join('\n') + '\n', json: { at, org, records: sorted, more } };
+  if (skipped > 0) lines.push('', 'ignored events: ' + ignored.map(([name, k]) => `${name} ×${k}`).join(', '));
+  const subject = `[${org} inbox] ${n} org event${n === 1 ? '' : 's'}${skipped > 0 ? `, ${skipped} ignored` : ''}`;
+  return { subject, text: lines.join('\n') + '\n', json: { at, org, records: sorted, more, ignored } };
 }
 
 async function readCapped(request) {
@@ -111,7 +117,12 @@ export async function handleRequest(request, { kv, secret }, now) {
   if (event === 'ping') return reply(200, 'pong');
   const id = request.headers.get('x-github-delivery') ?? '';
   if (!DELIVERY_ID.test(id)) return reply(400);
-  if (!EVENTS.includes(event)) return reply(202, 'ignored');
+  // A name outside EVENTS is counted, never kept: one KV key per delivery id (a redelivery is the same key), its metadata the event name alone, read by the
+  // next digest and deleted with its batch. A kept event's own filter (a repository edit, a body that is not an object) is not counted: its name is known.
+  if (!EVENTS.includes(event)) {
+    await kv.put('ig:' + id, '1', { metadata: { event: txt(event, 60) || '(none)', at: new Date(now).toISOString() } });
+    return reply(202, 'ignored');
+  }
   let payload;
   try { payload = JSON.parse(new TextDecoder().decode(body)); } catch { return reply(400); }
   const rec = classify(event, payload);
@@ -130,14 +141,19 @@ export async function runDigest({ kv, send, now, to, from, org }) {
     cursor = res.cursor;
   }
   listed.sort((a, b) => (a.metadata.at < b.metadata.at ? -1 : a.metadata.at > b.metadata.at ? 1 : 0)); // the oldest go first
-  if (!listed.length) return { pending: 0, sent: 0, more: 0, emailed: false };
+  // the ignored deliveries: ONE list call of at most BATCH keys per tick (the rest are counted by the next digest), so the tick's KV calls stay bounded
+  const skipped = (await kv.list({ prefix: 'ig:', limit: BATCH })).keys.filter((k) => k.metadata).slice(0, BATCH);
+  if (!listed.length && !skipped.length) return { pending: 0, sent: 0, more: 0, ignored: 0, emailed: false };
+  const counts = new Map();
+  for (const k of skipped) { const name = txt(k.metadata.event, 60) || '(none)'; counts.set(name, (counts.get(name) ?? 0) + 1); }
+  const ignored = [...counts].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   const batch = listed.slice(0, BATCH);
   const more = listed.length - batch.length;
   const at = new Date(now).toISOString();
-  const digest = buildDigest({ at, org, records: batch.map((k) => k.metadata), more });
-  const out = { pending: listed.length, sent: batch.length, more, emailed: false };
+  const digest = buildDigest({ at, org, records: batch.map((k) => k.metadata), more, ignored });
+  const out = { pending: listed.length, sent: batch.length, more, ignored: skipped.length, emailed: false };
   try { await send({ to, from, subject: digest.subject, text: digest.text }); out.emailed = true; } catch (e) { out.emailError = String(e?.code ?? e?.message ?? e).slice(0, 120); }
   await kv.put('digest:last', JSON.stringify({ ...digest.json, subject: digest.subject, text: digest.text, emailed: out.emailed, emailError: out.emailError ?? '' }));
-  if (out.emailed) await Promise.all(batch.map((k) => kv.delete(k.name)));
+  if (out.emailed) await Promise.all([...batch, ...skipped].map((k) => kv.delete(k.name)));
   return out;
 }

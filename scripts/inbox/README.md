@@ -6,7 +6,8 @@ A Cloudflare Worker that receives the TheColliery org's webhook deliveries and k
 
 - `fetch` is the webhook's payload URL. It takes POST only, reads at most 1 MiB, checks the `X-Hub-Signature-256` MAC with the webhook secret in constant time before parsing anything, and refuses a bad MAC with 401. A `ping` is answered 200.
 - A kept event becomes one KV key, `ev:<delivery id>`, whose metadata is the whole compact record (event, action, repository or org, sender login, one detail, time). A redelivery is the same key.
-- `scheduled` (hourly, minute 41) reads the pending keys with one list call, sends ONE digest email for the batch (at most 50; the rest wait for the next tick), then deletes those keys. A failed send deletes nothing, so the next tick retries. The last digest stays readable in KV (`digest:last`).
+- A delivery whose `X-GitHub-Event` name is not one of the events below is answered 202 and counted, not kept: one KV key, `ig:<delivery id>`, holding the event name and the time only. A known event's own filter (a repository edit) is not counted.
+- `scheduled` (hourly, minute 41) reads the pending keys with one list call, sends ONE digest email for the batch (at most 50; the rest wait for the next tick), then deletes those keys. A failed send deletes nothing, so the next tick retries. The last digest stays readable in KV (`digest:last`). The digest ends with one line, `ignored events: <name> ×<n>, ...`, whenever the tick read any `ig:` key (at most 50 a tick), so a name GitHub renamed or one this Worker spells wrong shows in the next digest; a tick with only ignored deliveries still sends one.
 
 No address of anyone is read from a payload, and the digest holds GitHub logins only.
 
@@ -29,7 +30,7 @@ Subscribe the org webhook to exactly these eighteen events (a GitHub webhook's e
 | `repository_advisory` | all |
 | `secret_scanning_alert` | all |
 | `exemption_request_push_ruleset` | all |
-| `bypass_request_secret_scanning` | all |
+| `exemption_request_secret_scanning` | all |
 | `dependabot_alert` | all |
 | `org_block` | all |
 | `personal_access_token_request` | all |
