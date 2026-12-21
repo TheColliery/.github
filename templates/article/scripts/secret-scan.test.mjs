@@ -440,16 +440,28 @@ const BS = cc(92);
 //    `indexOf`, slices). A native quadratic loop of that kind is invisible to the meter and is caught only by the kill timeout.
 //    Do not "fix" a shape that reads quadratic without first asking whether the meter or the lib is wrong.
 // The child's clock is a hang guard, never the linearity proof (the two ratios below are that): 90 s is about 80 times the 1.1 s measured above and
-// stays under the article runner's 120 s test clock, so only a hang reaches it.
+// stays under the article runner's 120 s test clock, so only a hang reaches it. The time guard keeps that headroom: a shape is scanned once at
+// each size, and twice more only when its first pair reads above TIME_RATIO_MAX, so linear work on a slow runner costs what it did before the guard.
 //  - The time guard, for the work the meter cannot see (string loops, `indexOf`): each shape's own elapsed time at N against its time at N/2, a
 //    ratio against the same run's baseline, never a total. It is judged only when the shape's time at N reaches TIME_FLOOR_MS: a normal shape takes
 //    a few milliseconds (about 25 ms each, 1.1 s for the whole child with every shape twice), where one GC pause or a scheduler slice can double a
-//    reading, so it is never judged. Past the floor both sizes are timed twice more and the fastest of three kept, so one pause cannot fail it.
-//    Linear work about doubles; a quadratic loop about quadruples; TIME_RATIO_MAX sits between. What still reaches only the hang guard: a
-//    quadratic loop so cheap that 200k characters stay under the floor.
+//    reading, so it is never judged. Past the floor the first pair (N/2, then N) is judged alone when it reads linear. When it reads above
+//    TIME_RATIO_MAX the shape is timed as two more pairs, each N/2 just before its N, and the median of the three paired ratios is judged: a
+//    runner that slows (or speeds up) between the two samples of one pair spoils that pair only, never the fastest-of-each that two separate
+//    minima would mix. Linear work about doubles; a quadratic loop about quadruples in every pair; TIME_RATIO_MAX sits between. The verdict is
+//    assertTimeLinear, and its own control is the test after this one. What still reaches only the hang guard: a quadratic loop so cheap that
+//    200k characters stay under the floor.
 const LINEAR_HANG_MS = 90000;
 const TIME_FLOOR_MS = 250;
 const TIME_RATIO_MAX = 3;
+// One shape's timed pairs, [ms at N/2, ms at N]: judged only when the first N reaches TIME_FLOOR_MS; then the median of the paired ratios must
+// not pass TIME_RATIO_MAX (one pair when it read linear, three when it did not).
+function assertTimeLinear(shape, pairs) {
+  if (pairs[0][1] < TIME_FLOOR_MS) return;
+  const ratios = pairs.map(([half, full]) => full / Math.max(half, 0.001)).sort((a, b) => a - b);
+  const median = ratios[(ratios.length - 1) >> 1];
+  assert.ok(median <= TIME_RATIO_MAX, `${shape}: ${pairs.map(([h, f]) => `${Math.round(h)} ms at 100k then ${Math.round(f)} ms at 200k`).join('; ')}: the median ratio ${median.toFixed(2)} is more than linear growth in work the meter does not see`);
+}
 test('a 200k-character line dense with key-like names scans in linear work (no catastrophic backtracking)', () => {
   const LIB_URL = new URL('./lib/secret-scan.mjs', import.meta.url).href;
   const script = [
@@ -497,9 +509,9 @@ test('a 200k-character line dense with key-like names scans in linear work (no c
     'for (const [k, unit] of Object.entries(shapes)) {',
     '  const at = (n) => { const s = unit.repeat(Math.ceil(n / unit.length)).slice(0, n); work = 0; const t0 = performance.now(); m.scanLine(s); return [work, performance.now() - t0]; };',
     '  const [[w1, t1], [w2, t2]] = [at(N / 2), at(N)];',
-    '  let best = [t1, t2];',
-    `  if (t2 >= ${TIME_FLOOR_MS}) for (let i = 0; i < 2; i++) best = [Math.min(best[0], at(N / 2)[1]), Math.min(best[1], at(N)[1])];`,
-    '  out[k] = [w1, w2, best[0], best[1]];',
+    '  const pairs = [[t1, t2]];',
+    `  if (t2 >= ${TIME_FLOOR_MS} && t2 > ${TIME_RATIO_MAX} * t1) for (let i = 0; i < 2; i++) pairs.push([at(N / 2)[1], at(N)[1]]);`,
+    '  out[k] = [w1, w2, pairs];',
     '}',
     // the meter's own control: a deliberate re-read of the rest of the line by a global regex that never matches, which is
     // quadratic by construction; the meter must read it as about 4x (a meter that lets a global miss through cheaply reads 2x)
@@ -514,11 +526,21 @@ test('a 200k-character line dense with key-like names scans in linear work (no c
   assert.strictEqual(r.status, 0, `every scan must finish before the hang guard (${LINEAR_HANG_MS} ms); status ${r.status}, signal ${r.signal}\n${r.stderr}`);
   const { __reread: reread, ...counts } = JSON.parse(r.stdout);
   assert.ok(reread[1] > 3 * reread[0], `the meter's own control: a deliberate re-read read ${reread[0]} characters at 100k and ${reread[1]} at 200k, which is not the ~4x growth of a quadratic read, so the meter cannot be trusted to see one`);
-  for (const [shape, [half, full, tHalf, tFull]] of Object.entries(counts)) {
+  for (const [shape, [half, full, pairs]] of Object.entries(counts)) {
     assert.ok(half > 0, `${shape}: the meter saw no regex call at 100k characters, so it measures nothing`);
     assert.ok(full <= 2.2 * half + 1000, `${shape}: ${half} characters read at 100k, but ${full} at 200k, more than linear growth`);
-    if (tFull >= TIME_FLOOR_MS) assert.ok(tFull <= TIME_RATIO_MAX * tHalf, `${shape}: ${Math.round(tHalf)} ms at 100k but ${Math.round(tFull)} ms at 200k (fastest of three), more than linear growth in work the meter does not see`);
+    assertTimeLinear(shape, pairs);
   }
+});
+
+// The time guard's own control, on made-up times so that it has no clock of its own: a quadratic reads red, linear work and a one-pair step in
+// the runner's load read green, and a shape under the floor is not judged. It goes red when the verdict is removed or loosened.
+test('the time guard reads a quadratic as red by the median of its paired ratios, and a step in load or a shape under the floor as green', () => {
+  assert.throws(() => assertTimeLinear('quadratic', [[100, 400], [100, 410], [140, 406]]), /more than linear growth/, 'ratios 4, 4.1 and 2.9: the median 4 is red');
+  assert.throws(() => assertTimeLinear('quadratic, one pair', [[100, 400]]), /more than linear growth/);
+  assert.doesNotThrow(() => assertTimeLinear('linear', [[150, 300]]));
+  assert.doesNotThrow(() => assertTimeLinear('a step after the first half', [[100, 320], [160, 320], [160, 330]]), 'ratios 3.2, 2 and 2.06: the median 2.06 is green');
+  assert.doesNotThrow(() => assertTimeLinear('under the floor', [[10, 200]]));
 });
 
 // git C-quotes a name holding special bytes. The unquoted name must fingerprint exactly like
@@ -1818,6 +1840,15 @@ test('a password in a file named .netrc or _netrc is found, in any form of the f
   assert.notStrictEqual(quoted('example')[0].fp, quoted(pw)[0].fp, 'the whole quoted value is fingerprinted, not its first word');
   assert.notStrictEqual(quoted('a\\" b')[0].fp, quoted('a\\" c')[0].fp, 'an escaped quote does not end the value');
   assert.deepStrictEqual(scanText('password "$NETRC_PASS"\n', '.netrc'), [], 'a quoted reference names a secret');
+  // a .netrc file has no expansion: a value that only OPENS like a reference is a real password; the token is read in any case (curl compares it so)
+  const v = 'Qv7' + 'mR2x' + 'Lp9Tw';
+  for (const value of ['$' + v, '[' + v, '%' + v, '{' + v, '<' + v, '"$' + v + ' x"']) {
+    assert.strictEqual(scanText('machine h login u pass' + 'word ' + value + '\n', '.netrc').length, 1, `a value that opens with ${value[0]}`);
+  }
+  for (const token of ['PASS' + 'WORD', 'Pass' + 'word']) assert.strictEqual(scanText('machine h login u ' + token + ' ' + v + '\n', '.netrc').length, 1, token);
+  for (const ref of ['${NETRC_PASS}', '<your-password>', '%NETRC_PASS%', '[redacted]', '${{ secrets.NETRC }}', '"${{ secrets.NETRC }}"']) {
+    assert.deepStrictEqual(scanText('machine h login u pass' + 'word ' + ref + '\n', '.netrc'), [], `a whole reference: ${ref}`);
+  }
   // the push scan reads the same file's added lines the same way, with the tree's fingerprint
   const patch = [cc(0) + 'COMMIT ' + 'c'.repeat(40), 'diff --git a/ci/.netrc b/ci/.netrc', '--- a/ci/.netrc', '+++ b/ci/.netrc', '@@ -1,0 +2,1 @@',
     '+machine example.com login ci pass' + 'word ' + pw, 'diff --git a/n.md b/n.md', '--- a/n.md', '+++ b/n.md', '@@ -1,0 +2,1 @@', '+password ' + pw, ''].join('\n');

@@ -35,7 +35,8 @@
 // these forms inside a named container: a GnuPG private key written as a canonical s-expression (each token led by its length) or with a line
 // break after its first token, an encrypted PKCS#8 key under a PBES1 scheme, a JWK whose `"d"` value is on the next line, a WireGuard
 // `PresharedKey`, and a Cloudflare token made before its prefixed format; a `password` written in .netrc syntax (no `=` or `:`) in a file not
-// named `.netrc` or `_netrc` (in prose the same words are English, so the rule reads only those files); and, in a pushed range, a binary key container that a commit EDITED
+// named `.netrc` or `_netrc` (in prose the same words are English, so the rule reads only those files), or one in such a file whose value is on
+// the line after the keyword; and, in a pushed range, a binary key container that a commit EDITED
 // only in printable UTF-8 bytes with no NUL and a later commit removed before the push (the push scan reads an edited file's committed bytes only
 // when a hunk holds a NUL or bytes that are not UTF-8; the tree scan finds one still tracked). For the
 // generic rule only, two residues (THREE STEPS, below): a generic key inside a secret-named value is
@@ -522,13 +523,16 @@ export function scanLine(line) {
 
 // A .netrc file (curl, git, ftp; `_netrc` on Windows) holds `machine <host> login <user> password <value>` with no operator, so the generic rule never
 // reads it. Its `password` token is read in a file of that name only: the same words in prose are English (a measured 2026-12-21 count over 18 trees found
-// every hit of the wider form on a sentence). Any value is reported except a reference (`$`, `<`, `%`, `{`, `[` first), whatever its length or entropy.
+// every hit of the wider form on a sentence). The token is read in any case (curl compares it so). Any value is reported, whatever its length or
+// entropy, except one that is WHOLLY a reference: `$NAME` in capitals, `${...}`, a `${{` expression, `{{...}}`, `%NAME%`, `<...>` or `[...]`. The
+// file has no expansion, so a value that only opens with one of those characters is a real password.
 // A value in double quotes is read whole, its backslash escapes included (curl and Python read such a token, spaces and all), so two passwords that
 // differ only after a space have two fingerprints; an opening quote with no close reads to the end of the line.
 const NETRC_FILE = /(?:^|[\\/])[._]netrc$/i;
-const NETRC_PASSWORD = /(?:^|\s)password\s+("(?:[^"\\]|\\.)*"?|\S+)/g;
+const NETRC_PASSWORD = /(?:^|\s)password\s+("(?:[^"\\]|\\.)*"?|\S+)/gi;
+const NETRC_REFERENCE = /^(?:\$[A-Z_][A-Z0-9_]*|\$\{[^{}\s]+\}|\$\{\{.*|\{\{.*\}\}|%[A-Za-z_]\w*%|<[^<>]+>|\[[^[\]]+\])$/;
 // One line of a .netrc file: its password values, in the shape readLine returns. The tree scan and the push scan's added lines both call it.
-const netrcLine = (line) => [...line.matchAll(NETRC_PASSWORD)].filter((m) => !/^"?[$<%{[]/.test(m[1])).map((m) => ({ pattern: 'netrc-password', value: m[1] }));
+const netrcLine = (line) => [...line.matchAll(NETRC_PASSWORD)].filter((m) => !NETRC_REFERENCE.test(m[1].replace(/^"|"$/g, ''))).map((m) => ({ pattern: 'netrc-password', value: m[1] }));
 // Scan a whole text. hits: [{ line, pattern, fp }]. opts.nulDrop: false skips the NUL-removed second reading of each line (default on).
 export function scanText(text, file = '', opts = {}) {
   const nulDrop = opts.nulDrop !== false;
