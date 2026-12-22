@@ -98,10 +98,27 @@ test('usage: no test file, or a missing one, is an error that names it (the rost
   assert.equal(run(dir, ['--help']).status, 0);
 });
 
+test('a hook\'s second run over the same tree runs no file and says so; a failing run earns no receipt, and a test file never sees the hook\'s switch', () => {
+  const dir = scratchRepo();
+  const hook = { OWED_TESTS_ONLY: '1', CI: '', GITHUB_ACTIONS: '' };
+  fs.writeFileSync(path.join(dir, 'env.test.mjs'), "import test from 'node:test';\nimport assert from 'node:assert';\ntest('no switch', () => assert.equal(process.env.OWED_TESTS_ONLY, undefined));\n");
+  const add = () => assert.equal(spawnSync('git', ['add', '-A'], { cwd: dir, env: childEnv(dir), timeout: 30000 }).status, 0);
+  add();
+  for (let i = 0; i < 2; i++) assert.equal(run(dir, ['good.test.mjs', 'bad.test.mjs'], hook).status, 1, 'a failing list is run again each time');
+  add(); // the failing run left its log in the git folder, nothing in the tree
+  const first = run(dir, ['good.test.mjs', 'env.test.mjs'], hook);
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  assert.match(first.stdout, /pass 2$/m);
+  const second = run(dir, ['good.test.mjs', 'env.test.mjs'], hook);
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stdout, /^gate-test-run: left out all 2 test files: the same list passed on this very tree at /);
+  assert.match(run(dir, ['good.test.mjs', 'env.test.mjs'], { ...hook, OWED_TESTS_ONLY: '' }).stdout, /pass 2$/m, 'by hand it runs');
+});
+
 test('both git hooks run the suite through the runner, and still name every test file twice (the roster)', () => {
   for (const h of ['pre-commit', 'pre-push']) {
     const t = fs.readFileSync(path.join(ROOT, '.githooks', h), 'utf8');
-    assert.match(t, /^node scripts\/gate-test-run\.mjs scripts\/verify-landing\.test\.mjs/m, h);
+    assert.match(t, /^OWED_TESTS_ONLY=1 node scripts\/gate-test-run\.mjs scripts\/verify-landing\.test\.mjs/m, h);
     assert.doesNotMatch(t, /^node --test /m, h + ': no bare node --test left');
   }
 });
@@ -264,6 +281,8 @@ function laidOut(verdictExit, { ceiling, readMs, reader = ["process.stdout.write
   const scaled = readMs === undefined ? source : source.replace(READ_LINE, `const READ_TIMEOUT_MS = ${readMs};`);
   fs.writeFileSync(runner, ceiling === undefined ? scaled : scaled.replace(CEILING_LINE, `const AT_ONCE = ${ceiling};`));
   fs.copyFileSync(path.join(ROOT, 'templates', 'overlay-coal-skill', 'scripts', 'lib', 'wave-run.mjs'), path.join(lib, 'wave-run.mjs'));
+  fs.mkdirSync(path.join(path.dirname(runner), 'lib'));
+  fs.copyFileSync(path.join(ROOT, 'scripts', 'lib', 'owed-tests.mjs'), path.join(path.dirname(runner), 'lib', 'owed-tests.mjs'));
   fs.writeFileSync(path.join(lib, 'machine-reading.mjs'), [...reader, ''].join('\n'));
   // each file marks its start and its end in one trace file and stays up long enough for a second one to start beside it
   for (const n of WAVE_NAMES) fs.writeFileSync(path.join(dir, `${n}.test.mjs`), [

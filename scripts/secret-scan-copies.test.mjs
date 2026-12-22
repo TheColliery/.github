@@ -26,7 +26,8 @@ test.after(() => {
 import { SKELETON_FILES } from './lib/skeleton-check-lib.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const FILES = ['scripts/lib/secret-scan.mjs', 'scripts/secret-scan.test.mjs', 'scripts/secret-gate.mjs', 'scripts/secret-gate.test.mjs'];
+const FILES = ['scripts/lib/secret-scan.mjs', 'scripts/secret-scan.test.mjs', 'scripts/secret-gate.mjs', 'scripts/secret-gate.test.mjs',
+  'scripts/secret-gate-2.test.mjs', 'scripts/secret-gate-3.test.mjs', 'scripts/secret-gate-4.test.mjs', 'scripts/secret-gate-5.test.mjs', 'scripts/secret-scan-2.test.mjs', 'scripts/secret-scan-3.test.mjs'];
 const CARRIERS = ['', 'templates/published-code/', 'templates/article/'];
 // LF-normalized, as git commits it under autocrlf
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -34,7 +35,7 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\
 test('the scanner, its test, the caller and the caller\'s test are byte-equal in the org repo and in both public templates', () => {
   for (const f of FILES) {
     const want = read(f);
-    assert.ok(want.length > 1000, f + ' is not an empty stub');
+    assert.ok(want.length > 1000 || /-\d+\.test\.mjs$/.test(f), f + ' is not an empty stub');
     for (const c of CARRIERS.slice(1)) assert.equal(read(c + f), want, `${c}${f} differs from ${f}`);
   }
 });
@@ -53,7 +54,7 @@ test('each carrier\'s hook pair is identical bytes and runs the scan: tree on pr
   }
 });
 
-test('the two public skeleton rows list the four files, and the article row lists its hook pair', () => {
+test('the two public skeleton rows list the files of the scan, and the article row lists its hook pair', () => {
   for (const kind of ['published-code', 'article']) for (const f of FILES) assert.ok(SKELETON_FILES[kind].includes(f), `${kind} row lacks ${f}`);
   for (const h of ['.githooks/pre-commit', '.githooks/pre-push']) assert.ok(SKELETON_FILES.article.includes(h), 'article row lacks ' + h);
   for (const kind of ['private-working', 'article (private)', 'article (change-request)']) {
@@ -159,7 +160,7 @@ test('every hook starts with the trap, ends with the line only a finished gate p
     const code = read(rel).trimEnd().split('\n').filter((l) => !l.startsWith('#') || l.startsWith('#!'));
     assert.deepEqual(code.slice(0, 2), ['#!/bin/sh', "trap 'exit 1' TERM HUP INT"], rel);
     assert.equal(code.at(-1), 'echo "$(basename "$0"): the gate finished, every check passed"', rel);
-    const joined = code.join('\n').replace(/\\\n/g, ' ').split('\n').filter((l) => /^\s*node /.test(l));
+    const joined = code.join('\n').replace(/\\\n/g, ' ').split('\n').filter((l) => /^\s*(?:[A-Z_]+=1 )?node /.test(l));
     assert.ok(joined.length > 0 && joined.every((l) => /\|\| (exit 1|\{)$/.test(l)), rel + ': a check that fails stops the hook before its last line');
   }
 });

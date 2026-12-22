@@ -4,7 +4,17 @@
 //
 // ⚠️ NO SECRET-SHAPED LITERAL APPEARS IN THIS FILE. Every sample is assembled at runtime from
 // fragments, so a scan of this file finds nothing, and no copy of it carries a usable key shape.
-import test, { after } from 'node:test';
+import { test as register, after } from 'node:test';
+// 3 FILES RUN THIS ONE, and all of them belong in a runner's list: this file and secret-scan-2.test.mjs, secret-scan-3.test.mjs. Each test takes its turn, so every file runs one in 3 and
+// the runner can run them side by side. With --test-name-pattern this file alone looks at every test, and the others at none.
+const PARTS = 3;
+const PART = Number(new URL(import.meta.url).searchParams.get('part') ?? 1);
+const ONE_BY_NAME = process.execArgv.some((a) => a.startsWith('--test-name-pattern'));
+let nth = 0;
+const test = (...args) => { if (ONE_BY_NAME ? PART === 1 : nth++ % PARTS === PART - 1) register(...args); };
+if (PART === 1) register('every other part of this file is beside it', () => {
+  for (let i = 2; i <= PARTS; i++) assert.match(fs.readFileSync(new URL(`./secret-scan-${i}.test.mjs`, import.meta.url), 'utf8'), new RegExp(`^await import\\('\\./secret-scan\\.test\\.mjs\\?part=${i}'\\);$`, 'm'));
+});
 import assert from 'node:assert';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -933,7 +943,7 @@ test('the scanner agrees with a brute-force reference of the containment rule on
 });
 
 // Real git from here on: throwaway repos under the OS temp dir, every delete path-asserted.
-const GITCFG = ['-c', 'user.name=scan-test', '-c', 'user.email=scan-test@example.invalid', '-c', 'commit.gpgsign=false',
+const GITCFG = ['-c', 'user.name=scan-test', '-c', 'user.email=scan-test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'maintenance.auto=false',
   '-c', 'tag.gpgsign=false', '-c', 'core.autocrlf=false'];
 const ZERO40 = '0'.repeat(40);
 // THE SANDBOX. The fixtures must not depend on the developer's own machine: every fixture repository lives in ONE sandbox of

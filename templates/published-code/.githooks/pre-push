@@ -31,5 +31,6 @@ else
   node scripts/secret-gate.mjs || exit 1
 fi
 node scripts/verify.mjs || exit 1
-node scripts/test.mjs || exit 1
+# the runner may leave out what passed before over the same bytes (scripts/lib/owed-tests.mjs)
+OWED_TESTS_ONLY=1 node scripts/test.mjs || exit 1
 echo "$(basename "$0"): the gate finished, every check passed"
