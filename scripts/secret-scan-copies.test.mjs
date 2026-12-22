@@ -39,11 +39,11 @@ test('the scanner, its test, the caller and the caller\'s test are byte-equal in
   }
 });
 
-test('each carrier\'s hook pair is identical bytes and runs the scan: tree on pre-commit, --pre-push with the remote on pre-push', () => {
+test('each carrier\'s hook pair is identical bytes and runs the scan: tree on pre-commit, --pre-push with the remote and the address of this push on pre-push', () => {
   for (const c of ['', 'templates/published-code/', 'templates/article/']) {
     const hooks = ['pre-commit', 'pre-push'].map((h) => read(c + '.githooks/' + h));
     assert.equal(hooks[0], hooks[1], c + '.githooks: one file wired twice');
-    assert.ok(hooks[0].includes('node scripts/secret-gate.mjs --pre-push "--remote=$1" || exit 1'), c + ': the pre-push branch');
+    assert.ok(hooks[0].includes('node scripts/secret-gate.mjs --pre-push "--remote=$1" "--url=$2" || exit 1'), c + ': the pre-push branch');
     assert.ok(/else\n {2}node scripts\/secret-gate\.mjs \|\| exit 1\nfi/.test(hooks[0]), c + ': the pre-commit branch fails the commit');
     const scan = hooks[0].indexOf('secret-gate.mjs');
     for (const later of ['node scripts/verify.mjs', 'node --test']) {

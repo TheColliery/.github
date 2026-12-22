@@ -34,14 +34,16 @@ if [ ! -f "$gate" ]; then
 fi
 
 # THE GATE CONTRACT: the gate
-# is run with --pre-push and --remote=<name>. git hands this hook the remote's NAME (or its URL for a
-# push to a bare URL) as $1 and, on stdin, one "<local ref> <local sha> <remote ref> <remote sha>"
+# is run with --pre-push, --remote=<name> and --url=<address>. git hands this hook the remote's NAME (or its
+# URL for a push to a bare URL) as $1, the address this one push goes to as $2 (an address given on the command
+# line included) and, on stdin, one "<local ref> <local sha> <remote ref> <remote sha>"
 # line per ref being pushed; node INHERITS that stdin. A gate that reads them can scan the ADDED lines
 # of every pushed commit (a secret scan, on a private repo with no server-side one) and measure a new
-# branch against THAT remote's tracking refs instead of every remote's. scripts/gate.mjs therefore
-# accepts both flags (and gate.yml's --verbose); a gate that ignores them still runs, it only scans less.
+# branch against THAT remote's tracking refs instead of every remote's, and only when $2 is the very address
+# that remote fetches from: any other text is another place, and the branch is read whole. scripts/gate.mjs therefore
+# accepts the three flags (and gate.yml's --verbose); a gate that ignores them still runs, it only scans less.
 echo "pre-push: running scripts/gate.mjs"
-node "$gate" --pre-push "--remote=$1" || {
+node "$gate" --pre-push "--remote=$1" "--url=$2" || {
   echo "" >&2
   echo "pre-push: gate FAILED — push refused. Fix, or --no-verify if you mean it." >&2
   exit 1

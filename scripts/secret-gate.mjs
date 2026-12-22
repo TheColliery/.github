@@ -15,7 +15,11 @@
 // (GIT_INDEX_FILE), one of the two GIT_* variables the gate keeps. (2) With --pre-push (the hook passes it,
 // with git's ref lines on stdin): the ADDED lines of every commit being pushed, so a key added and then deleted inside the
 // range is still found, plus every pushed commit message and annotated-tag message. --remote=<name> narrows a new branch
-// to the commits that remote does not already have.
+// to the commits that remote does not already have, and --url=<address> (git's own address for this push, the hook's second word) says whether
+// that remote's refs speak for the place the push goes to. They speak only for the address they were fetched from: the gate keeps a digest of that address with the
+// remote (remote.<name>.secretgateaddress in this clone's own config, which git removes with the remote and carries along in a rename), written by the first run that sees
+// the remote with tracking refs, at a commit or a push. Once the address changes, that remote measures nothing until it is removed and added again, or its refs are gone.
+// NOT seen: a change made before the first run in a clone, and refs filled by a fetch from an address given for that one fetch. The cure for both: remove the remote, add it, fetch.
 //
 // A SCAN THAT CANNOT RUN FAILS: a scanner that will not load, a tracked file that cannot be read, stdin that is a
 // terminal, a range git cannot list, a staged blob git cannot read. Never a pass, never a note (a git pre-* hook must be
@@ -25,16 +29,17 @@
 // secret-scan.acks, read from a COMMITTED tree only (HEAD's for the tree scan, the pushed ref's tip for a pushed hit), so an
 // ack only works if it travels in the push, where a reviewer sees it. A hit never prints its value.
 //
-// Usage:   node scripts/secret-gate.mjs [--pre-push [--remote=<name>]]
+// Usage:   node scripts/secret-gate.mjs [--pre-push [--remote=<name>] [--url=<address>]]
 //          node scripts/secret-gate.mjs --rename-odd=<path as hex>:<blob> --to=<new name>   (the rename a refusal prints)
 // Example: node scripts/secret-gate.mjs
 // Exit:    0 clean · 1 a hit, or a scan that could not run · 64 usage error
 // Report a problem: TheColliery/.github issues. Zero dependencies: node builtins only.
 
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 
-const USAGE = 'usage: node scripts/secret-gate.mjs [--pre-push [--remote=<name>]] | --rename-odd=<hex>:<blob> --to=<new name> | --drop-twin=<drop hex>:<keep hex>:<blob> | -h\n'
+const USAGE = 'usage: node scripts/secret-gate.mjs [--pre-push [--remote=<name>] [--url=<address>]] | --rename-odd=<hex>:<blob> --to=<new name> | --drop-twin=<drop hex>:<keep hex>:<blob> | -h\n'
   + '  scans the staged files (the index); with --pre-push also every commit being pushed (git\'s ref lines on stdin)\n'
   + '  --rename-odd renames, in the index only, the one staged path that is not valid UTF-8 named by its bytes as hex and its blob (a refusal prints it)\n'
   + '  a rename stopped after its add (a kill prints nothing) leaves both names staged on one blob: run it again, and its refusal prints\n'
@@ -46,7 +51,7 @@ const BINARY = /\.(png|jpe?g|gif|webp|ico|pdf|zip|gz|tgz|7z|woff2?|ttf|otf|eot|m
 const BACKSLASH = String.fromCharCode(92);
 
 const args = process.argv.slice(2);
-const known = (a) => a === '--pre-push' || a.startsWith('--remote=') || a.startsWith('--rename-odd=') || a.startsWith('--to=') || a.startsWith('--drop-twin=');
+const known = (a) => a === '--pre-push' || a.startsWith('--remote=') || a.startsWith('--url=') || a.startsWith('--rename-odd=') || a.startsWith('--to=') || a.startsWith('--drop-twin=');
 
 // JSON.stringify neutralises CR, LF, controls, quotes and backslashes; every other character that can forge a line or hide
 // text in a terminal is escaped BY CATEGORY (Cc, Cf, Zl, Zp), never by a list (CWE-117, log injection).
@@ -219,18 +224,41 @@ function wholeHistoryRefs(scan, stdin, remote, bareUrl) {
   return whole;
 }
 
-// True when a remote pushes to the address it fetches from. Its tracking refs say what the fetched repository holds, so with another push address they say
+// True when this push goes to the address the remote fetches from. Its tracking refs say what the fetched repository holds, so with another push address they say
 // nothing sure of where the push goes. Only the same text counts: whether two spellings (https and ssh, a relative and an absolute path) name one repository is
-// the server's to say, and a wrong guess here would leave commits unread, where a difference only reads more. An address git cannot give is not the same.
-// The addresses compared are the configured ones.
-function pushesWhereItFetches(name) {
-  const at = (...how) => gitIn(['remote', 'get-url', ...how, name]).split(/\r?\n/).filter(Boolean);
-  try { const [from] = at(), to = at('--push', '--all'); return to.length > 0 && to.every((u) => u === from); } catch { return false; }
+// the server's to say, and a wrong guess here would leave commits unread, where a difference only reads more.
+// `url` is the address git gave the hook for this one push, an address given on the command line included; git calls the hook once for each address. With none (an older hook,
+// a run by hand) the remote's configured push addresses are compared, every one of them.
+function pushesWhereItFetches(name, url) {
+  const [from] = addressesOf(name), to = url ? [url] : addressesOf(name, '--push', '--all');
+  return to.every((u) => u === from);
+}
+// As git uses them, `insteadOf` applied: the hook is handed that text, never the raw value
+const addressesOf = (name, ...how) => gitIn(['remote', 'get-url', ...how, name]).split(/\r?\n/).filter(Boolean);
+
+// The remotes whose tracking refs were fetched from another address than the one they have now (the header, "They speak only for"). A digest, never the address: it can hold a password.
+// A changed address is kept as MOVED, not as the new one: its refs are a mixture from then on, going back to the first address included. With no refs left there is nothing to mistrust.
+const MOVED = 'moved';
+function movedRemotes(names) {
+  const moved = [];
+  const refs = gitIn(['for-each-ref', '--format=%(refname)', 'refs/remotes/']);
+  for (const name of names) {
+    const key = `remote.${name}.secretgateaddress`;
+    let was = '';
+    try { was = gitIn(['config', '--local', '--get', key]).trim(); } catch (e) { if (e.status !== 1) throw e; } // 1: no such key
+    const now = createHash('sha256').update(addressesOf(name)[0] ?? '').digest('hex');
+    const fetched = `\n${refs}`.includes(`\nrefs/remotes/${name}/`);
+    const keep = fetched && was && was !== now ? MOVED : now;
+    if (keep === MOVED) moved.push(name);
+    if (keep !== was && (fetched || was)) gitIn(['config', '--local', key, keep]);
+  }
+  return moved;
 }
 
 async function main() {
   const prePush = args.includes('--pre-push');
-  const remoteArg = (args.find((a) => a.startsWith('--remote=')) || '').slice('--remote='.length);
+  const valueOf = (flag) => (args.find((a) => a.startsWith(flag)) || '').slice(flag.length);
+  const remoteArg = valueOf('--remote='), pushUrl = valueOf('--url=');
   const fails = [];
   let tracked;
   // The listing is split as BYTES, and a path that does not survive a round trip through UTF-8 is set aside and named, never
@@ -383,6 +411,12 @@ async function main() {
   // name's staged change; the gate's own --rename-odd (renameOdd, below) removes exactly the entry it named, by its bytes and its blob, in one index update.
   if (oddPaths.length) fails.push(`${oddPaths.length} staged path(s) are not valid UTF-8, so the gate cannot give their hits a fingerprint of their own and did NOT scan them. This refusal is about the path, not about a key in it. Rename each in the index with the command printed for it (git mv cannot name such a path, and a wildcard can also match a valid name): it removes exactly that entry, found by its bytes and its blob, and stages the same blob under the new name; the working tree is not touched: ${oddPaths.slice(0, 3).map((o) => `${o.shown}: node scripts/secret-gate.mjs --rename-odd=${o.hex}:${o.sha} --to="<new name>"`).join(' | ')}${oddPaths.length > 3 ? ' ...' : ''}`);
 
+  let remotes = [], moved = [];
+  try {
+    remotes = gitIn(['remote']).split(/\r?\n/).filter(Boolean);
+    moved = movedRemotes(remotes);
+  } catch (e) { fails.push(`the address of a remote could not be read, or its digest could not be kept in this clone's config (${e && e.code ? e.code : 'git error'}), so what a push has to read cannot be told; make .git/config writable and run it again`); }
+
   let rangeNote = 'no pushed range (tree mode)';
   let wholeNote = '';
   if (prePush) {
@@ -390,14 +424,15 @@ async function main() {
       if (process.stdin.isTTY) throw new Error('stdin is a terminal');
       // The hook passes --remote=<git's first hook argument>: the remote NAME, or the URL when the push target has no name. Only a configured remote name narrows the range (see rangeArgs); any other
       // value is a bare URL, which has no tracking refs of its own, so a new branch or an unheld remote sha is read whole (the scanner's bareUrl option). So is a push to a
-      // remote that pushes to another address than it fetches from. An empty value is no value.
+      // remote whose tracking refs were fetched from another address than this push goes to. An empty value is no value.
       let remote = null;
       let bareUrl = false;
-      let elsewhere = false;
+      let apart = ''; // why the named remote's tracking refs do not speak for the place this push goes to; never the address itself: it can hold a password
       if (remoteArg) {
-        const names = gitIn(['remote']).split(/\r?\n/).map((s) => s.trim());
-        elsewhere = names.includes(remoteArg) && !pushesWhereItFetches(remoteArg);
-        if (names.includes(remoteArg) && !elsewhere) remote = remoteArg;
+        const known = remotes.includes(remoteArg);
+        if (known && !pushesWhereItFetches(remoteArg, pushUrl)) apart = pushUrl ? `this push goes to another address than ${esc(remoteArg)} fetches from` : `${esc(remoteArg)} pushes to another address than it fetches from`;
+        else if (known && moved.includes(remoteArg)) apart = `the address of ${esc(remoteArg)} was changed after its tracking refs were fetched`;
+        if (known && !apart) remote = remoteArg;
         else bareUrl = true;
       }
       const stdin = fs.readFileSync(0, 'utf8');
@@ -410,17 +445,17 @@ async function main() {
       // The refusal is told why old commits are in it, and how to have only the new ones read. It never offers a way past the gate.
       if (refusedWhole) {
         const commits = gitIn([...(scan.NO_REPLACE ?? []), 'rev-list', '--count', ...whole]).trim(); // those refs' own, not every ref's
-        const why = elsewhere ? `${esc(remoteArg)} pushes to another address than it fetches from, so its tracking refs do not say what the repository there holds`
+        const why = apart ? `${apart}, so its tracking refs do not say what the repository there holds`
           : bareUrl ? 'the push names a URL, not a configured remote' : `this clone holds no tracking refs of ${remote ? esc(remote) : 'any remote'}`;
         // a name is printed in a command only when no shell reads any of it as its own
-        const how = elsewhere ? 'give the address you push to a remote of its own (git remote add <name> <that address>), run git fetch <name>, then run the same push to <name>'
+        const how = apart ? 'give the address you push to a remote of its own (git remote add <name> <that address>), run git fetch <name>, then run the same push to <name>'
           : remote ? `run git fetch ${/^\w[\w./-]*$/.test(remote) ? remote : 'on that remote'}, then the same push again (if that remote is empty the fetch brings no refs, and everything is read again: every commit is new there)`
           : bareUrl ? 'give that URL a remote if it has none (git remote add <name> <the URL>), run git fetch <name>, then run the same push with <name> in place of the URL'
           : 'fetch the remote you push to and pass its name (--remote=<name>)';
         wholeNote = `the WHOLE history of ${whole.length} pushed ref(s) was read, ${commits} commit(s), because ${why}: a "pushed" match named here can sit in a commit that is already public. To have only the new commits read, ${how}`;
       }
-      const against = remote ? `new commits measured against ${esc(remote)}'s tracking refs`
-        : elsewhere ? `new commits measured against no remote's tracking refs (${esc(remoteArg)} pushes to another address than it fetches from: a new branch or an unheld remote sha is read whole)`
+      const against = remote ? `new commits measured against ${esc(remote)}'s tracking refs${pushUrl ? '' : ' (by its configured addresses: the hook handed over no address for this push)'}`
+        : apart ? `new commits measured against no remote's tracking refs (${apart}: a new branch or an unheld remote sha is read whole)`
         : bareUrl ? 'new commits measured against no remote\'s tracking refs (a push to a bare URL names no remote: a new branch or an unheld remote sha is read whole)'
         : 'new commits measured against every remote\'s tracking refs';
       const unmeasured = whole.length && !bareUrl ? ` (${whole.length} ref(s) had none to be measured against and were read whole)` : '';
