@@ -219,23 +219,12 @@ function wholeHistoryRefs(scan, stdin, remote, bareUrl) {
   return whole;
 }
 
-// True when a remote pushes to the repository it fetches from. Its tracking refs say what the fetched repository holds, so with a push address of another
-// repository they say nothing of where the push goes. Two addresses are one repository when they are the same text, or when both are network addresses with
-// one host, one port (a scheme's own port left out) and one path (a trailing slash or .git left out): https and ssh of one hosted repository. The user is left out over https,
-// and over ssh when it is `git`; another ssh user can have another home. A path on this machine is compared as it is written, so one repository spelled as a
-// relative and as an absolute path counts as two, which only reads more. An address git cannot give is not the same.
+// True when a remote pushes to the address it fetches from. Its tracking refs say what the fetched repository holds, so with another push address they say
+// nothing sure of where the push goes. Only the same text counts: whether two spellings (https and ssh, a relative and an absolute path) name one repository is
+// the server's to say, and a wrong guess here would leave commits unread, where a difference only reads more. An address git cannot give is not the same.
 // The addresses compared are the configured ones.
-const OWN_PORT = { https: '443', http: '80', ssh: '22', git: '9418' };
-function repositoryOf(address) {
-  const url = /^(https?|ssh|git):[/][/](?:([^@/]*)@)?([^@/:]+)(?::(\d+))?[/](.+)$/i.exec(address);
-  const scp = /^(?:([^@/:]+)@)?([^@/:]{2,}):([^/:].*)$/.exec(address); // git@host:path; one letter before the colon is a Windows drive
-  if (!url && !scp) return address;
-  const [scheme, user, host, port, path] = url ? [url[1].toLowerCase(), ...url.slice(2)] : ['ssh', scp[1], scp[2], undefined, scp[3]];
-  const who = scheme === 'ssh' && user !== 'git' ? user ?? 'the login name' : '';
-  return JSON.stringify([who, host.toLowerCase(), port === OWN_PORT[scheme] ? '' : port ?? '', path.replace(/[/]$/, '').replace(/[.]git$/, '')]);
-}
 function pushesWhereItFetches(name) {
-  const at = (...how) => gitIn(['remote', 'get-url', ...how, name]).split(/\r?\n/).filter(Boolean).map(repositoryOf);
+  const at = (...how) => gitIn(['remote', 'get-url', ...how, name]).split(/\r?\n/).filter(Boolean);
   try { const [from] = at(), to = at('--push', '--all'); return to.length > 0 && to.every((u) => u === from); } catch { return false; }
 }
 
@@ -401,7 +390,7 @@ async function main() {
       if (process.stdin.isTTY) throw new Error('stdin is a terminal');
       // The hook passes --remote=<git's first hook argument>: the remote NAME, or the URL when the push target has no name. Only a configured remote name narrows the range (see rangeArgs); any other
       // value is a bare URL, which has no tracking refs of its own, so a new branch or an unheld remote sha is read whole (the scanner's bareUrl option). So is a push to a
-      // remote that pushes to another repository than it fetches from. An empty value is no value.
+      // remote that pushes to another address than it fetches from. An empty value is no value.
       let remote = null;
       let bareUrl = false;
       let elsewhere = false;
@@ -421,7 +410,7 @@ async function main() {
       // The refusal is told why old commits are in it, and how to have only the new ones read. It never offers a way past the gate.
       if (refusedWhole) {
         const commits = gitIn([...(scan.NO_REPLACE ?? []), 'rev-list', '--count', ...whole]).trim(); // those refs' own, not every ref's
-        const why = elsewhere ? `${esc(remoteArg)} pushes to another repository than it fetches from, so its tracking refs do not say what that one holds`
+        const why = elsewhere ? `${esc(remoteArg)} pushes to another address than it fetches from, so its tracking refs do not say what the repository there holds`
           : bareUrl ? 'the push names a URL, not a configured remote' : `this clone holds no tracking refs of ${remote ? esc(remote) : 'any remote'}`;
         // a name is printed in a command only when no shell reads any of it as its own
         const how = elsewhere ? 'give the address you push to a remote of its own (git remote add <name> <that address>), run git fetch <name>, then run the same push to <name>'
@@ -431,7 +420,7 @@ async function main() {
         wholeNote = `the WHOLE history of ${whole.length} pushed ref(s) was read, ${commits} commit(s), because ${why}: a "pushed" match named here can sit in a commit that is already public. To have only the new commits read, ${how}`;
       }
       const against = remote ? `new commits measured against ${esc(remote)}'s tracking refs`
-        : elsewhere ? `new commits measured against no remote's tracking refs (${esc(remoteArg)} pushes to another repository than it fetches from: a new branch or an unheld remote sha is read whole)`
+        : elsewhere ? `new commits measured against no remote's tracking refs (${esc(remoteArg)} pushes to another address than it fetches from: a new branch or an unheld remote sha is read whole)`
         : bareUrl ? 'new commits measured against no remote\'s tracking refs (a push to a bare URL names no remote: a new branch or an unheld remote sha is read whole)'
         : 'new commits measured against every remote\'s tracking refs';
       const unmeasured = whole.length && !bareUrl ? ` (${whole.length} ref(s) had none to be measured against and were read whole)` : '';

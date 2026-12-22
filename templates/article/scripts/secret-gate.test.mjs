@@ -2175,37 +2175,27 @@ test('the whole-history words stand only beside a hit from a ref that was read w
   assert.doesNotMatch(mixed.out, /WHOLE history|"k\.txt"/);
 });
 
-test('a remote that pushes to another repository than it fetches from measures nothing: a new branch is read whole, and the refusal says so', () => {
+test('a remote that pushes to another address than it fetches from measures nothing: a new branch is read whole, and the refusal says so', () => {
   const dir = repo([{ 'k.txt': `${KEY}\n` }, { 'k.txt': null }, { 'b.txt': 'two\n' }]);
   git(dir, 'remote', 'add', 'origin', 'https://example.invalid/team/p.git');
   git(dir, 'update-ref', 'refs/remotes/origin/main', git(dir, 'rev-parse', 'HEAD~1')); // the fetched repository holds the commit with the key
   const line = `refs/heads/main ${git(dir, 'rev-parse', 'HEAD')} refs/heads/main ${ZERO}\n`;
   const push = () => run(dir, ['--pre-push', '--remote=origin'], line);
   assert.strictEqual(push().code, 0, 'one address: only the new commit is read');
-  // the same repository in another spelling is the same repository
-  for (const url of ['git@example.invalid:team/p.git', 'ssh://git@example.invalid/team/p', 'https://me@Example.invalid/team/p/', 'https://example.invalid:443/team/p.git']) {
-    git(dir, 'config', 'remote.origin.pushurl', url);
-    assert.strictEqual(push().code, 0, url);
-  }
-  for (const url of ['https://example.invalid/fork/p.git', 'https://other.invalid/team/p.git', 'ssh://git@example.invalid:2222/team/p.git', 'git@example.invalid:fork/p.git']) {
+  // any other text is another place, a second spelling of a hosted repository included: a guess could leave commits unread, a difference only reads more
+  for (const url of [
+    'https://example.invalid/fork/p.git', 'https://other.invalid/team/p.git', 'https://example.invalid/team/p', 'https://example.invalid:2222/team/p.git',
+    'git@example.invalid:team/p.git', 'ssh://git@example.invalid/team/p.git', '../p.git',
+  ]) {
     git(dir, 'config', 'remote.origin.pushurl', url);
     const r = push();
     assert.strictEqual(r.code, 1, url + ': ' + r.out + r.err);
     assert.match(r.out, /pushed [0-9a-f]{12} "k\.txt":1 aws-access-key-id/);
-    assert.match(r.out, /because "origin" pushes to another repository than it fetches from, .*To have only the new commits read, give the address you push to a remote of its own/);
+    assert.match(r.out, /because "origin" pushes to another address than it fetches from, .*To have only the new commits read, give the address you push to a remote of its own/);
     assert.doesNotMatch(r.out + r.err, /invalid/, 'the address is not printed: it can hold a password');
   }
-  // what only looks alike is two repositories: a port and a path segment, a local folder and its .git twin, two homes on one machine
-  for (const [from, to] of [
-    ['https://example.invalid:2222/team/p', 'https://example.invalid/2222/team/p'], ['/tmp/a', '/tmp/a.git'], ['C:/tmp/a', 'C:/tmp/a.git'], ['../a.git', '/tmp/a.git'],
-    ['me@example.invalid:p', 'you@example.invalid:p'], ['example.invalid:p', 'git@example.invalid:p'], ['git@example.invalid:team/p', 'git@example.invalid:/team/p'],
-  ]) {
-    git(dir, 'config', 'remote.origin.url', from);
-    git(dir, 'config', 'remote.origin.pushurl', to);
-    assert.strictEqual(push().code, 1, from + ' and ' + to);
-  }
   // the same text is the same place, whatever it is
-  for (const url of ['../a.git', 'C:/tmp/a']) {
+  for (const url of ['../a.git', 'C:/tmp/a', 'git@example.invalid:team/p.git']) {
     git(dir, 'config', 'remote.origin.url', url);
     git(dir, 'config', 'remote.origin.pushurl', url);
     assert.strictEqual(push().code, 0, url);
@@ -2221,7 +2211,7 @@ test('a remote that pushes to another repository than it fetches from measures n
   git(clean, 'config', 'remote.origin.pushurl', 'https://example.invalid/fork/p.git');
   const ok = run(clean, ['--pre-push', '--remote=origin'], `refs/heads/main ${git(clean, 'rev-parse', 'HEAD')} refs/heads/main ${ZERO}\n`);
   assert.strictEqual(ok.code, 0, ok.out + ok.err);
-  assert.match(ok.out, /no remote's tracking refs \("origin" pushes to another repository than it fetches from/);
+  assert.match(ok.out, /no remote's tracking refs \("origin" pushes to another address than it fetches from/);
 });
 
 test('a refusal over the whole history says that it read it, why, and how to have only the new commits read; it never names a way past the gate', () => {
