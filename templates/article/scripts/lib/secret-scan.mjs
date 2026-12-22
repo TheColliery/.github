@@ -446,10 +446,11 @@ const isEnvName = (v) => {
 const isPointerName = (name) => POINTER_SNAKE.test(name) || POINTER_CAMEL.test(name);
 
 // A COMMAND THAT SETS A NAMED VARIABLE FROM ITS NEXT WORD, with no operator between them, so NAME_OP never sees the pair: Windows `setx NAME value`
-// (its options first), csh `setenv NAME value`, fish `set -gx NAME value`, a Dockerfile's `ENV NAME value` and .NET's
-// `SetEnvironmentVariable('NAME', 'value')`. The name and the value are judged as an assignment's are. At most five options are read, so a line of
-// many costs a constant a start. Any other command that takes a secret as a bare word is not read (LIMITS).
-const COMMAND_SET = new RegExp(String.raw`(?:(?<![\w.-])(?:setx(?:\.exe)?(?:[ \t]+\/[A-Za-z]+(?:[ \t]+[^\s\/"']+)?){0,5}|setenv|set(?:[ \t]+-[A-Za-z]{1,6}){1,3}|ENV)[ \t]+["']?([\w.-]+)["']?[ \t]+|(?<!\w)SetEnvironmentVariable[ \t]*\([ \t]*["']([\w.-]+)["'][ \t]*,[ \t]*)["'\x60]?(?=\S)`, 'gi');
+// (its options first; only /S, /U, /P, /F and /D take an operand), csh `setenv NAME value`, fish `set -gx NAME value`, a Dockerfile's `ENV NAME value` and .NET's
+// `SetEnvironmentVariable('NAME', 'value')`. The name and the value are judged as an assignment's are; an operator (`&`,
+// `|`, `;`, a redirection) or an option is never the value, so what stands after the pair does not shift it. At most five options are read, so a line of many costs a
+// constant a start. Any other command that takes a secret as a bare word is not read (LIMITS).
+const COMMAND_SET = new RegExp(String.raw`(?:(?<![\w.-])(?:setx(?:\.exe)?(?:[ \t]+\/(?:[supfd][ \t]+(?:"[^"]{0,200}"|'[^']{0,200}'|[^\s\/"']+)|[A-Za-z]+)){0,5}|setenv|set(?:[ \t]+-[A-Za-z]{1,6}){1,3}|ENV)[ \t]+["']?([\w.-]+)["']?[ \t]+|(?<!\w)SetEnvironmentVariable[ \t]*\([ \t]*["']([\w.-]+)["'][ \t]*,[ \t]*)(?:["'\x60](?=\S)|(?=[^\s&|;])(?!\d?[<>]|\/[A-Za-z](?:[ \t]|$)))`, 'gi');
 
 // Every qualifying value on the line, with its [start, end) span.
 // See THREE STEPS above for what is consumed and what is walked again.
@@ -940,6 +941,35 @@ function spelledWindow(text, base, lead, first, last, onMatch, onCut = () => {},
   // when the reading its bytes were written in ends it inside the text, at the same character and no shorter.
   for (const [k, { pos, span }] of cut) if (!(ended.get(k) >= span)) onCut(base + pos - lead);
 }
+// A marker found by its spelling takes the body under it, as in text (markerBodies): the bytes from the marker to the next one of its unit size, decoded.
+// Big-endian text is read one byte on, from the marker's own first byte, as little-endian. A body mostly ends near its marker, so a part is read first, and twice as much until reading more changes nothing.
+// FINGERPRINTS THAT MOVED, for a repository that committed an acknowledgement of one: a private-key marker with a body under it, found by its spelling (in
+// a file named as a binary, or spelled wide in bytes that do not read as wide text). It was fingerprinted by its header alone, so an acknowledgement of
+// one key cleared another put in its place, and the push gave the same key another fingerprint than the tree.
+const SPELL_BODY = 1 << 16;
+function spelledBodies(bytes, markers) {
+  const next = new Map(); // unit size: where the marker after this one starts
+  for (let i = markers.length - 1; i >= 0; i--) {
+    const h = markers[i], start = h.pos, stop = next.get(h.w) ?? bytes.length;
+    next.set(h.w, start);
+    const read = (end) => {
+      const part = bytes.subarray(start, end);
+      const raw = (h.w === 1 ? textKeepingBytes(part) : decodeUnits(part, h.w, 0, true)).split('\n');
+      if (end === stop && stop < bytes.length && raw.length > 1) raw.pop(); // the next marker's own line is no body of this one
+      const hit = { ...h, at: 0 };
+      markerBodies(raw, raw.map((_, k) => (k ? [] : [hit])), raw);
+      return hit.value;
+    };
+    let value = null;
+    for (let size = SPELL_BODY; ; size *= 2) {
+      const more = read(Math.min(stop, start + size));
+      const done = start + size >= stop || more === value;
+      value = more;
+      if (done) break;
+    }
+    h.value = value;
+  }
+}
 // The spelled keys (wide, and plain with opts.plain) of one run of bytes that is not read as wide text: [{ line, pattern, fp }], each key once, in file order.
 // opts.plain: also search the PLAIN spelling; the NUL-free bytes are then searched too (a binary-named file the gate reads as binary).
 export function spelledHits(bytes, file = '', opts = {}) {
@@ -957,8 +987,8 @@ export function spelledHits(bytes, file = '', opts = {}) {
     for (;;) {
       const mine = [];
       const cutAt = []; // the owned runs that reach this text's end, from their raw reading: each is cut here, whatever its check says
-      spelledWindow(bytes.toString('latin1', at - lead, end), at, lead, at === 0, last, (pattern, value, pos) => {
-        mine.push({ pattern, value, pos });
+      spelledWindow(bytes.toString('latin1', at - lead, end), at, lead, at === 0, last, (pattern, value, pos, w) => {
+        mine.push({ pattern, value, pos, w });
       }, (pos) => { cutAt.push(pos); }, plain);
       const cut = cutAt.length > 0;
       const capped = cut && end < bytes.length && end - at >= SPELL_REREAD_MAX; // still cut at the cap: the run goes on past what was read
@@ -985,7 +1015,9 @@ export function spelledHits(bytes, file = '', opts = {}) {
   // all name the same line and stop, so they are one refusal; the gate prints one line for each (line, stop) anyway.
   // Two different runs cut at the cap on one line share the refusal: a stated choice.
   const incompleteSeen = new Set();
-  return found.sort((a, b) => a.pos - b.pos).map((h) => (h.pattern === SPELL_INCOMPLETE
+  found.sort((a, b) => a.pos - b.pos);
+  spelledBodies(bytes, found.filter((h) => MARKERS.has(h.pattern)));
+  return found.map((h) => (h.pattern === SPELL_INCOMPLETE
     ? { line: lineAt(h.pos), pattern: SPELL_INCOMPLETE, fp: fingerprint(file, SPELL_INCOMPLETE, String(h.pos)), stop: h.stop }
     : { line: lineAt(h.pos), pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) }))
     .filter((h) => {
@@ -1479,14 +1511,19 @@ export function scanPatch(patch, opts = {}) {
 // committed file. Where the file shows none there the hunk's own stands, which an acknowledgement of the tree's does not clear.
 function markerFingerprints(hits, treeHits) {
   if (typeof treeHits !== 'function') return;
-  const count = new Map();
+  const files = new Map(); // a committed file: its markers' fingerprints by place, in order, each taken once
   for (const h of hits) {
     if (!MARKERS.has(h.pattern)) continue;
-    const place = `${h.commit} ${h.file} ${h.line} ${h.pattern}`;
-    const n = count.get(place) ?? 0;
-    count.set(place, n + 1);
-    const same = treeHits(h.commit, h.file).filter((t) => t.line === h.line && t.pattern === h.pattern)[n];
-    if (same) h.fp = same.fp;
+    const file = `${h.commit} ${h.file}`;
+    if (!files.has(file)) {
+      const places = new Map();
+      for (const { line, pattern, fp } of treeHits(h.commit, h.file)) {
+        const place = `${line} ${pattern}`;
+        if (places.has(place)) places.get(place).push(fp); else places.set(place, [fp]);
+      }
+      files.set(file, places);
+    }
+    h.fp = files.get(file).get(`${h.line} ${h.pattern}`)?.shift() ?? h.fp;
   }
 }
 // nulDrop: the NUL-removed second reading of each added line; on for a patch held as a string (its bytes are gone, so the wide-text rule cannot

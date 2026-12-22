@@ -2198,6 +2198,12 @@ test('a secret set by a command that takes a name and a value as two words is fo
   // one value, one hit, where an operator stands too
   assert.deepStrictEqual(scanLine(`ENV ${NAME}=${key}`), one);
   assert.deepStrictEqual(scanLine(`setx OTHER x & setx ${NAME} ${key}`), one, 'the second command on a line');
+  // only an option that takes an operand takes one, and an operator is never the value: another command after the pair changes nothing
+  for (const options of ['', '/M ', '/m ', '/S host ', '/S host /U me /P word ', '/P ', '/U "a\\b c" ', "/U 'a b' ", '/M /S host ']) for (const tail of ['', ' & echo done', ' && echo done', ' | more', ' > log.txt', ' 2>&1', '; echo done', ' ; echo done', ' /M & echo done']) {
+    assert.deepStrictEqual(scanLine(`setx ${options}${NAME} ${key}${tail}`), one, options + '|' + tail);
+  }
+  assert.deepStrictEqual(scanLine(`setx /M ${NAME} ${key} # every user`), one, '/M takes no operand, whatever stands after the pair');
+  assert.deepStrictEqual(scanLine(`setx ${NAME} ">${key}"`), one, 'an operator inside quotes is part of the value');
 });
 
 test('an account id is judged only in its provider\'s shape, 32 hex characters, in every form that sets a name', () => {
@@ -2333,9 +2339,52 @@ test('a header pushed above a body the commit left unchanged is named as the tre
   for (const p of [patch, Buffer.from(patch)]) assert.deepStrictEqual(scanPatch(p, { treeHits }).map((h) => [h.line, h.fp]), tree.map((h) => [h.line, h.fp]));
   assert.deepStrictEqual([...new Set(asked)], ['ccck']);
   assert.notStrictEqual(scanPatch(patch)[0].fp, tree[0].fp, 'a caller that cannot read the committed file still gets the hit, under its own fingerprint');
-  assert.strictEqual(scanPatch(patch, { treeHits: () => [] }).length, 3, 'a file that shows no such hit there takes nothing away');
+  assert.deepStrictEqual(scanPatch(patch, { treeHits: () => [] }), scanPatch(patch), 'a file that shows no such hit there takes nothing away');
+  const two = patch + patch.replaceAll('/k', '/k2');
+  assert.deepStrictEqual(scanPatch(two, { treeHits: (commit, file) => tree.map((h) => ({ ...h, fp: file + h.line })) }).map((h) => h.fp), ['k1', 'k4', 'k4', 'k21', 'k24', 'k24'], 'each file by its own hits');
+  // the committed file's hits are gone through once, not once a marker
+  let reads = 0;
+  const many = Array.from({ length: 2000 }, (_, i) => ({ get line() { reads++; return i + 1; }, pattern: 'private-key-pem', fp: 'f' + i }));
+  const all = scanPatch(added('k', 1, ...many.map(() => head)), { treeHits: () => many });
+  assert.deepStrictEqual([all.length, all[0].fp, all[1999].fp], [2000, 'f0', 'f1999']);
+  assert.ok(reads <= 4 * many.length, `${reads} reads of ${many.length} hits`);
   // a hit that is no marker asks for no file
   scanPatch(added('a.txt', 1, SAMPLES['aws-access-key-id']), { treeHits: () => assert.fail('no marker, no read') });
+});
+
+test('a private-key marker found by its spelling in a binary is fingerprinted with the body under it, as the text reading does', () => {
+  const D = '-'.repeat(5), head = D + 'BEGIN ' + 'PRIVATE KEY' + D, N = cc(0);
+  const [b1, b2, b3] = [1, 2, 3].map(() => pickFrom(B62_ALPHA, 64));
+  const plain = (bytes) => scanLib.spelledHits(bytes, 'f.bin', { plain: true }).map((h) => `${h.line} ${h.pattern} ${h.fp}`);
+  const whole = (bytes) => scanLib.scanBytes(bytes, 'f.bin').map((h) => `${h.line} ${h.pattern} ${h.fp}`);
+  const front = Buffer.from(N.repeat(16) + '\n'), long = Array.from({ length: 3000 }, () => pickFrom(B62_ALPHA, 64)).join('\n');
+  const gpg = '(11:private' + '-key';
+  const shapes = {
+    'one key': head + '\n' + b1 + '\n' + b2 + '\n',
+    'the header alone': head + '\n',
+    'the body on its own line': head + ' ' + b1,
+    'CR and LF': head + '\r\n' + b1 + '\r\n' + b2,
+    'a body that ends at a line of text': head + '\n' + b1 + '\nand so on, in many words\n' + b2,
+    'a body longer than one read': head + '\n' + long + '\n' + D + 'END',
+    'two keys': head + '\n' + b1 + '\n' + head + '\n' + b2 + '\n',
+    'two on one line, and text before a third': head + ' ' + b1 + ' ' + head + '\n' + b2 + '\n' + b3 + ' ' + head + '\n' + b1,
+    'bytes that are not UTF-8 under a canonical key': Buffer.concat([Buffer.from(gpg + '(3:rsa'), Buffer.from([0xff, 0x0d, 0x0a, 0xc3, 0x28, 0]), Buffer.from('\nmore words than three in it)')]),
+  };
+  for (const [name, body] of Object.entries(shapes)) {
+    const bytes = Buffer.concat([front, Buffer.from(body)]);
+    assert.deepStrictEqual(scanLib.wideKinds(bytes), [], name);
+    assert.ok(plain(bytes).length, name);
+    assert.deepStrictEqual(plain(bytes), whole(bytes), name);
+  }
+  // the wide spellings too: another body is another fingerprint, and the same body the same one
+  const both = Buffer.concat([Buffer.from('little '.repeat(40), 'utf16le'), Buffer.from('little '.repeat(40), 'utf16le').swap16()]);
+  const spelled = { utf16le: (s) => Buffer.from(s, 'utf16le'), utf16be: (s) => Buffer.from(s, 'utf16le').swap16(), utf32le: (s) => Buffer.from([...s].flatMap((c) => [c.charCodeAt(0), 0, 0, 0])), utf32be: (s) => Buffer.from([...s].flatMap((c) => [0, 0, 0, c.charCodeAt(0)])) };
+  const text = scanText('\n' + head + '\n' + b1 + '\n', 'f.bin')[0].fp;
+  for (const [name, spell] of Object.entries(spelled)) {
+    const of = (body) => scanLib.spelledHits(Buffer.concat([both, Buffer.from('\n'), spell(head + '\n' + body + '\n')]), 'f.bin').map((h) => h.fp);
+    assert.deepStrictEqual(of(b1), [text], name);
+    assert.notDeepStrictEqual(of(b2), of(b1), name);
+  }
 });
 
 test('a provider key with a stray NUL inside it is found in text the wide-text rule does not read; a secret-named value holds its NUL, and a wide spelling is still one hit', () => {
@@ -2452,18 +2501,19 @@ test('a password in a file named .netrc or _netrc is found, in any form of the f
 
 test('a .netrc password whose value is on a later line is found, in the tree and in the pushed lines, unless that token is a keyword', () => {
   const pw = 'hunter' + '7Rq2';
+  const PW = 'pass' + 'word';
   const at = (text) => scanText(text, '.netrc').map((h) => `${h.line}:${h.pattern}`);
   assert.deepStrictEqual(at('machine h login u pass' + 'word\n  ' + pw + '\n'), ['2:netrc-password'], 'the value on the next line');
   assert.deepStrictEqual(at('machine h login u pass' + 'word\n\n   \n' + pw + ' machine b\n'), ['4:netrc-password'], 'blank lines between');
   assert.deepStrictEqual(at('machine h login u pass' + 'word\nmachine b login v pass' + 'word ' + pw + '\n'), ['2:netrc-password'], 'a keyword is not the value');
   // a line that ends with the word owes the next line, whatever stands before the word: the text cannot tell a value of that name from the keyword
-  assert.deepStrictEqual(at('machine h login u pass' + 'word pass' + 'word\n' + pw + '\n'), ['1:netrc-password', '2:netrc-password'], 'a password of that name, or the keyword again');
+  assert.deepStrictEqual(at(['machine h login u', PW, PW].join(' ') + '\n' + pw + '\n'), ['1:netrc-password', '2:netrc-password'], 'a password of that name, or the keyword again');
   assert.deepStrictEqual(at('machine m login u pass' + 'word pass' + 'word pass' + 'word\n  ' + pw + '\n'), ['1:netrc-password', '1:netrc-password', '2:netrc-password'], 'a password of that word, twice by a plain reading, then the keyword again: the next line holds its value');
   assert.deepStrictEqual(at('machine m login pass' + 'word\n  ' + pw + '\n'), ['2:netrc-password'], 'a login left empty, or named password');
   assert.deepStrictEqual(at('machine m login pass' + 'word\naccount x\n'), [], 'a login named password: a keyword opens the next line');
   assert.deepStrictEqual(at('machine m login\n  pass' + 'word\n' + pw + '\n'), ['3:netrc-password'], 'a login left empty: the keyword on the next line is a keyword');
   assert.deepStrictEqual(at('machine m default pass' + 'word ' + pw + '\n'), ['1:netrc-password'], 'default takes no value');
-  assert.deepStrictEqual(at('machine m login\nu pass' + 'word pass' + 'word\n' + pw + '\n'), ['2:netrc-password', '3:netrc-password'], 'past a carried value too');
+  assert.deepStrictEqual(at('machine m login\n' + ['u', PW, PW].join(' ') + '\n' + pw + '\n'), ['2:netrc-password', '3:netrc-password'], 'past a carried value too');
   assert.deepStrictEqual(at('machine h login u pass' + 'word\n  $NETRC_PASS\n'), [], 'a reference on the next line names a secret');
   assert.deepStrictEqual(scanText('pass' + 'word\n' + pw + '\n', 'notes.md'), [], 'only in a file of that name');
   const tree = scanText('machine h login u pass' + 'word\n  ' + pw + '\n', 'ci/.netrc')[0];

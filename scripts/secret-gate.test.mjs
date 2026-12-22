@@ -907,6 +907,23 @@ test('a key header committed above a body that was already there takes the tree\
   assert.match(r.out, /2 acknowledged hit\(s\)/);
 });
 
+test('a private key in a binary-named binary file has one fingerprint in the tree and in the push, and another body has another', () => {
+  const D = '-'.repeat(5), file = (body) => Buffer.from(`${'\0'.repeat(16)}\n${D}BEGIN ` + `PRIVATE KEY${D}\n${body.repeat(16)}\n${D}END ` + `PRIVATE KEY${D}\n`);
+  const dir = repo([{ 'k.bin': file('aB3x') }]);
+  const push = () => run(dir, ['--pre-push'], `refs/heads/main ${git(dir, 'rev-parse', 'HEAD')} refs/heads/main ${ZERO}\n`);
+  const first = push();
+  const fps = [...first.out.matchAll(/(tree|pushed [0-9a-f]{12}) "k\.bin":2 private-key-pem \(fp ([0-9a-f]{16})\)/g)].map((m) => m[2]);
+  assert.deepStrictEqual([fps.length, new Set(fps).size], [2, 1], first.out);
+  fs.writeFileSync(path.join(dir, 'secret-scan.acks'), `${fps[0]} # a made-up key\n`);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'acknowledge');
+  const cleared = push();
+  assert.strictEqual(cleared.code, 0, cleared.out + cleared.err);
+  fs.writeFileSync(path.join(dir, 'k.bin'), file('zQ7w'));
+  git(dir, 'add', '-A');
+  assert.match(run(dir).out, /tree "k\.bin":2 private-key-pem/, 'the acknowledged key does not clear another put in its place');
+});
+
 // A whole blob is decoded at every alignment too. One stray UTF-8 byte before UTF-16LE text shifts every unit, and reading the other byte
 // order is not the same as shifting back: the shifted ใ (43 0E) glues its low byte onto the unit before it.
 test('UTF-16LE text after one stray byte still has its glued key refused in the tree', () => {
