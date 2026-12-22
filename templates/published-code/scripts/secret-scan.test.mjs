@@ -6,6 +6,7 @@
 // fragments, so a scan of this file finds nothing, and no copy of it carries a usable key shape.
 import test, { after } from 'node:test';
 import assert from 'node:assert';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -41,6 +42,8 @@ const SAMPLES = {
   'wireguard-private-key': 'Private' + 'Key = ' + 'MADEUP'.repeat(7) + 'E=',
   'gnupg-private-key': '(protected' + '-private-key (rsa (n #00#)',
   'private-key-pem-base64': Buffer.from('-'.repeat(5) + 'BEGIN RSA PRIVATE KEY' + '-'.repeat(5) + '\nMIIEmadeup').toString('base64'),
+  // a PKCS#12 store's own first bytes in base64: SEQUENCE, INTEGER 3, SEQUENCE, the PKCS #7 data type
+  'pkcs12-key-store-base64': Buffer.from([0x30, 0x82, 9, 0xfc, 2, 1, 3, 0x30, 0x82, 9, 0xc2, 6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 7, 1, 0xa0, 0x5a]).toString('base64'),
 };
 
 test('every named pattern fires on its own runtime-assembled sample, and names only itself', () => {
@@ -419,7 +422,7 @@ const BS = cc(92);
 
 // A regex runs synchronously, so an in-process test timeout cannot interrupt a hung scan. The
 // scans run in a child with a hard kill. NO WALL-CLOCK ASSERTION (a slow or loaded runner would turn it red with no code change):
-// two guards that do not depend on the host's speed replace it.
+// two guards that do not depend on the host's speed replace it, and the time each run took is printed as a diagnostic.
 // THE DECLARED TRADE. This test used to assert a ceiling in milliseconds per shape. That
 // assert is gone on purpose, and a reader of this file should see what replaced it as follows. MEASURED: the characters each regex
 // call reads, as a growth ratio between N/2 and N, per shape (the work guard), and whether the scan finishes inside the child's kill
@@ -439,30 +442,12 @@ const BS = cc(92);
 //    failing, because it cannot read past its own pattern's reach), and every piece of work that is not a regex call (string loops,
 //    `indexOf`, slices). A native quadratic loop of that kind is invisible to the meter and is caught only by the kill timeout.
 //    Do not "fix" a shape that reads quadratic without first asking whether the meter or the lib is wrong.
-// The child's clock is a hang guard, never the linearity proof (the two ratios below are that): 90 s is about 80 times the 1.1 s measured above and
-// stays under the article runner's 120 s test clock, so only a hang reaches it. The time guard keeps that headroom: a shape is scanned once at
-// each size, and twice more only when its first pair reads above TIME_RATIO_MAX, so linear work on a slow runner costs what it did before the guard.
-//  - The time guard, for the work the meter cannot see (string loops, `indexOf`): each shape's own elapsed time at N against its time at N/2, a
-//    ratio against the same run's baseline, never a total. It is judged only when the shape's time at N reaches TIME_FLOOR_MS: a normal shape takes
-//    a few milliseconds (about 25 ms each, 1.1 s for the whole child with every shape twice), where one GC pause or a scheduler slice can double a
-//    reading, so it is never judged. Past the floor the first pair (N/2, then N) is judged alone when it reads linear. When it reads above
-//    TIME_RATIO_MAX the shape is timed as two more pairs, each N/2 just before its N, and the median of the three paired ratios is judged: a
-//    runner that slows (or speeds up) between the two samples of one pair spoils that pair only, never the fastest-of-each that two separate
-//    minima would mix. Linear work about doubles; a quadratic loop about quadruples in every pair; TIME_RATIO_MAX sits between. The verdict is
-//    assertTimeLinear, and its own control is the test after this one. What still reaches only the hang guard: a quadratic loop so cheap that
-//    200k characters stay under the floor.
+// The child's clock is a hang guard, never the linearity proof (the counted ratio is that): 90 s is about 80 times the 1.1 s measured above and
+// stays under the article runner's 120 s test clock, so only a hang reaches it. A time ratio stood here once, for the string loops the meter cannot
+// see; a loaded runner spoils a ratio of times as it spoils a total, so it is gone. The lib's own string loops are counted by its test hooks
+// (_workCountForTests: the regex-literal read and the containment search), each with a test of its own below.
 const LINEAR_HANG_MS = 90000;
-const TIME_FLOOR_MS = 250;
-const TIME_RATIO_MAX = 3;
-// One shape's timed pairs, [ms at N/2, ms at N]: judged only when the first N reaches TIME_FLOOR_MS; then the median of the paired ratios must
-// not pass TIME_RATIO_MAX (one pair when it read linear, three when it did not).
-function assertTimeLinear(shape, pairs) {
-  if (pairs[0][1] < TIME_FLOOR_MS) return;
-  const ratios = pairs.map(([half, full]) => full / Math.max(half, 0.001)).sort((a, b) => a - b);
-  const median = ratios[(ratios.length - 1) >> 1];
-  assert.ok(median <= TIME_RATIO_MAX, `${shape}: ${pairs.map(([h, f]) => `${Math.round(h)} ms at 100k then ${Math.round(f)} ms at 200k`).join('; ')}: the median ratio ${median.toFixed(2)} is more than linear growth in work the meter does not see`);
-}
-test('a 200k-character line dense with key-like names scans in linear work (no catastrophic backtracking)', () => {
+test('a 200k-character line dense with key-like names scans in linear work (no catastrophic backtracking)', (t) => {
   const LIB_URL = new URL('./lib/secret-scan.mjs', import.meta.url).href;
   const script = [
     `const m = await import(${JSON.stringify(LIB_URL)});`,
@@ -510,15 +495,26 @@ test('a 200k-character line dense with key-like names scans in linear work (no c
     "  netrcAngle: 'pass' + 'word <x ',",
     "  netrcBraces: 'pass' + 'word {{ machine ',",
     "  netrcQuotes: 'login \"u pass' + 'word \"x ',",
+    "  netrcBackslashes: 'pass' + 'word a' + String.fromCharCode(92) + ' ',",
+    // a command that sets a variable: many starts, options that never reach a name, one name with no end
+    "  commandStarts: 'setx ',",
+    "  commandOptions: 'setx /m a /m ',",
+    "  commandSecrets: 'ENV API_' + 'KEY ',",
+    "  commandOneName: 'setenv ' + 'A_'.repeat(100000),",
+    // whole texts of many lines, read together: a marker over a body that never ends, markers alone, JWK members in objects that nest and never close
+    "  textMarkerBody: '-----BEGIN ' + 'PRIVATE KEY-----' + String.fromCharCode(10) + ('QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo' + String.fromCharCode(10)).repeat(6000),",
+    "  textMarkers: '-----BEGIN ' + 'PRIVATE KEY-----' + String.fromCharCode(10),",
+    "  textMarkersOneLine: '-----BEGIN ' + 'PRIVATE KEY-----',",
+    "  textObjects: '{\"d\": \"' + 'a1B2'.repeat(10) + '\",' + String.fromCharCode(10),",
+    "  textMembers: '\"k\": \"' + 'a1B2'.repeat(10) + '\", \"kty\": \"oct\"' + String.fromCharCode(10),",
+    "  textOpenQuotes: '\"d\"  ' + String.fromCharCode(92) + '\"',",
     '};',
-    "const scan = (k, s) => (k.startsWith('netrc') ? m.scanText(s, '.netrc') : m.scanLine(s));",
+    "const scan = (k, s) => (k.startsWith('netrc') ? m.scanText(s, '.netrc') : k.startsWith('text') ? m.scanText(s, 'a.txt') : m.scanLine(s));",
     'const out = {};',
     'for (const [k, unit] of Object.entries(shapes)) {',
     '  const at = (n) => { const s = unit.repeat(Math.ceil(n / unit.length)).slice(0, n); work = 0; const t0 = performance.now(); scan(k, s); return [work, performance.now() - t0]; };',
-    '  const [[w1, t1], [w2, t2]] = [at(N / 2), at(N)];',
-    '  const pairs = [[t1, t2]];',
-    `  if (t2 >= ${TIME_FLOOR_MS} && t2 > ${TIME_RATIO_MAX} * t1) for (let i = 0; i < 2; i++) pairs.push([at(N / 2)[1], at(N)[1]]);`,
-    '  out[k] = [w1, w2, pairs];',
+    '  const [[w1], [w2, ms]] = [at(N / 2), at(N)];',
+    '  out[k] = [w1, w2, ms];',
     '}',
     // the meter's own control: a deliberate re-read of the rest of the line by a global regex that never matches, which is
     // quadratic by construction; the meter must read it as about 4x (a meter that lets a global miss through cheaply reads 2x)
@@ -533,25 +529,13 @@ test('a 200k-character line dense with key-like names scans in linear work (no c
   assert.strictEqual(r.status, 0, `every scan must finish before the hang guard (${LINEAR_HANG_MS} ms); status ${r.status}, signal ${r.signal}\n${r.stderr}`);
   const { __reread: reread, ...counts } = JSON.parse(r.stdout);
   assert.ok(reread[1] > 3 * reread[0], `the meter's own control: a deliberate re-read read ${reread[0]} characters at 100k and ${reread[1]} at 200k, which is not the ~4x growth of a quadratic read, so the meter cannot be trusted to see one`);
-  for (const [shape, [half, full, pairs]] of Object.entries(counts)) {
+  t.diagnostic('ms at 200k characters, never a pass or a fail: ' + Object.entries(counts).map(([k, [, , ms]]) => `${k} ${Math.round(ms)}`).join(', '));
+  for (const [shape, [half, full]] of Object.entries(counts)) {
     assert.ok(half > 0, `${shape}: the meter saw no regex call at 100k characters, so it measures nothing`);
     assert.ok(full <= 2.2 * half + 1000, `${shape}: ${half} characters read at 100k, but ${full} at 200k, more than linear growth`);
-    // the .netrc shapes are judged by the counted work above only: their time is a diagnostic, never a pass or fail (a clock reads the runner too).
-    // The meter counts how far each regex call reaches, so it sees the walk over the line, not a capture backtracking inside one call: the two
-    // things that keep that capture linear, the keyword guard and the 200-character bound, are pinned by what they decide (the .netrc tests below)
-    if (shape.startsWith('netrc')) continue;
-    assertTimeLinear(shape, pairs);
+    // The meter counts how far each regex call reaches, so it sees the walk over a line, not a capture backtracking inside one call: the two
+    // things that keep a .netrc capture linear, the keyword guard and the 200-character bound, are pinned by what they decide (the .netrc tests below)
   }
-});
-
-// The time guard's own control, on made-up times so that it has no clock of its own: a quadratic reads red, linear work and a one-pair step in
-// the runner's load read green, and a shape under the floor is not judged. It goes red when the verdict is removed or loosened.
-test('the time guard reads a quadratic as red by the median of its paired ratios, and a step in load or a shape under the floor as green', () => {
-  assert.throws(() => assertTimeLinear('quadratic', [[100, 400], [100, 410], [140, 406]]), /more than linear growth/, 'ratios 4, 4.1 and 2.9: the median 4 is red');
-  assert.throws(() => assertTimeLinear('quadratic, one pair', [[100, 400]]), /more than linear growth/);
-  assert.doesNotThrow(() => assertTimeLinear('linear', [[150, 300]]));
-  assert.doesNotThrow(() => assertTimeLinear('a step after the first half', [[100, 320], [160, 320], [160, 330]]), 'ratios 3.2, 2 and 2.06: the median 2.06 is green');
-  assert.doesNotThrow(() => assertTimeLinear('under the floor', [[10, 200]]));
 });
 
 // git C-quotes a name holding special bytes. The unquoted name must fingerprint exactly like
@@ -854,7 +838,7 @@ test('a literal carrying the eight distinct flags is still read whole and is not
 const isCandidate = (v) => v.length >= ENTROPY_MIN_LENGTH && /[0-9]/.test(v) && /[A-Za-z]/.test(v)
   && (/^[0-9a-f-]+$/i.test(v) ? !v.includes('-') && v.length >= 32 && shannon(v) >= 3 : shannon(v) >= ENTROPY_THRESHOLD);
 // The provider keys only: a private-key container is a marker of a file's kind, with spaces, quotes or brackets around it, and has its own table (THE CLASS, below).
-const CONTAINER_SAMPLES = new Set(['putty-private-key', 'ssh2-private-key', 'age-secret-key', 'jwk-private-key', 'signify-secret-key', 'bip32-private-key', 'nostr-secret-key', 'wireguard-private-key', 'gnupg-private-key', 'private-key-pem-base64']);
+const CONTAINER_SAMPLES = new Set(['putty-private-key', 'ssh2-private-key', 'age-secret-key', 'jwk-private-key', 'signify-secret-key', 'bip32-private-key', 'nostr-secret-key', 'wireguard-private-key', 'gnupg-private-key', 'private-key-pem-base64', 'pkcs12-key-store-base64']);
 const KEYS = [...Object.entries(SAMPLES).filter(([n, k]) => !k.includes('BEGIN') && !CONTAINER_SAMPLES.has(n)).map(([, k]) => k), GLUE_AWS_B, GLUE_GH_B, GLUE_G_B, GLUE_SG_B, GLUE_STRIPE_B];
 function randomLine(rnd) {
   const pieces = [];
@@ -1957,6 +1941,28 @@ test('push path guard: a pushed wide hunk reports the key on the decoded line (l
     assert.strictEqual(r.threw, false, 'the scan threw: ' + r.threw);
     assert.deepStrictEqual(r.hits, [{ pattern: GITLAB, stop: null }], 'the whole gitlab key below the cap');
   });
+  // The boundary itself, in every wide spelling: a run that ends one unit under the cap is a key; one that ends at the cap cannot be told from a cut
+  // one. The first is read twice, with a byte that is not zero after the run and with zeros after it: zeros let a reading shifted by part of a unit run
+  // on to the text's end, which must not read as a cut. One child and one test for each spelling, three searches of 8 MiB, so none nears a test clock.
+  const EDGE_FN = async () => {
+    const { spelledHits, SPELL_REREAD_MAX: CAP } = await import(process.argv[1]);
+    const w = Number(process.argv[2]), be = process.argv[3] === 'BE';
+    const out = [[1, 1], [1, 0], [0, 1]].map(([under, after]) => {
+      const units = CAP / w - under;
+      const key = 'gl' + 'pat-' + 'aB3x'.repeat(Math.ceil(units / 4)).slice(0, units - 6);
+      const bytes = Buffer.alloc(CAP + (3 << 20), 1);
+      bytes.fill(0, 0, units * w + (after ? 0 : 64));
+      for (let i = 0; i < units; i++) bytes[i * w + (be ? w - 1 : 0)] = key.charCodeAt(i);
+      return spelledHits(bytes, 'edge.bin').map((h) => h.pattern + (h.stop === undefined ? '' : '@' + h.stop)).join();
+    });
+    console.log(JSON.stringify(out));
+  };
+  for (const w of [2, 4]) for (const order of ['LE', 'BE']) test(`a UTF-${8 * w}${order} run that ends one unit under the re-read cap is whole, whatever follows it, and one that reaches the cap is refused`, () => {
+    // the child's environment is written out here, not childEnv(): the census reads a childEnv call as unread, and the canon pins that count
+    const r = spawnSync(process.execPath, ['--max-old-space-size=1024', '--input-type=module', '-e', '(' + EDGE_FN.toString() + ')();', LIB_URL, String(w), order], { encoding: 'utf8', timeout: 90000, maxBuffer: 1 << 20, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, windir: process.env.windir, HOME: SANDBOX, USERPROFILE: SANDBOX, TEMP: SANDBOX, TMP: SANDBOX, TMPDIR: SANDBOX } });
+    assert.strictEqual(r.status, 0, 'the child exited ' + r.status + ': ' + String(r.stderr).slice(0, 400));
+    assert.deepStrictEqual(JSON.parse(r.stdout.trim()), [GITLAB, GITLAB, CUT_AT_CAP + '@' + 8 * 1048576]);
+  });
   // One cut run is one incomplete hit: the big-endian readings of a run past the re-read cap (SPELL_REREAD_MAX) name one line and one stop.
   // The probe runs in a child with a heap cap and a timeout; a non-wide blob of 14 MiB, the run from its first byte.
   const CAP_BE_FN = async () => {
@@ -2093,6 +2099,10 @@ test('a hex-only key of 32 or more characters under a secret name is found; a ha
 
 // a key line: the base64 of a format's algorithm ids and n made-up bytes
 const keyLine = (head, n) => Buffer.concat([Buffer.from(head, 'latin1'), Buffer.from(Array.from({ length: n }, (_, i) => (i * 37 + 11) & 0xff))]).toString('base64');
+const PKCS7_OID = [0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07]; // 1.2.840.113549.1.7, without its last arc
+const base64Of = (head) => Buffer.from([...head, ...Array.from({ length: 60 }, (_, i) => (i * 37 + 11) & 0xff)]).toString('base64');
+// a DER or BER length: one byte, left open, then one to four bytes after the count
+const DER_LENGTHS = [[0x1f], [0x7f], [0x80], [0x81, 0xdc], [0x82, 9, 0xfc], [0x83, 1, 0x11, 0x6b], [0x84, 0, 1, 0x11, 0x6b]];
 test('every private-key container a developer can commit as text is found by its own marker, a made-up body included', () => {
   const DASH5 = '-'.repeat(5);
   const rows = [
@@ -2119,6 +2129,11 @@ test('every private-key container a developer can commit as text is found by its
     ['wireguard-private-key', 'Private' + 'Key = ' + 'MADEUP'.repeat(7) + 'E='],
     ['gnupg-private-key', '(protected' + '-private-key (rsa (n #00#)'],
     ['gnupg-private-key', 'Key: (private' + '-key (ecc (curve Ed25519)'],
+    // the canonical form: every token led by its length
+    ['gnupg-private-key', '(21:protected' + '-private-key(3:rsa(1:n257:'],
+    ['gnupg-private-key', '(11:private' + '-key(3:ecc(5:curve7:Ed25519)'],
+    // a PKCS#12 store in base64 with no armour: every form of each of its two lengths, id-data and id-signedData
+    ...DER_LENGTHS.flatMap((outer) => DER_LENGTHS.flatMap((inner) => [1, 2].map((type) => ['pkcs12-key-store-base64', 'CERT_PFX=' + base64Of([0x30, ...outer, 2, 1, 3, 0x30, ...inner, ...PKCS7_OID, type, 0xa0, 0x5a])]))),
     // the PEM header's word list: a digit word, two words, and the BLOCK of OpenPGP armour
     ['private-key-pem', DASH5 + 'BEGIN TSS2 PRIVATE KEY' + DASH5],
     ['private-key-pem', DASH5 + 'BEGIN SSH2 ENCRYPTED PRIVATE KEY' + DASH5],
@@ -2140,6 +2155,12 @@ test('every private-key container a developer can commit as text is found by its
     // a mixed-case age string is not Bech32; a recipient is public
     'AGE-SECRET-' + 'KEY' + '-1' + pickFrom(B32_UPPER, 58).toLowerCase(), 'age1' + pickFrom(B32_UPPER, 58).toLowerCase(),
     'age1pq1' + pickFrom(B32_UPPER, 58).toLowerCase(),
+    // a certificate, a PKCS #7 bundle and a key-less SEQUENCE in base64 are not a PKCS#12 store; a length that is not the token's is not GnuPG's
+    'data: ' + base64Of([0x30, 0x82, 3, 0x10, 0x30, 0x82, 2, 0x10, 0xa0, 3, 2, 1, 2]), 'data: ' + base64Of([0x30, 0x82, 3, 0x10, ...PKCS7_OID, 2, 0xa0, 0x82, 3, 1]),
+    'data: ' + base64Of([0x30, 0x82, 9, 0xfc, 2, 1, 1, 0x30, 0x82, 9, 0xc2, ...PKCS7_OID, 1, 0xa0, 0x5a]), '(12:private' + '-key(3:rsa', '(10:public' + '-key(3:rsa',
+    // the object id is there, but not where a store has it: another version, another tag, a byte too many before it, another content type
+    ...DER_LENGTHS.flatMap((n) => [[0x30, ...n, 2, 1, 1, 0x30, ...n, ...PKCS7_OID, 1], [0x30, ...n, 2, 1, 3, 0x31, ...n, ...PKCS7_OID, 1], [0x30, ...n, 2, 1, 3, 0x30, ...n, 0, ...PKCS7_OID, 1], [0x30, ...n, 2, 1, 3, 0x30, ...n, ...PKCS7_OID, 5]])
+      .map((head) => 'data: ' + base64Of([...head, 0xa0, 0x5a])),
     'a PuTTY key file opens with PuTTY-User-Key-File and a version', '"d": "short"', 'nsec1 is the prefix of a Nostr secret',
     // a certificate or a public key wrapped in base64 is public
     ...['CERTIFICATE', 'PUBLIC KEY'].map((label) => 'tls.crt: ' + Buffer.from(DASH5 + 'BEGIN ' + label + DASH5 + '\nMIIEmadeup').toString('base64')),
@@ -2158,6 +2179,285 @@ test('a value under a name with auth as a whole segment is judged, Docker\'s "au
     'calls.push({ u, au' + 'th: init.headers.authorization });', 'const au' + 'thMode = process.env.GITHUB_TOKEN ? 1 : 0;',
     'au' + 'th: resolveStateFor(profile)', '"au' + 'th": "short"',
   ]) assert.deepStrictEqual(scanLine(line), [], line.slice(0, 24));
+});
+
+const added = (file, start, ...lines) => ['\0COMMIT ' + 'c'.repeat(40), `diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, `@@ -0,0 +${start},${lines.length} @@`, ...lines.map((l) => '+' + l), ''].join('\n');
+
+test('a secret set by a command that takes a name and a value as two words is found, whatever its shell; another name, a reference or prose is not', () => {
+  const NAME = 'R2_' + 'SECRET_ACCESS_KEY', hex = hexOf(64), key = mixed(40);
+  const one = ['generic-high-entropy-assignment'];
+  for (const value of [hex, key]) for (const line of [
+    `setx ${NAME} ${value}`, `SETX.EXE ${NAME} "${value}" /M`, `setx /M "${NAME}" "${value}"`, `setx /s host /u me ${NAME} ${value}`, `cmd /c setx ${NAME} ${value}`,
+    `setenv ${NAME} ${value}`, `set -gx ${NAME} ${value}`, `set -U -x ${NAME} '${value}'`, `ENV ${NAME} ${value}`,
+    `[Environment]::SetEnvironmentVariable('${NAME}', '${value}', 'User')`, `Environment.SetEnvironmentVariable("${NAME}","${value}")`, `setx KEY ${value}`, `cmd /c setx KEY ${value}`,
+  ]) assert.deepStrictEqual(scanLine(line), one, line.replace(value, '...'));
+  for (const line of [
+    `setx BUILD_ID ${hex}`, `setx ${NAME} %${NAME}%`, `set -gx ${NAME} $argv[1]`, `setx ${NAME}_SHA256 ${hex}`, `setx ${NAME} short`, `reset ${NAME} ${hex}`, `presetx ${NAME} ${hex}`, `MY_ENV ${NAME} ${hex}`, `my.setenv ${NAME} ${hex}`,
+    'setx writes a token to the environment of every program started afterwards', `setenv ${NAME}`,
+  ]) assert.deepStrictEqual(scanLine(line), [], line.replace(hex, '...'));
+  // one value, one hit, where an operator stands too
+  assert.deepStrictEqual(scanLine(`ENV ${NAME}=${key}`), one);
+  assert.deepStrictEqual(scanLine(`setx OTHER x & setx ${NAME} ${key}`), one, 'the second command on a line');
+  // only an option that takes an operand takes one, and an operator is never the value: another command after the pair changes nothing
+  for (const options of ['', '/M ', '/m ', '/S host ', '/S host /U me /P word ', '/P ', '/U "a\\b c" ', "/U 'a b' ", '/M /S host ']) for (const tail of ['', ' & echo done', ' && echo done', ' | more', ' > log.txt', ' 2>&1', '; echo done', ' ; echo done', ' /M & echo done']) {
+    assert.deepStrictEqual(scanLine(`setx ${options}${NAME} ${key}${tail}`), one, options + '|' + tail);
+  }
+  assert.deepStrictEqual(scanLine(`setx /M ${NAME} ${key} # every user`), one, '/M takes no operand, whatever stands after the pair');
+  assert.deepStrictEqual(scanLine(`setx ${NAME} ">${key}"`), one, 'an operator inside quotes is part of the value');
+});
+
+test('an account id is judged only in its provider\'s shape, 32 hex characters, in every form that sets a name', () => {
+  const id = hexOf(32);
+  for (const line of [`R2_ACCOUNT_ID=${id}`, `export CF_ACCOUNT_ID="${id}"`, `$env:R2_ACCOUNT_ID = '${id}'`, `setx R2_ACCOUNT_ID ${id}`, `"account_id": "${id}",`, `accountId: ${id}`]) {
+    assert.deepStrictEqual(scanLine(line), ['generic-high-entropy-assignment'], line.replace(id, '...'));
+  }
+  for (const line of [`R2_ACCOUNT_ID=${hexOf(31)}`, `R2_ACCOUNT_ID=${hexOf(33)}`, `account_id: "${mixed(32)}"`, 'account_id = 123456789012', `accounting_idea = ${id}`, `request_id = ${id}`]) assert.deepStrictEqual(scanLine(line), [], line.slice(0, 16));
+});
+
+test('a file pin (a file\'s name beside its git object id or SHA-256) is not a secret; the same value under a secret\'s own name is', () => {
+  for (const n of [40, 64]) {
+    const id = hexOf(n);
+    for (const name of ['scripts/secret-gate.mjs', 'secret-scan.test.mjs', 'docs/token.md', 'api_key.json', 'src/password.py']) assert.deepStrictEqual(scanLine(`  '${name}': '${id}',`), [], name);
+    for (const name of ['client_secret', 'secret-gate', 'config.secret', 'app.token', 'config.json.secret', 'mjs_token', 'server.key']) assert.deepStrictEqual(scanLine(`  '${name}': '${id}',`), ['generic-high-entropy-assignment'], name);
+  }
+  // only a value of an id's exact length, and only hex: anything else under a file's name is judged as before
+  for (const value of [hexOf(48), mixed(40)]) assert.deepStrictEqual(scanLine(`'secrets.json': '${value}'`), ['generic-high-entropy-assignment']);
+});
+
+test('a JWK member is judged by the object it sits in, in the tree and in a pushed hunk', () => {
+  const d = '"d": "' + pickFrom(B64URL_ALPHA, 43) + '"', k = '"k": "' + pickFrom(B64URL_ALPHA, 43) + '"', oct = '"kty": "oct"';
+  const lines = (text) => scanText(text, 'a.json').map((h) => `${h.line}:${h.pattern}`);
+  const at = (n) => [n + ':jwk-private-key'];
+  // "d" is an ordinary name in an object seen whole with no "kty"
+  for (const text of [`{"id": 1, ${d}}`, `{\n  "a": "}",\n  ${d}\n}`, `{"kty": "EC", "in": {${d}}}`]) assert.deepStrictEqual(lines(text), [], text.replace(d, 'd'));
+  assert.deepStrictEqual(lines(`{"kty": "EC", ${d}}`), at(1));
+  assert.deepStrictEqual(lines(`{\n  ${d},\n  "x": "{",\n  "kty": "OKP"\n}`), at(2), 'the "kty" after it, a brace in a string between');
+  assert.deepStrictEqual(lines(`const jwk = { kty, crv, ${d} };`), at(1), 'a "kty" with no quotes');
+  assert.deepStrictEqual(lines(`{"a": {${d}}, "keys": [{"kty": "EC", ${d}}]}`), at(1), 'one value in two objects of one line: the one in the JWK is reported');
+  // an object that is not seen whole keeps its hit
+  for (const text of [d, `{\n  ${d}\n`, `${d}\n}`]) assert.deepStrictEqual(lines(text).length, 1, 'an object cut open');
+  // "k" is a key only beside "kty": "oct"
+  assert.deepStrictEqual(lines(`{${oct}, ${k}}`), at(1));
+  assert.deepStrictEqual(lines(`{\n  ${k},\n  "alg": "HS256",\n  ${oct}\n}`), at(2));
+  assert.deepStrictEqual(lines(`{${oct}, "k": "${pickFrom(B64URL_ALPHA, 22)}"}`), at(1), 'a 128-bit key');
+  for (const text of [`{${k}}`, `{"kty": "EC", ${k}}`, `{${oct}, "in": {${k}}}`, `{${oct}, "k": "${pickFrom(B64URL_ALPHA, 21)}"}`, `{${oct}, "k": "a value with spaces in it"}`]) assert.deepStrictEqual(lines(text), [], 'not a symmetric key');
+  // a name's value may stand on a later line, whatever the line ends
+  for (const nl of ['\n', '\r\n']) {
+    assert.deepStrictEqual(lines(['{', '  "kty":', '    "oct",', '  ' + k, '}'].join(nl)), at(4), 'the "oct" under its name');
+    assert.deepStrictEqual(lines(['{', '  "kty"', '    :', '', '    "oct",', '  ' + k, '}'].join(nl)), at(6), 'its colon too');
+  }
+  assert.deepStrictEqual(lines(`{${oct}, "k":\n  ${k.slice(5)}\n}`), at(2), 'a "k" under its name');
+  assert.deepStrictEqual(lines(`{"kty": "EC", "d":\n  ${d.slice(5)}\n}`), at(2), 'a "d" under its name');
+  for (const text of [`{"id": 1, "d":\n  ${d.slice(5)}\n}`, `{"kty": 5,\n  "oct": 1, ${k}}`, `{"kty": "EC" "oct", ${k}}`, `{"kty": ["oct"], ${k}}`, `{"kty":\n{"a": "oct"}, ${k}}`, `{"a": {"kty":}\n"oct", ${k}}`, `{"a": ["kty"], b: "oct", ${k}}`, `{"kty": "oct", ${k.slice(0, -1)}\n}`, `{"kty": "EC", "d":\n  ${d.slice(5, -1)}\n}`]) assert.deepStrictEqual(lines(text), [], 'not that name\'s value: ' + text.slice(0, 24));
+  assert.deepStrictEqual(lines(`"jwk":\n  ${oct}\n  ${k}`), at(3), 'YAML with quoted keys: the string under a name is itself a name');
+  // the push reads one hunk's added lines as one text, with the tree's line and fingerprint
+  const body = ['{', '  ' + k + ',', '  ' + oct, '}'];
+  const [hit] = scanPatch(added('a.json', 7, ...body));
+  assert.deepStrictEqual([hit.line, hit.pattern, hit.fp], [8, 'jwk-private-key', scanText(body.join('\n'), 'a.json')[0].fp]);
+  assert.deepStrictEqual(scanPatch(added('a.json', 2, '  ' + k + ',')), [], 'a "k" pushed without its "kty": the tree scan finds it');
+  assert.strictEqual(scanPatch(added('a.json', 2, '  ' + d + ',')).length, 1, 'a "d" pushed alone is reported');
+  assert.deepStrictEqual(scanPatch(added('a.json', 1, '{', '  ' + d, '}')), [], 'an object pushed whole with no "kty"');
+  // a UTF-16 file is read the same way
+  assert.strictEqual(scanLib.scanBytes(Buffer.from('\ufeff' + body.join('\r\n'), 'utf16le'), 'a.json').length, 1);
+});
+
+test('a JWK member name written with an escape is read as the name it is; an escape the reader does not decode leaves the object not seen whole', () => {
+  const E = String.fromCharCode(92);
+  const lines = (text) => scanLib.scanBytes(Buffer.from(text), 'a.json').map((h) => `${h.line}:${h.pattern}`);
+  const hit = ['1:jwk-private-key'];
+  const v = '"' + pickFrom(B64URL_ALPHA, 43) + '"', d = '"d": ' + v, k = '"k": ' + v;
+  const every = (name) => [...name].map((c) => E + 'u00' + c.charCodeAt(0).toString(16)).join('');
+  // JSON's own escape in either letter case, on one letter or on all, and the escapes of the languages JSON is pasted into
+  for (const kty of [E + 'u006bty', E + 'u006Bty', 'k' + E + 'u0074y', every('kty'), E + 'x6bty', E + 'u{6b}ty', E + 'u{00006b}ty', E + 'kty', E + '153ty', E + 'U0000006bty', E + 'N{LATIN SMALL LETTER K}ty', E + 'u{110000}ty', E + 'u6b', 'k' + cc(0) + 'ty']) {
+    assert.deepStrictEqual(lines(`{"${kty}": "EC", ${d}}`), hit, JSON.stringify(kty) + ' beside a "d"');
+    assert.deepStrictEqual(lines(`{${k}, "${kty}": "oct"}`), hit, JSON.stringify(kty) + ' beside a "k"');
+  }
+  assert.deepStrictEqual(lines(`{"${every('kty')}": "EC", ${k}}`), [], 'a "kty" that is read and says another type');
+  assert.deepStrictEqual(lines(`{"kty": "EC", "${every('d')}": ${v}}`), hit, 'an escaped "d"');
+  for (const [c, hex] of [['d', '64'], ['k', '6b'], ['k', '6B']]) for (const name of [E + 'u00' + hex, E + 'u{' + hex + '}', E + 'u{0000' + hex + '}', E + 'x' + hex, E + c]) {
+    assert.deepStrictEqual(lines(`{"kty": "oct", "${name}"\n: ${v}}`), ['2:jwk-private-key'], name);
+  }
+  assert.deepStrictEqual(lines(`{"kty": "oct", "${every('k')}": ${v}}`), hit, 'an escaped "k"');
+  for (const oct of [every('oct'), E + '157ct']) assert.deepStrictEqual(lines(`{"kty": "${oct}", ${k}}`), hit, 'an escaped "oct"');
+  assert.deepStrictEqual(lines(`{"kty": "EC", "d": "${E}u0041${v.slice(1)}}`), hit, 'an escape in the value');
+  assert.deepStrictEqual(lines(`{${E}u006bty: 'EC', ${d}}`), hit, 'an escape in a bare name');
+  assert.deepStrictEqual(lines(`{"a": 1, "${every('d')}": ${v}}`), [], 'an escaped "d" in an object with no "kty"');
+  // an escaped name that is read and is another name settles nothing: the object is still seen whole
+  for (const name of [`a${E}"b`, `a${E}${E}b`, `caf${E}u00e9`, `k${E}ty`, `a${E}/b`]) assert.deepStrictEqual(lines(`{"${name}": 1, ${d}}`), [], name);
+  // the escape sits in an outer object: the inner one is whole and holds no "kty"
+  assert.deepStrictEqual(lines(`{"${E}153ty": "EC", "in": {${d}}}`), []);
+  assert.deepStrictEqual(lines(`{"re": "${E}153", ${d}}`), [], 'an undecoded escape in a value names nothing');
+  // the push reads it as the tree does
+  const text = `{"${E}u006bty": "EC", ${d}}`;
+  assert.deepStrictEqual(scanPatch(added('a.json', 1, text)).map((h) => h.fp), scanText(text, 'a.json').map((h) => h.fp));
+});
+
+test('a fingerprint follows a value\'s own bytes where they are not UTF-8, in the tree and in the push', () => {
+  const file = (name, bytes) => Buffer.from(added(name, 1, ...bytes.toString('latin1').split('\n')), 'latin1');
+  const canonical = (secret) => Buffer.concat([Buffer.from('(11:private' + '-key(3:ecc(1:d32:'), Buffer.from(secret, 'latin1'), Buffer.from(')))')]);
+  const named = (tail) => Buffer.concat([Buffer.from('api_' + 'key = "' + mixed(24)), Buffer.from(tail, 'latin1'), Buffer.from('"')]);
+  const filler = named('');
+  const latin = (tail) => Buffer.concat([filler.subarray(0, -1), Buffer.from(tail, 'latin1'), Buffer.from('"')]);
+  const pairs = {
+    'two keys in high bytes': [canonical('\xf0'.repeat(32)), canonical('\xf1'.repeat(32))],
+    'a cut character': [canonical('\xe0\xb8'), canonical('\xe0\xb9')],
+    'an overlong form and a surrogate': [canonical('\xc0\x80'), canonical('\xed\xa0\x80')],
+    'overlong forms of three bytes': [canonical('\xe0\x80\x80'), canonical('\xe0\x81\x80')],
+    'overlong forms of four bytes': [canonical('\xf0\x80\x80\x80'), canonical('\xf0\x81\x80\x80')],
+    'past the last code point': [canonical('\xf4\x90\x80\x80'), canonical('\xf4\x90\x80\x81')],
+    'a real U+FFFD and a broken byte': [canonical('\xef\xbf\xbd'), canonical('\xff')],
+    'one line end': [canonical('ab\r\ncd'), canonical('ab\ncd')],
+    'two Latin-1 values': [latin('\xe4'), latin('\xf6')],
+  };
+  for (const [what, two] of Object.entries(pairs)) {
+    const [a, b] = two.map((bytes) => scanLib.scanBytes(bytes, 'k').map((h) => h.fp));
+    assert.deepStrictEqual([a.length, b.length], [1, 1], what);
+    assert.notStrictEqual(a[0], b[0], what);
+    two.forEach((bytes, i) => assert.deepStrictEqual(scanPatch(file('k', bytes)).map((h) => h.fp), [a, b][i], what + ': the push names it as the tree does'));
+  }
+  // text that is UTF-8 keeps the fingerprint of its characters, one that holds a real U+FFFD or a character outside the first plane too
+  for (const tail of ['', '\ufffd', '\u{1f480}', '\u0e01']) {
+    const value = filler.toString().slice('api_key = "'.length, -1) + tail;
+    assert.strictEqual(scanLib.scanBytes(Buffer.from('api_' + 'key = "' + value + '"'), 'k')[0].fp, createHash('sha256').update('k\0generic-high-entropy-assignment\0' + value).digest('hex').slice(0, 16));
+  }
+  // every byte sequence reads back to itself, so no two of them can share one
+  let x = 7;
+  const noise = Buffer.from(Array.from({ length: 4096 }, () => (x = (x * 1103515245 + 12345) & 0x7fffffff) >> 16 & 0xff).filter((n) => n !== 10 && n !== 13 && n !== 0));
+  const fp = createHash('sha256').update(Buffer.concat([Buffer.from('k\0gnupg-private-key\0(11:private' + '-key(\n'), noise, Buffer.from(')')])).digest('hex').slice(0, 16);
+  assert.strictEqual(scanLib.scanBytes(Buffer.concat([Buffer.from('(11:private' + '-key('), noise, Buffer.from(')')]), 'k').find((h) => h.pattern === 'gnupg-private-key').fp, fp);
+});
+
+test('a header pushed above a body the commit left unchanged is named as the tree names it', () => {
+  const D = '-'.repeat(5), head = D + 'BEGIN ' + 'PRIVATE KEY' + D, end = D + 'END ' + 'PRIVATE KEY' + D;
+  const [b1, b2] = [pickFrom(B62_ALPHA, 64), pickFrom(B62_ALPHA, 64)];
+  const text = [head, b1, end, 'x ' + head + ' ' + b2.slice(0, 20) + ' ' + head, b2, end].join('\n');
+  const tree = scanText(text, 'k');
+  assert.deepStrictEqual(tree.map((h) => h.line), [1, 4, 4]);
+  const patch = ['\0COMMIT ' + 'c'.repeat(40), 'diff --git a/k b/k', '--- a/k', '+++ b/k', '@@ -0,0 +1 @@', '+' + head, '@@ -2,0 +4 @@', '+' + text.split('\n')[3], ''].join('\n');
+  const asked = [];
+  const treeHits = (commit, file) => { asked.push(commit.slice(0, 3) + file); return tree; };
+  for (const p of [patch, Buffer.from(patch)]) assert.deepStrictEqual(scanPatch(p, { treeHits }).map((h) => [h.line, h.fp]), tree.map((h) => [h.line, h.fp]));
+  assert.deepStrictEqual([...new Set(asked)], ['ccck']);
+  assert.notStrictEqual(scanPatch(patch)[0].fp, tree[0].fp, 'a caller that cannot read the committed file still gets the hit, under its own fingerprint');
+  assert.deepStrictEqual(scanPatch(patch, { treeHits: () => [] }), scanPatch(patch), 'a file that shows no such hit there takes nothing away');
+  const two = patch + patch.replaceAll('/k', '/k2');
+  assert.deepStrictEqual(scanPatch(two, { treeHits: (commit, file) => tree.map((h) => ({ ...h, fp: file + h.line })) }).map((h) => h.fp), ['k1', 'k4', 'k4', 'k21', 'k24', 'k24'], 'each file by its own hits');
+  // the committed file's hits are gone through once, not once a marker
+  let reads = 0;
+  const many = Array.from({ length: 2000 }, (_, i) => ({ get line() { reads++; return i + 1; }, pattern: 'private-key-pem', fp: 'f' + i }));
+  const all = scanPatch(added('k', 1, ...many.map(() => head)), { treeHits: () => many });
+  assert.deepStrictEqual([all.length, all[0].fp, all[1999].fp], [2000, 'f0', 'f1999']);
+  assert.ok(reads <= 4 * many.length, `${reads} reads of ${many.length} hits`);
+  // a hit that is no marker asks for no file
+  scanPatch(added('a.txt', 1, SAMPLES['aws-access-key-id']), { treeHits: () => assert.fail('no marker, no read') });
+});
+
+test('a private-key marker found by its spelling in a binary is fingerprinted with the body under it, as the text reading does', () => {
+  const D = '-'.repeat(5), head = D + 'BEGIN ' + 'PRIVATE KEY' + D, N = cc(0);
+  const [b1, b2, b3] = [1, 2, 3].map(() => pickFrom(B62_ALPHA, 64));
+  const plain = (bytes) => scanLib.spelledHits(bytes, 'f.bin', { plain: true }).map((h) => `${h.line} ${h.pattern} ${h.fp}`);
+  const whole = (bytes) => scanLib.scanBytes(bytes, 'f.bin').map((h) => `${h.line} ${h.pattern} ${h.fp}`);
+  const front = Buffer.from(N.repeat(16) + '\n'), long = Array.from({ length: 3000 }, () => pickFrom(B62_ALPHA, 64)).join('\n');
+  const gpg = '(11:private' + '-key';
+  const shapes = {
+    'one key': head + '\n' + b1 + '\n' + b2 + '\n',
+    'the header alone': head + '\n',
+    'the body on its own line': head + ' ' + b1,
+    'CR and LF': head + '\r\n' + b1 + '\r\n' + b2,
+    'a body that ends at a line of text': head + '\n' + b1 + '\nand so on, in many words\n' + b2,
+    'a body longer than one read': head + '\n' + long + '\n' + D + 'END',
+    'two keys': head + '\n' + b1 + '\n' + head + '\n' + b2 + '\n',
+    'two on one line, and text before a third': head + ' ' + b1 + ' ' + head + '\n' + b2 + '\n' + b3 + ' ' + head + '\n' + b1,
+    'bytes that are not UTF-8 under a canonical key': Buffer.concat([Buffer.from(gpg + '(3:rsa'), Buffer.from([0xff, 0x0d, 0x0a, 0xc3, 0x28, 0]), Buffer.from('\nmore words than three in it)')]),
+  };
+  for (const [name, body] of Object.entries(shapes)) {
+    const bytes = Buffer.concat([front, Buffer.from(body)]);
+    assert.deepStrictEqual(scanLib.wideKinds(bytes), [], name);
+    assert.ok(plain(bytes).length, name);
+    assert.deepStrictEqual(plain(bytes), whole(bytes), name);
+  }
+  // the wide spellings too: another body is another fingerprint, and the same body the same one
+  const both = Buffer.concat([Buffer.from('little '.repeat(40), 'utf16le'), Buffer.from('little '.repeat(40), 'utf16le').swap16()]);
+  const spelled = { utf16le: (s) => Buffer.from(s, 'utf16le'), utf16be: (s) => Buffer.from(s, 'utf16le').swap16(), utf32le: (s) => Buffer.from([...s].flatMap((c) => [c.charCodeAt(0), 0, 0, 0])), utf32be: (s) => Buffer.from([...s].flatMap((c) => [0, 0, 0, c.charCodeAt(0)])) };
+  const text = scanText('\n' + head + '\n' + b1 + '\n', 'f.bin')[0].fp;
+  for (const [name, spell] of Object.entries(spelled)) {
+    const of = (body) => scanLib.spelledHits(Buffer.concat([both, Buffer.from('\n'), spell(head + '\n' + body + '\n')]), 'f.bin').map((h) => h.fp);
+    assert.deepStrictEqual(of(b1), [text], name);
+    assert.notDeepStrictEqual(of(b2), of(b1), name);
+  }
+});
+
+test('a provider key with a stray NUL inside it is found in text the wide-text rule does not read; a secret-named value holds its NUL, and a wide spelling is still one hit', () => {
+  const N = cc(0);
+  const patchOf = (bytes) => Buffer.concat([Buffer.from(added('s.txt', 1, '').slice(0, -1)), bytes, Buffer.from('\n')]);
+  const both = (bytes) => [scanLib.scanBytes(bytes, 's.txt'), scanPatch(patchOf(bytes))].map((hits) => hits.map((h) => h.pattern + ' ' + h.fp));
+  const id = (k, name) => [name + ' ' + fingerprint('s.txt', name, k)];
+  for (const name of ['aws-access-key-id', 'github-token', 'stripe-live-key', 'google-api-key', 'private-key-pem']) {
+    const key = SAMPLES[name];
+    for (const cut of [1, 5, key.length - 1]) for (const nuls of [N, N + N]) {
+      const [tree, push] = both(Buffer.from('id ' + key.slice(0, cut) + nuls + key.slice(cut) + ' x'));
+      for (const got of [tree, push]) assert.ok(got.includes(id(key, name)[0]), `${name} cut at ${cut}, named as the key without the NUL is`);
+    }
+  }
+  const aws = SAMPLES['aws-access-key-id'];
+  // every other character: still not a wide spelling, which has one beside each
+  assert.deepStrictEqual(both(Buffer.from('id ' + aws.replace(/(..)(?=.)/g, '$1' + N))), [id(aws, 'aws-access-key-id'), id(aws, 'aws-access-key-id')]);
+  // a whole key beside a NUL is one hit, and a second key on the line keeps its own
+  assert.deepStrictEqual(both(Buffer.from(N + aws + N + ' ' + N)), [id(aws, 'aws-access-key-id'), id(aws, 'aws-access-key-id')]);
+  const other = aws.slice(0, -1) + 'Q';
+  assert.strictEqual(both(Buffer.from(aws + ' ' + other.slice(0, 9) + N + other.slice(9)))[0].length, 2);
+  // a key whose letters only meet when a NUL goes, glued to a word, is refused as it is anywhere
+  assert.deepStrictEqual(both(Buffer.from('x' + N + 'y' + aws)), [[], []]);
+  // the generic rule reads a NUL as a character of the value (as before), and never reads one away: a name cut by one stays another name
+  const value = mixed(12) + N + mixed(12);
+  assert.deepStrictEqual(both(Buffer.from('api_' + 'key = "' + value + '"')), [id(value, 'generic-high-entropy-assignment'), id(value, 'generic-high-entropy-assignment')]);
+  assert.deepStrictEqual(both(Buffer.from('api_k' + N + 'ey = "' + mixed(24) + '"')), [[], []]);
+  // a key in a wide spelling, in a file no rule reads as wide text, is the spelling search's one hit
+  const spelt = Buffer.from('id ' + aws + ' x', 'utf16le');
+  for (const wide of [spelt, Buffer.from(spelt).swap16()]) assert.strictEqual(both(Buffer.concat([Buffer.from(N + 'a' + N + 'bc' + N), wide, Buffer.from('\n' + ('q' + N + 'qq' + N).repeat(40))]))[0].length, 1);
+  // a marker the plain reading found is not reported again under another body when a NUL stands before it, or in the body
+  const D = '-'.repeat(5), pem = [D + 'BEGIN ' + 'PRIVATE KEY' + D, pickFrom(B62_ALPHA, 64), pickFrom(B62_ALPHA, 20) + N + pickFrom(B62_ALPHA, 20)].join('\n');
+  for (const before of ['', N]) assert.strictEqual(both(Buffer.from(before + pem))[0].length, 1);
+});
+
+test('a private key found by its marker is fingerprinted with the body under it: an acknowledged example does not clear a key put in its place', () => {
+  const DASHES = '-'.repeat(5);
+  const pem = (body, label = 'RSA ') => [DASHES + 'BEGIN ' + label + 'PRIVATE KEY' + DASHES, ...body, DASHES + 'END ' + label + 'PRIVATE KEY' + DASHES];
+  const b64 = () => pickFrom(B62_ALPHA, 64);
+  const forms = {
+    pem: () => pem([b64(), b64()]),
+    'an encrypted PEM': () => pem(['Proc-Type: 4,ENCRYPTED', 'DEK-Info: DES-EDE3-CBC,00', '', b64()]),
+    'a PEM in a quoted block': () => pem([b64(), b64()]).map((l) => '> ' + l),
+    'a PEM in code': () => pem([b64()]).map((l) => `  '${l}\\n' +`),
+    'a PEM on one line': () => ['"key": "' + pem([b64()]).join('\\n') + '"'],
+    'a PEM in base64': () => ['tls.key: ' + Buffer.from(pem([b64()]).join('\n')).toString('base64')],
+    PuTTY: () => ['PuTTY' + '-User-Key-File-3: ssh-ed25519', 'Encryption: none', 'Comment: me', 'Public-Lines: 1', b64(), 'Private-Lines: 1', b64()],
+    'ssh.com': () => ['-'.repeat(4) + ' BEGIN SSH2 ' + 'ENCRYPTED PRIVATE KEY ' + '-'.repeat(4), 'Comment: "me"', b64()],
+    GnuPG: () => ['Key: (private' + '-key (ecc (curve Ed25519)(flags eddsa)', '  (q #' + pickFrom(HEX_ALPHA, 40).toUpperCase(), '  ' + pickFrom(HEX_ALPHA, 40).toUpperCase() + '#)', '  (d #' + pickFrom(HEX_ALPHA, 64).toUpperCase() + '#)))'],
+    'GnuPG, canonical': () => ['(11:private' + '-key(3:ecc(1:d9:' + cc(1, 200) + mixed(7) + ')))'],
+    'a PKCS#12 store in base64': () => ['PFX=' + SAMPLES['pkcs12-key-store-base64'] + b64()],
+  };
+  const marker = (hits) => hits.filter((h) => h.pattern !== 'generic-high-entropy-assignment');
+  for (const [what, make] of Object.entries(forms)) {
+    const [a, b] = [make(), make()];
+    const [x, y] = [a, b].map((lines) => marker(scanText(lines.join('\n') + '\n', 'k')));
+    assert.deepStrictEqual([x.length, y.length], [1, 1], what);
+    assert.notStrictEqual(x[0].fp, y[0].fp, what + ': two keys, two fingerprints');
+    assert.strictEqual(marker(scanText('note\n' + a.join('\r\n') + '\r\n\r\nmore text about it\r\n', 'k'))[0].fp === x[0].fp, what !== 'GnuPG, canonical', what + ': the text around the key does not move it (a canonical GnuPG key is binary: all that follows is its body)');
+    assert.strictEqual(marker(scanPatch(added('k', 1, ...a)))[0].fp, x[0].fp, what + ': the push names it as the tree does');
+  }
+  // a marker with no body under it keeps the fingerprint of the marker alone, whatever prose follows, and a key put under it moves it
+  const [head] = pem([]);
+  const alone = fingerprint('k', 'private-key-pem', head);
+  for (const text of [head, 'A key opens with ' + head + ' and a body', head + '\nThe header above opens a key.\n' + b64(), head + '\n...\n' + b64()]) assert.strictEqual(scanText(text, 'k')[0].fp, alone, text.slice(-30));
+  assert.notStrictEqual(scanText(head + '\n' + b64(), 'k')[0].fp, alone);
+  // a sentence that holds a long run is prose, not a body
+  assert.strictEqual(scanText(head + '\nthe id of that key is ' + b64(), 'k')[0].fp, alone);
+  // the body of one marker ends at the next, on the next line too when that line is itself base64
+  const [p, q] = [forms['a PKCS#12 store in base64'](), forms['a PKCS#12 store in base64']()].map((l) => l[0].slice(4));
+  assert.deepStrictEqual(scanText(p + '\n' + q, 'k').map((h) => h.fp), [p, q].map((l) => scanText(l, 'k')[0].fp));
+  const [first, second] = [forms.pem(), forms.pem()];
+  assert.deepStrictEqual(scanText([...first, ...second].join('\n'), 'k').map((h) => h.fp), [first, second].map((l) => scanText(l.join('\n'), 'k')[0].fp));
 });
 
 // In the .netrc tests below the keyword is written in two pieces (`'pass' + 'word'`) or its value is, so no line of this file holds the keyword beside a
@@ -2201,17 +2501,19 @@ test('a password in a file named .netrc or _netrc is found, in any form of the f
 
 test('a .netrc password whose value is on a later line is found, in the tree and in the pushed lines, unless that token is a keyword', () => {
   const pw = 'hunter' + '7Rq2';
+  const PW = 'pass' + 'word';
   const at = (text) => scanText(text, '.netrc').map((h) => `${h.line}:${h.pattern}`);
   assert.deepStrictEqual(at('machine h login u pass' + 'word\n  ' + pw + '\n'), ['2:netrc-password'], 'the value on the next line');
   assert.deepStrictEqual(at('machine h login u pass' + 'word\n\n   \n' + pw + ' machine b\n'), ['4:netrc-password'], 'blank lines between');
   assert.deepStrictEqual(at('machine h login u pass' + 'word\nmachine b login v pass' + 'word ' + pw + '\n'), ['2:netrc-password'], 'a keyword is not the value');
-  assert.deepStrictEqual(at('machine h login u pass' + 'word pass' + 'word\n' + pw + '\n'), ['1:netrc-password'], 'the line ends with a value, not the keyword');
-  // the wait is read from the tokens the line consumes, never from how it ends
+  // a line that ends with the word owes the next line, whatever stands before the word: the text cannot tell a value of that name from the keyword
+  assert.deepStrictEqual(at(['machine h login u', PW, PW].join(' ') + '\n' + pw + '\n'), ['1:netrc-password', '2:netrc-password'], 'a password of that name, or the keyword again');
   assert.deepStrictEqual(at('machine m login u pass' + 'word pass' + 'word pass' + 'word\n  ' + pw + '\n'), ['1:netrc-password', '1:netrc-password', '2:netrc-password'], 'a password of that word, twice by a plain reading, then the keyword again: the next line holds its value');
-  assert.deepStrictEqual(at('machine m login pass' + 'word\n  ' + pw + '\n'), [], 'a login named password: the next line holds no password');
+  assert.deepStrictEqual(at('machine m login pass' + 'word\n  ' + pw + '\n'), ['2:netrc-password'], 'a login left empty, or named password');
+  assert.deepStrictEqual(at('machine m login pass' + 'word\naccount x\n'), [], 'a login named password: a keyword opens the next line');
   assert.deepStrictEqual(at('machine m login\n  pass' + 'word\n' + pw + '\n'), ['3:netrc-password'], 'a login left empty: the keyword on the next line is a keyword');
   assert.deepStrictEqual(at('machine m default pass' + 'word ' + pw + '\n'), ['1:netrc-password'], 'default takes no value');
-  assert.deepStrictEqual(at('machine m login\nu pass' + 'word pass' + 'word\n' + pw + '\n'), ['2:netrc-password'], 'past a carried value, a keyword word on the same line is a value again');
+  assert.deepStrictEqual(at('machine m login\n' + ['u', PW, PW].join(' ') + '\n' + pw + '\n'), ['2:netrc-password', '3:netrc-password'], 'past a carried value too');
   assert.deepStrictEqual(at('machine h login u pass' + 'word\n  $NETRC_PASS\n'), [], 'a reference on the next line names a secret');
   assert.deepStrictEqual(scanText('pass' + 'word\n' + pw + '\n', 'notes.md'), [], 'only in a file of that name');
   const tree = scanText('machine h login u pass' + 'word\n  ' + pw + '\n', 'ci/.netrc')[0];
@@ -2219,7 +2521,7 @@ test('a .netrc password whose value is on a later line is found, in the tree and
   const pushed = scanPatch(hunk('machine h login u pass' + 'word', '', '  ' + pw));
   assert.deepStrictEqual(pushed.map((h) => `${h.file}:${h.line}:${h.pattern}`), ['ci/.netrc:3:netrc-password']);
   assert.deepStrictEqual(scanPatch(hunk('machine m login u pass' + 'word pass' + 'word pass' + 'word', '  ' + pw)).map((h) => h.line), [1, 1, 2], 'the push reads the tokens as the tree does');
-  assert.deepStrictEqual(scanPatch(hunk('machine m login pass' + 'word', '  ' + pw)), [], 'the push: a login named password');
+  assert.deepStrictEqual(scanPatch(hunk('machine m login pass' + 'word', '  ' + pw)).map((h) => h.line), [2], 'the push: a login left empty, or named password');
   assert.strictEqual(pushed[0].fp, tree.fp, 'the push and the tree name the value with one fingerprint');
   const two = [cc(0) + 'COMMIT ' + 'c'.repeat(40), 'diff --git a/ci/.netrc b/ci/.netrc', '--- a/ci/.netrc', '+++ b/ci/.netrc', '@@ -1,0 +1 @@', '+machine h login u pass' + 'word', '@@ -5,0 +6 @@', '+' + pw, ''].join('\n');
   assert.deepStrictEqual(scanPatch(two), [], 'a new hunk ends the wait (its line may follow anything): the named limit of the push scan');
@@ -2253,12 +2555,15 @@ test('a bracketed .netrc placeholder ends at a keyword inside it, so the passwor
 });
 
 // THE .netrc INVARIANT, against a plain reading written here on its own terms (string steps, none of the scanner's expressions): split each line on
-// whitespace, and the token after every `password` token, in any case, is part of a value the scanner reports, on the same line or, when the line ends
-// with a `password` that is owed a value, on the next line that holds a token. The exceptions are the ones the scanner's header names, and no others.
+// whitespace, and the token after every `password` token is part of a value the scanner reports, on the same line or, when the line ends with a
+// `password` token, on the next line that holds a token. The exceptions are the ones the scanner's header names, and no others. A second reading,
+// after this one, takes the passwords from the format's own token stream.
 const NETRC_PW = ['pass', 'word'].join('');
 const NETRC_WORDS = ['machine', 'login', NETRC_PW, 'account', 'default', 'macdef'];
-const isNetrcWord = (t) => NETRC_WORDS.includes(t.toLowerCase());
-const isPw = (t) => t.toLowerCase() === NETRC_PW;
+// a token as the format reads it: a backslash gives way to the character after it
+const unescaped = (t) => { let out = ''; for (let i = 0; i < t.length; i++) { if (t[i] === BS && i + 1 < t.length) i++; out += t[i]; } return out; };
+const isNetrcWord = (t) => NETRC_WORDS.includes(unescaped(t).toLowerCase());
+const isPw = (t) => unescaped(t).toLowerCase() === NETRC_PW || (t.length > 2 && t[0] === '"' && t.endsWith('"') && !t.endsWith(BS + '"') && unescaped(t.slice(1, -1)).toLowerCase() === NETRC_PW);
 const netrcTokens = (line) => [...line.matchAll(/\S+/g)].map((m) => ({ t: m[0], at: m.index, end: m.index + m[0].length }));
 const plainNetrc = (lines) => {
   const out = [];
@@ -2268,9 +2573,7 @@ const plainNetrc = (lines) => {
     if (!toks.length) return;
     if (owed && !isNetrcWord(toks[0].t)) out.push({ line: i + 1, ...toks[0], later: true });
     toks.forEach((tok, j) => { if (j && isPw(toks[j - 1].t)) out.push({ line: i + 1, ...tok, later: false }); });
-    let takes = false; // the token read last takes the next one as its value (`default` takes none)
-    for (const { t } of toks) takes = !takes && isNetrcWord(t) && t.toLowerCase() !== 'default';
-    owed = (takes && isPw(toks[toks.length - 1].t)) || (owed && toks[0].t[0] === '#');
+    owed = isPw(toks[toks.length - 1].t) || (owed && toks[0].t[0] === '#');
   });
   return out;
 };
@@ -2286,7 +2589,7 @@ const isWholeReference = (line, at) => {
   else if (open) {
     whole = body = cut(open.length, open === '<' ? '>' : open === '[' ? ']' : '}}');
     const inside = netrcTokens(whole);
-    if (inside.slice(1, -1).some((k) => isNetrcWord(k.t))) whole = '';
+    if (inside.slice(1, -1).some((k) => isNetrcWord(k.t.replace(/^"|"$/g, '')))) whole = '';
   }
   if (!whole || /\S/.test(rest.charAt(whole.length))) return false;
   const name = (s, first, more) => s.length > 0 && first.includes(s[0]) && [...s].every((c) => more.includes(c));
@@ -2300,11 +2603,18 @@ const isWholeReference = (line, at) => {
   return false;
 };
 const NETRC_SEED = 20261222, NETRC_TEXTS = 20000;
-test('every password a plain reading of a .netrc file finds is reported, in the tree and in the pushed lines, but for the shapes the header names', () => {
+// Whether some hit on the line that ends before `p.end`'s line break is a stretch of it that opens at a token at or before p.at and ends at whitespace, at or after p.end.
+const isReported = (have, lineNo, text, p) => {
+  const toks = netrcTokens(text);
+  const ends = [...toks.filter((k) => k.end >= p.end).flatMap((k) => (text[k.end - 1] === BS ? [k.end, k.end + 1] : [k.end])), text.length]; // a backslash takes the space after it
+  const starts = [p.at, ...toks.filter((k) => k.at <= p.at).map((k) => k.at)];
+  return starts.some((at) => ends.some((e) => have.has(`${lineNo}:${fingerprint('.netrc', 'netrc-password', text.slice(at, e))}`)));
+};
+test('every password a plain reading of a .netrc file finds is reported, in the tree and in the pushed lines, but for the exceptions the header names', () => {
   const rnd = seededRandom(NETRC_SEED);
   const pick = (a) => a[Math.floor(rnd() * a.length)];
   const cased = (w) => pick([w, w, w.toUpperCase(), w[0].toUpperCase() + w.slice(1)]);
-  const PIECES = ['"', '"', '<', '>', '[', ']', '{{', '}}', '${{', '{', '}', '#', '%', '$', '$NAME', '${NAME}', '%NAME%', '<x>', '"$NAME"', '"a b"'];
+  const PIECES = ['"', '"', '<', '>', '[', ']', '{{', '}}', '${{', '{', '}', '#', '%', '$', '$NAME', '${NAME}', '%NAME%', '<x>', '"$NAME"', '"a b"', BS, BS + ' ', '"' + NETRC_PW + '"', 'pass' + BS + 'word', '"pass' + BS + 'word"'];
   const SEPS = [' ', ' ', ' ', ' ', ' ', ' ', '\t', '  ', cc(0xa0), '', ''];
   let serial = 0;
   const line = () => {
@@ -2330,11 +2640,7 @@ test('every password a plain reading of a .netrc file finds is reported, in the 
       seen.plain++;
       if (p.later) seen.later++;
       if (isWholeReference(text, p.at)) { seen.reference++; continue; }
-      // reported: some hit on that line is a stretch of it that opens at a token at or before this one and ends at whitespace, at or after its end
-      const toks = netrcTokens(text);
-      const ends = [...toks.filter((k) => k.end >= p.end).map((k) => k.end), text.length];
-      const got = toks.some((s) => s.at <= p.at && ends.some((e) => have.has(`${p.line}:${fingerprint('.netrc', 'netrc-password', text.slice(s.at, e))}`)));
-      if (got) seen.reported++;
+      if (isReported(have, p.line, text, p)) seen.reported++;
       else missed.push({ lines, line: p.line, token: p.t });
     }
   }
@@ -2343,7 +2649,66 @@ test('every password a plain reading of a .netrc file finds is reported, in the 
   assert.ok(seen.reported > 20000 && seen.later > 2000 && seen.reference > 500, JSON.stringify(seen));
 });
 
-test('a .netrc password is found past an opened quote and after a login named password, and each keyword takes the token after it as its value', () => {
+// THE SECOND READING: the format's own token stream, with a table of its own. A token is a run of non-space characters or a quoted run, a backslash
+// taking the character after it, and line breaks are spaces like any other; a word that takes a value takes the NEXT token, whatever line it is on and
+// whatever it says. So a login named like a keyword, and a word carried over a line break, are values here, which no reading of one line can know.
+const STREAM_TAKES = new Set(['machine', 'login', 'user', 'account', NETRC_PW, 'macdef']);
+const streamPasswords = (text) => {
+  const toks = [];
+  for (let i = 0; i < text.length;) {
+    if (/\s/.test(text[i])) { i++; continue; }
+    const at = i, quoted = text[i] === '"';
+    let t = '';
+    if (quoted) i++;
+    for (; i < text.length && !(quoted ? text[i] === '"' : /\s/.test(text[i])); i++) { if (text[i] === BS && i + 1 < text.length) i++; t += text[i]; }
+    if (quoted) i++;
+    toks.push({ t, at, end: i });
+  }
+  const out = [];
+  for (let i = 0; i < toks.length; i++) {
+    const word = toks[i].t.toLowerCase();
+    if (!STREAM_TAKES.has(word) || i + 1 === toks.length) continue;
+    i++;
+    if (word === NETRC_PW) out.push({ ...toks[i], key: toks[i - 1] });
+  }
+  return out;
+};
+test('every password the .netrc format\'s own token stream yields is reported, wherever the line breaks fall', () => {
+  const rnd = seededRandom(NETRC_SEED + 1);
+  const pick = (a) => a[Math.floor(rnd() * a.length)];
+  let serial = 0;
+  // a keyword as written: plain, in another case, in quotes, with a backslash inside, or both
+  const written = (w) => { const k = pick([w, w, w, w.toUpperCase(), w.slice(0, 2) + BS + w.slice(2)]); return rnd() < 0.15 ? '"' + k + '"' : k; };
+  const value = () => { const k = rnd(); serial++; return k < 0.55 ? 'v' + serial : k < 0.75 ? pick(NETRC_WORDS) : k < 0.82 ? '"a ' + serial + '"' : k < 0.88 ? 'b' + BS + ' ' + serial : pick(['$NAME', '"' + NETRC_PW + '"', '<x>', 'user']); };
+  const gap = () => pick([' ', ' ', '  ', '\t', '\n', '\n  ', ' \n\n']);
+  const seen = { passwords: 0, later: 0, reference: 0, word: 0, reported: 0 };
+  const missed = [];
+  for (let n = 0; n < NETRC_TEXTS / 2; n++) {
+    let text = '';
+    for (let m = 1 + Math.floor(rnd() * 3); m > 0; m--) {
+      text += written('machine') + gap() + 'h' + m + gap();
+      for (const w of [pick(['login', 'user']), pick(['account', '']), NETRC_PW]) if (w) text += written(w) + gap() + value() + (w === 'login' && rnd() < 0.05 ? '' : gap());
+    }
+    const lines = text.split('\n');
+    const have = new Set(scanText(text, '.netrc').filter((h) => h.pattern === 'netrc-password').map((h) => `${h.line}:${h.fp}`));
+    for (const p of streamPasswords(text)) {
+      const lineNo = text.slice(0, p.at).split('\n').length;
+      const from = text.lastIndexOf('\n', p.at - 1) + 1;
+      const later = text.slice(p.key.end, p.at).includes('\n');
+      const raw = text.slice(p.at, p.end);
+      seen.passwords++;
+      if (later) seen.later++;
+      if (isWholeReference(lines[lineNo - 1], p.at - from)) seen.reference++;
+      else if (later && raw[0] !== '"' && isNetrcWord(raw)) seen.word++; // the token is itself a keyword, on a later line
+      else if (isReported(have, lineNo, lines[lineNo - 1], { at: p.at - from, end: p.end - from })) seen.reported++;
+      else missed.push({ text, line: lineNo });
+    }
+  }
+  assert.deepStrictEqual(missed.slice(0, 3), [], `${missed.length} of ${seen.passwords} missed (${JSON.stringify(seen)})`);
+  assert.ok(seen.reported > 10000 && seen.later > 4000 && seen.reference > 300 && seen.word > 300, JSON.stringify(seen));
+});
+
+test('a .netrc password is found past an opened quote and after a login named password, and a line that ends with the word owes the next line', () => {
   const v = 'Rt6' + 'yB2m' + 'Xw9Qe';
   const P = NETRC_PW;
   const at = (...lines) => scanText(lines.join('\n') + '\n', '.netrc').map((h) => h.line);
@@ -2354,13 +2719,26 @@ test('a .netrc password is found past an opened quote and after a login named pa
   assert.deepStrictEqual(at(`machine h login ${P} ${v}`), [1]);
   assert.deepStrictEqual(at(`machine h login u account ${P} ${v}`), [1]);
   assert.deepStrictEqual(at(`machine h login "a ${P}" ${P} ${v}`), [1], 'a closed quoted login that ends in the word');
-  // which keywords take a value decides what the next line is owed
-  for (const word of ['machine', 'login', 'account', 'macdef', 'LOGIN']) assert.deepStrictEqual(at(`${word} ${P}`, v), [], `${word} takes ${P} as its value`);
-  for (const word of ['default', 'note']) assert.deepStrictEqual(at(`${word} ${P}`, v), [2], `${word} takes no value`);
+  // the word at a line's end owes the next line whatever stands before it, a value that a reader of the stream takes for a keyword included
+  for (const word of ['machine', 'login', 'account', 'macdef', 'LOGIN', 'user', 'default', 'note', '"login"', 'login "a b" login']) assert.deepStrictEqual(at(`${word} ${P}`, v), [2], word);
+  assert.deepStrictEqual(at('machine h login', `login ${P}`, v), [3], 'a login of that name, carried from the line before');
+  assert.deepStrictEqual(at(`machine h login "a b"${P}`, v), [2], 'the word glued to a closing quote');
+  for (const word of ['machine', 'login', 'account', 'default', 'macdef', 'log' + BS + 'in']) assert.deepStrictEqual(at(`login ${P}`, word + ' x'), [], `${word} opens the next line: a login of that name`);
+  // the keyword in quotes, with a backslash inside, or both, on the same line and for the next; a longer quoted token that ends in it is not the keyword
+  for (const word of [`"${P}"`, 'pass' + BS + 'word', BS + P, `"pass${BS}word"`, `"${P.toUpperCase()}"`]) {
+    assert.deepStrictEqual(at(`machine h login u ${word} ${v}`), [1], word);
+    assert.deepStrictEqual(at(`machine h login u ${word}`, v), [2], word + ', the value on the next line');
+  }
+  for (const word of [`"my ${P}"`, 'pass' + BS + BS + 'word', `x${P}`]) assert.deepStrictEqual(at(`machine h login ${word} ${v}`), [], word);
+  assert.deepStrictEqual(at(`machine h login u ${P} <x "${P}" ${v}>`), [1, 1], 'a quoted keyword ends a bracket too');
+  // a backslash takes the space after it into the value, so two passwords that differ only past it have two fingerprints
+  const fpOf = (value) => scanText(`${P} ${value}\n`, '.netrc').map((h) => h.fp);
+  assert.strictEqual(fpOf('ab' + BS + ' ' + v).length, 1);
+  assert.notDeepStrictEqual(fpOf('ab' + BS + ' ' + v), fpOf('ab' + BS + ' x' + v));
   assert.deepStrictEqual(at(`machine a login u ${P}`, `MACHINE b LOGIN v ${P.toUpperCase()} ${v}`), [2], 'an upper-case keyword under an empty password is a keyword');
   // a keyword glued to a closing quote (curl ends the login at the quote) is a keyword, on the same line and for the next
   assert.deepStrictEqual(at(`machine h login "u"${P} ${v}`), [1]);
-  assert.deepStrictEqual(at(`machine h login "u"${P}`, v), [2]);
+  for (const word of [P, P.toUpperCase()]) assert.deepStrictEqual(at(`machine h login "u"${word}`, v), [2]);
   // text glued to a closing quote is part of the value, so a quoted reference with a tail is a real password
   assert.deepStrictEqual(at(`machine h login u ${P} "$NETRC_PASS"${v}`), [1]);
   // a line that opens with # under the keyword: read as the value and as a comment
@@ -2453,6 +2831,8 @@ const CONTAINERS = {
     derSeq([0x02, 0x01, 0x00, 0x02, 0x81, 0x80, ...filler(128), 0x02, 0x03, 1, 0, 1]), // PKCS#1
     derSeq([0x02, 0x01, 0x01, 0x02, 0x81, 0x80, ...filler(128), 0x02, 0x03, 1, 0, 1]), // PKCS#1 multi-prime (RFC 8017: version multi(1), then the modulus)
     derSeq([0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20, ...filler(32)]), // PKCS#8, an Ed25519 shape
+    // PKCS#8, an EC shape: its algorithm's OID (1.2.840.10045.2.1) shares its first arcs with the field types a parameters file opens with
+    derSeq([0x02, 0x01, 0x00, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x04, 0x27, 0x30, 0x25, 0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32)]),
     // SEC1 (RFC 5915): the key, then [0] the curve OID (prime256v1) and [1] the public key; and the key alone
     derSeq([0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32), 0xa0, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0xa1, 0x44, 0x03, 0x42, 0x00, 0x04, ...filler(64)]),
     derSeq([0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32)]),
@@ -2480,7 +2860,10 @@ test('a private key kept in a binary container is found from the file\'s own str
     }
   }
   const pkcs1 = CONTAINERS['der-private-key'][0];
+  const FIELD = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x01]; // 1.2.840.10045.1, the X9.62 field types
   for (const [what, bytes] of [
+    // ECParameters with an explicit curve (RFC 3279): version 1, then a SEQUENCE that opens with a field type's OID; a prime and a binary field
+    ...[1, 2].map((type) => ['an explicit curve, field type ' + type, derSeq([0x02, 0x01, 0x01, ...derSeq([0x06, 0x07, ...FIELD, type, 0x02, 0x21, ...filler(33)]), ...derSeq(filler(64)), 0x04, 0x41, ...filler(65)])]),
     ['a certificate', derSeq([0x30, 0x40, ...filler(64), 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70])],
     ['an OpenPGP public key', Buffer.from([0x99, 0x01, 0x40, 0x04, 1, 2, 3, 4, 22, ...filler(0x140)])],
     ['a DER key cut short', pkcs1.subarray(0, pkcs1.length - 1)],

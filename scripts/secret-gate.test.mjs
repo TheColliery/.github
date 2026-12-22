@@ -451,7 +451,7 @@ test('the sandbox is closed against a repository ABOVE the temp folder: a non-re
 // git is never launched from the checkout the gate scans. Each was RED on the code before it.
 test('a staged text file with a binary-looking name is still scanned: the bytes decide, never the name', () => {
   const nul = String.fromCharCode(0);
-  const r = run(repo([{ 'notes.png': `id ${KEY}\n`, 'real.png': `PNG${nul}${nul} id ${KEY}\n` }]));
+  const r = run(repo([{ 'notes.png': `id ${KEY}\n`, 'real.png': `PNG${nul}${nul} id ${NAMED}\n` }]));
   assert.strictEqual(r.code, 1, r.out + r.err);
   assert.match(r.out, /tree "notes\.png":1 /, 'the text file named .png was read and its key found');
   assert.doesNotMatch(r.out, /real\.png/, 'a blob whose first bytes hold a NUL is binary by its content and stays out of the text scan');
@@ -702,7 +702,7 @@ test('a text file in UTF-16 (LE and BE, with and without a byte-order mark) that
     'be.txt': be,
     // a UTF-16 file with a binary-looking name and bytes of its own (no other path stages the same blob): only the stream probe's UTF-16 rule keeps it
     'ps-out.bin': Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`x\nps ${KEY} out\n`, 'utf16le')]),
-    'data.bin': Buffer.concat([Buffer.from([0x89, 0x50, 0x00, 0x00, 0x20]), Buffer.from(`id ${KEY}\n`, 'latin1'), Buffer.from([0x00, 0x01, 0x00])]),
+    'data.bin': Buffer.concat([Buffer.from([0x89, 0x50, 0x00, 0x00, 0x20]), Buffer.from(`id ${NAMED}\n`, 'latin1'), Buffer.from([0x00, 0x01, 0x00])]),
   };
   const r = run(repo([files]));
   assert.strictEqual(r.code, 1, r.out + r.err);
@@ -710,6 +710,9 @@ test('a text file in UTF-16 (LE and BE, with and without a byte-order mark) that
   assert.doesNotMatch(r.out, /data\.bin/, 'a binary with NULs on both byte parities stays out of the text scan');
   assert.ok(!r.out.includes(KEY) && !r.err.includes(KEY), 'the matched value is never printed');
 });
+
+// a secret-named value only the text rules report: a real binary is searched for a provider key's own shape and never read as text
+const NAMED = 'api_' + 'key = "' + 'a1B2c3D4e5F6g7H8i9J0k' + '"';
 
 // Wide text a byte-order mark does not announce, and wider text: UTF-16 with a non-ASCII character before the key (U+0100 little-endian, U+4E00
 // big-endian, 4,000 Thai characters), and UTF-32 little-endian. The scanner's rule reads each as wide text from where its NULs fall, and decodes it, so
@@ -874,15 +877,51 @@ test('the scanner reports a UTF-16 key once from a patch held as bytes and once 
   assert.strictEqual(scanBytes(wide, 'k.txt').length, 1, 'a blob read by several readings is one hit');
 });
 
-// U3: the NUL-removed reading runs only on bytes the rule reads as wide text. A stray NUL inside a key-shaped token of ordinary text is not read
-// away, so it adds no hit to such bytes (the hits a real binary gives stay those of the plain reading).
-test('a stray NUL inside a key-shaped token of bytes the rule does not read as wide text gives no hit, in the tree and in the pushed range', () => {
-  const dir = repo([{ 'a.txt': 'one\n' }, { 'stray.txt': `id ${KEY.slice(0, 2)}${String.fromCharCode(0)}${KEY.slice(2)}\n` }]);
+// A stray NUL inside a provider key of ordinary text hides it from the plain reading, so the NUL-removed reading looks for such a key in every text (a
+// key that was pushed and then removed passed the gate that way).
+test('a stray NUL inside a provider key does not hide it: refused in the tree, and in the pushed range when a later commit removed it', () => {
+  const N = String.fromCharCode(0);
+  const text = `id ${KEY.slice(0, 2)}${N}${KEY.slice(2)}\n`;
+  const dir = repo([{ 'a.txt': 'one\n' }, { 'stray.txt': text, 'photo.png': text }, { 'stray.txt': null, 'photo.png': null }]);
+  assert.strictEqual(run(dir).code, 0, 'the tree at HEAD is clean');
+  const p = run(dir, ['--pre-push'], `refs/heads/main ${git(dir, 'rev-parse', 'HEAD')} refs/heads/main ${ZERO}\n`);
+  assert.strictEqual(p.code, 1, p.out + p.err);
+  for (const name of ['stray.txt', 'photo.png']) assert.match(p.out, new RegExp(`pushed [0-9a-f]{12} "${name.replace('.', '[.]')}":1 aws-access-key-id`));
+  fs.writeFileSync(path.join(dir, 'stray.txt'), text);
+  git(dir, 'add', '-A');
   const r = run(dir);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.match(r.out, /tree "stray\.txt":1 aws-access-key-id/);
+});
+
+test('a key header committed above a body that was already there takes the tree\'s fingerprint in the push, so one acknowledgement clears both', () => {
+  const D = '-'.repeat(5), body = `${'aB3x'.repeat(16)}\n${D}END ` + `PRIVATE KEY${D}\n`;
+  const dir = repo([{ 'k.txt': body }, { 'k.txt': `${D}BEGIN ` + `PRIVATE KEY${D}\n${body}` }]);
+  const fp = (/"k\.txt":1 private-key-pem \(fp ([0-9a-f]{16})\)/.exec(run(dir).out) ?? [])[1];
+  assert.ok(fp, 'the tree names it');
+  fs.writeFileSync(path.join(dir, 'secret-scan.acks'), `${fp} # a made-up key\n`);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'acknowledge');
+  const r = run(dir, ['--pre-push'], `refs/heads/main ${git(dir, 'rev-parse', 'HEAD')} refs/heads/main ${ZERO}\n`);
   assert.strictEqual(r.code, 0, r.out + r.err);
-  const tip = git(dir, 'rev-parse', 'HEAD');
-  const p = run(dir, ['--pre-push'], `refs/heads/main ${tip} refs/heads/main ${ZERO}\n`);
-  assert.strictEqual(p.code, 0, p.out + p.err);
+  assert.match(r.out, /2 acknowledged hit\(s\)/);
+});
+
+test('a private key in a binary-named binary file has one fingerprint in the tree and in the push, and another body has another', () => {
+  const D = '-'.repeat(5), file = (body) => Buffer.from(`${'\0'.repeat(16)}\n${D}BEGIN ` + `PRIVATE KEY${D}\n${body.repeat(16)}\n${D}END ` + `PRIVATE KEY${D}\n`);
+  const dir = repo([{ 'k.bin': file('aB3x') }]);
+  const push = () => run(dir, ['--pre-push'], `refs/heads/main ${git(dir, 'rev-parse', 'HEAD')} refs/heads/main ${ZERO}\n`);
+  const first = push();
+  const fps = [...first.out.matchAll(/(tree|pushed [0-9a-f]{12}) "k\.bin":2 private-key-pem \(fp ([0-9a-f]{16})\)/g)].map((m) => m[2]);
+  assert.deepStrictEqual([fps.length, new Set(fps).size], [2, 1], first.out);
+  fs.writeFileSync(path.join(dir, 'secret-scan.acks'), `${fps[0]} # a made-up key\n`);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'acknowledge');
+  const cleared = push();
+  assert.strictEqual(cleared.code, 0, cleared.out + cleared.err);
+  fs.writeFileSync(path.join(dir, 'k.bin'), file('zQ7w'));
+  git(dir, 'add', '-A');
+  assert.match(run(dir).out, /tree "k\.bin":2 private-key-pem/, 'the acknowledged key does not clear another put in its place');
 });
 
 // A whole blob is decoded at every alignment too. One stray UTF-8 byte before UTF-16LE text shifts every unit, and reading the other byte
@@ -1032,7 +1071,7 @@ test('the bytes held for staged text are bounded: a text blob past the ceiling i
 test('a UTF-16 file under a binary-looking name whose wide text starts after the first 8,000 bytes is scanned like its text-named twin; a real binary is still skipped -- RED before 2026-11-18', () => {
   const body = 'x' + '\u4e4e'.repeat(5000) + '\nid ' + KEY + '\n';
   const wide = Buffer.from(body, 'utf16le');
-  const binary = Buffer.concat([Buffer.from([0x89, 0x50, 0x00, 0x00]), Buffer.alloc(20000, 0), Buffer.from(`id ${KEY}\n`, 'latin1'), Buffer.from([0x00, 0x01, 0x00]), Buffer.alloc(20000, 7)]);
+  const binary = Buffer.concat([Buffer.from([0x89, 0x50, 0x00, 0x00]), Buffer.alloc(20000, 0), Buffer.from(`id ${NAMED}\n`, 'latin1'), Buffer.from([0x00, 0x01, 0x00]), Buffer.alloc(20000, 7)]);
   const r = run(repo([{ 'late.bin': wide, 'twin.txt': Buffer.concat([wide, Buffer.from([0x20, 0x00])]), 'real.png': binary }]));
   assert.strictEqual(r.code, 1, r.out + r.err);
   assert.match(r.out, /tree "late\.bin":2 aws-access-key-id/, 'the binary-named wide file is scanned: ' + r.out);
@@ -1160,7 +1199,7 @@ test('a real binary is never read twice and a blob wide only in sum is read exac
     const n = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).length : 0;
     return { r, n };
   };
-  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x00, 0x00]), Buffer.alloc(30000, 0), Buffer.from('id ' + KEY + '\n', 'latin1'), Buffer.from([0x00, 0x01, 0x00]), Buffer.alloc(30000, 7), Buffer.from([0, 3, 0, 5, 0, 0, 0, 9])]);
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x00, 0x00]), Buffer.alloc(30000, 0), Buffer.from('id ' + NAMED + '\n', 'latin1'), Buffer.from([0x00, 0x01, 0x00]), Buffer.alloc(30000, 7), Buffer.from([0, 3, 0, 5, 0, 0, 0, 9])]);
   const plain = countReads({ 'real.png': png });
   assert.strictEqual(plain.r.code, 0, plain.r.out + plain.r.err);
   assert.strictEqual(plain.n, 1, 'a real binary is read once');
@@ -1243,13 +1282,13 @@ test('the held-bytes ceiling bounds the first read and every re-read together: a
   assert.ok(keyed.out.includes('tree "wide.bin":2 aws-access-key-id'), 'the wide blob is scanned when it fits: ' + keyed.out);
 });
 
-test('a re-read that fails leaves nothing half read: the tree is reported NOT scanned and no file of it is reported as scanned or matched', () => {
+test('a re-read that fails is refused by the name of its file, and every other file of the tree is still read', () => {
   const log = path.join(SANDBOX, 'spawn-' + Math.random().toString(36).slice(2) + '.log');
   const r = run(repo([{ 'wide.bin': witPlain(), 'other.txt': 'id ' + KEY + '\n' }]), [], '', { NODE_OPTIONS: `--import ${pathToFileURL(FAKE_PRELOAD).href}`, FAKE_CATFILE_MODE: 'second-exit1', FAKE_SPAWN_LOG: log }, 120000);
   assert.strictEqual(r.code, 1, r.out + r.err);
-  // The line names the file whose re-read failed; the gate still refuses the whole tree (exit 1, nothing reported as scanned), as it did before
-  assert.match(r.out, /FAIL SECRETS: git could not re-read "wide\.bin" \(exit 1\); the tree was NOT scanned/);
-  assert.doesNotMatch(r.out, /tree "/, 'no file of a tree reported NOT scanned is reported as scanned or matched: ' + r.out);
+  assert.match(r.out, /FAIL SECRETS: git could not re-read "wide\.bin" \(exit 1\), so it was NOT scanned/);
+  assert.match(r.out, /tree "other\.txt":1 aws-access-key-id/, 'the key in the file beside it is named');
+  assert.doesNotMatch(r.out, /tree "wide\.bin"|the tree was NOT scanned|PASS SECRETS/, r.out);
   assert.doesNotMatch(r.out + r.err, /\n\s+at |TypeError/, 'no stack trace');
   assert.strictEqual(fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).length, 2, 'the stream ran, then the one re-read that failed');
 });
@@ -2054,4 +2093,126 @@ test('a private key in a binary container is found in the tree, under a binary n
   const pushed = run(dir, ['--pre-push'], `refs/heads/main ${tip} refs/heads/main ${ZERO}\n`);
   assert.strictEqual(pushed.code, 1, pushed.out + pushed.err);
   assert.match(pushed.out, /pushed [0-9a-f]{12} "vault\.p12":1 pkcs12-key-store/);
+});
+
+test('a provider key in plain ASCII inside a binary-named binary file is refused, read once at the file\'s end too, and a binary with none still passes', () => {
+  const binary = (n) => Buffer.alloc(n, 0x01).fill(0, 0, 16); // NULs in its first bytes, too few to read as wide text
+  const dir = repo([{ 'a.txt': 'one\n' }]);
+  const near = Buffer.concat([binary(64), Buffer.from(`id ${KEY}\n`, 'latin1'), binary(64)]);
+  const far = Buffer.concat([binary((1 << 20) + 70000), Buffer.from(`\nid ${KEY} `, 'latin1')]); // past the first search window and the first piece of the stream
+  fs.writeFileSync(path.join(dir, 'notes.pdf'), near);
+  fs.writeFileSync(path.join(dir, 'late.zip'), far);
+  fs.writeFileSync(path.join(dir, 'clean.png'), binary(300000));
+  git(dir, 'add', '-A');
+  const r = run(dir);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.match(r.out, /FAIL SECRETS: 2 secret-shaped match\(es\)/);
+  assert.match(r.out, /tree "notes\.pdf":1 aws-access-key-id/);
+  assert.match(r.out, /tree "late\.zip":2 aws-access-key-id/);
+  assert.ok(!r.out.includes(KEY), 'the value is never printed');
+  // the text rules never run on such a file: a secret-named value in it draws no hit (the push scan reads it as text)
+  git(dir, 'rm', '-q', '--cached', 'notes.pdf', 'late.zip');
+  fs.writeFileSync(path.join(dir, 'config.pdf'), Buffer.concat([binary(64), Buffer.from('api_' + 'key = "' + 'a1B2c3D4e5F6g7H8i9J0k' + '"\n', 'latin1')]));
+  git(dir, 'add', 'config.pdf');
+  assert.strictEqual(run(dir).code, 0, 'a binary-named file is searched for provider keys, not read as text');
+});
+
+test('a search that throws names its file, wherever it throws, and every other file of the tree is still read', () => {
+  // the fixture's scanner is the real one with one search throwing for one file, as a plain run of some 7 MiB makes the pattern's own search do
+  const boom = "throw new RangeError('Maximum call stack size exceeded')";
+  const where = {
+    'the search after the first read of the stream': ['deep.pdf', `export const spelledHits = (b, name, o) => { if (name === 'deep.pdf') ${boom}; return real.spelledHits(b, name, o); };`],
+    'the search in the scan loop': ['deep.pdf', `let calls = 0;\nexport const spelledHits = (b, name, o) => { if (name === 'deep.pdf' && ++calls > 1) ${boom}; return real.spelledHits(b, name, o); };`],
+    'the probe on the stream, and then the search': ['deep.pdf', `export const spelledProbe = () => ({ feed() { ${boom}; }, end() {}, found: () => false });\nexport const spelledHits = (b, name, o) => { if (name === 'deep.pdf') ${boom}; return real.spelledHits(b, name, o); };`],
+    'the end of the probe, and then the search': ['deep.pdf', `export const spelledProbe = () => ({ feed() {}, end() { ${boom}; }, found: () => false });\nexport const spelledHits = (b, name, o) => { if (name === 'deep.pdf') ${boom}; return real.spelledHits(b, name, o); };`],
+    'the scan of a text file': ['deep.txt', `export const scanBytes = (b, name) => { if (name === 'deep.txt') ${boom}; return real.scanBytes(b, name); };`],
+  };
+  for (const [what, [name, stub]] of Object.entries(where)) {
+    const dir = repo([{ 'a.txt': 'one\n' }]);
+    const lib = path.join(dir, 'scripts', 'lib', 'secret-scan.mjs');
+    fs.renameSync(lib, path.join(dir, 'scripts', 'lib', 'real.mjs'));
+    fs.writeFileSync(lib, "import * as real from './real.mjs';\nexport * from './real.mjs';\n" + stub + '\n');
+    fs.writeFileSync(path.join(dir, name), name.endsWith('.txt') ? 'plain\n' : Buffer.concat([Buffer.alloc(16), Buffer.from(`id ${KEY}\n`, 'latin1')]));
+    fs.writeFileSync(path.join(dir, 'z.txt'), `id ${KEY}\n`);
+    git(dir, 'add', name, 'z.txt');
+    const r = run(dir);
+    assert.strictEqual(r.code, 1, what + ': ' + r.out + r.err);
+    assert.match(r.out, new RegExp(`FAIL SECRETS: "${name.replace('.', '[.]')}" could not be searched for keys \\(RangeError\\), so it was NOT scanned`), what);
+    assert.match(r.out, /tree "z\.txt":1 aws-access-key-id/, what + ': the file after it is still read');
+    assert.doesNotMatch(r.out + r.err, /PASS SECRETS|the tree was NOT scanned|\n\s+at /, what);
+  }
+});
+
+test('the whole-history words stand only beside a hit from a ref that was read whole, with that ref\'s own commits counted', () => {
+  // main: one clean commit; side: three commits of its own that hold a key. origin has main's first commit and side's first.
+  const dir = repo([{ 'a.txt': 'one\n' }]);
+  const root = git(dir, 'rev-parse', 'HEAD');
+  const commit = (name, text) => { fs.writeFileSync(path.join(dir, name), text); git(dir, 'add', '-A'); git(dir, 'commit', '-q', '-m', name); return git(dir, 'rev-parse', 'HEAD'); };
+  const clean = commit('b.txt', 'two\n');
+  git(dir, 'checkout', '-q', '-b', 'side', root);
+  const dirty = [commit('k.txt', `${KEY}\n`), commit('c.txt', 'three\n')][1];
+  git(dir, 'checkout', '-q', 'main');
+  const unheld = '1'.repeat(40);
+  const push = (...refs) => run(dir, ['--pre-push', '--remote=https://example.invalid/p.git'], refs.map(([name, local, remote]) => `refs/heads/${name} ${local} refs/heads/${name} ${remote}\n`).join(''));
+  // the key's ref is read from the remote's own tip on; the clean one is read whole
+  const narrow = push(['main', clean, unheld], ['side', dirty, root]);
+  assert.strictEqual(narrow.code, 1, narrow.out + narrow.err);
+  assert.match(narrow.out, /pushed [0-9a-f]{12} "k\.txt":1 aws-access-key-id/);
+  assert.doesNotMatch(narrow.out, /WHOLE history/, 'the hit is in a new commit');
+  // the other way round: the words, and the three commits of that ref alone (four are read)
+  const whole = push(['main', clean, root], ['side', dirty, unheld]);
+  assert.match(whole.out, /the WHOLE history of 1 pushed ref\(s\) was read, 3 commit\(s\)/);
+  // a hit that is acknowledged does not refuse, so the words do not stand beside the one that does
+  const fp = /aws-access-key-id \(fp ([0-9a-f]{16})\)/.exec(whole.out)[1];
+  git(dir, 'checkout', '-q', 'side');
+  const acked = commit('secret-scan.acks', `${fp} # a made-up key\n`);
+  git(dir, 'checkout', '-q', 'main');
+  const other = commit('n.txt', `${KEY}\n`);
+  const mixed = push(['main', other, clean], ['side', acked, unheld]);
+  assert.match(mixed.out, /pushed [0-9a-f]{12} "n\.txt":1 aws-access-key-id/);
+  assert.doesNotMatch(mixed.out, /WHOLE history|"k\.txt"/);
+});
+
+test('a refusal over the whole history says that it read it, why, and how to have only the new commits read; it never names a way past the gate', () => {
+  const dir = repo([{ 'k.txt': `${KEY}\n` }, { 'k.txt': null }, { 'b.txt': 'two\n' }]);
+  const tip = git(dir, 'rev-parse', 'HEAD');
+  const fresh = `refs/heads/main ${tip} refs/heads/main ${ZERO}\n`;
+  const WHOLE = /FAIL SECRETS: the WHOLE history of 1 pushed ref\(s\) was read, 3 commit\(s\), because ([^:]+): .*already public.*git remote set-url origin .*git fetch origin, then push to origin by name/;
+  const because = (args, why) => {
+    const r = run(dir, ['--pre-push', ...args], fresh);
+    assert.strictEqual(r.code, 1, r.out + r.err);
+    assert.match(r.out, /pushed [0-9a-f]{12} "k\.txt":1 aws-access-key-id/, 'the refusal itself stands');
+    assert.strictEqual((WHOLE.exec(r.out) ?? [])[1], why, r.out);
+    assert.doesNotMatch(r.out, /no-verify|skip/i);
+  };
+  because(['--remote=https://example.invalid/p.git'], 'the push names a URL, not a configured remote');
+  because([], 'this clone holds no tracking refs of any remote');
+  git(dir, 'remote', 'add', 'origin', 'https://example.invalid/p.git');
+  because(['--remote=origin'], 'this clone holds no tracking refs of "origin"');
+  git(dir, 'update-ref', 'refs/remotes/other/main', git(dir, 'rev-parse', 'HEAD~2'));
+  because(['--remote=origin'], 'this clone holds no tracking refs of "origin"'); // another remote's refs measure nothing for this one
+  // a remote sha this clone does not hold is read whole too
+  const unheld = run(dir, ['--pre-push', '--remote=origin'], `refs/heads/main ${tip} refs/heads/main ${'1'.repeat(40)}\n`);
+  assert.match(unheld.out, WHOLE);
+  // the way it names works: with origin's refs here only the new commit is read, and the push passes
+  git(dir, 'update-ref', 'refs/remotes/origin/main', git(dir, 'rev-parse', 'HEAD~1'));
+  const through = run(dir, ['--pre-push', '--remote=origin'], fresh);
+  assert.strictEqual(through.code, 0, through.out + through.err);
+  assert.match(through.out, /1 commit\(s\) with their messages.*measured against "origin"'s tracking refs$/m);
+  // a refusal over new commits alone does not say it
+  fs.writeFileSync(path.join(dir, 'n.txt'), `${KEY}\n`);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'new');
+  const narrow = run(dir, ['--pre-push', '--remote=origin'], `refs/heads/main ${git(dir, 'rev-parse', 'HEAD')} refs/heads/main ${ZERO}\n`);
+  assert.strictEqual(narrow.code, 1, narrow.out);
+  assert.doesNotMatch(narrow.out, /WHOLE history/);
+  // nor does a tree hit beside a clean whole read; the pass line says what had nothing to be measured against
+  const clean = repo([{ 'a.txt': 'one\n' }]);
+  const ref = `refs/heads/main ${git(clean, 'rev-parse', 'HEAD')} refs/heads/main ${ZERO}\n`;
+  assert.match(run(clean, ['--pre-push'], ref).out, /PASS SECRETS.*every remote's tracking refs \(1 ref\(s\) had none to be measured against and were read whole\)/);
+  fs.writeFileSync(path.join(clean, 'k.txt'), `${KEY}\n`);
+  git(clean, 'add', 'k.txt');
+  const staged = run(clean, ['--pre-push'], ref);
+  assert.strictEqual(staged.code, 1, staged.out);
+  assert.doesNotMatch(staged.out, /WHOLE history/);
 });
