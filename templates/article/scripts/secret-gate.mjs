@@ -219,10 +219,21 @@ function wholeHistoryRefs(scan, stdin, remote, bareUrl) {
   return whole;
 }
 
-// True when a remote pushes to the repository it fetches from, whatever the spelling (https or ssh, a user, a trailing .git). Its tracking refs say what the
-// fetched repository holds, so with a push address of another repository they say nothing of where the push goes. An address git cannot give is not the same.
-// Not seen: an address given for one push alone (git -c remote.<name>.pushurl=...).
-const repositoryOf = (url) => url.replace(/^[a-z][a-z0-9+.-]*:[/][/]/i, '').replace(/^[^@/]*@/, '').replace(/^([^/:]+):[/]?/, '$1/').replace(/[/]+$/, '').replace(/[.]git$/, '').replace(/^[^/]+/, (host) => host.toLowerCase());
+// True when a remote pushes to the repository it fetches from. Its tracking refs say what the fetched repository holds, so with a push address of another
+// repository they say nothing of where the push goes. Two addresses are one repository when they are the same text, or when both are network addresses with
+// one host, one port (a scheme's own port left out) and one path (a trailing slash or .git left out): https and ssh of one hosted repository. The user is left out over https,
+// and over ssh when it is `git`; another ssh user can have another home. A path on this machine is compared as it is written, so one repository spelled as a
+// relative and as an absolute path counts as two, which only reads more. An address git cannot give is not the same.
+// The addresses compared are the configured ones.
+const OWN_PORT = { https: '443', http: '80', ssh: '22', git: '9418' };
+function repositoryOf(address) {
+  const url = /^(https?|ssh|git):[/][/](?:([^@/]*)@)?([^@/:]+)(?::(\d+))?[/](.+)$/i.exec(address);
+  const scp = /^(?:([^@/:]+)@)?([^@/:]{2,}):([^/:].*)$/.exec(address); // git@host:path; one letter before the colon is a Windows drive
+  if (!url && !scp) return address;
+  const [scheme, user, host, port, path] = url ? [url[1].toLowerCase(), ...url.slice(2)] : ['ssh', scp[1], scp[2], undefined, scp[3]];
+  const who = scheme === 'ssh' && user !== 'git' ? user ?? 'the login name' : '';
+  return JSON.stringify([who, host.toLowerCase(), port === OWN_PORT[scheme] ? '' : port ?? '', path.replace(/[/]$/, '').replace(/[.]git$/, '')]);
+}
 function pushesWhereItFetches(name) {
   const at = (...how) => gitIn(['remote', 'get-url', ...how, name]).split(/\r?\n/).filter(Boolean).map(repositoryOf);
   try { const [from] = at(), to = at('--push', '--all'); return to.length > 0 && to.every((u) => u === from); } catch { return false; }
@@ -414,7 +425,7 @@ async function main() {
           : bareUrl ? 'the push names a URL, not a configured remote' : `this clone holds no tracking refs of ${remote ? esc(remote) : 'any remote'}`;
         // a name is printed in a command only when no shell reads any of it as its own
         const how = elsewhere ? 'give the address you push to a remote of its own (git remote add <name> <that address>), run git fetch <name>, then run the same push to <name>'
-          : remote ? `run git fetch ${/^\w[\w./-]*$/.test(remote) ? remote : 'on that remote'}, then the same push again (an empty remote has no refs to fetch: every commit is new there)`
+          : remote ? `run git fetch ${/^\w[\w./-]*$/.test(remote) ? remote : 'on that remote'}, then the same push again (if that remote is empty the fetch brings no refs, and everything is read again: every commit is new there)`
           : bareUrl ? 'give that URL a remote if it has none (git remote add <name> <the URL>), run git fetch <name>, then run the same push with <name> in place of the URL'
           : 'fetch the remote you push to and pass its name (--remote=<name>)';
         wholeNote = `the WHOLE history of ${whole.length} pushed ref(s) was read, ${commits} commit(s), because ${why}: a "pushed" match named here can sit in a commit that is already public. To have only the new commits read, ${how}`;

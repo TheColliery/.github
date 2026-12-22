@@ -2183,7 +2183,7 @@ test('a remote that pushes to another repository than it fetches from measures n
   const push = () => run(dir, ['--pre-push', '--remote=origin'], line);
   assert.strictEqual(push().code, 0, 'one address: only the new commit is read');
   // the same repository in another spelling is the same repository
-  for (const url of ['git@example.invalid:team/p.git', 'ssh://git@example.invalid/team/p', 'https://me@Example.invalid/team/p/']) {
+  for (const url of ['git@example.invalid:team/p.git', 'ssh://git@example.invalid/team/p', 'https://me@Example.invalid/team/p/', 'https://example.invalid:443/team/p.git']) {
     git(dir, 'config', 'remote.origin.pushurl', url);
     assert.strictEqual(push().code, 0, url);
   }
@@ -2195,6 +2195,22 @@ test('a remote that pushes to another repository than it fetches from measures n
     assert.match(r.out, /because "origin" pushes to another repository than it fetches from, .*To have only the new commits read, give the address you push to a remote of its own/);
     assert.doesNotMatch(r.out + r.err, /invalid/, 'the address is not printed: it can hold a password');
   }
+  // what only looks alike is two repositories: a port and a path segment, a local folder and its .git twin, two homes on one machine
+  for (const [from, to] of [
+    ['https://example.invalid:2222/team/p', 'https://example.invalid/2222/team/p'], ['/tmp/a', '/tmp/a.git'], ['C:/tmp/a', 'C:/tmp/a.git'], ['../a.git', '/tmp/a.git'],
+    ['me@example.invalid:p', 'you@example.invalid:p'], ['example.invalid:p', 'git@example.invalid:p'], ['git@example.invalid:team/p', 'git@example.invalid:/team/p'],
+  ]) {
+    git(dir, 'config', 'remote.origin.url', from);
+    git(dir, 'config', 'remote.origin.pushurl', to);
+    assert.strictEqual(push().code, 1, from + ' and ' + to);
+  }
+  // the same text is the same place, whatever it is
+  for (const url of ['../a.git', 'C:/tmp/a']) {
+    git(dir, 'config', 'remote.origin.url', url);
+    git(dir, 'config', 'remote.origin.pushurl', url);
+    assert.strictEqual(push().code, 0, url);
+  }
+  git(dir, 'config', 'remote.origin.url', 'https://example.invalid/team/p.git');
   // one of several push addresses is enough
   git(dir, 'config', 'remote.origin.pushurl', 'https://example.invalid/team/p.git');
   git(dir, 'config', '--add', 'remote.origin.pushurl', 'https://example.invalid/mirror/p.git');
@@ -2223,7 +2239,7 @@ test('a refusal over the whole history says that it read it, why, and how to hav
   because(['--remote=https://example.invalid/p.git'], 'the push names a URL, not a configured remote', 'give that URL a remote if it has none (git remote add <name> <the URL>), run git fetch <name>, then run the same push with <name> in place of the URL');
   because([], 'this clone holds no tracking refs of any remote', 'fetch the remote you push to and pass its name (--remote=<name>)');
   git(dir, 'remote', 'add', 'origin', 'https://example.invalid/p.git');
-  const fetchIt = (name) => `run git fetch ${name}, then the same push again (an empty remote has no refs to fetch: every commit is new there)`;
+  const fetchIt = (name) => `run git fetch ${name}, then the same push again (if that remote is empty the fetch brings no refs, and everything is read again: every commit is new there)`;
   because(['--remote=origin'], 'this clone holds no tracking refs of "origin"', fetchIt('origin'));
   git(dir, 'update-ref', 'refs/remotes/other/main', git(dir, 'rev-parse', 'HEAD~2'));
   because(['--remote=origin'], 'this clone holds no tracking refs of "origin"', fetchIt('origin')); // another remote's refs measure nothing for this one
