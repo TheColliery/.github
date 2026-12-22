@@ -1,4 +1,6 @@
 #!/bin/sh
+trap 'exit 1' TERM HUP INT
+# The line above: a gate that is stopped from outside refuses. The last line below: a finished gate prints it, and a push or a commit is judged by that line.
 # Repo gate — wired as BOTH pre-commit and pre-push (identical bytes).
 # Runs the same fail-loud pair CI runs (.github/workflows/ci.yml).
 #
@@ -29,4 +31,5 @@ else
   node scripts/secret-gate.mjs || exit 1
 fi
 node scripts/verify.mjs || exit 1
-node scripts/test.mjs
+node scripts/test.mjs || exit 1
+echo "$(basename "$0"): the gate finished, every check passed"

@@ -1,4 +1,6 @@
 #!/bin/sh
+trap 'exit 1' TERM HUP INT
+# The line above: a gate that is stopped from outside refuses. The last line below: a finished gate prints it, and a push or a commit is judged by that line.
 # Repo gate — wired as BOTH pre-commit and pre-push (identical bytes).
 # Runs the same fail-loud pair CI runs (.github/workflows/verify-landing.yml).
 #
@@ -71,4 +73,5 @@ node scripts/gate-test-run.mjs scripts/verify-landing.test.mjs scripts/update-re
             templates/overlay-coal-skill/scripts/prune-release-zips.test.mjs \
             templates/overlay-coal-skill/scripts/configure.test.mjs || exit 1
 node scripts/verify-landing.mjs || exit 1
-node scripts/doc-refs.mjs
+node scripts/doc-refs.mjs || exit 1
+echo "$(basename "$0"): the gate finished, every check passed"

@@ -1,4 +1,6 @@
 #!/bin/sh
+trap 'exit 1' TERM HUP INT
+# The line above: a gate that is stopped from outside refuses. The last line below: a finished gate prints it, and a push or a commit is judged by that line.
 # {{REPO_NAME}} pre-push fence.
 #
 # THIS IS THE FIRST FENCE, before CI. The org ruleset private-main-guard blocks deletion and
@@ -48,3 +50,4 @@ node "$gate" --pre-push "--remote=$1" "--url=$2" || {
   echo "pre-push: gate FAILED — push refused. Fix, or --no-verify if you mean it." >&2
   exit 1
 }
+echo "$(basename "$0"): the gate finished, every check passed"

@@ -1,4 +1,6 @@
 #!/bin/sh
+trap 'exit 1' TERM HUP INT
+# The line above: a gate that is stopped from outside refuses. The last line below: a finished gate prints it, and a push or a commit is judged by that line.
 # Repo gate: the house secret scan, wired as BOTH pre-commit and pre-push (identical bytes).
 #
 # Enable once per clone: git deliberately refuses to let a repo configure its own hooks, so the files travel with the
@@ -21,3 +23,4 @@ if [ "$(basename "$0")" = "pre-push" ]; then
 else
   node scripts/secret-gate.mjs || exit 1
 fi
+echo "$(basename "$0"): the gate finished, every check passed"
