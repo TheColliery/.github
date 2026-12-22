@@ -2175,6 +2175,39 @@ test('the whole-history words stand only beside a hit from a ref that was read w
   assert.doesNotMatch(mixed.out, /WHOLE history|"k\.txt"/);
 });
 
+test('a remote that pushes to another repository than it fetches from measures nothing: a new branch is read whole, and the refusal says so', () => {
+  const dir = repo([{ 'k.txt': `${KEY}\n` }, { 'k.txt': null }, { 'b.txt': 'two\n' }]);
+  git(dir, 'remote', 'add', 'origin', 'https://example.invalid/team/p.git');
+  git(dir, 'update-ref', 'refs/remotes/origin/main', git(dir, 'rev-parse', 'HEAD~1')); // the fetched repository holds the commit with the key
+  const line = `refs/heads/main ${git(dir, 'rev-parse', 'HEAD')} refs/heads/main ${ZERO}\n`;
+  const push = () => run(dir, ['--pre-push', '--remote=origin'], line);
+  assert.strictEqual(push().code, 0, 'one address: only the new commit is read');
+  // the same repository in another spelling is the same repository
+  for (const url of ['git@example.invalid:team/p.git', 'ssh://git@example.invalid/team/p', 'https://me@Example.invalid/team/p/']) {
+    git(dir, 'config', 'remote.origin.pushurl', url);
+    assert.strictEqual(push().code, 0, url);
+  }
+  for (const url of ['https://example.invalid/fork/p.git', 'https://other.invalid/team/p.git', 'ssh://git@example.invalid:2222/team/p.git', 'git@example.invalid:fork/p.git']) {
+    git(dir, 'config', 'remote.origin.pushurl', url);
+    const r = push();
+    assert.strictEqual(r.code, 1, url + ': ' + r.out + r.err);
+    assert.match(r.out, /pushed [0-9a-f]{12} "k\.txt":1 aws-access-key-id/);
+    assert.match(r.out, /because "origin" pushes to another repository than it fetches from, .*To have only the new commits read, give the address you push to a remote of its own/);
+    assert.doesNotMatch(r.out + r.err, /invalid/, 'the address is not printed: it can hold a password');
+  }
+  // one of several push addresses is enough
+  git(dir, 'config', 'remote.origin.pushurl', 'https://example.invalid/team/p.git');
+  git(dir, 'config', '--add', 'remote.origin.pushurl', 'https://example.invalid/mirror/p.git');
+  assert.strictEqual(push().code, 1);
+  // a clean new branch passes, and the note says what it was measured against
+  const clean = repo([{ 'a.txt': 'one\n' }]);
+  git(clean, 'remote', 'add', 'origin', 'https://example.invalid/team/p.git');
+  git(clean, 'config', 'remote.origin.pushurl', 'https://example.invalid/fork/p.git');
+  const ok = run(clean, ['--pre-push', '--remote=origin'], `refs/heads/main ${git(clean, 'rev-parse', 'HEAD')} refs/heads/main ${ZERO}\n`);
+  assert.strictEqual(ok.code, 0, ok.out + ok.err);
+  assert.match(ok.out, /no remote's tracking refs \("origin" pushes to another repository than it fetches from/);
+});
+
 test('a refusal over the whole history says that it read it, why, and how to have only the new commits read; it never names a way past the gate', () => {
   const dir = repo([{ 'k.txt': `${KEY}\n` }, { 'k.txt': null }, { 'b.txt': 'two\n' }]);
   const tip = git(dir, 'rev-parse', 'HEAD');
@@ -2187,10 +2220,10 @@ test('a refusal over the whole history says that it read it, why, and how to hav
     assert.deepStrictEqual((WHOLE.exec(r.out) ?? []).slice(1), [why, how], r.out);
     assert.doesNotMatch(r.out, /no-verify|skip/i);
   };
-  because(['--remote=https://example.invalid/p.git'], 'the push names a URL, not a configured remote', 'push to a configured remote by name: git remote add <name> <the URL> if none names it, git fetch <name>, git push <name>');
+  because(['--remote=https://example.invalid/p.git'], 'the push names a URL, not a configured remote', 'give that URL a remote if it has none (git remote add <name> <the URL>), run git fetch <name>, then run the same push with <name> in place of the URL');
   because([], 'this clone holds no tracking refs of any remote', 'fetch the remote you push to and pass its name (--remote=<name>)');
   git(dir, 'remote', 'add', 'origin', 'https://example.invalid/p.git');
-  const fetchIt = (name) => `run git fetch "${name}", then push again`;
+  const fetchIt = (name) => `run git fetch ${name}, then the same push again (an empty remote has no refs to fetch: every commit is new there)`;
   because(['--remote=origin'], 'this clone holds no tracking refs of "origin"', fetchIt('origin'));
   git(dir, 'update-ref', 'refs/remotes/other/main', git(dir, 'rev-parse', 'HEAD~2'));
   because(['--remote=origin'], 'this clone holds no tracking refs of "origin"', fetchIt('origin')); // another remote's refs measure nothing for this one
@@ -2202,6 +2235,9 @@ test('a refusal over the whole history says that it read it, why, and how to hav
   const up = run(fork, ['--pre-push', '--remote=upstream'], line);
   assert.deepStrictEqual((WHOLE.exec(up.out) ?? []).slice(1), ['this clone holds no tracking refs of "upstream"', fetchIt('upstream')], up.out);
   assert.doesNotMatch(up.out, /set-url/);
+  // a name a shell would read as its own is not printed in a command
+  git(fork, 'remote', 'add', 'team$USER', 'https://example.invalid/t.git');
+  assert.deepStrictEqual((WHOLE.exec(run(fork, ['--pre-push', '--remote=team$USER'], line).out) ?? []).slice(1), ['this clone holds no tracking refs of "team$USER"', fetchIt('on that remote')]);
   git(fork, 'update-ref', 'refs/remotes/upstream/main', git(fork, 'rev-parse', 'HEAD~1')); // what that fetch leaves
   assert.strictEqual(run(fork, ['--pre-push', '--remote=upstream'], line).code, 0);
   // a remote sha this clone does not hold is read whole too

@@ -580,7 +580,8 @@ function readKeepingBytes(bytes, read) {
 // header fields (after such marks too), or is made of base64 for at least half of what is not space: a run of 16 characters or more, or ONE run of 8 or more, or of any length
 // under a body already begun (a key's last line). A line of at most three words with a run of 16 or more is one too. OUT, stated: a body wrapped at fewer
 // than 8 characters a line, and one whose lines hold more other text than base64.
-// FINGERPRINTS THAT MOVED, for a repository that committed an acknowledgement of one: a marker's, when its body has lines (the last one too) shorter than 16 characters or lines of four words or more.
+// FINGERPRINTS THAT MOVED, for a repository that committed an acknowledgement of one: a marker's, when its body has lines (the last one too) shorter than 16 characters or lines of four words or more. Commit the new
+// acknowledgement (a run of the new scanner prints it) BEFORE the new scanner: the gate reads acknowledgements from the commit, never from the index.
 // An acknowledgement of one made-up key then does not clear another put in its place. A marker with no
 // body under it (a header named in prose) keeps the fingerprint of the marker alone. A canonical GnuPG key is binary, so its body is all that follows, line ends as
 // they stand. A pushed hunk can hold a marker and not the body under it, so the push takes such a hit's fingerprint from the committed file
