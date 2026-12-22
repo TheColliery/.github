@@ -509,6 +509,7 @@ test('a 200k-character line dense with key-like names scans in linear work (no c
     "  netrcSquare: 'pass' + 'word [',",
     "  netrcAngle: 'pass' + 'word <x ',",
     "  netrcBraces: 'pass' + 'word {{ machine ',",
+    "  netrcQuotes: 'login \"u pass' + 'word \"x ',",
     '};',
     "const scan = (k, s) => (k.startsWith('netrc') ? m.scanText(s, '.netrc') : m.scanLine(s));",
     'const out = {};',
@@ -2159,6 +2160,8 @@ test('a value under a name with auth as a whole segment is judged, Docker\'s "au
   ]) assert.deepStrictEqual(scanLine(line), [], line.slice(0, 24));
 });
 
+// In the .netrc tests below the keyword is written in two pieces (`'pass' + 'word'`) or its value is, so no line of this file holds the keyword beside a
+// value, the shape under test; the split is not a missing space.
 test('a password in a file named .netrc or _netrc is found, in any form of the file\'s name; the same words in any other file are not', () => {
   const pw = 'hunter' + '2Qx9';
   const text = 'machine example.com login ci password ' + pw + '\n' + 'default login anon\n  pass' + 'word ' + pw + '-2\n';
@@ -2204,7 +2207,7 @@ test('a .netrc password whose value is on a later line is found, in the tree and
   assert.deepStrictEqual(at('machine h login u pass' + 'word\nmachine b login v pass' + 'word ' + pw + '\n'), ['2:netrc-password'], 'a keyword is not the value');
   assert.deepStrictEqual(at('machine h login u pass' + 'word pass' + 'word\n' + pw + '\n'), ['1:netrc-password'], 'the line ends with a value, not the keyword');
   // the wait is read from the tokens the line consumes, never from how it ends
-  assert.deepStrictEqual(at('machine m login u pass' + 'word pass' + 'word pass' + 'word\n  ' + pw + '\n'), ['1:netrc-password', '2:netrc-password'], 'a password of that word, then the keyword again: the next line holds its value');
+  assert.deepStrictEqual(at('machine m login u pass' + 'word pass' + 'word pass' + 'word\n  ' + pw + '\n'), ['1:netrc-password', '1:netrc-password', '2:netrc-password'], 'a password of that word, twice by a plain reading, then the keyword again: the next line holds its value');
   assert.deepStrictEqual(at('machine m login pass' + 'word\n  ' + pw + '\n'), [], 'a login named password: the next line holds no password');
   assert.deepStrictEqual(at('machine m login\n  pass' + 'word\n' + pw + '\n'), ['3:netrc-password'], 'a login left empty: the keyword on the next line is a keyword');
   assert.deepStrictEqual(at('machine m default pass' + 'word ' + pw + '\n'), ['1:netrc-password'], 'default takes no value');
@@ -2215,7 +2218,7 @@ test('a .netrc password whose value is on a later line is found, in the tree and
   const hunk = (...added) => [cc(0) + 'COMMIT ' + 'c'.repeat(40), 'diff --git a/ci/.netrc b/ci/.netrc', '--- a/ci/.netrc', '+++ b/ci/.netrc', '@@ -1,0 +1,' + added.length + ' @@', ...added.map((x) => '+' + x), ''].join('\n');
   const pushed = scanPatch(hunk('machine h login u pass' + 'word', '', '  ' + pw));
   assert.deepStrictEqual(pushed.map((h) => `${h.file}:${h.line}:${h.pattern}`), ['ci/.netrc:3:netrc-password']);
-  assert.deepStrictEqual(scanPatch(hunk('machine m login u pass' + 'word pass' + 'word pass' + 'word', '  ' + pw)).map((h) => h.line), [1, 2], 'the push reads the tokens as the tree does');
+  assert.deepStrictEqual(scanPatch(hunk('machine m login u pass' + 'word pass' + 'word pass' + 'word', '  ' + pw)).map((h) => h.line), [1, 1, 2], 'the push reads the tokens as the tree does');
   assert.deepStrictEqual(scanPatch(hunk('machine m login pass' + 'word', '  ' + pw)), [], 'the push: a login named password');
   assert.strictEqual(pushed[0].fp, tree.fp, 'the push and the tree name the value with one fingerprint');
   const two = [cc(0) + 'COMMIT ' + 'c'.repeat(40), 'diff --git a/ci/.netrc b/ci/.netrc', '--- a/ci/.netrc', '+++ b/ci/.netrc', '@@ -1,0 +1 @@', '+machine h login u pass' + 'word', '@@ -5,0 +6 @@', '+' + pw, ''].join('\n');
@@ -2247,6 +2250,128 @@ test('a bracketed .netrc placeholder ends at a keyword inside it, so the passwor
   for (const value of ['$NETRC_PASS"', '"$SECRET_' + '123456']) assert.strictEqual(n('machine h login u pass' + 'word ' + value), 1, value);
   // the file has no expansion: the forms a shell would expand are real passwords here
   for (const value of ['$netrc_pass', '$(cat /run/secrets/netrc)', '$NETRC_PASS;']) assert.strictEqual(n('machine h login u pass' + 'word ' + value), 1, value);
+});
+
+// THE .netrc INVARIANT, against a plain reading written here on its own terms (string steps, none of the scanner's expressions): split each line on
+// whitespace, and the token after every `password` token, in any case, is part of a value the scanner reports, on the same line or, when the line ends
+// with a `password` that is owed a value, on the next line that holds a token. The exceptions are the ones the scanner's header names, and no others.
+const NETRC_PW = ['pass', 'word'].join('');
+const NETRC_WORDS = ['machine', 'login', NETRC_PW, 'account', 'default', 'macdef'];
+const isNetrcWord = (t) => NETRC_WORDS.includes(t.toLowerCase());
+const isPw = (t) => t.toLowerCase() === NETRC_PW;
+const netrcTokens = (line) => [...line.matchAll(/\S+/g)].map((m) => ({ t: m[0], at: m.index, end: m.index + m[0].length }));
+const plainNetrc = (lines) => {
+  const out = [];
+  let owed = false;
+  lines.forEach((line, i) => {
+    const toks = netrcTokens(line);
+    if (!toks.length) return;
+    if (owed && !isNetrcWord(toks[0].t)) out.push({ line: i + 1, ...toks[0], later: true });
+    toks.forEach((tok, j) => { if (j && isPw(toks[j - 1].t)) out.push({ line: i + 1, ...tok, later: false }); });
+    let takes = false; // the token read last takes the next one as its value (`default` takes none)
+    for (const { t } of toks) takes = !takes && isNetrcWord(t) && t.toLowerCase() !== 'default';
+    owed = (takes && isPw(toks[toks.length - 1].t)) || (owed && toks[0].t[0] === '#');
+  });
+  return out;
+};
+// is the value that opens at `at` wholly one reference? A quoted one is judged between its quotes; a bracketed one with spaces is whole only when no
+// keyword stands between spaces inside it; in both, nothing is glued after the close.
+const isWholeReference = (line, at) => {
+  const rest = line.slice(at);
+  const word = netrcTokens(rest)[0].t;
+  const cut = (from, close) => { const i = rest.indexOf(close, from); return i < 0 ? '' : rest.slice(0, i + close.length); };
+  const open = ['${{', '{{', '<', '['].find((o) => rest.startsWith(o));
+  let whole = word, body = word;
+  if (rest[0] === '"') { whole = cut(1, '"'); body = whole.slice(1, -1); }
+  else if (open) {
+    whole = body = cut(open.length, open === '<' ? '>' : open === '[' ? ']' : '}}');
+    const inside = netrcTokens(whole);
+    if (inside.slice(1, -1).some((k) => isNetrcWord(k.t))) whole = '';
+  }
+  if (!whole || /\S/.test(rest.charAt(whole.length))) return false;
+  const name = (s, first, more) => s.length > 0 && first.includes(s[0]) && [...s].every((c) => more.includes(c));
+  const UP = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ_', ANY = UP + UP.toLowerCase();
+  if (body.startsWith('${{') || body.startsWith('{{')) return body.indexOf('}}', body.indexOf('{{') + 2) === body.length - 2;
+  if (body.startsWith('${')) return body.length > 3 && body.endsWith('}') && !/[{}\s]/.test(body.slice(2, -1));
+  if (body[0] === '$') return name(body.slice(1), UP, UP + '0123456789');
+  if (body[0] === '%') return body.length > 2 && body.endsWith('%') && name(body.slice(1, -1), ANY, ANY + '0123456789');
+  if (body[0] === '<') return body.length > 2 && body.endsWith('>') && !/[<>]/.test(body.slice(1, -1));
+  if (body[0] === '[') return body.length > 2 && body.endsWith(']') && !/[[\]]/.test(body.slice(1, -1));
+  return false;
+};
+const NETRC_SEED = 20261222, NETRC_TEXTS = 20000;
+test('every password a plain reading of a .netrc file finds is reported, in the tree and in the pushed lines, but for the shapes the header names', () => {
+  const rnd = seededRandom(NETRC_SEED);
+  const pick = (a) => a[Math.floor(rnd() * a.length)];
+  const cased = (w) => pick([w, w, w.toUpperCase(), w[0].toUpperCase() + w.slice(1)]);
+  const PIECES = ['"', '"', '<', '>', '[', ']', '{{', '}}', '${{', '{', '}', '#', '%', '$', '$NAME', '${NAME}', '%NAME%', '<x>', '"$NAME"', '"a b"'];
+  const SEPS = [' ', ' ', ' ', ' ', ' ', ' ', '\t', '  ', cc(0xa0), '', ''];
+  let serial = 0;
+  const line = () => {
+    let s = pick(['', '', '', ' ', '\t', '# ']);
+    for (let n = Math.floor(rnd() * 11); n > 0; n--) {
+      const k = rnd();
+      s += (k < 0.28 ? cased(NETRC_PW) : k < 0.5 ? cased(pick(NETRC_WORDS)) : k < 0.72 ? 'v' + ++serial : pick(PIECES)) + pick(SEPS);
+    }
+    return s;
+  };
+  const seen = { lines: 0, plain: 0, later: 0, reference: 0, reported: 0 };
+  const missed = [];
+  for (let n = 0; n < NETRC_TEXTS; n++) {
+    const lines = Array.from({ length: 1 + Math.floor(rnd() * 3) }, line);
+    seen.lines += lines.length;
+    const rows = (hits) => hits.filter((h) => h.pattern === 'netrc-password').map((h) => `${h.line}:${h.fp}`);
+    const tree = rows(scanText(lines.join('\n'), '.netrc'));
+    const patch = [cc(0) + 'COMMIT ' + 'c'.repeat(40), 'diff --git a/.netrc b/.netrc', '--- a/.netrc', '+++ b/.netrc', `@@ -0,0 +1,${lines.length} @@`, ...lines.map((x) => '+' + x), ''].join('\n');
+    assert.deepStrictEqual(rows(scanPatch(patch)), tree, `the push reads as the tree does: ${JSON.stringify(lines)}`);
+    const have = new Set(tree);
+    for (const p of plainNetrc(lines)) {
+      const text = lines[p.line - 1];
+      seen.plain++;
+      if (p.later) seen.later++;
+      if (isWholeReference(text, p.at)) { seen.reference++; continue; }
+      // reported: some hit on that line is a stretch of it that opens at a token at or before this one and ends at whitespace, at or after its end
+      const toks = netrcTokens(text);
+      const ends = [...toks.filter((k) => k.end >= p.end).map((k) => k.end), text.length];
+      const got = toks.some((s) => s.at <= p.at && ends.some((e) => have.has(`${p.line}:${fingerprint('.netrc', 'netrc-password', text.slice(s.at, e))}`)));
+      if (got) seen.reported++;
+      else missed.push({ lines, line: p.line, token: p.t });
+    }
+  }
+  assert.deepStrictEqual(missed.slice(0, 3), [], `${missed.length} of ${seen.plain} plain passwords missed (${JSON.stringify(seen)})`);
+  // the generator reached every arm: a run that made none of them proves nothing
+  assert.ok(seen.reported > 20000 && seen.later > 2000 && seen.reference > 500, JSON.stringify(seen));
+});
+
+test('a .netrc password is found past an opened quote and after a login named password, and each keyword takes the token after it as its value', () => {
+  const v = 'Rt6' + 'yB2m' + 'Xw9Qe';
+  const P = NETRC_PW;
+  const at = (...lines) => scanText(lines.join('\n') + '\n', '.netrc').map((h) => h.line);
+  // a quote opened on another token and never closed hides nothing after it
+  for (const line of [`machine h login "u ${P} ${v}`, `machine h login u account "x ${P} ${v}`, `machine "h login u ${P} ${v}`, `machine h login u "note ${P} ${v}`]) assert.deepStrictEqual(at(line), [1], line.slice(0, 26));
+  assert.deepStrictEqual(at(`machine h login "u ${P}`, v), [2], 'an opened quote, the value on the next line');
+  // a login named password, or a login left empty: the text cannot tell them apart, so the token after it is reported on the same line only
+  assert.deepStrictEqual(at(`machine h login ${P} ${v}`), [1]);
+  assert.deepStrictEqual(at(`machine h login u account ${P} ${v}`), [1]);
+  assert.deepStrictEqual(at(`machine h login "a ${P}" ${P} ${v}`), [1], 'a closed quoted login that ends in the word');
+  // which keywords take a value decides what the next line is owed
+  for (const word of ['machine', 'login', 'account', 'macdef', 'LOGIN']) assert.deepStrictEqual(at(`${word} ${P}`, v), [], `${word} takes ${P} as its value`);
+  for (const word of ['default', 'note']) assert.deepStrictEqual(at(`${word} ${P}`, v), [2], `${word} takes no value`);
+  assert.deepStrictEqual(at(`machine a login u ${P}`, `MACHINE b LOGIN v ${P.toUpperCase()} ${v}`), [2], 'an upper-case keyword under an empty password is a keyword');
+  // a keyword glued to a closing quote (curl ends the login at the quote) is a keyword, on the same line and for the next
+  assert.deepStrictEqual(at(`machine h login "u"${P} ${v}`), [1]);
+  assert.deepStrictEqual(at(`machine h login "u"${P}`, v), [2]);
+  // text glued to a closing quote is part of the value, so a quoted reference with a tail is a real password
+  assert.deepStrictEqual(at(`machine h login u ${P} "$NETRC_PASS"${v}`), [1]);
+  // a line that opens with # under the keyword: read as the value and as a comment
+  assert.deepStrictEqual(at(`machine h login u ${P}`, '# set by ci', v), [2, 3]);
+  assert.deepStrictEqual(at('# set by ci', v), [], 'a comment with no keyword above it');
+  // a value reported whole is one hit, whatever it holds; a quoted reference that holds the keyword hides nothing after that keyword
+  assert.deepStrictEqual(at(`machine h login u ${P} "my ${P} is ${v}"`), [1]);
+  assert.deepStrictEqual(at(`machine h login u ${P} "<${v} ${P} OTHER${v}>"`), [1]);
+  // the stated costs
+  assert.deepStrictEqual(at(`machine h login u ${P} <your ${P} here>`), [1, 1]);
+  assert.deepStrictEqual(at(`machine h login "my ${P} is" ${P} $NETRC_PASS`), [1]);
 });
 
 // Each value below is split inside its prefix (`'cf' + prefix`), so no line of this file holds the shape it tests; the split is not a missing space.

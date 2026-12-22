@@ -266,7 +266,7 @@ async function main() {
   // a run cut at the spelled scan's re-read cap was not read past its stop: no acknowledgement clears it (the scanner's SPELL_INCOMPLETE)
   const cutRuns = new Set();
   const keep = (h, where, acks) => {
-    if (scan.SPELL_INCOMPLETE && h.pattern === scan.SPELL_INCOMPLETE) cutRuns.add(`${where} (read stopped at byte ${h.stop})`);
+    if (scan.SPELL_INCOMPLETE && h.pattern === scan.SPELL_INCOMPLETE) cutRuns.add(`${where} (read stopped at byte ${h.stop}${h.scope === 'run' ? ' of that run of added lines' : ''})`);
     else if (acks.has(h.fp)) acked++;
     else (h.pattern === scan.WIDE_TOO_LARGE ? tooLargeHits : hits).add(`${where} ${h.pattern} (fp ${h.fp})`);
   };

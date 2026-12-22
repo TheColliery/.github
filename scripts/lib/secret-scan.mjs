@@ -36,7 +36,8 @@
 // break after its first token, an encrypted PKCS#8 key under a PBES1 scheme, a JWK whose `"d"` value is on the next line, a WireGuard
 // `PresharedKey`, and a Cloudflare token made before its prefixed format; a `password` written in .netrc syntax (no `=` or `:`) in a file not
 // named `.netrc` or `_netrc` (in prose the same words are English, so the rule reads only those files), or, in such a file, a password that is wholly
-// of a reference's shape (`$NAME` in capitals, `${...}`, `{{...}}`, `%NAME%`, `<...>`, `[...]`) or opens with `${{`, or, in a pushed range, one whose
+// of a reference's shape (`$NAME` in capitals, `${...}`, `{{...}}`, `%NAME%`, `<...>`, `[...]`), one on the line after its keyword when that keyword is
+// itself the value of the keyword before it (`login password` ends the line) or when the password is itself a .netrc keyword, or, in a pushed range, one whose
 // value line was added under a `password` keyword line the push left unchanged (the tree scan finds it); and, in a pushed range, a binary key container that a commit EDITED
 // only in printable UTF-8 bytes with no NUL and a later commit removed before the push (the push scan reads an edited file's committed bytes only
 // when a hunk holds a NUL or bytes that are not UTF-8; the tree scan finds one still tracked). For the
@@ -535,52 +536,62 @@ export function scanLine(line) {
 // text after the reference (`${{ x }}tail`), is a real password, and so are the template forms a shell would expand and this file does not: a
 // lower-case `$name`, a command substitution `$(...)`, and `$NAME;` (reported, the cost of a `.netrc` template kept in one of those forms). A real
 // password wholly of a reference's shape stays quiet: the text cannot tell `password $NETRC_PASS` the template from the same literal password.
-// An unquoted placeholder with spaces inside its brackets (`{{ secret }}`, `<your password>`, `${{ secrets.X }}`) is read whole, up to 200 characters
-// inside the brackets, so it is judged as one value, unless its inside holds a .netrc keyword as a whole word followed by a space (`machine`,
+// THE INVARIANT (tested against a plain reading of seeded random lines, tree and push): split each line on whitespace; the token after EVERY `password`
+// token, in any case, is part of a reported value, wherever that `password` stands: after an opened quote, inside a quoted login, as the value of
+// `login`. So is the first token of the next line that holds one, when a line ends with a `password` that is owed a value. The exceptions, all of them:
+//   - the value read there is wholly one reference (above);
+//   - on a later line only: the `password` that ended the line is itself the value of the keyword before it (`login password`: a login of that name);
+//   - on a later line only: the token is itself a keyword (the value was left empty: a template);
+//   - in a pushed range only: the keyword line and the value line were not added in one hunk.
+// What it costs, in false alarms: the word after `password` in a quoted login (`login "my password is"`) and in a comment, and the token after a
+// login named `password` (`login password account x`).
+// An unquoted placeholder with spaces inside its brackets (`{{ secret }}`, `<your token>`, `${{ secrets.X }}`) is read whole, up to 200 characters
+// inside the brackets, so it is judged as one value, unless its inside holds a .netrc keyword as a whole word between spaces (`machine`,
 // `login`, `password`, `account`, `default`, `macdef`): then it is read only to its first space, so a real password that opens with a bracket does
-// not swallow the next machine's entry and its password (one line may hold several machines). The cost: such a placeholder (`<your login token>`)
-// is reported. A real password that opens with `<` and has a `>` later on the same line, with no keyword between, is still read as one placeholder.
+// not swallow the next machine's entry and its password (one line may hold several machines). The cost: such a placeholder, `<your password here>`
+// the common one, is reported, twice when the keyword is `password`. A real password that opens with `<` and has a `>` later on the same line, with
+// no keyword between, is still read as one placeholder.
 // A value in double quotes is read whole, its backslash escapes included (curl and Python read such a token, spaces and all), so two passwords that
-// differ only after a space have two fingerprints; an opening quote with no close reads to the end of the line, and only a matching pair of quotes
-// is taken off before the reference test (`$ABC"` and an unclosed `"$ABC` are real passwords).
-// The line is read token by token, as the format reads it: `machine`, `login`, `password`, `account` and `macdef` each take the next token as
-// their value, `default` takes none, and any other token is passed over. So on one line `login password` is a login named "password", and
-// `password password` a password of that word. Tokens run across lines, so a keyword whose value has not come by the end of its line takes the
-// first token of the next line that holds one, unless that token is itself a keyword (the value was left empty: a template).
+// differ only after a space have two fingerprints; an opening quote with no close reads to the end of the line, text glued to the closing quote is
+// part of the value, and only a matching pair of quotes is taken off before the reference test (`$ABC"`, an unclosed `"$ABC` and `"$ABC"x` are
+// real passwords).
+// What the next line is owed is read from the tokens the line consumes, never from how it ends: `machine`, `login`, `password`, `account` and `macdef`
+// each take the next token as their value, `default` takes none, and any other token is passed over. EXCEPTION: a `password` glued to a quote before it
+// (`login "u"password`) is owed a value whatever stands before it. A line that opens with `#` under a `password` keyword is read both ways: its first
+// token is reported and the wait goes on past it (a reader may skip the line as a comment or take the token as the value).
 const NETRC_FILE = /(?:^|[\\/])[._]netrc$/i;
 const NETRC_KEYWORDS = '(?:machine|login|password|account|default|macdef)';
 // before each character inside a bracketed placeholder: not a space that opens a whole-word keyword (the bound keeps each attempt at 200 steps)
 const NETRC_IN = `(?!\\s${NETRC_KEYWORDS}\\s)`;
-const NETRC_VALUE = `"(?:[^"\\\\]|\\\\.)*"?|(?:\\$?\\{\\{(?:${NETRC_IN}(?:[^}]|\\}(?!\\}))){0,200}\\}\\}|<(?:${NETRC_IN}[^<>]){0,200}>|\\[(?:${NETRC_IN}[^\\]]){0,200}\\])\\S*|\\S+`;
-const NETRC_PASSWORD_AT = new RegExp(`\\s*(${NETRC_VALUE})`, 'iy'); // a password's value, where the walk stands; a keyword in any case ends a bracket
-const NETRC_TOKEN_AT = /\s*("(?:[^"\\]|\\.)*"?|\S+)/y; // any other token, where the walk stands
-const NETRC_KEYWORD_TOKEN = new RegExp(`^${NETRC_KEYWORDS}$`, 'i');
+const NETRC_VALUE = `"(?:[^"\\\\]|\\\\.)*(?:"\\S*)?|(?:\\$?\\{\\{(?:${NETRC_IN}(?:[^}]|\\}(?!\\}))){0,200}\\}\\}|<(?:${NETRC_IN}[^<>]){0,200}>|\\[(?:${NETRC_IN}[^\\]]){0,200}\\])\\S*|\\S+`;
+const NETRC_VALUE_AT = new RegExp(NETRC_VALUE, 'iy'); // a password's value, from its first character; a keyword in any case ends a bracket
+const NETRC_PASSWORD = /(?<![^\s"])password\s+(?=\S)/gi; // every `password` token with a token after it, wherever it stands (a quote may be glued before it)
+const NETRC_KEYWORD_FIRST = new RegExp(`^\\s*${NETRC_KEYWORDS}(?!\\S)`, 'i');
 const NETRC_TAKES_VALUE = /^(?:machine|login|password|account|macdef)$/i; // `default` takes none
 const NETRC_REFERENCE = /^(?:\$[A-Z_][A-Z0-9_]*|\$\{[^{}\s]+\}|\$?\{\{(?:[^}]|\}(?!\}))*\}\}|%[A-Za-z_]\w*%|<[^<>]+>|\[[^[\]]+\])$/;
 // only a matching pair of quotes comes off before the reference test: `$ABC"` and an unclosed `"$ABC` are values, not references
 const netrcUnquote = (v) => (v.length >= 2 && v[0] === '"' && v[v.length - 1] === '"' ? v.slice(1, -1) : v);
 const netrcHit = (v) => (NETRC_REFERENCE.test(netrcUnquote(v)) ? [] : [{ pattern: 'netrc-password', value: v }]);
-// One line of a .netrc file, read token by token: { found, wait }. found: its password values, in the shape readLine returns; wait: what the next
-// token is owed to at the line's end, 'password' (a password's value), 'value' (another keyword's) or null. `wait` in is that from the line
-// before (a blank line passes it on). The tree scan and the push scan's added lines both call it.
-function netrcLine(line, wait = null) {
+// One line of a .netrc file: { found, wait }. found: its password values, in the shape readLine returns; wait: the next token, on a later line, is a
+// password's value. `wait` in is that from the line before (a blank line passes it on). The tree scan and the push scan's added lines both call it.
+function netrcLine(line, wait = false) {
+  const first = line.search(/\S/);
+  if (first < 0) return { found: [], wait };
+  const starts = [...line.matchAll(NETRC_PASSWORD)].map((m) => m.index + m[0].length);
+  if (wait && !NETRC_KEYWORD_FIRST.test(line)) starts.unshift(first);
   const found = [];
-  let carried = wait !== null; // the wait came from an earlier line: its first token may be a keyword instead (the value left empty)
-  for (let at = 0; ;) {
-    const re = wait === 'password' ? NETRC_PASSWORD_AT : NETRC_TOKEN_AT;
-    re.lastIndex = at;
-    const m = re.exec(line);
-    if (!m) break;
-    at = re.lastIndex;
-    const token = m[1];
-    if (wait !== null && !(carried && NETRC_KEYWORD_TOKEN.test(token))) {
-      if (wait === 'password') found.push(...netrcHit(token));
-      wait = null;
-    } else if (NETRC_TAKES_VALUE.test(token)) wait = /^password$/i.test(token) ? 'password' : 'value';
-    else wait = null; // `default`, or a token the format does not know
-    carried = false;
+  let end = 0; // where the last reported value ends: a start inside it is already reported, as part of it
+  for (const at of starts) {
+    if (at < end) continue;
+    NETRC_VALUE_AT.lastIndex = at;
+    const value = NETRC_VALUE_AT.exec(line)[0];
+    const hits = netrcHit(value);
+    if (hits.length) end = at + value.length;
+    found.push(...hits);
   }
-  return { found, wait };
+  let taker = '', last = ''; // taker: the keyword the next token is the value of
+  for (const [token] of line.matchAll(/\S+/g)) { taker = !taker && NETRC_TAKES_VALUE.test(token) ? token : ''; last = token; }
+  return { found, wait: /^password$/i.test(taker) || /"password$/i.test(last) || (wait && line[first] === '#') };
 }
 // Scan a whole text. hits: [{ line, pattern, fp }]. opts.nulDrop: false skips the NUL-removed second reading of each line (default on).
 export function scanText(text, file = '', opts = {}) {
@@ -588,7 +599,7 @@ export function scanText(text, file = '', opts = {}) {
   const hits = [];
   const lines = String(text).split(/\r?\n/);
   const netrc = NETRC_FILE.test(file);
-  let wait = null;
+  let wait = false;
   for (let i = 0; i < lines.length; i++) {
     for (const h of readLine(lines[i], nulDrop)) hits.push({ line: i + 1, pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) });
     if (!netrc) continue;
@@ -1268,12 +1279,12 @@ function scanPatchText(patch, opts, nulDrop) {
   const hits = [];
   // inHeader: a `+++ ` line is a file header only between `diff --git` and the first `@@`. Inside
   // a hunk, an ADDED line whose content starts with "++ " reads as `+++ ` too, and must be scanned.
-  // netrcWait: what the next token of a .netrc file's added lines in this hunk is owed to (netrcLine's wait)
-  let commit = '', file = null, lineNo = 0, inHeader = false, netrcWait = null;
+  // netrcWait: the next token of a .netrc file's added lines in this hunk is a password's value (netrcLine's wait)
+  let commit = '', file = null, lineNo = 0, inHeader = false, netrcWait = false;
   for (const raw of String(patch).split('\n')) {
     const l = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
-    if (l.startsWith('\0COMMIT ')) { commit = l.slice(8).trim(); file = null; inHeader = false; netrcWait = null; continue; }
-    if (l.startsWith('diff --git ') || l.startsWith('diff --cc ')) { file = null; inHeader = true; netrcWait = null; continue; }
+    if (l.startsWith('\0COMMIT ')) { commit = l.slice(8).trim(); file = null; inHeader = false; netrcWait = false; continue; }
+    if (l.startsWith('diff --git ') || l.startsWith('diff --cc ')) { file = null; inHeader = true; netrcWait = false; continue; }
     if (inHeader && l.startsWith('+++ ')) {
       // git ends a `+++` path with ONE TAB when the name holds a space, quoted or not (git 2.56.0). An unquoted name never holds a
       // raw TAB (git writes it as \t), so that one trailing TAB is the separator and never part of the name.
@@ -1284,7 +1295,7 @@ function scanPatchText(patch, opts, nulDrop) {
     }
     if (l.startsWith('@@') && (inHeader || file !== null)) {
       const m = /^@@@? -\d+(?:,\d+)? (?:-\d+(?:,\d+)? )?\+(\d+)(?:,\d+)? @@/.exec(l);
-      if (m) { lineNo = Number(m[1]); inHeader = false; netrcWait = null; continue; }
+      if (m) { lineNo = Number(m[1]); inHeader = false; netrcWait = false; continue; }
     }
     if (inHeader) continue;
     if (l.startsWith('+') && file !== null) {

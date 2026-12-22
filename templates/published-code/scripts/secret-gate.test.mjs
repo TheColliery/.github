@@ -146,20 +146,22 @@ test('the FAIL line names every file too large to decode, a sixth and a seventh 
 
 test('a spelled run cut at the scanner\'s re-read cap fails the gate whatever the acknowledgements say', () => {
   // the fixture's scanner is the real one with spelledHits answering one cut run for `cut.bin` (and its stream probe keeping every binary-named blob): an 8 MiB run is too slow to build for every test run
-  const dir = repo([{ 'cut.bin': Buffer.from([0, 1, 2, 3, 0, 5]).toString('latin1') }]);
+  const dir = repo([{ 'cut.bin': Buffer.from([0, 1, 2, 3, 0, 5]).toString('latin1'), 'run.bin': Buffer.from([0, 1, 2, 3, 0, 6]).toString('latin1') }]);
   fs.renameSync(path.join(dir, 'scripts', 'lib', 'secret-scan.mjs'), path.join(dir, 'scripts', 'lib', 'real-scan.mjs'));
   fs.writeFileSync(path.join(dir, 'scripts', 'lib', 'secret-scan.mjs'), [
     "import * as real from './real-scan.mjs';",
     "export * from './real-scan.mjs';",
     "export function spelledProbe() { return { feed() {}, end() {}, found: () => true }; }",
-    "export function spelledHits(bytes, file, opts) { return file === 'cut.bin' ? [{ line: 1, pattern: real.SPELL_INCOMPLETE, fp: 'abcdef0123456789', stop: 8388608 }] : real.spelledHits(bytes, file, opts); }",
+    "export function spelledHits(bytes, file, opts) { return file === 'cut.bin' || file === 'run.bin' ? [{ line: 1, pattern: real.SPELL_INCOMPLETE, fp: 'abcdef0123456789', stop: 8388608, ...(file === 'run.bin' ? { scope: 'run' } : {}) }] : real.spelledHits(bytes, file, opts); }",
   ].join('\n'));
   fs.writeFileSync(path.join(dir, 'secret-scan.acks'), 'abcdef0123456789\n');
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'ack it');
   const r = run(dir);
   assert.strictEqual(r.code, 1, r.out + r.err);
-  assert.match(r.out, /FAIL SECRETS: 1 spelled run\(s\) go on past the scanner's re-read cap \(8 MiB\).*tree "cut\.bin":1 \(read stopped at byte 8388608\)/);
+  assert.match(r.out, /FAIL SECRETS: 2 spelled run\(s\) go on past the scanner's re-read cap \(8 MiB\).*tree "cut\.bin":1 \(read stopped at byte 8388608\)/);
+  // a pushed run's offset counts from the start of that run of added lines (the scanner's `scope: 'run'`), and the line says so
+  assert.match(r.out, /"run\.bin":1 \(read stopped at byte 8388608 of that run of added lines\)/);
   assert.doesNotMatch(r.out, /acknowledged hit/);
 });
 
