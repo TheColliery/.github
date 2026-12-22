@@ -99,6 +99,13 @@ The set is derived from the workflow, so the list cannot rot. The files it names
     the old config is intact, and a later run is not blocked (its temp has its own
     process id), so the leftover stays until it is deleted by hand. Nothing sweeps it on
     its own, because the script cannot tell a dead run's temp from a live one's.
+  - `scripts/lib/read-text.cjs`—the flock's one text decoder, taken as bytes from
+    `CoalHearth`: bytes in, `{ text, why }` out, and a refusal is a value the caller must
+    handle. `configure.mjs` reads the config through it and refuses, writing nothing,
+    a file that is not UTF-8 text. It is `.cjs` so that one file serves both the hooks
+    (`require`) and the scripts (`import`): a room whose shipped hooks read text copies
+    the same blob into the folder it ships and points its scripts at that copy.
+    `read-text-forms.mjs` is the table of forms each room runs over its own readers.
   - `scripts/lib/config-keys.mjs`—the documentation-vs-schema drift gate
     (`checkConfigKeys` + `checkConfigReadPath`), wired into `verify.mjs`. Mechanism
     copied verbatim from `CoalMine/scripts/lib/config-keys.mjs`;

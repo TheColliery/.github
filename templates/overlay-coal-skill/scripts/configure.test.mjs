@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { FORMS } from './lib/read-text-forms.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const made = [];
@@ -25,8 +26,7 @@ function project() {
   fs.mkdirSync(path.join(dir, '.git'));
   fs.mkdirSync(path.join(dir, 'scripts', 'lib'), { recursive: true });
   fs.copyFileSync(path.join(HERE, 'configure.mjs'), path.join(dir, 'scripts', 'configure.mjs'));
-  const lib = path.join(HERE, 'lib', 'repo-fs.mjs');
-  if (fs.existsSync(lib)) fs.copyFileSync(lib, path.join(dir, 'scripts', 'lib', 'repo-fs.mjs'));
+  for (const name of ['repo-fs.mjs', 'read-text.cjs']) fs.copyFileSync(path.join(HERE, 'lib', name), path.join(dir, 'scripts', 'lib', name));
   fs.writeFileSync(path.join(dir, 'scripts', 'lib', 'config-schema.mjs'), STUB);
   return { dir, cfg: path.join(dir, '.{{TOOL}}.json') };
 }
@@ -112,6 +112,57 @@ test('the config is read bounded, and a folder at its path is refused with a rea
   fs.writeFileSync(bom.cfg, String.fromCharCode(0xfeff) + '{"keep":1}\n');
   assert.strictEqual(run(bom.dir).code, 0);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(bom.cfg, 'utf8')), { keep: 1, mode: 'auto' }, 'a leading byte-order mark is still read past');
+});
+
+// A config is written back only when it was read whole as text. One row per form of the shared table (lib/read-text-forms.mjs), each put at the config's path as the
+// whole file, then the forms that a config is really met in. Each row holds the folder's own listing and the config's bytes, so a refusal is a run that changed nothing.
+// A form that decodes and is not JSON is the malformed case: its backup is held byte for byte against the file. The table's small caps are not this script's (its cap is
+// 1 MiB, held in the test above), so those rows are judged with no cap.
+const listing = (dir) => fs.readdirSync(dir).filter((n) => n.startsWith('.{{TOOL}}')).sort();
+const REFUSED_BY = { 'utf-16': 'it looks like UTF-16', 'nul-byte': 'it holds a NUL byte', 'not-utf-8': 'it holds bytes that are not UTF-8' };
+function refusedUntouched(name, bytes, why) {
+  const { dir, cfg } = project();
+  fs.writeFileSync(cfg, bytes);
+  const r = run(dir);
+  assert.ok(Buffer.from(bytes).equals(fs.readFileSync(cfg)), `${name}: the config is left byte for byte: ${r.out}`);
+  assert.deepStrictEqual(listing(dir), ['.{{TOOL}}.json'], `${name}: no backup and no temp file: ${r.out}`);
+  assert.strictEqual(r.code, 1, `${name}: ${r.out}`);
+  assert.ok(r.out.includes(`.{{TOOL}}.json: it is not UTF-8 text (${REFUSED_BY[why]})`) && r.out.includes('save it as UTF-8 text and re-run; nothing was written'), `${name}: a sentence for a person: ${r.out}`);
+}
+const oneCap = (row) => (row.want.why === 'too-large' ? { text: null, why: 'not-utf-8' } : row.want);
+for (const row of FORMS.filter((f) => !(f.want.why === 'too-large' && f.name !== 'over the cap and not UTF-8: too-large wins'))) {
+  const { text, why } = oneCap(row);
+  test(`a config in the form "${row.name}": ${why ? 'refused, nothing changed on disk' : 'read, and what is not JSON is backed up byte for byte'}`, () => {
+    if (why) { refusedUntouched(row.name, row.bytes, why); return; }
+    assert.throws(() => JSON.parse(text), 'the table holds texts, none of them a config');
+    const { dir, cfg } = project();
+    fs.writeFileSync(cfg, row.bytes);
+    const r = run(dir);
+    assert.ok(Buffer.from(row.bytes).equals(fs.readFileSync(cfg + '.bak')), 'the backup holds the same bytes: ' + r.out);
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(cfg, 'utf8')), { mode: 'auto' });
+  });
+}
+
+test('a config that holds a value which is not text is refused, with every key it held still on disk', () => {
+  const around = (bytes) => Buffer.concat([Buffer.from('{"note":"'), Buffer.from(bytes), Buffer.from('","keep":1}\n')]);
+  const bad = FORMS.filter((f) => f.want.why === 'not-utf-8' && !f.name.includes('mark'));
+  assert.strictEqual(bad.length, 5, 'the rows of the table this test takes');
+  for (const row of bad) refusedUntouched(`a value in the form "${row.name}"`, around(row.bytes), 'not-utf-8');
+});
+
+test('a config saved as UTF-16 is refused in both byte orders, with a mark and without', () => {
+  const le = Buffer.from('{"keep":1}\n', 'utf16le');
+  const be = Buffer.from(le).swap16();
+  for (const [name, bytes] of [['LE', le], ['BE', be], ['LE with a mark', Buffer.concat([Buffer.from([0xff, 0xfe]), le])], ['BE with a mark', Buffer.concat([Buffer.from([0xfe, 0xff]), be])]]) refusedUntouched(name, bytes, 'utf-16');
+});
+
+test('a config whose values are not ASCII keeps them: Thai, a character outside the basic plane, and a real U+FFFD', () => {
+  const { dir, cfg } = project();
+  const held = { th: '\u0e44\u0e17\u0e22', plane: '\u{1f600}', mark: String.fromCharCode(0xfffd) };
+  fs.writeFileSync(cfg, JSON.stringify(held));
+  const r = run(dir);
+  assert.strictEqual(r.code, 0, r.out);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(cfg, 'utf8')), { ...held, mode: 'auto' });
 });
 
 // Every read error but "too large" was swallowed, so a config that exists but cannot be read was REPLACED,

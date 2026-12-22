@@ -18,6 +18,10 @@ import os from 'os';
 import path from 'path';
 import { CONFIG_SCHEMA, validateValue } from './lib/config-schema.mjs';
 import { writeFileAtomic, RepoWriteRefused, readConfigBounded } from './lib/repo-fs.mjs';
+import { decodeText } from './lib/read-text.cjs';
+
+// Why a config was not read as text, as a person reads it (the names are lib/read-text.cjs DECODE_REFUSALS; its cap is the bounded read's own, so too-large never comes here)
+const NOT_TEXT = { 'utf-16': 'it looks like UTF-16', 'nul-byte': 'it holds a NUL byte', 'not-utf-8': 'it holds bytes that are not UTF-8' };
 
 function findGitRoot(startDir) {
   let dir = path.resolve(startDir);
@@ -97,13 +101,11 @@ function main() {
   let rawConfig = null;
   let rawBytes = null; // the bytes the bounded read took: the backup is written from them
   // A folder at the config path is refused with a reason before anything is written (never a raw EISDIR at the write), and the read is bounded
-  // (lib/repo-fs.mjs readConfigBounded: one descriptor, its type and size judged before it is read); a leading byte-order mark is read past by its code point.
+  // (lib/repo-fs.mjs readConfigBounded: one descriptor, its type and size judged before it is read); a leading byte-order mark is read past (lib/read-text.cjs).
   // The folder is told by the read's own EISDIR, not by an lstat of the name before it, so nothing is judged
   // on a state the read did not see.
   try {
     rawBytes = readConfigBounded(readPath);
-    rawConfig = rawBytes.toString('utf8');
-    if (rawConfig.charCodeAt(0) === 0xfeff) rawConfig = rawConfig.slice(1);
   } catch (e) {
     if (e.code === 'EISDIR') {
       console.error(`FAIL ${readPath}: it is a folder, not a config file -- remove or rename that folder and re-run; nothing was written`);
@@ -119,6 +121,16 @@ function main() {
       console.error(`FAIL ${readPath}: it exists but could not be read (${e.code || 'error'}) -- give yourself read permission on it, or move it away to start a new config, and re-run; nothing was written`);
       process.exit(1);
     }
+  }
+  // A config is written back only when it was read whole as text. One that was not is refused here, before anything is backed up or written: the bytes on disk may be the
+  // only copy, and its owner can save it again as UTF-8
+  if (rawBytes !== null) {
+    const { text, why } = decodeText(rawBytes);
+    if (why !== null) {
+      console.error(`FAIL ${readPath}: it is not UTF-8 text (${NOT_TEXT[why] ?? why}) -- save it as UTF-8 text and re-run; nothing was written`);
+      process.exit(1);
+    }
+    rawConfig = text;
   }
   // Ruled REFUSE: the write is a rename, which replaces the directory entry, so a config its user made read-only
   // would be replaced on POSIX where the old in-place write refused (and on Windows the rename failed with a sentence that did not name the cause). An existing config that is
