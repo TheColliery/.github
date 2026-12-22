@@ -21,7 +21,7 @@ import { writeFileAtomic, RepoWriteRefused, readConfigBounded } from './lib/repo
 import { decodeText } from './lib/read-text.cjs';
 
 // Why a config was not read as text, as a person reads it (the names are lib/read-text.cjs DECODE_REFUSALS; its cap is the bounded read's own, so too-large never comes here)
-const NOT_TEXT = { 'utf-16': 'it looks like UTF-16', 'nul-byte': 'it holds a NUL byte', 'not-utf-8': 'it holds bytes that are not UTF-8' };
+const NOT_TEXT = { 'utf-16': 'it looks like UTF-16, or it holds NUL bytes', 'nul-byte': 'it holds NUL bytes', 'not-utf-8': 'it holds bytes that are not UTF-8' };
 
 function findGitRoot(startDir) {
   let dir = path.resolve(startDir);
@@ -97,9 +97,35 @@ function main() {
     ? path.join(os.homedir(), '.claude', '.{{TOOL}}.json')
     : path.join(projectRoot, '.{{TOOL}}.json');
 
+  // Every argument is judged before the config is looked at, so a mistyped one leaves no backup behind
+  const flagMap = new Map();
+  for (const spec of CONFIG_SCHEMA) {
+    flagMap.set(`--${spec.key}`, spec);
+    for (const f of spec.flags || []) flagMap.set(f, spec);
+  }
+  const chosen = [];
+  for (let i = 0; i < args.length; i++) {
+    const spec = flagMap.get(args[i]);
+    if (!spec) {
+      console.error(`Error: Unrecognized option '${args[i]}'`);
+      printHelp(console.error);
+      process.exit(1);
+    }
+    const parsed = parseValue(spec, args[++i]);
+    if (parsed.error) {
+      console.error(`Error: ${parsed.error}`);
+      process.exit(1);
+    }
+    chosen.push([spec.key, parsed.value]);
+  }
+
   let cfg = {};
   let rawConfig = null;
   let rawBytes = null; // the bytes the bounded read took: the backup is written from them
+  const changed = (written) => {
+    console.error(`FAIL ${readPath}: it changed while this ran -- re-run; ${written}`);
+    process.exit(1);
+  };
   // A folder at the config path is refused with a reason before anything is written (never a raw EISDIR at the write), and the read is bounded
   // (lib/repo-fs.mjs readConfigBounded: one descriptor, its type and size judged before it is read); a leading byte-order mark is read past (lib/read-text.cjs).
   // The folder is told by the read's own EISDIR, not by an lstat of the name before it, so nothing is judged
@@ -115,6 +141,7 @@ function main() {
       console.error(`FAIL ${readPath}: config is larger than 1 MiB, so it is not read; nothing was written`);
       process.exit(1);
     }
+    if (e.code === 'ECONFIGCHANGED') changed('nothing was written');
     // Only "the file does not exist" means an empty config. Any other read failure (no permission, a file that is not a regular file) is refused: a config
     // that cannot be read must never be replaced by one holding only the flag just set, which would lose every other key it held
     if (e.code !== 'ENOENT') {
@@ -127,7 +154,7 @@ function main() {
   if (rawBytes !== null) {
     const { text, why } = decodeText(rawBytes);
     if (why !== null) {
-      console.error(`FAIL ${readPath}: it is not UTF-8 text (${NOT_TEXT[why] ?? why}) -- save it as UTF-8 text and re-run; nothing was written`);
+      console.error(`FAIL ${readPath}: it is not UTF-8 text (${NOT_TEXT[why] ?? why}) -- save it as UTF-8 text with no NUL byte in it, or move it away to start a new config, and re-run; nothing was written`);
       process.exit(1);
     }
     rawConfig = text;
@@ -144,6 +171,15 @@ function main() {
       process.exit(1);
     }
   }
+  // Asked again right before each write: does the path still hold the bytes that were read (or still nothing)? What another program saved meanwhile was never read, so it is
+  // never replaced. It narrows the window to the write itself; it is no lock.
+  const sameBytes = (file, bytes) => {
+    let now = null;
+    try { now = readConfigBounded(file); } catch (e) { if (e.code !== 'ENOENT') return false; }
+    return now === null || bytes === null ? now === bytes : now.equals(bytes);
+  };
+  const bak = readPath + '.bak';
+  let written = 'nothing was written';
   if (rawConfig !== null) {
     try {
       const parsed = JSON.parse(rawConfig);
@@ -153,42 +189,33 @@ function main() {
       cfg = parsed;
     } catch (e) {
       process.exitCode = 1;
+      if (!sameBytes(readPath, rawBytes)) changed(written);
+      // A backup that holds other bytes may be the only copy of an earlier config, so it is never replaced; one that holds these bytes already is the backup
+      const held = sameBytes(bak, rawBytes);
+      if (!held && !sameBytes(bak, null)) {
+        console.error(`FAIL ${bak}: something else is already there, perhaps an earlier backup -- move it away, or repair the config, and re-run; the malformed config ${readPath} was left untouched and nothing was written`);
+        process.exit(1);
+      }
       try {
         // The backup goes through the same temp-then-rename route as the config (lib/repo-fs.mjs), never a copyFileSync that writes through a link at the
         // destination; it takes the mode of the config it copies, as copyFileSync gave it. Written from the bytes the bounded read holds, never a second read
         // by name (unbounded, through a link, and possibly other bytes than the ones that failed to parse)
-        writeFileAtomic(readPath + '.bak', rawBytes, readPath);
-        console.warn(`Warning: existing config is malformed — backed it up to ${readPath}.bak and rebuilding.`);
+        if (!held) {
+          writeFileAtomic(bak, rawBytes, readPath);
+          written = `only the backup ${bak} was written`;
+        }
+        console.warn(`Warning: existing config is malformed — backed it up to ${bak} and rebuilding.`);
       } catch (e2) {
         // a config that cannot be backed up is NOT overwritten: the malformed original may be the only copy the user can repair
-        const why = e2 instanceof RepoWriteRefused ? e2.message : `${readPath}.bak: the backup could not be written (${e2 && e2.code ? e2.code : e2.message}) -- free that path and re-run`;
+        const why = e2 instanceof RepoWriteRefused ? e2.message : `${bak}: the backup could not be written (${e2 && e2.code ? e2.code : e2.message}) -- free that path and re-run`;
         console.error(`FAIL ${why}; the malformed config ${readPath} was left untouched and nothing was written`);
         process.exit(1);
       }
     }
   }
 
-  const flagMap = new Map();
-  for (const spec of CONFIG_SCHEMA) {
-    flagMap.set(`--${spec.key}`, spec);
-    for (const f of spec.flags || []) flagMap.set(f, spec);
-  }
-
-  for (let i = 0; i < args.length; i++) {
-    const spec = flagMap.get(args[i]);
-    if (!spec) {
-      console.error(`Error: Unrecognized option '${args[i]}'`);
-      printHelp(console.error);
-      process.exit(1);
-    }
-    const parsed = parseValue(spec, args[++i]);
-    if (parsed.error) {
-      console.error(`Error: ${parsed.error}`);
-      process.exit(1);
-    }
-    cfg[spec.key] = parsed.value;
-  }
-
+  for (const [key, value] of chosen) cfg[key] = value;
+  if (!sameBytes(readPath, rawBytes)) changed(written);
   try {
     fs.mkdirSync(path.dirname(readPath), { recursive: true });
     // Through a temp file and a rename (lib/repo-fs.mjs), never in place: a link at the config is replaced, not written through, and a kill mid-write leaves the old one

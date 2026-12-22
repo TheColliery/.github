@@ -39,6 +39,8 @@ export function readConfigBounded(file) {
       if (n === 0) break;
       got += n;
     }
+    // fewer bytes than the size just read: something cut the file short meanwhile, so these are not a whole file
+    if (got !== st.size) throw Object.assign(new Error(`${file}: it changed while it was read`), { code: 'ECONFIGCHANGED' });
     return buf.subarray(0, got); // the BYTES: the caller decodes them, and a backup is written from these same bytes, never from a second read by name
   } finally {
     fs.closeSync(fd);
