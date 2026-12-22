@@ -19,20 +19,18 @@ import path from 'path';
 import { CONFIG_SCHEMA, validateValue } from './lib/config-schema.mjs';
 import { writeFileAtomic, RepoWriteRefused, readConfigBounded } from './lib/repo-fs.mjs';
 import { decodeText } from './lib/read-text.cjs';
+import projectRoots from './lib/project-root.js';
 
 // Why a config was not read as text, as a person reads it (the names are lib/read-text.cjs DECODE_REFUSALS; its cap is the bounded read's own, so too-large never comes here)
 const NOT_TEXT = { 'utf-16': 'it looks like UTF-16, or it holds NUL bytes', 'nul-byte': 'it holds NUL bytes', 'not-utf-8': 'it holds bytes that are not UTF-8' };
 
-function findGitRoot(startDir) {
-  let dir = path.resolve(startDir);
-  while (true) {
-    if (fs.existsSync(path.join(dir, '.git'))) return dir;
-    const parent = path.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return startDir;
+// The account's home folder when it is an absolute path, else null: an empty or relative home is no home
+function homeDir() {
+  try { const h = os.homedir(); return path.isAbsolute(h) ? h : null; } catch { return null; }
 }
+
+// Where the project starts is the flock's one walk (lib/project-root.js), so the CLI and a room's hooks cannot disagree; with no home the top of the disk stands in, which it reads as none
+const findGitRoot = (start, home) => projectRoots.findMarkedRoot(start, home ?? path.parse(path.resolve(start)).root, (dir) => fs.existsSync(path.join(dir, '.git'))) || start;
 
 // usage goes to stdout when asked for (--help), to stderr when it answers an error (an unknown flag; coding-style, User-Invoked CLI Surface)
 function printHelp(out = console.log) {
@@ -92,10 +90,7 @@ function main() {
   const globalIdx = args.indexOf('--global');
   const isGlobal = globalIdx !== -1;
   if (isGlobal) args.splice(globalIdx, 1);
-  const projectRoot = findGitRoot(process.cwd());
-  const readPath = isGlobal
-    ? path.join(os.homedir(), '.claude', '.{{TOOL}}.json')
-    : path.join(projectRoot, '.{{TOOL}}.json');
+  const home = homeDir();
 
   // Every argument is judged before the config is looked at, so a mistyped one leaves no backup behind
   const flagMap = new Map();
@@ -118,6 +113,15 @@ function main() {
     }
     chosen.push([spec.key, parsed.value]);
   }
+  if (isGlobal && home === null) {
+    console.error('Error: your home folder is not an absolute path, so there is no global config to write -- set HOME (USERPROFILE on Windows) to a full path and re-run; nothing was written');
+    process.exit(1);
+  }
+  const readPath = isGlobal
+    ? path.join(home, '.claude', '.{{TOOL}}.json')
+    : path.join(findGitRoot(process.cwd(), home), '.{{TOOL}}.json');
+  // A project's config is a file of that project; the global one is the user's own, and a link there is replaced by the write
+  const readConfig = () => readConfigBounded(readPath, { refuseLink: !isGlobal });
 
   let cfg = {};
   let rawConfig = null;
@@ -131,8 +135,12 @@ function main() {
   // The folder is told by the read's own EISDIR, not by an lstat of the name before it, so nothing is judged
   // on a state the read did not see.
   try {
-    rawBytes = readConfigBounded(readPath);
+    rawBytes = readConfig();
   } catch (e) {
+    if (e.code === 'ECONFIGLINK') {
+      console.error(`FAIL ${readPath}: it is a link, and a project's config is a plain file in the project -- put a file there, or remove the link, and re-run; nothing was written`);
+      process.exit(1);
+    }
     if (e.code === 'EISDIR') {
       console.error(`FAIL ${readPath}: it is a folder, not a config file -- remove or rename that folder and re-run; nothing was written`);
       process.exit(1);
@@ -175,7 +183,7 @@ function main() {
   // never replaced. It narrows the window to the write itself; it is no lock.
   const sameBytes = (file, bytes) => {
     let now = null;
-    try { now = readConfigBounded(file); } catch (e) { if (e.code !== 'ENOENT') return false; }
+    try { now = file === readPath ? readConfig() : readConfigBounded(file); } catch (e) { if (e.code !== 'ENOENT') return false; }
     return now === null || bytes === null ? now === bytes : now.equals(bytes);
   };
   const bak = readPath + '.bak';
@@ -191,8 +199,11 @@ function main() {
       process.exitCode = 1;
       if (!sameBytes(readPath, rawBytes)) changed(written);
       // A backup that holds other bytes may be the only copy of an earlier config, so it is never replaced; one that holds these bytes already is the backup
-      const held = sameBytes(bak, rawBytes);
-      if (!held && !sameBytes(bak, null)) {
+      // of its own: a link there would name the rebuilt config afterwards, and anything but a file is never opened.
+      let there = null; // stays null, and so refused, where the system will not say what is there
+      try { there = fs.lstatSync(bak, { throwIfNoEntry: false }); } catch { /* refused below */ }
+      const held = there?.isFile() === true && sameBytes(bak, rawBytes);
+      if (!held && there !== undefined) {
         console.error(`FAIL ${bak}: something else is already there, perhaps an earlier backup -- move it away, or repair the config, and re-run; the malformed config ${readPath} was left untouched and nothing was written`);
         process.exit(1);
       }
@@ -218,7 +229,7 @@ function main() {
   if (!sameBytes(readPath, rawBytes)) changed(written);
   try {
     fs.mkdirSync(path.dirname(readPath), { recursive: true });
-    // Through a temp file and a rename (lib/repo-fs.mjs), never in place: a link at the config is replaced, not written through, and a kill mid-write leaves the old one
+    // Through a temp file and a rename (lib/repo-fs.mjs), never in place: a link at the global config is replaced, not written through, and a kill mid-write leaves the old one
     try { writeFileAtomic(readPath, JSON.stringify(cfg, null, 2) + '\n'); } catch (e) {
       if (!(e instanceof RepoWriteRefused)) throw e;
       console.error(`FAIL ${e.message}`);

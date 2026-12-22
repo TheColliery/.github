@@ -26,14 +26,14 @@ function project() {
   fs.mkdirSync(path.join(dir, '.git'));
   fs.mkdirSync(path.join(dir, 'scripts', 'lib'), { recursive: true });
   fs.copyFileSync(path.join(HERE, 'configure.mjs'), path.join(dir, 'scripts', 'configure.mjs'));
-  for (const name of ['repo-fs.mjs', 'read-text.cjs']) fs.copyFileSync(path.join(HERE, 'lib', name), path.join(dir, 'scripts', 'lib', name));
+  for (const name of ['repo-fs.mjs', 'read-text.cjs', 'project-root.js'].filter((n) => fs.existsSync(path.join(HERE, 'lib', n)))) fs.copyFileSync(path.join(HERE, 'lib', name), path.join(dir, 'scripts', 'lib', name));
   fs.writeFileSync(path.join(dir, 'scripts', 'lib', 'config-schema.mjs'), STUB);
   return { dir, cfg: path.join(dir, '.{{TOOL}}.json') };
 }
-function run(dir, args = ['--mode', 'auto'], preload = null, extra = {}) {
+function run(dir, args = ['--mode', 'auto'], preload = null, extra = {}, home = dir, cwd = dir) {
   const pre = preload ? ['--import', 'file:///' + preload.replace(/\\/g, '/')] : [];
-  const r = spawnSync(process.execPath, ['--max-old-space-size=256', ...pre, path.join('scripts', 'configure.mjs'), ...args], {
-    cwd: dir, encoding: 'utf8', timeout: 30000, env: sandbox(dir, extra),
+  const r = spawnSync(process.execPath, ['--max-old-space-size=256', ...pre, path.join(dir, 'scripts', 'configure.mjs'), ...args], {
+    cwd, encoding: 'utf8', timeout: 30000, env: { ...sandbox(dir, extra), HOME: home, USERPROFILE: home },
   });
   return { code: r.status, out: (r.stdout || '') + (r.stderr || '') };
 }
@@ -62,14 +62,68 @@ test('the config is written through a temp file and a rename: a hard link at the
   assert.deepStrictEqual(fs.readdirSync(k.dir).filter((n) => n.includes('tmp')), [], 'and no temp file behind');
 });
 
-test('a symlink at the config is replaced, never written through (skips where the OS refuses a file symlink)', (t) => {
-  const { dir, cfg } = project();
-  const outside = path.join(tmp('outside'), 'outside.json');
+test('a link at the global config, which is the user\'s own, is replaced, never written through (skips where the OS refuses a file symlink)', (t) => {
+  const { dir } = project();
+  const cfg = path.join(dir, '.claude', '.{{TOOL}}.json'), outside = path.join(tmp('outside'), 'outside.json');
+  fs.mkdirSync(path.dirname(cfg));
   fs.writeFileSync(outside, '{"keep":true}\n');
   try { fs.symlinkSync(outside, cfg, 'file'); } catch (e) { t.skip(`no file symlink here (${e.code})`); return; }
-  const r = run(dir);
+  const r = run(dir, ['--global', '--mode', 'auto']);
   assert.strictEqual(r.code, 0, r.out);
   assert.strictEqual(fs.readFileSync(outside, 'utf8'), '{"keep":true}\n');
+});
+
+// A project's config is a file of that project, so a link there is refused before anything is read. The junction row below holds the same rule where no file link can be made
+test('a link at the project config is refused before it is read: no backup, no write, nothing of the other file shown (skips where the OS refuses a file symlink)', (t) => {
+  for (const body of ['{"keep":"elsewhere"}\n', 'elsewhere, no JSON', null]) {
+    const { dir, cfg } = project();
+    const outside = path.join(tmp('outside'), 'outside.json');
+    if (body !== null) fs.writeFileSync(outside, body);
+    try { fs.symlinkSync(outside, cfg, 'file'); } catch (e) { t.skip(`no file symlink here (${e.code})`); return; }
+    const r = run(dir);
+    assert.strictEqual(r.code, 1, r.out);
+    assert.match(r.out, /it is a link, .*nothing was written/);
+    assert.ok(!r.out.includes('elsewhere'), r.out);
+    assert.deepStrictEqual(listing(dir), ['.{{TOOL}}.json'], 'no backup and no temp file');
+    assert.ok(fs.lstatSync(cfg).isSymbolicLink(), 'the link is left');
+    assert.strictEqual(fs.existsSync(outside) ? fs.readFileSync(outside, 'utf8') : null, body, 'the other file is as it was');
+  }
+});
+
+// lib/project-root.js, the flock's one walk: a .git above the start folder is the project's only inside home, or where the runner owns it, and the walk stops at home
+test('a .git that is not the runner\'s, above a start folder outside home, is not the project; the runner\'s own inside home is', () => {
+  const others = path.join(tmp('uid'), 'uid.mjs');
+  fs.writeFileSync(others, 'process.getuid = () => 987654;\n');
+  for (const [inside, at] of [[false, 'start'], [true, '.']]) {
+    const { dir } = project();
+    const start = path.join(dir, 'start'), home = inside ? path.dirname(dir) : tmp('home');
+    fs.mkdirSync(start);
+    const r = run(dir, ['--mode', 'off'], others, {}, home, start);
+    assert.strictEqual(r.code, 0, r.out);
+    assert.deepStrictEqual([listing(start).includes('.{{TOOL}}.json'), listing(dir).includes('.{{TOOL}}.json')], [at === 'start', at === '.'], r.out);
+  }
+});
+
+test('the walk stops at home: a .git above it is not the project', () => {
+  const { dir } = project();
+  const home = path.join(dir, 'home'), start = path.join(home, 'start');
+  fs.mkdirSync(start, { recursive: true });
+  const r = run(dir, ['--mode', 'off'], null, {}, home, start);
+  assert.strictEqual(r.code, 0, r.out);
+  assert.ok(fs.existsSync(path.join(start, '.{{TOOL}}.json')) && !listing(dir).includes('.{{TOOL}}.json'), r.out);
+});
+
+test('a home folder that is not an absolute path is no home: --global is refused and nothing is written; the project config still works', () => {
+  for (const home of ['not-absolute', path.join('.', 'x', 'y')]) {
+    const { dir, cfg } = project();
+    const before = fs.readdirSync(dir).sort();
+    const r = run(dir, ['--global', '--mode', 'off'], null, {}, home);
+    assert.strictEqual(r.code, 1, r.out);
+    assert.match(r.out, /home folder is not an absolute path.*nothing was written/);
+    assert.deepStrictEqual(fs.readdirSync(dir).sort(), before);
+    assert.strictEqual(run(dir, ['--mode', 'off'], null, {}, home).code, 0);
+    assert.ok(fs.existsSync(cfg));
+  }
 });
 
 test('a malformed config is backed up before it is rebuilt; a .bak that holds anything else is never replaced or written through, and then nothing is written', () => {
@@ -222,11 +276,38 @@ test('a malformed config is backed up from the bytes the bounded read holds, nev
   assert.strictEqual(fs.readFileSync(cfg + '.bak', 'utf8'), '{oops', 'the backup holds the bytes that failed to parse: ' + r.out);
 });
 
+// A link at the .bak names the rebuilt config after the run, so the malformed bytes would be gone with exit words that say they were backed up
+test('a .bak that is a link to the malformed config is no backup: refused, both left as they were', (t) => {
+  const { dir, cfg } = project();
+  fs.writeFileSync(cfg, '{oops');
+  try { fs.symlinkSync(cfg, cfg + '.bak', 'file'); } catch (e) { t.skip(`no file link can be made here (${e.code})`); return; }
+  const r = run(dir, ['--mode', 'auto']);
+  assert.strictEqual(r.code, 1, r.out);
+  assert.ok(/FAIL .*\.bak: something else is already there/.test(r.out), r.out);
+  assert.strictEqual(fs.readFileSync(cfg, 'utf8'), '{oops', 'the malformed config is still there');
+  assert.ok(fs.lstatSync(cfg + '.bak').isSymbolicLink(), 'and so is the link');
+});
+
+// A pipe has no end to read to and no writer to wait for: at the config's path or at the .bak it is refused at once, never opened and waited on
+for (const [at, words] of [['', /FAIL .*: /], ['.bak', /FAIL .*\.bak: something else is already there/]]) {
+  test(`a pipe at the config's path${at && ' plus ' + at} is refused at once`, (t) => {
+    const { dir, cfg } = project();
+    if (at) fs.writeFileSync(cfg, '{oops');
+    spawnSync('mkfifo', [cfg + at], { timeout: 30000, stdio: 'ignore', env: bare(dir) });
+    const made = fs.lstatSync(cfg + at, { throwIfNoEntry: false });
+    if (!made?.isFIFO()) { t.skip('no pipe can be made at a path here'); return; }
+    const r = run(dir, ['--mode', 'auto']);
+    assert.strictEqual(r.code, 1, r.out);
+    assert.match(r.out, words);
+    assert.ok(fs.lstatSync(cfg + at).isFIFO(), 'the pipe is left');
+  });
+}
+
 // What another program saves at the config's path while this runs was never read, so it is never replaced. A preload stands in for that program: it saves at one chosen
 // call of this script. The witness is that program's bytes: they must still be on disk.
-function saverPreload(when, bytes) {
+function saverPreload(when) {
   const p = path.join(tmp('saver'), 'saver.mjs');
-  const save = `const save = () => { done = true; write(process.env.CFG_FILE, Buffer.from(${JSON.stringify(Buffer.from(bytes).toString('base64'))}, 'base64')); };`;
+  const save = "const save = () => { done = true; write(process.env.CFG_FILE, Buffer.from(process.env.CFG_SAVED, 'base64')); };";
   const at = {
     'the writable check': "const o = fs.openSync; fs.openSync = function (f, flag, ...rest) { if (!done && flag === 'r+') save(); return o.call(this, f, flag, ...rest); };",
     'the first look at a missing config': "const o = fs.openSync; fs.openSync = function (f, ...rest) { if (done || f !== process.env.CFG_FILE) return o.call(this, f, ...rest); try { return o.call(this, f, ...rest); } finally { save(); } };",
@@ -248,7 +329,7 @@ for (const [name, before, when, saved, backup] of [
   test(`a config that another program saves while this runs is never replaced: ${name}`, () => {
     const { dir, cfg } = project();
     if (before !== null) fs.writeFileSync(cfg, before);
-    const r = run(dir, ['--mode', 'auto'], saverPreload(when, saved), { CFG_FILE: cfg });
+    const r = run(dir, ['--mode', 'auto'], saverPreload(when), { CFG_FILE: cfg, CFG_SAVED: Buffer.from(saved).toString('base64') });
     assert.ok(Buffer.from(saved).equals(fs.readFileSync(cfg)), 'what the other program saved is on disk: ' + r.out);
     assert.strictEqual(r.code, 1, r.out);
     assert.ok(/FAIL .*: it changed while this ran -- re-run; /.test(r.out), r.out);
@@ -291,8 +372,18 @@ test('a junction at the config path is refused, and nothing is written through i
   const before = fs.readdirSync(path.dirname(cfg)).sort();
   const r = run(dir, ['--mode', 'auto']);
   assert.strictEqual(r.code, 1, r.out);
+  assert.match(r.out, /it is a link, .*nothing was written/);
   assert.deepStrictEqual(fs.readdirSync(outside), ['held.txt'], 'nothing was written through the junction');
   assert.deepStrictEqual(fs.readdirSync(path.dirname(cfg)).sort(), before, 'no temp file or backup is left beside the config');
+});
+
+test('a junction at the config path to a folder that is gone is refused as a link, never read as a config that is not there', () => {
+  const { dir, cfg } = project();
+  fs.symlinkSync(path.join(tmp('gone'), 'gone'), cfg, 'junction');
+  const r = run(dir, ['--mode', 'auto']);
+  assert.strictEqual(r.code, 1, r.out);
+  assert.match(r.out, /it is a link, .*nothing was written/);
+  assert.ok(fs.lstatSync(cfg).isSymbolicLink(), 'the link is left');
 });
 
 // Ruled: REFUSE. A rename replaces the directory entry, so a config its user made read-only was replaced on POSIX,

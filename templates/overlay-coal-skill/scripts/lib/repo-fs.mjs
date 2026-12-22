@@ -16,11 +16,18 @@ const TEMP_FIX = 'remove the leftover temp file or fix the folder';
 // The largest config the tool reads. A config over this size is refused before anything parses it (the exemplar's number, CoalFace's MAX_CONFIG_BYTES).
 export const MAX_CONFIG_BYTES = 1024 * 1024;
 
+const isLink = (p) => fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink() === true;
+
 // Reads a config through ONE descriptor: the file type and the size are judged on that descriptor (fstat), then the same descriptor is read, so nothing is read that was not
 // judged. A directory keeps EISDIR, a non-file gets ENOTFILE, an oversize file is refused with ECONFIGTOOLARGE and a message that names it.
-export function readConfigBounded(file) {
-  const fd = fs.openSync(file, 'r');
+// `refuseLink` answers a link at the path with ECONFIGLINK and reads nothing: the open does not follow one where the system has that flag, and the entry is asked after the open too (Windows has no flag).
+export function readConfigBounded(file, { refuseLink = false } = {}) {
+  const linked = () => Object.assign(new Error(`${file}: it is a link`), { code: 'ECONFIGLINK' });
+  let fd;
+  try { fd = fs.openSync(file, fs.constants.O_RDONLY | (refuseLink ? fs.constants.O_NOFOLLOW || 0 : 0) | (fs.constants.O_NONBLOCK || 0)); // never waits on a pipe for a writer (Windows has no such flag, and no pipe at a file's path)
+  } catch (e) { throw refuseLink && isLink(file) ? linked() : e; }
   try {
+    if (refuseLink && isLink(file)) throw linked();
     const st = fs.fstatSync(fd);
     if (!st.isFile()) {
       const e = new Error(`${file}: not a regular file`);
