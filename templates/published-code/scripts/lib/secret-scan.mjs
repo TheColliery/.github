@@ -35,8 +35,8 @@
 // command as a bare word, but for the commands that set a variable (COMMAND_SET, below), an account id of any shape but 32 hex characters, or a
 // single-case `sk-` body (that pattern requires mixed case), and
 // these forms inside a named container: a GnuPG private key with a line
-// break after its first token, an encrypted PKCS#8 key under a PBES1 scheme, a JWK whose `"d"` or `"k"` value is on the next line, whose `"k"` is
-// shorter than 22 characters, or whose `"k"` was pushed without its `"kty"` in one hunk (the tree scan finds it), a WireGuard
+// break after its first token, an encrypted PKCS#8 key under a PBES1 scheme, a JWK whose `"k"` is shorter than 22 characters, whose `"k"`
+// was pushed without its `"kty"` in one hunk, or whose `"d"` or `"k"` value was pushed without its name in one hunk (the tree scan finds both), a WireGuard
 // `PresharedKey`, and a Cloudflare token made before its prefixed format; a `password` written in .netrc syntax (no `=` or `:`) in a file not
 // named `.netrc` or `_netrc` (in prose the same words are English, so the rule reads only those files), or, in such a file, a password that is wholly
 // of a reference's shape (`$NAME` in capitals, `${...}`, `{{...}}`, `%NAME%`, `<...>`, `[...]`), one on the line after its keyword when the password is itself a .netrc keyword, or, in a pushed range, one whose
@@ -49,6 +49,11 @@
 // of that value, so the key after it is missed. Against the previous single-regex version, fewer
 // glued keys are missed overall, but some it found are now missed: this walk reaches the class
 // from more places. A provider-shaped key is found anywhere on the line.
+//
+// A NUL byte that stands inside a provider key in ordinary text is read away (STRAY NUL, below). For the generic rule one inside a value is a
+// character of that value, and one inside the NAME hides the name, so the value is not judged. In the tree scan a caller may search
+// a binary-named binary file only for keys in one unbroken spelling (the gate does), and there a key with a stray NUL is not found; the push scan reads
+// such a file's added lines as text and finds it.
 //
 // A wide-spelled key that runs past the re-read cap (SPELL_REREAD_MAX: 8 MiB of text from a window's start) is not read whole and is not reported as a
 // cut value. spelledHits gives one hit of pattern SPELL_INCOMPLETE (spelled-run-past-reread-cap) at its line, with `stop`, the byte offset where reading
@@ -175,12 +180,17 @@ const GNUPG_HEAD = b`private` + b`-key`;
 // canonical one (11 and 21), the form gpg-agent wrote before its extended key format and still reads.
 const GNUPG_OPEN = b`\((?:21:protected-|11:|protected-)?` + GNUPG_HEAD;
 // A PKCS#12 store (.p12, .pfx) in base64 with no PEM armour (a dotenv line, a CI variable): the run opens with the base64 of a PFX's own first bytes,
-// the ones pkcs12-key-store reads in a file (RFC 7292: SEQUENCE, INTEGER 3, then an authSafe of PKCS #7 type data or signedData), for a store whose
-// two outer lengths take two bytes, three bytes, or are left open (BER). A certificate, a public key or a PKCS #7 bundle opens otherwise.
-const B64_PFX_TWO = b`MI[I-L][A-Za-z0-9+/]{2}[AQgw]I` + b`BAzCC[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]GCSq` + b`GSIb3DQEHA[Q-v]`;
-const B64_PFX_THREE = b`MI[M-P][A-Za-z0-9+/]{3}[AEIMQUYcgkosw048]CAQ` + b`Mwg[w-z0-9+/][A-Za-z0-9+/]{3}[AQgw]YJ` + b`KoZIhvcNAQc[BC]`;
-const B64_PFX_OPEN = b`MIACAQ` + b`MwgAYJ` + b`KoZIhvcNAQc[BC]`;
-const B64_PFX = b`(?:` + [B64_PFX_TWO, B64_PFX_THREE, B64_PFX_OPEN].join('|') + b`)`;
+// the ones pkcs12-key-store reads in a file (RFC 7292: SEQUENCE, INTEGER 3, then an authSafe of PKCS #7 type data or signedData). Each of the two outer
+// lengths may take one byte, two to five, or be left open (BER), so the object id stands in any of base64's three alignments, 7 to 15 bytes in; the
+// pattern finds it there and opensPfx reads the bytes before it. A certificate, a public key or a PKCS #7 bundle opens otherwise.
+const B64_PFX_OID = [b`BgkqhkiG9` + b`w0BBw[E-L]`, b`[AEIMQUYcgkosw048]GCSq` + b`GSIb3DQEHA[Q-v]`, b`[AQgw]YJ` + b`KoZIhvcNAQc[BC]`];
+const B64_PFX = b`M[A-P][A-Za-z0-9+/]{7,18}?(?:` + B64_PFX_OID.join('|') + b`)`;
+function opensPfx(text) {
+  const x = Buffer.from(text, 'base64');
+  const past = (i) => i + 1 + (x[i] > 0x80 ? x[i] & 0x7f : 0); // the first byte after a length
+  const version = past(1);
+  return startsWith(x, version, [2, 1, 3, 0x30]) && startsWith(x, past(version + 4), PKCS7_CONTENT_OID);
+}
 // A whole PEM wrapped in base64 (a Kubernetes secret's tls.key, a CI variable): the run opens with the base64 of the five dashes and BEGIN, and
 // within 80 characters holds the base64 of " PRIVATE KEY" in one of base64's three alignments (the label before it decides which). A base64
 // certificate or public key holds none of the three. A run that starts inside a PEM rather than at its first dash is not read.
@@ -227,7 +237,7 @@ export const PATTERNS = Object.freeze([
   { name: 'wireguard-private-key', re: new RegExp(b`(?<![A-Za-z0-9_])` + WIREGUARD_HEAD + b`[ \t]*=[ \t]*[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=(?![A-Za-z0-9+/=])`) },
   { name: 'gnupg-private-key', re: new RegExp(GNUPG_OPEN + b`[ \t]*\(`) },
   { name: 'private-key-pem-base64', re: new RegExp(B64_PEM_HEAD + b`[A-Za-z0-9+/]{0,80}?(?:` + B64_PRIVATE_KEY.join('|') + ')') },
-  { name: 'pkcs12-key-store-base64', re: new RegExp(b`(?<![A-Za-z0-9+/])` + B64_PFX) },
+  { name: 'pkcs12-key-store-base64', re: new RegExp(b`(?<![A-Za-z0-9+/])` + B64_PFX), check: opensPfx },
 ]);
 
 // ------------------------------------------------------------ GENERIC ENTROPY
@@ -502,7 +512,7 @@ const GLOBAL = PATTERNS.map((p) => ({ ...p, re: new RegExp(p.re.source, `${p.re.
 // provider key inside a larger password silenced the password, which then never got a fingerprint
 // of its own. The price of the rule as it now stands is the safe direction: a secret-named value that is a
 // provider key plus extra characters reports twice, with two fingerprints.
-function matchLine(line) {
+function matchLine(line, generic = true) {
   const found = [];
   const spans = [];
   for (const p of GLOBAL) {
@@ -512,6 +522,7 @@ function matchLine(line) {
       spans.push([m.index, m.index + m[0].length]);
     }
   }
+  if (!generic) return found;
   // Sorted by start, with the running maximum of the ends, one binary search answers each value: O((N + M) log N) for N matches
   // and M values, where a compare against every span was O(N * M).
   spans.sort((a, b) => a[0] - b[0]);
@@ -546,24 +557,40 @@ export function _resetWorkCountForTests() { work.literal = 0; work.cover = 0; }
 // 64 bits of sha256 over file, pattern and value. Every pattern above requires a long
 // high-entropy body, so the fingerprint cannot be walked back to the value.
 export function fingerprint(file, pattern, value) {
-  return createHash('sha256').update(`${file}\0${pattern}\0${value}`).digest('hex').slice(0, 16);
+  return createHash('sha256').update(`${file}\0${pattern}\0`).update(KEPT_BYTE.test(value) ? bytesOfText(value) : value).digest('hex').slice(0, 16);
+}
+// A FINGERPRINT FOLLOWS THE BYTES. Decoded as UTF-8, every byte that is not UTF-8 becomes the one character U+FFFD, so two values that differ only in such
+// bytes (two canonical GnuPG keys, two Latin-1 passwords) shared one fingerprint, and one acknowledgement cleared both. So when a hit's value holds a
+// U+FFFD, the bytes are read again with each byte that is not UTF-8 kept as a character of its own (U+DC00 plus the byte), and the
+// fingerprint is taken from the value's own bytes. Every other text is read, and fingerprinted, as before.
+// FINGERPRINTS THAT MOVED, for a repository that committed an acknowledgement of one: a value that holds bytes that are not UTF-8.
+const KEPT_BYTE = /(?<![\ud800-\udbff])([\udc80-\udcff])/;
+const NOT_ASCII = /[\xc2-\xdf][\x80-\xbf]|\xe0[\xa0-\xbf][\x80-\xbf]|[\xe1-\xec\xee\xef][\x80-\xbf]{2}|\xed[\x80-\x9f][\x80-\xbf]|\xf0[\x90-\xbf][\x80-\xbf]{2}|[\xf1-\xf3][\x80-\xbf]{3}|\xf4[\x80-\x8f][\x80-\xbf]{2}|[\x80-\xff]/g;
+const textKeepingBytes = (bytes) => bytes.toString('latin1').replace(NOT_ASCII, (m) => (m.length > 1 ? Buffer.from(m, 'latin1').toString('utf8') : String.fromCharCode(0xdc00 + m.charCodeAt(0))));
+const bytesOfText = (text) => Buffer.concat(text.split(KEPT_BYTE).map((part, i) => (i % 2 ? Buffer.from([part.charCodeAt(0) - 0xdc00]) : Buffer.from(part))));
+// read(text) gives hits that still hold their value
+function readKeepingBytes(bytes, read) {
+  const hits = read(bytes.toString('utf8'));
+  return hits.some((h) => h.value.includes('\ufffd')) ? read(textKeepingBytes(bytes)) : hits;
 }
 
 // WHAT A LINE'S HIT TAKES FROM THE LINES AROUND IT. Two kinds of hit are not settled by their own line, so a text's lines are read together.
 // (1) A MARKER names a private key by its first line and says nothing of which key, so its fingerprint covers the key's body too: the long base64 or
 // hex runs after the marker, on its line and on the lines below while they read as a body (blank, one of the formats' header fields, or at most three
 // words with such a run), up to the next marker. An acknowledgement of one made-up key then does not clear another put in its place. A marker with no
-// body under it (a header named in prose) keeps the fingerprint of the marker alone. A canonical GnuPG key is binary, so its body is all that follows.
+// body under it (a header named in prose) keeps the fingerprint of the marker alone. A canonical GnuPG key is binary, so its body is all that follows, line ends as
+// they stand. A pushed hunk can hold a marker and not the body under it, so the push takes such a hit's fingerprint from the committed file
+// (markerFingerprints).
 const MARKERS = new Set(['private-key-pem', 'putty-private-key', 'ssh2-private-key', 'gnupg-private-key', 'private-key-pem-base64', 'pkcs12-key-store-base64']);
 const BODY_RUN = /[A-Za-z0-9+/]{16,}/g;
 const BODY_FIELD = /^(?:Proc-Type|DEK-Info|Encryption|Comment|Subject|Version|Hash|Charset|MessageID|(?:Public|Private)-Lines|Private-MAC|Key-Derivation|Argon2-[A-Za-z]+|Created|Key):/;
 const isBodyLine = (line) => { const t = line.trim(); return t === '' || BODY_FIELD.test(t) || (t.search(BODY_RUN) >= 0 && t.split(/\s+/, 4).length <= 3); };
-function markerBodies(lines, found) {
+function markerBodies(lines, found, raw) {
   const marked = found.map((list) => list.filter((h) => MARKERS.has(h.pattern)).sort((a, b) => a.at - b.at));
   marked.forEach((list, i) => list.forEach((h, j) => {
     const whole = /^\(\d/.test(h.value);
-    const text = [lines[i].slice(h.at + h.value.length, list[j + 1]?.at)];
-    if (j === list.length - 1) for (let k = i + 1; k < lines.length && !marked[k].length && (whole || isBodyLine(lines[k])); k++) text.push(lines[k]);
+    const text = [raw[i].slice(h.at + h.value.length, list[j + 1]?.at)];
+    if (j === list.length - 1) for (let k = i + 1; k < lines.length && !marked[k].length && (whole || isBodyLine(lines[k])); k++) text.push(raw[k]);
     const body = whole ? text.join('\n').trimEnd() : (text.join('\n').match(BODY_RUN) ?? []).join('\n');
     if (body) h.value += `\n${body}`;
   }));
@@ -571,60 +598,108 @@ function markerBodies(lines, found) {
 // (2) A JWK MEMBER is judged by the object it sits in. `"d"` is also an ordinary JSON name: its hit is dropped when its object is seen whole and
 // holds no `kty`, the member every JWK has (RFC 7517), and kept when the object is not seen whole (a pushed hunk, a cut). `"k"` is a key only beside
 // `"kty": "oct"` (a symmetric key, 128 bits or more: 22 characters), so it is reported only where both are read in one object. An object is what
-// stands between a brace and its match, braces inside double quotes not counted.
-const JWK_K = /"k"[ \t]*:/;
-const JWK_TOKEN = /"(kty|d|k)"[ \t]*:[ \t]*"([^"\\]*)"|"(?:[^"\\]|\\.)*"?|[{}]|\bkty\b/g;
-const JWK_D_MIN = 40, JWK_K_MIN = 22;
+// stands between a brace and its match, braces inside double quotes not counted. A name's value may stand on a later line. A name or a value written with
+// escapes is decoded before it is judged (RFC 8259: `"\u006bty"` is `"kty"`); an escape this reader does not decode, or one outside double quotes, could
+// spell any name, so its object is not seen whole.
+const JWK_NAME = /"(?:\\?[dk]|\\(?:u00|u\{0{0,4}|x)6[4bB]\}?)"[ \t]*(?::|$)/; // "d" or "k" in every spelling the reader decodes: without one there is nothing to judge
+const JWK_TOKEN = /"((?:[^"\\]|\\.)*)"?|\w+|[^\s\w]/g;
+const JWK_MIN = { d: 40, k: 22 };
+// The text of a quoted string, or null when it holds an escape this reader does not decode or a NUL byte.
+function unescaped(text) {
+  let known = !text.includes(NUL);
+  const out = text.replace(/\\(?:u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]{1,6})\}|x([0-9a-fA-F]{2})|([^]))/g, (m, u, p, x, c) => {
+    const code = parseInt(u ?? p ?? x ?? '', 16);
+    if (code <= 0x10ffff) return String.fromCodePoint(code);
+    if (c === undefined || /[0-9uxUN]/.test(c)) known = false;
+    return /[bfnrtv]/.test(c) ? ' ' : c;
+  });
+  return known ? out : null;
+}
 function jwkMembers(lines, found) {
-  if (!found.some((list) => list.some((h) => h.pattern === 'jwk-private-key')) && !lines.some((l) => JWK_K.test(l))) return;
-  const quiet = new Set(), loud = new Set();
-  const settle = (o, whole) => {
-    for (const { i, value } of o.d) (whole && !o.kty ? quiet : loud).add(`${i} ${value}`);
-    if (o.oct) for (const { i, value, at } of o.k) found[i].push({ pattern: 'jwk-private-key', value, at });
+  if (!found.some((list) => list.some((h) => h.pattern === 'jwk-private-key')) && !lines.some((l) => JWK_NAME.test(l))) return;
+  const seen = new Set(found.flatMap((list, i) => list.filter((h) => h.pattern === 'jwk-private-key').map((h) => `${i} ${h.at}`)));
+  const quiet = new Set();
+  const report = ({ i, at, value }) => { if (!seen.has(`${i} ${at}`)) found[i].push({ pattern: 'jwk-private-key', value, at }); };
+  const settle = (o, closed) => {
+    for (const h of o.d) if (closed && !o.odd && !o.kty) quiet.add(`${h.i} ${h.at}`); else report(h);
+    if (o.oct || (o.odd && !o.kty)) o.k.forEach(report);
   };
-  const open = () => ({ kty: false, oct: false, d: [], k: [] });
+  const open = () => ({ kty: false, oct: false, odd: false, d: [], k: [] });
   const stack = [open()]; // the first is what stands outside every object seen to open
+  let last = null, name = null; // the string just read, and the name whose value comes next, each { text, i, at }
   lines.forEach((line, i) => {
     for (const m of line.matchAll(JWK_TOKEN)) {
       const o = stack[stack.length - 1];
-      if (m[0] === '{') stack.push(open());
+      if (m[1] !== undefined || m[0] === 'kty') {
+        const text = m[1] === undefined ? m[0] : unescaped(m[1]);
+        if (text === 'kty') o.kty = true;
+        if (name?.text === 'kty') o.oct ||= text === 'oct' || text === null;
+        else if (JWK_MIN[name?.text] <= text?.length && /^[\w-]+$/.test(text) && m[0].endsWith('"')) {
+          const here = name.i === i;
+          o[name.text].push({ i, at: here ? name.at : m.index, value: here ? line.slice(name.at, m.index + m[0].length) : `"${name.text}": "${text}"` });
+        }
+        // a value can turn out to be the next name (`"jwk":` with a block under it, in YAML with quoted keys)
+        last = { text, i, at: m.index };
+        name = null;
+        continue;
+      } else if (m[0] === ':') {
+        if (last && last.text === null) o.odd = true;
+        name = last;
+        last = null;
+        continue;
+      } else if (m[0] === '{') stack.push(open());
       else if (m[0] === '}') { if (stack.length > 1) settle(stack.pop(), true); }
-      else if (m[1] === 'kty') { o.kty = true; if (m[2] === 'oct') o.oct = true; }
-      else if (m[0] === 'kty' || m[0] === '"kty"') o.kty = true;
-      else if (m[1] && m[2].length >= (m[1] === 'd' ? JWK_D_MIN : JWK_K_MIN) && /^[\w-]+$/.test(m[2])) o[m[1]].push({ i, value: m[0], at: m.index });
+      else if (m[0] === '\\') o.odd = true;
+      last = name = null;
     }
   });
   for (const o of stack) settle(o, false);
   found.forEach((list, i) => {
-    const kept = list.filter((h) => h.pattern !== 'jwk-private-key' || !quiet.has(`${i} ${h.value}`) || loud.has(`${i} ${h.value}`));
+    const kept = list.filter((h) => h.pattern !== 'jwk-private-key' || !quiet.has(`${i} ${h.at}`));
     if (kept.length < list.length) found[i] = kept;
   });
 }
-function readTogether(lines) {
-  const found = lines.map(matchLine);
-  markerBodies(lines, found);
+function readTogether(lines, raw = lines, generic = true) {
+  // with the generic rule left out, a line that holds no pattern's literal has nothing to match: most of a binary's lines
+  const found = lines.map((l) => (generic || !SPELL_GATE || SPELL_GATE.test(l) ? matchLine(l, generic) : []));
+  markerBodies(lines, found, raw);
   jwkMembers(lines, found);
   return found;
 }
 
-// The lines of one text (a file, a message, one hunk's added lines), each read as it stands and, when it holds a NUL and nulDrop is on, read again with
+// The lines of one text (a file, a message, one hunk's added lines), each read as it stands and, when it holds a NUL, read again with
 // every NUL removed. This second reading is an EXTRA pass, never the one that finds wide text: removing NULs can glue a wide character's ASCII-valued
 // byte onto a key (ใ is 43 0E in UTF-16LE, so "C" joins the token and the pattern misses it), so wide text is DECODED first (WIDE TEXT, below). A hit
-// here only ever refuses, acknowledgeable by its fingerprint like any other. A caller that holds the bytes turns the pass off for bytes the wide-text
-// rule does not read as wide text. One list of { pattern, value } a line.
-function readLines(lines, nulDrop = true) {
-  const found = readTogether(lines);
+// here only ever refuses, acknowledgeable by its fingerprint like any other. One list of { pattern, value } a line.
+// STRAY NUL (nulDrop 'stray', for bytes the wide-text rule does not read as wide text): a NUL byte inside a key in ordinary text hides it from the first
+// reading, so the second runs here too, for the provider patterns only (never the generic rule: a binary's bytes scatter their NULs, and dropping them
+// glues words into values), and it keeps only a match that had a NUL inside it and not one beside every character, which is a wide spelling, read below.
+// raw: the lines with their line ends as they stand, for a body that is binary. nulDrop false: no second reading.
+const withoutNul = (l) => l.split(NUL).join('');
+function readLines(lines, nulDrop = true, raw = lines) {
+  const found = readTogether(lines, raw);
   if (!nulDrop || !lines.some((l) => l.includes(NUL))) return found;
-  readTogether(lines.map((l) => l.split(NUL).join(''))).forEach((extra, i) => {
+  const stray = nulDrop === 'stray';
+  readTogether(lines.map(withoutNul), raw.map(withoutNul), !stray).forEach((extra, i) => {
     if (!lines[i].includes(NUL)) return;
     // a Set, not a scan of `found` per hit: a line of many distinct tokens (each NUL-separated) would otherwise cost the square of their count
     const seen = new Set(found[i].map((f) => `${f.pattern}${NUL}${f.value}`));
+    const inside = stray && extra.length ? nulsInside(lines[i]) : null;
     for (const h of extra) {
+      const length = h.value.split('\n', 1)[0].length; // less a marker's body
+      if (inside) { const n = inside(h.at, length); if (n === 0 || n >= length - 1) continue; }
       const k = `${h.pattern}${NUL}${h.value}`;
       if (!seen.has(k)) { seen.add(k); found[i].push(h); }
     }
   });
   return found;
+}
+// How many of a line's NULs stand between the first and the last of `length` characters from `at`, both counted in the line without its NULs.
+function nulsInside(line) {
+  const nuls = []; // for each NUL, how many other characters stand before it
+  for (let p = line.indexOf(NUL); p >= 0; p = line.indexOf(NUL, p + 1)) nuls.push(p - nuls.length);
+  const before = (n) => { let lo = 0, hi = nuls.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (nuls[mid] < n) lo = mid + 1; else hi = mid; } return lo; };
+  return (at, length) => before(at + length) - before(at + 1);
 }
 
 // The pattern NAMES that hit one line. Never the matched text.
@@ -702,11 +777,12 @@ function netrcLine(line, wait = false) {
   return { found, wait: NETRC_PASSWORD_LAST.test(line) || (wait && line[first] === '#') };
 }
 // The lines of one text read whole, as [{ i, pattern, value }] in line order: every line's own hits, then, in a .netrc file, its passwords.
-function readText(lines, file, nulDrop) {
+function readText(raw, file, nulDrop) {
+  const lines = raw.map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l));
   const out = [];
   const netrc = NETRC_FILE.test(file);
   let wait = false; // the next token of a .netrc file is a password's value
-  readLines(lines, nulDrop).forEach((found, i) => {
+  readLines(lines, nulDrop, raw).forEach((found, i) => {
     for (const { pattern, value } of found) out.push({ i, pattern, value });
     if (!netrc) return;
     const r = netrcLine(lines[i], wait);
@@ -715,18 +791,21 @@ function readText(lines, file, nulDrop) {
   });
   return out;
 }
-// Scan a whole text. hits: [{ line, pattern, fp }]. opts.nulDrop: false skips the NUL-removed second reading of each line (default on).
+// Scan a whole text. hits: [{ line, pattern, fp }]. opts.nulDrop: the NUL-removed second reading of each line (default on), 'stray' or false (readLines).
 export function scanText(text, file = '', opts = {}) {
-  return readText(String(text).split(/\r?\n/), file, opts.nulDrop !== false).map((h) => ({ line: h.i + 1, pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) }));
+  return named(readText(String(text).split('\n'), file, opts.nulDrop ?? true), file);
 }
+const named = (found, file) => found.map((h) => ({ line: h.i + 1, pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) }));
+// The same for bytes read as UTF-8.
+const scanUtf8 = (bytes, file, nulDrop) => named(readKeepingBytes(bytes, (text) => readText(text.split('\n'), file, nulDrop)), file);
 
 // ------------------------------------------------------------ WIDE TEXT (UTF-16, UTF-32)
 // A key written in UTF-16 or UTF-32 has a NUL beside every ASCII byte, so no reading of it as UTF-8 sees the key whole. Wide text is DECODED and
 // the decoded text scanned. THE RULE for "these bytes are wide text": they open with a byte-order mark (FF FE or FE FF for UTF-16, FF FE 00 00 or
 // 00 00 FE FF for UTF-32), or their NULs fall on a code unit's high-byte positions at least WIDE_SKEW times as often as on the other positions
 // (ASCII in UTF-16 puts its NUL on one byte parity; in UTF-32 on three of four positions), and number at least WIDE_MIN_NULS on each high-byte
-// position. Bytes that are not text scatter their NULs over every position, so neither the decoded readings nor the NUL-removed reading is run on
-// them and neither can add a hit to them; only the provider keys in their wide spellings are searched in such bytes (WIDE-SPELLED KEYS, below; a caller may ask for the plain spelling too, see PLAIN_SPELLING). A known gap: UTF-16 with no mark, dense with characters whose low byte is itself NUL now and then
+// position. Bytes that are not text scatter their NULs over every position, so the decoded readings are not run on
+// them and the NUL-removed reading looks only for a provider key with a stray NUL in it (STRAY NUL, above); beside it only the provider keys in their wide spellings are searched in such bytes (WIDE-SPELLED KEYS, below; a caller may ask for the plain spelling too, see PLAIN_SPELLING). A known gap: UTF-16 with no mark, dense with characters whose low byte is itself NUL now and then
 // (random CJK, about 1 in 256), puts enough NULs on the other parity to defeat the skew; a byte-order mark decides such a file.
 // Every run of bytes is decoded at every alignment in both byte orders: a blob can start with a stray byte, and a hunk of added lines starts
 // wherever git's line break fell (even inside a character whose low byte is 0x0A). A reading at a wrong alignment or order can only add a hit,
@@ -765,7 +844,7 @@ const SPELLINGS = [
 // (the binary-named case); the canon's scripts/secret-gate.mjs asks for it there. A run is WIDE_MIN_NULS or more printable characters, the floor of the wide spellings: no key the patterns accept is shorter (the shortest is 15). A key glued to a word character is refused by the start guard, as in text, so a length byte written as a letter hides the key. Limit: a key-shaped body of about 7 MiB or more throws RangeError in spelledHits (the 8 MiB cap holds twice the characters in this spelling), and a caller that asked for it must then fail closed.
 const PLAIN_SPELLING = { re: new RegExp(`${SPELL_CH}{${WIDE_MIN_NULS},}`, 'g'), w: 1, lead: 0 };
 const PLAIN_SPELLINGS = [...SPELLINGS, PLAIN_SPELLING];
-// The literal every match of each pattern holds, by pattern name (split like the patterns, so this file holds no key-shaped text). A run without any of
+// The literal every match of each pattern holds (the STRAY NUL reading asks it of a line too), by pattern name (split like the patterns, so this file holds no key-shaped text). A run without any of
 // them is skipped before the patterns run: most wide runs in a binary are its own strings. A pattern with no entry here turns the skip off for every
 // run, so a rule added to PATTERNS is never passed over here.
 const SPELL_LITERAL = {
@@ -1046,17 +1125,17 @@ function mergeWide(raw, readings, keyOf, lineOf) {
   for (const [k, w] of won) if (!inRaw.has(k)) out.push(w.list[0]);
   return out;
 }
-// Scan a whole blob from its bytes: the UTF-8 reading, as scanText reads it, with the NUL-removed second reading only when the rule reads the blob
-// as wide text; then each decoded reading of wide text, merged in by mergeWide (every hit at the decoded line where its bytes sit). Bytes the rule
+// Scan a whole blob from its bytes: the UTF-8 reading, as scanText reads it, with the whole NUL-removed second reading only when the rule reads the blob
+// as wide text (else its STRAY NUL part); then each decoded reading of wide text, merged in by mergeWide (every hit at the decoded line where its bytes sit). Bytes the rule
 // does not read as wide text give exactly the UTF-8 reading; wide text past WIDE_DECODE_MAX_BYTES gives the UTF-8 reading and a
 // WIDE_TOO_LARGE hit at line 1. hits: [{ line, pattern, fp }]
 export function scanBytes(bytes, file = '') {
   const boxes = keyContainerHits(bytes, file); // a binary key container is judged on the whole file's bytes, whatever else the file reads as
   const wide = wideKinds(bytes).length > 0;
   if (wide && bytes.length > WIDE_DECODE_MAX_BYTES) {
-    return [...boxes, ...scanText(bytes.toString('utf8'), file, { nulDrop: false }), { line: 1, pattern: WIDE_TOO_LARGE, fp: tooLarge(bytes, file) }];
+    return [...boxes, ...scanUtf8(bytes, file, false), { line: 1, pattern: WIDE_TOO_LARGE, fp: tooLarge(bytes, file) }];
   }
-  const hits = [...boxes, ...scanText(bytes.toString('utf8'), file, { nulDrop: wide })];
+  const hits = [...boxes, ...scanUtf8(bytes, file, wide || 'stray')];
   if (!wide) return [...hits, ...spelledHits(bytes, file)]; // Not wide text, so its keys are searched in their wide spellings, never decoded
   const layouts = wideLayouts(bytes);
   const breaks = [];
@@ -1135,15 +1214,15 @@ function scanPatchWide(bytes, opts) {
       else if (wideKinds(runBytes, mark.kinds).length && runBytes.length > WIDE_DECODE_MAX_BYTES) hits.push({ commit, file, line: start, pattern: WIDE_TOO_LARGE, fp: tooLarge(runBytes, file) });
       else {
         const decoded = wideTexts(runBytes, mark.kinds);
-        const texts = decoded.length ? [...decoded, runBytes.toString('utf8')] : [];
+        const read = decoded.length ? [...decoded.map((text) => scanText(text, file)), scanUtf8(runBytes, file, true)] : [];
         // the same rule as scanBytes. stop, when set, counts from the start of runBytes (the added lines of this run), never from the file: scope says so.
         if (!decoded.length) for (const h of spelledHits(runBytes, file)) hits.push({ commit, file, line: start + h.line - 1, pattern: h.pattern, fp: h.fp, ...(h.stop === undefined ? {} : { stop: h.stop, scope: 'run' }) });
         // With the committed file's line map, a decoded reading's line counts from the decoded line where the hunk starts, and the UTF-8 reading's
         // raw line is mapped as a whole; with none (a run that holds line 1, or a file with no mark) the lines are git's, as before
         const at = (raw) => (mark.lineOf ? mark.lineOf(raw) : raw);
-        texts.forEach((text, i) => {
-          const utf8 = i === texts.length - 1;
-          for (const h of scanText(text, file)) hits.push({ commit, file, line: utf8 ? at(start + h.line - 1) : at(start) + h.line - 1, pattern: h.pattern, fp: h.fp });
+        read.forEach((found, i) => {
+          const utf8 = i === read.length - 1;
+          for (const h of found) hits.push({ commit, file, line: utf8 ? at(start + h.line - 1) : at(start) + h.line - 1, pattern: h.pattern, fp: h.fp });
         });
       }
     }
@@ -1381,17 +1460,38 @@ export function keyContainerAt(prefix) {
 // and the caller's explicit choice (e.g. a path it knows is a genuine binary). A skip decided by a NAME alone is a hole: a text file
 // named like a binary carries its secrets past the scan. Decide "binary" from the content, with looksBinary above.
 // A patch held as BYTES (the caller's git(args, { buffer: true }) returned a Buffer) is also read as wide text, hunk by hunk; a patch held as a
-// string is read as it always was. opts.bomOf(commit, file) gives a file's committed mark ({ kinds } or { tooLarge }, each with `containers`, the key containers of the whole committed file; scanPushed supplies it). The wide reading adds only a key (by commit, file, pattern and fingerprint) the UTF-8 reading did not find.
+// string is read as it always was. opts.bomOf(commit, file) gives a file's committed mark ({ kinds } or { tooLarge }, each with `containers`, the key containers of the whole committed file; scanPushed supplies it). opts.treeHits(commit, file) gives scanBytes of the whole committed file, for markerFingerprints. The wide reading adds only a key (by commit, file, pattern and fingerprint) the UTF-8 reading did not find.
 export function scanPatch(patch, opts = {}) {
-  if (!Buffer.isBuffer(patch)) return scanPatchText(patch, opts, true);
-  const hits = scanPatchText(patch.toString('utf8'), opts, false);
+  const read = (nulDrop) => (text) => scanPatchText(text, opts, nulDrop);
+  const byBytes = Buffer.isBuffer(patch);
+  const hits = (byBytes ? readKeepingBytes(patch, read('stray')) : read(true)(String(patch))).map(({ value, ...h }) => ({ ...h, fp: fingerprint(h.file, h.pattern, value) }));
+  markerFingerprints(hits, opts.treeHits);
+  if (!byBytes) return hits;
   const key = (h) => `${h.commit} ${h.file} ${h.pattern} ${h.fp}`;
   const seen = new Set(hits.map(key));
-  for (const h of scanPatchWide(patch, opts)) if (!seen.has(key(h))) { seen.add(key(h)); hits.push(h); }
+  const wide = scanPatchWide(patch, opts);
+  markerFingerprints(wide, opts.treeHits);
+  for (const h of wide) if (!seen.has(key(h))) { seen.add(key(h)); hits.push(h); }
   return hits;
 }
+// A marker's fingerprint covers the body under it, and a hunk can add the marker alone (a header put above a body the commit left unchanged), so the push
+// would name another fingerprint than the tree. Each marker hit takes the fingerprint of its own place (line, pattern and order on the line) in the
+// committed file. Where the file shows none there the hunk's own stands, which an acknowledgement of the tree's does not clear.
+function markerFingerprints(hits, treeHits) {
+  if (typeof treeHits !== 'function') return;
+  const count = new Map();
+  for (const h of hits) {
+    if (!MARKERS.has(h.pattern)) continue;
+    const place = `${h.commit} ${h.file} ${h.line} ${h.pattern}`;
+    const n = count.get(place) ?? 0;
+    count.set(place, n + 1);
+    const same = treeHits(h.commit, h.file).filter((t) => t.line === h.line && t.pattern === h.pattern)[n];
+    if (same) h.fp = same.fp;
+  }
+}
 // nulDrop: the NUL-removed second reading of each added line; on for a patch held as a string (its bytes are gone, so the wide-text rule cannot
-// run), off for the UTF-8 reading of a patch held as bytes (scanPatchWide runs it on the hunks the rule reads as wide text).
+// run), 'stray' for the UTF-8 reading of a patch held as bytes (scanPatchWide runs it whole on the hunks the rule reads as wide text). Its hits still hold
+// their values: scanPatch, its one caller, turns each into a fingerprint.
 function scanPatchText(patch, opts, nulDrop) {
   const skip = typeof opts.skipFile === 'function' ? opts.skipFile : null;
   const hits = [];
@@ -1400,10 +1500,10 @@ function scanPatchText(patch, opts, nulDrop) {
   // run: the added lines of the current hunk, read as one text when it ends
   let commit = '', file = null, start = 0, inHeader = false, run = [];
   const flush = () => {
-    if (run.length) for (const h of readText(run, file, nulDrop)) hits.push({ commit, file, line: start + h.i, pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) });
+    if (run.length) for (const h of readText(run, file, nulDrop)) hits.push({ commit, file, line: start + h.i, pattern: h.pattern, value: h.value });
     run = [];
   };
-  for (const raw of String(patch).split('\n')) {
+  for (const raw of patch.split('\n')) {
     const l = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
     if (l.startsWith('\0COMMIT ')) { flush(); commit = l.slice(8).trim(); file = null; inHeader = false; continue; }
     if (l.startsWith('diff --git ') || l.startsWith('diff --cc ')) { flush(); file = null; inHeader = true; continue; }
@@ -1420,7 +1520,7 @@ function scanPatchText(patch, opts, nulDrop) {
       if (m) { flush(); start = Number(m[1]); inHeader = false; continue; }
     }
     if (inHeader) continue;
-    if (l.startsWith('+') && file !== null) run.push(l.slice(1));
+    if (raw.startsWith('+') && file !== null) run.push(raw.slice(1));
   }
   flush();
   return hits;
@@ -1556,6 +1656,16 @@ export function scanPushed(stdinText, git, opts = {}) {
     for (let i = head.indexOf(0x0a); i >= 0; i = head.indexOf(0x0a, i + 1)) breaks.push(i);
     return { kinds, containers, lineOf: decodedLineMap(head, breaks, { width: kinds[0] === 'utf32' ? 4 : 2, offset: 0, le: head[0] === 0xff }) };
   };
+  // The whole committed file's own hits, for markerFingerprints: one git call per file that holds a marker hit.
+  const trees = new Map();
+  const treeHits = (commit, file) => {
+    const spec = `${commit}:${file}`;
+    if (!trees.has(spec)) {
+      const blob = git([...NO_REPLACE, 'cat-file', 'blob', spec], { buffer: true });
+      trees.set(spec, Buffer.isBuffer(blob) ? scanBytes(blob, file) : scanText(blob, file));
+    }
+    return trees.get(spec);
+  };
   // FAIL CLOSED on a pushed object that is not a commit. `rev-list` returns NOTHING, with no error,
   // for a blob, a tree, or a tag of either, so a range scan would pass it unread
   // (`git tag x $(git hash-object -w secrets.env)` then a push). Every such ref is named in one
@@ -1594,7 +1704,7 @@ export function scanPushed(stdinText, git, opts = {}) {
       '--dst-prefix=b/', '--inter-hunk-context=0', '--format=%x00COMMIT %H', '--unified=0', '--text', '--no-color', '--no-ext-diff', '--no-textconv',
       '--diff-merges=first-parent', sha],
     { buffer: true });
-    const found = scanPatch(patch, { ...opts, bomOf }).map((h) => ({ ...h, kind: 'diff' }));
+    const found = scanPatch(patch, { ...opts, bomOf, treeHits }).map((h) => ({ ...h, kind: 'diff' }));
     for (const h of scanText(git(['-c', 'core.useReplaceRefs=false', 'show', '-s', '--encoding=UTF-8', '--format=%B', sha]), MESSAGE_LABEL.message)) {
       found.push({ commit: sha, file: null, line: h.line, pattern: h.pattern, fp: h.fp, kind: 'message' });
     }

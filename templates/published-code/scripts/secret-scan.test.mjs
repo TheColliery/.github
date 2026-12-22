@@ -6,6 +6,7 @@
 // fragments, so a scan of this file finds nothing, and no copy of it carries a usable key shape.
 import test, { after } from 'node:test';
 import assert from 'node:assert';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -2100,6 +2101,8 @@ test('a hex-only key of 32 or more characters under a secret name is found; a ha
 const keyLine = (head, n) => Buffer.concat([Buffer.from(head, 'latin1'), Buffer.from(Array.from({ length: n }, (_, i) => (i * 37 + 11) & 0xff))]).toString('base64');
 const PKCS7_OID = [0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07]; // 1.2.840.113549.1.7, without its last arc
 const base64Of = (head) => Buffer.from([...head, ...Array.from({ length: 60 }, (_, i) => (i * 37 + 11) & 0xff)]).toString('base64');
+// a DER or BER length: one byte, left open, then one to four bytes after the count
+const DER_LENGTHS = [[0x1f], [0x7f], [0x80], [0x81, 0xdc], [0x82, 9, 0xfc], [0x83, 1, 0x11, 0x6b], [0x84, 0, 1, 0x11, 0x6b]];
 test('every private-key container a developer can commit as text is found by its own marker, a made-up body included', () => {
   const DASH5 = '-'.repeat(5);
   const rows = [
@@ -2129,9 +2132,8 @@ test('every private-key container a developer can commit as text is found by its
     // the canonical form: every token led by its length
     ['gnupg-private-key', '(21:protected' + '-private-key(3:rsa(1:n257:'],
     ['gnupg-private-key', '(11:private' + '-key(3:ecc(5:curve7:Ed25519)'],
-    // a PKCS#12 store in base64 with no armour, its lengths in two bytes, in three, and left open (BER); id-data and id-signedData
-    ...[[0x30, 0x82, 9, 0xfc, 2, 1, 3, 0x30, 0x82, 9, 0xc2], [0x30, 0x83, 1, 0x11, 0x6b, 2, 1, 3, 0x30, 0x83, 1, 0x11, 0x20], [0x30, 0x80, 2, 1, 3, 0x30, 0x80]]
-      .flatMap((head) => [1, 2].map((type) => ['pkcs12-key-store-base64', 'CERT_PFX=' + base64Of([...head, ...PKCS7_OID, type, 0xa0, 0x5a])])),
+    // a PKCS#12 store in base64 with no armour: every form of each of its two lengths, id-data and id-signedData
+    ...DER_LENGTHS.flatMap((outer) => DER_LENGTHS.flatMap((inner) => [1, 2].map((type) => ['pkcs12-key-store-base64', 'CERT_PFX=' + base64Of([0x30, ...outer, 2, 1, 3, 0x30, ...inner, ...PKCS7_OID, type, 0xa0, 0x5a])]))),
     // the PEM header's word list: a digit word, two words, and the BLOCK of OpenPGP armour
     ['private-key-pem', DASH5 + 'BEGIN TSS2 PRIVATE KEY' + DASH5],
     ['private-key-pem', DASH5 + 'BEGIN SSH2 ENCRYPTED PRIVATE KEY' + DASH5],
@@ -2156,6 +2158,9 @@ test('every private-key container a developer can commit as text is found by its
     // a certificate, a PKCS #7 bundle and a key-less SEQUENCE in base64 are not a PKCS#12 store; a length that is not the token's is not GnuPG's
     'data: ' + base64Of([0x30, 0x82, 3, 0x10, 0x30, 0x82, 2, 0x10, 0xa0, 3, 2, 1, 2]), 'data: ' + base64Of([0x30, 0x82, 3, 0x10, ...PKCS7_OID, 2, 0xa0, 0x82, 3, 1]),
     'data: ' + base64Of([0x30, 0x82, 9, 0xfc, 2, 1, 1, 0x30, 0x82, 9, 0xc2, ...PKCS7_OID, 1, 0xa0, 0x5a]), '(12:private' + '-key(3:rsa', '(10:public' + '-key(3:rsa',
+    // the object id is there, but not where a store has it: another version, another tag, a byte too many before it, another content type
+    ...DER_LENGTHS.flatMap((n) => [[0x30, ...n, 2, 1, 1, 0x30, ...n, ...PKCS7_OID, 1], [0x30, ...n, 2, 1, 3, 0x31, ...n, ...PKCS7_OID, 1], [0x30, ...n, 2, 1, 3, 0x30, ...n, 0, ...PKCS7_OID, 1], [0x30, ...n, 2, 1, 3, 0x30, ...n, ...PKCS7_OID, 5]])
+      .map((head) => 'data: ' + base64Of([...head, 0xa0, 0x5a])),
     'a PuTTY key file opens with PuTTY-User-Key-File and a version', '"d": "short"', 'nsec1 is the prefix of a Nostr secret',
     // a certificate or a public key wrapped in base64 is public
     ...['CERTIFICATE', 'PUBLIC KEY'].map((label) => 'tls.crt: ' + Buffer.from(DASH5 + 'BEGIN ' + label + DASH5 + '\nMIIEmadeup').toString('base64')),
@@ -2222,7 +2227,7 @@ test('a JWK member is judged by the object it sits in, in the tree and in a push
   assert.deepStrictEqual(lines(`{"kty": "EC", ${d}}`), at(1));
   assert.deepStrictEqual(lines(`{\n  ${d},\n  "x": "{",\n  "kty": "OKP"\n}`), at(2), 'the "kty" after it, a brace in a string between');
   assert.deepStrictEqual(lines(`const jwk = { kty, crv, ${d} };`), at(1), 'a "kty" with no quotes');
-  assert.deepStrictEqual(lines(`{"a": {${d}}, "keys": [{"kty": "EC", ${d}}]}`), [...at(1), ...at(1)], 'one value in two objects of one line: both are reported, never neither');
+  assert.deepStrictEqual(lines(`{"a": {${d}}, "keys": [{"kty": "EC", ${d}}]}`), at(1), 'one value in two objects of one line: the one in the JWK is reported');
   // an object that is not seen whole keeps its hit
   for (const text of [d, `{\n  ${d}\n`, `${d}\n}`]) assert.deepStrictEqual(lines(text).length, 1, 'an object cut open');
   // "k" is a key only beside "kty": "oct"
@@ -2230,6 +2235,15 @@ test('a JWK member is judged by the object it sits in, in the tree and in a push
   assert.deepStrictEqual(lines(`{\n  ${k},\n  "alg": "HS256",\n  ${oct}\n}`), at(2));
   assert.deepStrictEqual(lines(`{${oct}, "k": "${pickFrom(B64URL_ALPHA, 22)}"}`), at(1), 'a 128-bit key');
   for (const text of [`{${k}}`, `{"kty": "EC", ${k}}`, `{${oct}, "in": {${k}}}`, `{${oct}, "k": "${pickFrom(B64URL_ALPHA, 21)}"}`, `{${oct}, "k": "a value with spaces in it"}`]) assert.deepStrictEqual(lines(text), [], 'not a symmetric key');
+  // a name's value may stand on a later line, whatever the line ends
+  for (const nl of ['\n', '\r\n']) {
+    assert.deepStrictEqual(lines(['{', '  "kty":', '    "oct",', '  ' + k, '}'].join(nl)), at(4), 'the "oct" under its name');
+    assert.deepStrictEqual(lines(['{', '  "kty"', '    :', '', '    "oct",', '  ' + k, '}'].join(nl)), at(6), 'its colon too');
+  }
+  assert.deepStrictEqual(lines(`{${oct}, "k":\n  ${k.slice(5)}\n}`), at(2), 'a "k" under its name');
+  assert.deepStrictEqual(lines(`{"kty": "EC", "d":\n  ${d.slice(5)}\n}`), at(2), 'a "d" under its name');
+  for (const text of [`{"id": 1, "d":\n  ${d.slice(5)}\n}`, `{"kty": 5,\n  "oct": 1, ${k}}`, `{"kty": "EC" "oct", ${k}}`, `{"kty": ["oct"], ${k}}`, `{"kty":\n{"a": "oct"}, ${k}}`, `{"a": {"kty":}\n"oct", ${k}}`, `{"a": ["kty"], b: "oct", ${k}}`, `{"kty": "oct", ${k.slice(0, -1)}\n}`, `{"kty": "EC", "d":\n  ${d.slice(5, -1)}\n}`]) assert.deepStrictEqual(lines(text), [], 'not that name\'s value: ' + text.slice(0, 24));
+  assert.deepStrictEqual(lines(`"jwk":\n  ${oct}\n  ${k}`), at(3), 'YAML with quoted keys: the string under a name is itself a name');
   // the push reads one hunk's added lines as one text, with the tree's line and fingerprint
   const body = ['{', '  ' + k + ',', '  ' + oct, '}'];
   const [hit] = scanPatch(added('a.json', 7, ...body));
@@ -2239,6 +2253,122 @@ test('a JWK member is judged by the object it sits in, in the tree and in a push
   assert.deepStrictEqual(scanPatch(added('a.json', 1, '{', '  ' + d, '}')), [], 'an object pushed whole with no "kty"');
   // a UTF-16 file is read the same way
   assert.strictEqual(scanLib.scanBytes(Buffer.from('\ufeff' + body.join('\r\n'), 'utf16le'), 'a.json').length, 1);
+});
+
+test('a JWK member name written with an escape is read as the name it is; an escape the reader does not decode leaves the object not seen whole', () => {
+  const E = String.fromCharCode(92);
+  const lines = (text) => scanLib.scanBytes(Buffer.from(text), 'a.json').map((h) => `${h.line}:${h.pattern}`);
+  const hit = ['1:jwk-private-key'];
+  const v = '"' + pickFrom(B64URL_ALPHA, 43) + '"', d = '"d": ' + v, k = '"k": ' + v;
+  const every = (name) => [...name].map((c) => E + 'u00' + c.charCodeAt(0).toString(16)).join('');
+  // JSON's own escape in either letter case, on one letter or on all, and the escapes of the languages JSON is pasted into
+  for (const kty of [E + 'u006bty', E + 'u006Bty', 'k' + E + 'u0074y', every('kty'), E + 'x6bty', E + 'u{6b}ty', E + 'u{00006b}ty', E + 'kty', E + '153ty', E + 'U0000006bty', E + 'N{LATIN SMALL LETTER K}ty', E + 'u{110000}ty', E + 'u6b', 'k' + cc(0) + 'ty']) {
+    assert.deepStrictEqual(lines(`{"${kty}": "EC", ${d}}`), hit, JSON.stringify(kty) + ' beside a "d"');
+    assert.deepStrictEqual(lines(`{${k}, "${kty}": "oct"}`), hit, JSON.stringify(kty) + ' beside a "k"');
+  }
+  assert.deepStrictEqual(lines(`{"${every('kty')}": "EC", ${k}}`), [], 'a "kty" that is read and says another type');
+  assert.deepStrictEqual(lines(`{"kty": "EC", "${every('d')}": ${v}}`), hit, 'an escaped "d"');
+  for (const [c, hex] of [['d', '64'], ['k', '6b'], ['k', '6B']]) for (const name of [E + 'u00' + hex, E + 'u{' + hex + '}', E + 'u{0000' + hex + '}', E + 'x' + hex, E + c]) {
+    assert.deepStrictEqual(lines(`{"kty": "oct", "${name}"\n: ${v}}`), ['2:jwk-private-key'], name);
+  }
+  assert.deepStrictEqual(lines(`{"kty": "oct", "${every('k')}": ${v}}`), hit, 'an escaped "k"');
+  for (const oct of [every('oct'), E + '157ct']) assert.deepStrictEqual(lines(`{"kty": "${oct}", ${k}}`), hit, 'an escaped "oct"');
+  assert.deepStrictEqual(lines(`{"kty": "EC", "d": "${E}u0041${v.slice(1)}}`), hit, 'an escape in the value');
+  assert.deepStrictEqual(lines(`{${E}u006bty: 'EC', ${d}}`), hit, 'an escape in a bare name');
+  assert.deepStrictEqual(lines(`{"a": 1, "${every('d')}": ${v}}`), [], 'an escaped "d" in an object with no "kty"');
+  // an escaped name that is read and is another name settles nothing: the object is still seen whole
+  for (const name of [`a${E}"b`, `a${E}${E}b`, `caf${E}u00e9`, `k${E}ty`, `a${E}/b`]) assert.deepStrictEqual(lines(`{"${name}": 1, ${d}}`), [], name);
+  // the escape sits in an outer object: the inner one is whole and holds no "kty"
+  assert.deepStrictEqual(lines(`{"${E}153ty": "EC", "in": {${d}}}`), []);
+  assert.deepStrictEqual(lines(`{"re": "${E}153", ${d}}`), [], 'an undecoded escape in a value names nothing');
+  // the push reads it as the tree does
+  const text = `{"${E}u006bty": "EC", ${d}}`;
+  assert.deepStrictEqual(scanPatch(added('a.json', 1, text)).map((h) => h.fp), scanText(text, 'a.json').map((h) => h.fp));
+});
+
+test('a fingerprint follows a value\'s own bytes where they are not UTF-8, in the tree and in the push', () => {
+  const file = (name, bytes) => Buffer.from(added(name, 1, ...bytes.toString('latin1').split('\n')), 'latin1');
+  const canonical = (secret) => Buffer.concat([Buffer.from('(11:private' + '-key(3:ecc(1:d32:'), Buffer.from(secret, 'latin1'), Buffer.from(')))')]);
+  const named = (tail) => Buffer.concat([Buffer.from('api_' + 'key = "' + mixed(24)), Buffer.from(tail, 'latin1'), Buffer.from('"')]);
+  const filler = named('');
+  const latin = (tail) => Buffer.concat([filler.subarray(0, -1), Buffer.from(tail, 'latin1'), Buffer.from('"')]);
+  const pairs = {
+    'two keys in high bytes': [canonical('\xf0'.repeat(32)), canonical('\xf1'.repeat(32))],
+    'a cut character': [canonical('\xe0\xb8'), canonical('\xe0\xb9')],
+    'an overlong form and a surrogate': [canonical('\xc0\x80'), canonical('\xed\xa0\x80')],
+    'overlong forms of three bytes': [canonical('\xe0\x80\x80'), canonical('\xe0\x81\x80')],
+    'overlong forms of four bytes': [canonical('\xf0\x80\x80\x80'), canonical('\xf0\x81\x80\x80')],
+    'past the last code point': [canonical('\xf4\x90\x80\x80'), canonical('\xf4\x90\x80\x81')],
+    'a real U+FFFD and a broken byte': [canonical('\xef\xbf\xbd'), canonical('\xff')],
+    'one line end': [canonical('ab\r\ncd'), canonical('ab\ncd')],
+    'two Latin-1 values': [latin('\xe4'), latin('\xf6')],
+  };
+  for (const [what, two] of Object.entries(pairs)) {
+    const [a, b] = two.map((bytes) => scanLib.scanBytes(bytes, 'k').map((h) => h.fp));
+    assert.deepStrictEqual([a.length, b.length], [1, 1], what);
+    assert.notStrictEqual(a[0], b[0], what);
+    two.forEach((bytes, i) => assert.deepStrictEqual(scanPatch(file('k', bytes)).map((h) => h.fp), [a, b][i], what + ': the push names it as the tree does'));
+  }
+  // text that is UTF-8 keeps the fingerprint of its characters, one that holds a real U+FFFD or a character outside the first plane too
+  for (const tail of ['', '\ufffd', '\u{1f480}', '\u0e01']) {
+    const value = filler.toString().slice('api_key = "'.length, -1) + tail;
+    assert.strictEqual(scanLib.scanBytes(Buffer.from('api_' + 'key = "' + value + '"'), 'k')[0].fp, createHash('sha256').update('k\0generic-high-entropy-assignment\0' + value).digest('hex').slice(0, 16));
+  }
+  // every byte sequence reads back to itself, so no two of them can share one
+  let x = 7;
+  const noise = Buffer.from(Array.from({ length: 4096 }, () => (x = (x * 1103515245 + 12345) & 0x7fffffff) >> 16 & 0xff).filter((n) => n !== 10 && n !== 13 && n !== 0));
+  const fp = createHash('sha256').update(Buffer.concat([Buffer.from('k\0gnupg-private-key\0(11:private' + '-key(\n'), noise, Buffer.from(')')])).digest('hex').slice(0, 16);
+  assert.strictEqual(scanLib.scanBytes(Buffer.concat([Buffer.from('(11:private' + '-key('), noise, Buffer.from(')')]), 'k').find((h) => h.pattern === 'gnupg-private-key').fp, fp);
+});
+
+test('a header pushed above a body the commit left unchanged is named as the tree names it', () => {
+  const D = '-'.repeat(5), head = D + 'BEGIN ' + 'PRIVATE KEY' + D, end = D + 'END ' + 'PRIVATE KEY' + D;
+  const [b1, b2] = [pickFrom(B62_ALPHA, 64), pickFrom(B62_ALPHA, 64)];
+  const text = [head, b1, end, 'x ' + head + ' ' + b2.slice(0, 20) + ' ' + head, b2, end].join('\n');
+  const tree = scanText(text, 'k');
+  assert.deepStrictEqual(tree.map((h) => h.line), [1, 4, 4]);
+  const patch = ['\0COMMIT ' + 'c'.repeat(40), 'diff --git a/k b/k', '--- a/k', '+++ b/k', '@@ -0,0 +1 @@', '+' + head, '@@ -2,0 +4 @@', '+' + text.split('\n')[3], ''].join('\n');
+  const asked = [];
+  const treeHits = (commit, file) => { asked.push(commit.slice(0, 3) + file); return tree; };
+  for (const p of [patch, Buffer.from(patch)]) assert.deepStrictEqual(scanPatch(p, { treeHits }).map((h) => [h.line, h.fp]), tree.map((h) => [h.line, h.fp]));
+  assert.deepStrictEqual([...new Set(asked)], ['ccck']);
+  assert.notStrictEqual(scanPatch(patch)[0].fp, tree[0].fp, 'a caller that cannot read the committed file still gets the hit, under its own fingerprint');
+  assert.strictEqual(scanPatch(patch, { treeHits: () => [] }).length, 3, 'a file that shows no such hit there takes nothing away');
+  // a hit that is no marker asks for no file
+  scanPatch(added('a.txt', 1, SAMPLES['aws-access-key-id']), { treeHits: () => assert.fail('no marker, no read') });
+});
+
+test('a provider key with a stray NUL inside it is found in text the wide-text rule does not read; a secret-named value holds its NUL, and a wide spelling is still one hit', () => {
+  const N = cc(0);
+  const patchOf = (bytes) => Buffer.concat([Buffer.from(added('s.txt', 1, '').slice(0, -1)), bytes, Buffer.from('\n')]);
+  const both = (bytes) => [scanLib.scanBytes(bytes, 's.txt'), scanPatch(patchOf(bytes))].map((hits) => hits.map((h) => h.pattern + ' ' + h.fp));
+  const id = (k, name) => [name + ' ' + fingerprint('s.txt', name, k)];
+  for (const name of ['aws-access-key-id', 'github-token', 'stripe-live-key', 'google-api-key', 'private-key-pem']) {
+    const key = SAMPLES[name];
+    for (const cut of [1, 5, key.length - 1]) for (const nuls of [N, N + N]) {
+      const [tree, push] = both(Buffer.from('id ' + key.slice(0, cut) + nuls + key.slice(cut) + ' x'));
+      for (const got of [tree, push]) assert.ok(got.includes(id(key, name)[0]), `${name} cut at ${cut}, named as the key without the NUL is`);
+    }
+  }
+  const aws = SAMPLES['aws-access-key-id'];
+  // every other character: still not a wide spelling, which has one beside each
+  assert.deepStrictEqual(both(Buffer.from('id ' + aws.replace(/(..)(?=.)/g, '$1' + N))), [id(aws, 'aws-access-key-id'), id(aws, 'aws-access-key-id')]);
+  // a whole key beside a NUL is one hit, and a second key on the line keeps its own
+  assert.deepStrictEqual(both(Buffer.from(N + aws + N + ' ' + N)), [id(aws, 'aws-access-key-id'), id(aws, 'aws-access-key-id')]);
+  const other = aws.slice(0, -1) + 'Q';
+  assert.strictEqual(both(Buffer.from(aws + ' ' + other.slice(0, 9) + N + other.slice(9)))[0].length, 2);
+  // a key whose letters only meet when a NUL goes, glued to a word, is refused as it is anywhere
+  assert.deepStrictEqual(both(Buffer.from('x' + N + 'y' + aws)), [[], []]);
+  // the generic rule reads a NUL as a character of the value (as before), and never reads one away: a name cut by one stays another name
+  const value = mixed(12) + N + mixed(12);
+  assert.deepStrictEqual(both(Buffer.from('api_' + 'key = "' + value + '"')), [id(value, 'generic-high-entropy-assignment'), id(value, 'generic-high-entropy-assignment')]);
+  assert.deepStrictEqual(both(Buffer.from('api_k' + N + 'ey = "' + mixed(24) + '"')), [[], []]);
+  // a key in a wide spelling, in a file no rule reads as wide text, is the spelling search's one hit
+  const spelt = Buffer.from('id ' + aws + ' x', 'utf16le');
+  for (const wide of [spelt, Buffer.from(spelt).swap16()]) assert.strictEqual(both(Buffer.concat([Buffer.from(N + 'a' + N + 'bc' + N), wide, Buffer.from('\n' + ('q' + N + 'qq' + N).repeat(40))]))[0].length, 1);
+  // a marker the plain reading found is not reported again under another body when a NUL stands before it, or in the body
+  const D = '-'.repeat(5), pem = [D + 'BEGIN ' + 'PRIVATE KEY' + D, pickFrom(B62_ALPHA, 64), pickFrom(B62_ALPHA, 20) + N + pickFrom(B62_ALPHA, 20)].join('\n');
+  for (const before of ['', N]) assert.strictEqual(both(Buffer.from(before + pem))[0].length, 1);
 });
 
 test('a private key found by its marker is fingerprinted with the body under it: an acknowledged example does not clear a key put in its place', () => {

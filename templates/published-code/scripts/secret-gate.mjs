@@ -100,7 +100,8 @@ const WIDE_SKEW = 4;
 // balancing each other). The scanner's own search for those spellings (spelledProbe, passed in by the caller, never restated here) is fed every byte of the stream at its blob
 // offset beside the totals; a blob is read again only when it found a provider key, so an honest binary is never read twice or scanned as text.
 const newCounts = (newProbe) => ({ z: [0, 0, 0, 0], spelled: newProbe ? newProbe() : null });
-const spelledKey = (c) => { if (!c.spelled) return false; c.spelled.end(); return c.spelled.found(); };
+// A probe that throws has not said the blob holds no key: the blob is read again, where the whole search answers, or names it when it throws too
+const spelledKey = (c) => { if (!c.spelled) return false; try { c.spelled.end(); return c.spelled.found(); } catch { return true; } };
 const wideByCounts = ({ z }) => {
   const even = z[0] + z[2];
   const odd = z[1] + z[3];
@@ -116,7 +117,7 @@ const countNuls = (c, piece, offset) => {
     const nul = piece[i] === 0;
     if (nul) c.z[(offset + i) & 3]++;
   }
-  if (c.spelled) c.spelled.feed(piece, offset);
+  if (c.spelled) { try { c.spelled.feed(piece, offset); } catch { c.spelled = { feed() {}, end() {}, found: () => true }; } }
 };
 function readBlobs(shas, probe, looksBinary, nameOf = new Map(), newProbe = null) {
   const ids = [...new Set(shas)];
@@ -201,21 +202,21 @@ function readBlobs(shas, probe, looksBinary, nameOf = new Map(), newProbe = null
   });
 }
 
-// How many pushed refs were read whole: a new ref, or one whose remote sha this clone does not hold, with no tracking ref to measure it against. The
-// scanner decides each ref's range (rangeArgs); this asks git only whether the refs that range leaves out exist.
+// The local shas of the pushed refs that were read whole, one entry a ref: a new ref, or one whose remote sha this clone does not hold, with no tracking ref to
+// measure it against. The scanner decides each ref's range (rangeArgs); this asks git only whether the refs that range leaves out exist.
 function wholeHistoryRefs(scan, stdin, remote, bareUrl) {
-  if (typeof scan.rangeArgs !== 'function' || typeof scan.parsePushRefs !== 'function' || typeof scan.holdsCommit !== 'function') return 0; // an older scanner copy
+  if (typeof scan.rangeArgs !== 'function' || typeof scan.parsePushRefs !== 'function' || typeof scan.holdsCommit !== 'function') return []; // an older scanner copy
   const has = scan.holdsCommit(gitIn);
-  let unmeasured = 0;
-  let toWhole = 0;
+  const unmeasured = [];
+  const whole = [];
   for (const ref of scan.parsePushRefs(stdin)) {
     const range = scan.rangeArgs(ref, has, remote, bareUrl);
     if (!range) continue;
-    if (range.length === 1 && range[0] === ref.localSha) toWhole++;
-    else if (range[1] === '--not') unmeasured++;
+    if (range.length === 1 && range[0] === ref.localSha) whole.push(ref.localSha);
+    else if (range[1] === '--not') unmeasured.push(ref.localSha);
   }
-  if (unmeasured && !gitIn(['for-each-ref', '--count=1', '--format=%(refname)', remote ? `refs/remotes/${remote}/` : 'refs/remotes/']).trim()) toWhole += unmeasured;
-  return toWhole;
+  if (unmeasured.length && !gitIn(['for-each-ref', '--count=1', '--format=%(refname)', remote ? `refs/remotes/${remote}/` : 'refs/remotes/']).trim()) whole.push(...unmeasured);
+  return whole;
 }
 
 async function main() {
@@ -284,8 +285,9 @@ async function main() {
   const cutRuns = new Set();
   const keep = (h, where, acks) => {
     if (scan.SPELL_INCOMPLETE && h.pattern === scan.SPELL_INCOMPLETE) cutRuns.add(`${where} (read stopped at byte ${h.stop}${h.scope === 'run' ? ' of that run of added lines' : ''})`);
-    else if (acks.has(h.fp)) acked++;
+    else if (acks.has(h.fp)) { acked++; return false; }
     else (h.pattern === scan.WIDE_TOO_LARGE ? tooLargeHits : hits).add(`${where} ${h.pattern} (fp ${h.fp})`);
+    return true; // it refuses
   };
   const headAcks = acksAt('HEAD');
 
@@ -295,6 +297,8 @@ async function main() {
   const spelledOf = (b, name) => (typeof scan.spelledHits === 'function' ? scan.spelledHits(b, name, PLAIN) : []); // a scanner copy from before the spelling search has none
   const newProbe = typeof scan.spelledProbe === 'function' ? () => scan.spelledProbe(PLAIN) : null;
   const containersOf = (b, name) => (typeof scan.keyContainerHits === 'function' ? scan.keyContainerHits(b, name) : []); // nor one from before the key-container rule
+  // a search can throw (a plain key-shaped run of some 7 MiB overflows the pattern's own stack): refused by name, never passed
+  const notSearched = (name, e) => `${esc(name)} could not be searched for keys (${e && e.name ? e.name : 'error'}), so it was NOT scanned; keep the file out of the repository`;
   const unreadable = [];
   const wanted = tracked.filter((e) => e.mode !== '160000'); // a gitlink is a submodule commit, not a file
   let blobs = null;
@@ -309,8 +313,8 @@ async function main() {
       const first = await readBlobs(wanted.map((e) => e.sha), probe, prefixBinary, nameOf, newProbe);
       // A blob whose NUL totals read as wide text is read again, one at a time, and judged on its whole bytes. It is text by the gate's own rule, so the held-bytes
       // ceiling binds it as it binds text: the first read's buffers and every earlier re-read's count against the same ceiling, and one that cannot be held is a
-      // FAIL line that names it, never a skip as binary (a wide file past the ceiling passed unscanned). The results are staged and become `blobs` only when every
-      // re-read has come back, so a re-read that fails leaves no half-read map behind: the tree is then reported NOT scanned and nothing of it is.
+      // FAIL line that names it, never a skip as binary (a wide file past the ceiling passed unscanned). A re-read that fails, or a search of it that throws, is
+      // a FAIL line that names that file too, and every other file is still read: one unread file must not hide what the others hold.
       const staged = new Map(first);
       let heldNow = 0;
       for (const v of first.values()) if (Buffer.isBuffer(v)) heldNow += v.length;
@@ -322,14 +326,23 @@ async function main() {
           continue;
         }
         let again;
-        try { again = (await readBlobs([id], new Set(), prefixBinary, nameOf)).get(id); } catch (e) { throw Object.assign(e ?? new Error('cat-file error'), { rereadOf: nameOf.get(id) || id }); } // the line names the file whose re-read failed
-        const kept = again && !scan.wideKinds(again).length && !spelledOf(again, nameOf.get(id) || '').length ? BINARY_BLOB : again;
+        try { again = (await readBlobs([id], new Set(), prefixBinary, nameOf)).get(id); } catch (e) {
+          fails.push(`git could not re-read ${esc(nameOf.get(id) || id)} (${e && e.code ? e.code : 'cat-file error'}), so it was NOT scanned`);
+          staged.set(id, BINARY_BLOB); // failed by name, as above
+          continue;
+        }
+        let kept;
+        try { kept = again && !scan.wideKinds(again).length && !spelledOf(again, nameOf.get(id) || '').length ? BINARY_BLOB : again; } catch (e) {
+          fails.push(notSearched(nameOf.get(id) || id, e));
+          staged.set(id, BINARY_BLOB);
+          continue;
+        }
         staged.set(id, kept);
         if (Buffer.isBuffer(kept)) heldNow += kept.length;
       }
       blobs = staged;
     } catch (e) {
-      fails.push(e && e.code === 'EHELD' ? `${e.message}; the tree was NOT scanned. Keep the file out of the repository, or track it with Git LFS` : `git could not ${e && e.rereadOf ? `re-read ${esc(e.rereadOf)}` : 'read the staged files'} (${e && e.code ? e.code : 'cat-file error'}); the tree was NOT scanned`);
+      fails.push(e && e.code === 'EHELD' ? `${e.message}; the tree was NOT scanned. Keep the file out of the repository, or track it with Git LFS` : `git could not read the staged files (${e && e.code ? e.code : 'cat-file error'}); the tree was NOT scanned`);
     }
   }
   // A binary-looking NAME only marks a blob for the content probe: it is skipped when its bytes are binary too (a NUL in its first bytes,
@@ -345,13 +358,14 @@ async function main() {
     // Such a blob reached here only because it holds a provider key (plain or wide-spelled) or opens like a key container; only those two searches run on it, never the text rules, so its noise draws no hit
     if (BINARY.test(e.name) && scan.looksBinary(bytes) && !scan.wideKinds(bytes).length) {
       let found;
-      // the search can throw (a plain key-shaped run of some 7 MiB overflows the pattern's own stack): refused by name, never passed
-      try { found = [...containersOf(bytes, e.name), ...spelledOf(bytes, e.name)]; } catch (err) { fails.push(`${esc(e.name)} could not be searched for keys (${err && err.name ? err.name : 'error'}), so it was NOT scanned; keep the file out of the repository`); return; }
+      try { found = [...containersOf(bytes, e.name), ...spelledOf(bytes, e.name)]; } catch (err) { fails.push(notSearched(e.name, err)); return; }
       for (const h of found) keep(h, `tree ${esc(e.name)}:${h.line}`, headAcks);
       return;
     }
+    let read;
+    try { read = scan.scanBytes(bytes, e.name); } catch (err) { fails.push(notSearched(e.name, err)); return; }
     scanned++;
-    for (const h of scan.scanBytes(bytes, e.name)) keep(h, `tree ${esc(e.name)}:${h.line}`, headAcks);
+    for (const h of read) keep(h, `tree ${esc(e.name)}:${h.line}`, headAcks);
   });
   if (unreadable.length) fails.push(`${unreadable.length} tracked file(s) could not be read, so were NOT scanned: ${unreadable.slice(0, 3).join('; ')}`);
   // The refusal stands, and it says it is about the path, not a key, and how to rename such a path in the index. git mv cannot name it (its
@@ -377,19 +391,20 @@ async function main() {
       const stdin = fs.readFileSync(0, 'utf8');
       const r = scan.scanPushed(stdin, gitIn, { remote, bareUrl });
       const whole = wholeHistoryRefs(scan, stdin, remote, bareUrl);
-      const kept = () => hits.size + tooLargeHits.size + cutRuns.size;
-      const before = kept();
+      let refusedWhole = false; // a hit under a ref read whole refuses the push
       const place = { diff: (h) => `${esc(h.file)}:${h.line}`, message: (h) => `(commit message):${h.line}`, tag: (h) => `(tag message):${h.line}` };
-      for (const h of r.hits) keep(h, `pushed ${h.commit.slice(0, 12)} ${place[h.kind](h)}`, acksAt(h.refSha));
+      for (const h of r.hits) if (keep(h, `pushed ${h.commit.slice(0, 12)} ${place[h.kind](h)}`, acksAt(h.refSha)) && whole.includes(h.refSha)) refusedWhole = true;
+      // Said only when a hit under a ref read whole is one that refuses: beside a hit from a ref read narrowly it would send the reader to the wrong commits.
       // The refusal is told why old commits are in it, and how to have only the new ones read. It never offers a way past the gate.
-      if (whole && kept() > before) {
+      if (refusedWhole) {
+        const commits = gitIn([...(scan.NO_REPLACE ?? []), 'rev-list', '--count', ...whole]).trim(); // those refs' own, not every ref's
         const why = bareUrl ? 'the push names a URL, not a configured remote' : `this clone holds no tracking refs of ${remote ? esc(remote) : 'any remote'}`;
-        wholeNote = `the WHOLE history of ${whole} pushed ref(s) was read, ${r.commits} commit(s), because ${why}: a "pushed" match named here can sit in a commit that is already public. To have only the new commits read, set the remote named origin to the repository you push to (git remote set-url origin <its URL>, or git remote add origin <its URL>), run git fetch origin, then push to origin by name`;
+        wholeNote = `the WHOLE history of ${whole.length} pushed ref(s) was read, ${commits} commit(s), because ${why}: a "pushed" match named here can sit in a commit that is already public. To have only the new commits read, set the remote named origin to the repository you push to (git remote set-url origin <its URL>, or git remote add origin <its URL>), run git fetch origin, then push to origin by name`;
       }
       const against = remote ? `new commits measured against ${esc(remote)}'s tracking refs`
         : bareUrl ? 'new commits measured against no remote\'s tracking refs (a push to a bare URL names no remote: a new branch or an unheld remote sha is read whole)'
         : 'new commits measured against every remote\'s tracking refs';
-      const unmeasured = whole && !bareUrl ? ` (${whole} ref(s) had none to be measured against and were read whole)` : '';
+      const unmeasured = whole.length && !bareUrl ? ` (${whole.length} ref(s) had none to be measured against and were read whole)` : '';
       rangeNote = r.refs
         ? `pushed range: ${r.refs} ref(s), ${r.commits} commit(s) with their messages, ${r.tags} annotated tag message(s), ${against}${unmeasured}`
         : 'pushed range: no refs on stdin, nothing to scan';
