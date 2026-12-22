@@ -9,7 +9,7 @@
 // whose value is a scheme and a token (Authorization: Bearer <key>, X-Api-Token: Bearer <key>) unless that token is provider-shaped,
 // or a key split across lines.
 //
-// TWO SCANS. (1) The STAGED tree, always: every blob in the index except a binary one (a blob whose every staged path has a binary-looking name AND whose bytes are binary is skipped, below, unless the scanner's wide-text rule reads it as UTF-16 or UTF-32: then it is decoded and scanned; or unless the scanner's search for a provider key in a wide spelling finds one: then it is read again and scanned whole), which is what a commit records and what a CI checkout
+// TWO SCANS. (1) The STAGED tree, always: every blob in the index except a binary one (a blob whose every staged path has a binary-looking name AND whose bytes are binary is skipped, below, unless the scanner's wide-text rule reads it as UTF-16 or UTF-32: then it is decoded and scanned; or unless the scanner's search for a provider key, as plain ASCII or in a wide spelling, finds one: then it is read again and searched whole), which is what a commit records and what a CI checkout
 // holds (a staged edit is scanned even when the working file was changed back; an unstaged edit cannot be committed or
 // pushed and is not reported). A commit made with "git commit -a" or a partial commit reads the index that commit uses
 // (GIT_INDEX_FILE), one of the two GIT_* variables the gate keeps. (2) With --pre-push (the hook passes it,
@@ -96,8 +96,8 @@ const PROBE_BYTES = 8000; // the scanner's looksBinary reads this many first byt
 // (the scanner's source repository, its own constants); a test compares this verdict with the scanner's on the whole buffer.
 const WIDE_MIN_NULS = 12;
 const WIDE_SKEW = 4;
-// A blob the totals do not read as wide text can still hold a key in a wide spelling (text of both byte orders, balancing each
-// other). The scanner's own search for those spellings (spelledProbe, passed in by the caller, never restated here) is fed every byte of the stream at its blob
+// A blob the totals do not read as wide text can still hold a key, as plain ASCII between its binary bytes or in a wide spelling (text of both byte orders,
+// balancing each other). The scanner's own search for those spellings (spelledProbe, passed in by the caller, never restated here) is fed every byte of the stream at its blob
 // offset beside the totals; a blob is read again only when it found a provider key, so an honest binary is never read twice or scanned as text.
 const newCounts = (newProbe) => ({ z: [0, 0, 0, 0], spelled: newProbe ? newProbe() : null });
 const spelledKey = (c) => { if (!c.spelled) return false; c.spelled.end(); return c.spelled.found(); };
@@ -201,6 +201,23 @@ function readBlobs(shas, probe, looksBinary, nameOf = new Map(), newProbe = null
   });
 }
 
+// How many pushed refs were read whole: a new ref, or one whose remote sha this clone does not hold, with no tracking ref to measure it against. The
+// scanner decides each ref's range (rangeArgs); this asks git only whether the refs that range leaves out exist.
+function wholeHistoryRefs(scan, stdin, remote, bareUrl) {
+  if (typeof scan.rangeArgs !== 'function' || typeof scan.parsePushRefs !== 'function' || typeof scan.holdsCommit !== 'function') return 0; // an older scanner copy
+  const has = scan.holdsCommit(gitIn);
+  let unmeasured = 0;
+  let toWhole = 0;
+  for (const ref of scan.parsePushRefs(stdin)) {
+    const range = scan.rangeArgs(ref, has, remote, bareUrl);
+    if (!range) continue;
+    if (range.length === 1 && range[0] === ref.localSha) toWhole++;
+    else if (range[1] === '--not') unmeasured++;
+  }
+  if (unmeasured && !gitIn(['for-each-ref', '--count=1', '--format=%(refname)', remote ? `refs/remotes/${remote}/` : 'refs/remotes/']).trim()) toWhole += unmeasured;
+  return toWhole;
+}
+
 async function main() {
   const prePush = args.includes('--pre-push');
   const remoteArg = (args.find((a) => a.startsWith('--remote=')) || '').slice('--remote='.length);
@@ -273,7 +290,10 @@ async function main() {
   const headAcks = acksAt('HEAD');
 
   let scanned = 0;
-  const spelledOf = (b, name) => (typeof scan.spelledHits === 'function' ? scan.spelledHits(b, name) : []); // a scanner copy from before the wide-spelling search has none
+  // A binary-named binary file is searched for provider keys in their plain spelling too: a key pasted into a PDF or an archive is ordinary ASCII there.
+  const PLAIN = { plain: true };
+  const spelledOf = (b, name) => (typeof scan.spelledHits === 'function' ? scan.spelledHits(b, name, PLAIN) : []); // a scanner copy from before the spelling search has none
+  const newProbe = typeof scan.spelledProbe === 'function' ? () => scan.spelledProbe(PLAIN) : null;
   const containersOf = (b, name) => (typeof scan.keyContainerHits === 'function' ? scan.keyContainerHits(b, name) : []); // nor one from before the key-container rule
   const unreadable = [];
   const wanted = tracked.filter((e) => e.mode !== '160000'); // a gitlink is a submodule commit, not a file
@@ -286,7 +306,7 @@ async function main() {
     // a key container's first bytes keep the blob for a whole read, where the scanner judges it (a scanner copy from before the container rule has no keyContainerAt)
     const prefixBinary = (b) => scan.looksBinary(b) && !scan.wideKinds(b).length && !(typeof scan.keyContainerAt === 'function' && scan.keyContainerAt(b));
     try {
-      const first = await readBlobs(wanted.map((e) => e.sha), probe, prefixBinary, nameOf, scan.spelledProbe);
+      const first = await readBlobs(wanted.map((e) => e.sha), probe, prefixBinary, nameOf, newProbe);
       // A blob whose NUL totals read as wide text is read again, one at a time, and judged on its whole bytes. It is text by the gate's own rule, so the held-bytes
       // ceiling binds it as it binds text: the first read's buffers and every earlier re-read's count against the same ceiling, and one that cannot be held is a
       // FAIL line that names it, never a skip as binary (a wide file past the ceiling passed unscanned). The results are staged and become `blobs` only when every
@@ -322,9 +342,12 @@ async function main() {
     // only a Buffer is bytes: anything else (a marker that leaked, an undefined) fails by name and is never counted as scanned or read as text
     if (!Buffer.isBuffer(bytes)) { fails.push(`${esc(e.name)} reached the scan as something other than its bytes (an internal error); it was NOT scanned`); return; }
     // a binary-looking name with NUL-bearing bytes is still text when the scanner's wide-text rule reads its first bytes as UTF-16 or UTF-32 (the bytes the stream probe judged)
-    // Such a blob reached here only because it holds a key in a wide spelling or opens like a key container; only those two searches run on it, never the text rules, so its noise draws no hit
+    // Such a blob reached here only because it holds a provider key (plain or wide-spelled) or opens like a key container; only those two searches run on it, never the text rules, so its noise draws no hit
     if (BINARY.test(e.name) && scan.looksBinary(bytes) && !scan.wideKinds(bytes).length) {
-      for (const h of [...containersOf(bytes, e.name), ...spelledOf(bytes, e.name)]) keep(h, `tree ${esc(e.name)}:${h.line}`, headAcks);
+      let found;
+      // the search can throw (a plain key-shaped run of some 7 MiB overflows the pattern's own stack): refused by name, never passed
+      try { found = [...containersOf(bytes, e.name), ...spelledOf(bytes, e.name)]; } catch (err) { fails.push(`${esc(e.name)} could not be searched for keys (${err && err.name ? err.name : 'error'}), so it was NOT scanned; keep the file out of the repository`); return; }
+      for (const h of found) keep(h, `tree ${esc(e.name)}:${h.line}`, headAcks);
       return;
     }
     scanned++;
@@ -338,6 +361,7 @@ async function main() {
   if (oddPaths.length) fails.push(`${oddPaths.length} staged path(s) are not valid UTF-8, so the gate cannot give their hits a fingerprint of their own and did NOT scan them. This refusal is about the path, not about a key in it. Rename each in the index with the command printed for it (git mv cannot name such a path, and a wildcard can also match a valid name): it removes exactly that entry, found by its bytes and its blob, and stages the same blob under the new name; the working tree is not touched: ${oddPaths.slice(0, 3).map((o) => `${o.shown}: node scripts/secret-gate.mjs --rename-odd=${o.hex}:${o.sha} --to="<new name>"`).join(' | ')}${oddPaths.length > 3 ? ' ...' : ''}`);
 
   let rangeNote = 'no pushed range (tree mode)';
+  let wholeNote = '';
   if (prePush) {
     try {
       if (process.stdin.isTTY) throw new Error('stdin is a terminal');
@@ -350,14 +374,24 @@ async function main() {
         if (names.includes(remoteArg)) remote = remoteArg;
         else bareUrl = true;
       }
-      const r = scan.scanPushed(fs.readFileSync(0, 'utf8'), gitIn, { remote, bareUrl });
+      const stdin = fs.readFileSync(0, 'utf8');
+      const r = scan.scanPushed(stdin, gitIn, { remote, bareUrl });
+      const whole = wholeHistoryRefs(scan, stdin, remote, bareUrl);
+      const kept = () => hits.size + tooLargeHits.size + cutRuns.size;
+      const before = kept();
       const place = { diff: (h) => `${esc(h.file)}:${h.line}`, message: (h) => `(commit message):${h.line}`, tag: (h) => `(tag message):${h.line}` };
       for (const h of r.hits) keep(h, `pushed ${h.commit.slice(0, 12)} ${place[h.kind](h)}`, acksAt(h.refSha));
+      // The refusal is told why old commits are in it, and how to have only the new ones read. It never offers a way past the gate.
+      if (whole && kept() > before) {
+        const why = bareUrl ? 'the push names a URL, not a configured remote' : `this clone holds no tracking refs of ${remote ? esc(remote) : 'any remote'}`;
+        wholeNote = `the WHOLE history of ${whole} pushed ref(s) was read, ${r.commits} commit(s), because ${why}: a "pushed" match named here can sit in a commit that is already public. To have only the new commits read, set the remote named origin to the repository you push to (git remote set-url origin <its URL>, or git remote add origin <its URL>), run git fetch origin, then push to origin by name`;
+      }
       const against = remote ? `new commits measured against ${esc(remote)}'s tracking refs`
         : bareUrl ? 'new commits measured against no remote\'s tracking refs (a push to a bare URL names no remote: a new branch or an unheld remote sha is read whole)'
         : 'new commits measured against every remote\'s tracking refs';
+      const unmeasured = whole && !bareUrl ? ` (${whole} ref(s) had none to be measured against and were read whole)` : '';
       rangeNote = r.refs
-        ? `pushed range: ${r.refs} ref(s), ${r.commits} commit(s) with their messages, ${r.tags} annotated tag message(s), ${against}`
+        ? `pushed range: ${r.refs} ref(s), ${r.commits} commit(s) with their messages, ${r.tags} annotated tag message(s), ${against}${unmeasured}`
         : 'pushed range: no refs on stdin, nothing to scan';
     } catch (e) {
       if (e && e.code === 'EPATHBYTES') {
@@ -376,6 +410,7 @@ async function main() {
   if (tooLarge.length) fails.push(`${tooLarge.length} file(s) the scanner reads as UTF-16 or UTF-32 text are larger than ${scan.WIDE_DECODE_MAX_BYTES >> 20} MiB, so their wide text was NOT decoded or scanned. Check each for keys first: acknowledging its fingerprint in ${ACKS} lets those exact bytes pass without the wide-text scan: ${tooLarge.join('; ')}`);
   if (cutRuns.size) fails.push(`${cutRuns.size} spelled run(s) go on past the scanner's re-read cap (${(scan.SPELL_REREAD_MAX || 0) >> 20} MiB), so the bytes past each stop were NOT read; an acknowledgement does not clear this. Remove the file or split the run: ${[...cutRuns].join('; ')}`);
   if (matches.length) fails.push(`${matches.length} secret-shaped match(es), values never printed. Remove each and rotate it if it was real, or acknowledge a known public value by fingerprint in ${ACKS}, committed where the gate reads it: for a "tree" hit in HEAD (the commit checked out), for a "pushed" hit in the tip of the ref you push: ${matches.join('; ')}`);
+  if (wholeNote) fails.push(wholeNote);
   if (fails.length) {
     for (const f of fails) console.log(`FAIL SECRETS: ${f}`);
     process.exitCode = 1;
