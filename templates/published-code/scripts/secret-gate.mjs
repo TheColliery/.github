@@ -263,7 +263,13 @@ async function main() {
   const hits = new Set();
   let acked = 0;
   const tooLargeHits = new Set(); // classified by the hit's own pattern where it is kept: the line's text carries a file name, which a stranger chooses
-  const keep = (h, where, acks) => { if (acks.has(h.fp)) acked++; else (h.pattern === scan.WIDE_TOO_LARGE ? tooLargeHits : hits).add(`${where} ${h.pattern} (fp ${h.fp})`); };
+  // a run cut at the spelled scan's re-read cap was not read past its stop: no acknowledgement clears it (the scanner's SPELL_INCOMPLETE)
+  const cutRuns = new Set();
+  const keep = (h, where, acks) => {
+    if (scan.SPELL_INCOMPLETE && h.pattern === scan.SPELL_INCOMPLETE) cutRuns.add(`${where} (read stopped at byte ${h.stop}${h.scope === 'run' ? ' of that run of added lines' : ''})`);
+    else if (acks.has(h.fp)) acked++;
+    else (h.pattern === scan.WIDE_TOO_LARGE ? tooLargeHits : hits).add(`${where} ${h.pattern} (fp ${h.fp})`);
+  };
   const headAcks = acksAt('HEAD');
 
   let scanned = 0;
@@ -366,9 +372,10 @@ async function main() {
   if (badAck.length) fails.push(`${ACKS} line(s) ${badAck.join(', ')} (revision:line) are not a 16-hex fingerprint; refusing to guess what they acknowledge`);
   // a file too large to decode holds no match and no value: its own line says what an acknowledgement of it does
   const tooLarge = [...tooLargeHits];
-  const matches = [...hits];
-  if (tooLarge.length) fails.push(`${tooLarge.length} file(s) the scanner reads as UTF-16 or UTF-32 text are larger than ${scan.WIDE_DECODE_MAX_BYTES >> 20} MiB, so their wide text was NOT decoded or scanned. Check each for keys first: acknowledging its fingerprint in ${ACKS} lets those exact bytes pass without the wide-text scan: ${tooLarge.slice(0, 5).join('; ')}${tooLarge.length > 5 ? ' ...' : ''}`);
-  if (matches.length) fails.push(`${matches.length} secret-shaped match(es), values never printed. Remove each and rotate it if it was real, or acknowledge a known public value by fingerprint in ${ACKS}, committed where the gate reads it: for a "tree" hit in HEAD (the commit checked out), for a "pushed" hit in the tip of the ref you push: ${matches.slice(0, 5).join('; ')}${matches.length > 5 ? ' ...' : ''}`);
+  const matches = [...hits]; // every one is named: a hit left out of the line is a hit the pusher never sees (a sixth was, before)
+  if (tooLarge.length) fails.push(`${tooLarge.length} file(s) the scanner reads as UTF-16 or UTF-32 text are larger than ${scan.WIDE_DECODE_MAX_BYTES >> 20} MiB, so their wide text was NOT decoded or scanned. Check each for keys first: acknowledging its fingerprint in ${ACKS} lets those exact bytes pass without the wide-text scan: ${tooLarge.join('; ')}`);
+  if (cutRuns.size) fails.push(`${cutRuns.size} spelled run(s) go on past the scanner's re-read cap (${(scan.SPELL_REREAD_MAX || 0) >> 20} MiB), so the bytes past each stop were NOT read; an acknowledgement does not clear this. Remove the file or split the run: ${[...cutRuns].join('; ')}`);
+  if (matches.length) fails.push(`${matches.length} secret-shaped match(es), values never printed. Remove each and rotate it if it was real, or acknowledge a known public value by fingerprint in ${ACKS}, committed where the gate reads it: for a "tree" hit in HEAD (the commit checked out), for a "pushed" hit in the tip of the ref you push: ${matches.join('; ')}`);
   if (fails.length) {
     for (const f of fails) console.log(`FAIL SECRETS: ${f}`);
     process.exitCode = 1;

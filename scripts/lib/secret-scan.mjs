@@ -35,8 +35,10 @@
 // these forms inside a named container: a GnuPG private key written as a canonical s-expression (each token led by its length) or with a line
 // break after its first token, an encrypted PKCS#8 key under a PBES1 scheme, a JWK whose `"d"` value is on the next line, a WireGuard
 // `PresharedKey`, and a Cloudflare token made before its prefixed format; a `password` written in .netrc syntax (no `=` or `:`) in a file not
-// named `.netrc` or `_netrc` (in prose the same words are English, so the rule reads only those files), or one in such a file whose value is on
-// the line after the keyword; and, in a pushed range, a binary key container that a commit EDITED
+// named `.netrc` or `_netrc` (in prose the same words are English, so the rule reads only those files), or, in such a file, a password that is wholly
+// of a reference's shape (`$NAME` in capitals, `${...}`, `{{...}}`, `%NAME%`, `<...>`, `[...]`), one on the line after its keyword when that keyword is
+// itself the value of the keyword before it (`login password` ends the line) or when the password is itself a .netrc keyword, or, in a pushed range, one whose
+// value line was added under a `password` keyword line the push left unchanged (the tree scan finds it); and, in a pushed range, a binary key container that a commit EDITED
 // only in printable UTF-8 bytes with no NUL and a later commit removed before the push (the push scan reads an edited file's committed bytes only
 // when a hunk holds a NUL or bytes that are not UTF-8; the tree scan finds one still tracked). For the
 // generic rule only, two residues (THREE STEPS, below): a generic key inside a secret-named value is
@@ -45,6 +47,11 @@
 // of that value, so the key after it is missed. Against the previous single-regex version, fewer
 // glued keys are missed overall, but some it found are now missed: this walk reaches the class
 // from more places. A provider-shaped key is found anywhere on the line.
+//
+// A wide-spelled key that runs past the re-read cap (SPELL_REREAD_MAX: 8 MiB of text from a window's start) is not read whole and is not reported as a
+// cut value. spelledHits gives one hit of pattern SPELL_INCOMPLETE (spelled-run-past-reread-cap) at its line, with `stop`, the byte offset where reading
+// stopped; the gate refuses the push on it whatever secret-scan.acks says, because the bytes past the stop were not read. The cap keeps the wide spelling
+// scan from overflowing the stack on a run of any length; the plain spelling is not capped that way (a stated limit, see PLAIN_SPELLING).
 //
 // Also for the generic rule only: a BARE (unquoted) value that reads as code is not judged (the
 // five conditions are at CODE_VALUE below), so a bare secret that is itself words and brackets AND
@@ -524,27 +531,81 @@ export function scanLine(line) {
 // A .netrc file (curl, git, ftp; `_netrc` on Windows) holds `machine <host> login <user> password <value>` with no operator, so the generic rule never
 // reads it. Its `password` token is read in a file of that name only: the same words in prose are English (a measured 2026-12-21 count over 18 trees found
 // every hit of the wider form on a sentence). The token is read in any case (curl compares it so). Any value is reported, whatever its length or
-// entropy, except one that is WHOLLY one reference: `$NAME` in capitals, `${...}`, `${{ ... }}`, `{{ ... }}`, `%NAME%`, `<...>` or `[...]`, closed at
-// the value's end. The file has no expansion, so a value that only opens with one of those characters, or carries text after the reference
-// (`${{ x }}tail`), is a real password. An unquoted placeholder with spaces inside its brackets (`{{ secret }}`, `<your password>`,
-// `${{ secrets.X }}`) is read whole, up to 200 characters inside the brackets, so it is judged as one value; a real password that opens with `<` and has a
-// `>` later on the same line is read the same way (a named limit).
+// entropy, except one that is WHOLLY one reference: `$NAME` in capitals, `${...}`, `${{ ... }}` (a `}` inside the expression included), `{{ ... }}`,
+// `%NAME%`, `<...>` or `[...]`, closed at the value's end. The file has no expansion, so a value that only opens with one of those characters, or carries
+// text after the reference (`${{ x }}tail`), is a real password, and so are the template forms a shell would expand and this file does not: a
+// lower-case `$name`, a command substitution `$(...)`, and `$NAME;` (reported, the cost of a `.netrc` template kept in one of those forms). A real
+// password wholly of a reference's shape stays quiet: the text cannot tell `password $NETRC_PASS` the template from the same literal password.
+// THE INVARIANT (tested against a plain reading of seeded random lines, tree and push): split each line on whitespace; the token after EVERY `password`
+// token, in any case, is part of a reported value, wherever that `password` stands: after an opened quote, inside a quoted login, as the value of
+// `login`. So is the first token of the next line that holds one, when a line ends with a `password` that is owed a value. The exceptions, all of them:
+//   - the value read there is wholly one reference (above);
+//   - on a later line only: the `password` that ended the line is itself the value of the keyword before it (`login password`: a login of that name);
+//   - on a later line only: the token is itself a keyword (the value was left empty: a template);
+//   - in a pushed range only: the keyword line and the value line were not added in one hunk.
+// What it costs, in false alarms: the word after `password` in a quoted login (`login "my password is"`) and in a comment, and the token after a
+// login named `password` (`login password account x`).
+// An unquoted placeholder with spaces inside its brackets (`{{ secret }}`, `<your token>`, `${{ secrets.X }}`) is read whole, up to 200 characters
+// inside the brackets, so it is judged as one value, unless its inside holds a .netrc keyword as a whole word between spaces (`machine`,
+// `login`, `password`, `account`, `default`, `macdef`): then it is read only to its first space, so a real password that opens with a bracket does
+// not swallow the next machine's entry and its password (one line may hold several machines). The cost: such a placeholder, `<your password here>`
+// the common one, is reported, twice when the keyword is `password`. A real password that opens with `<` and has a `>` later on the same line, with
+// no keyword between, is still read as one placeholder.
 // A value in double quotes is read whole, its backslash escapes included (curl and Python read such a token, spaces and all), so two passwords that
-// differ only after a space have two fingerprints; an opening quote with no close reads to the end of the line.
+// differ only after a space have two fingerprints; an opening quote with no close reads to the end of the line, text glued to the closing quote is
+// part of the value, and only a matching pair of quotes is taken off before the reference test (`$ABC"`, an unclosed `"$ABC` and `"$ABC"x` are
+// real passwords).
+// What the next line is owed is read from the tokens the line consumes, never from how it ends: `machine`, `login`, `password`, `account` and `macdef`
+// each take the next token as their value, `default` takes none, and any other token is passed over. EXCEPTION: a `password` glued to a quote before it
+// (`login "u"password`) is owed a value whatever stands before it. A line that opens with `#` under a `password` keyword is read both ways: its first
+// token is reported and the wait goes on past it (a reader may skip the line as a comment or take the token as the value).
 const NETRC_FILE = /(?:^|[\\/])[._]netrc$/i;
-const NETRC_PASSWORD = /(?:^|\s)password\s+("(?:[^"\\]|\\.)*"?|(?:\$?\{\{[^}]{0,200}\}\}|<[^<>]{0,200}>|\[[^\]]{0,200}\])\S*|\S+)/gi;
-const NETRC_REFERENCE = /^(?:\$[A-Z_][A-Z0-9_]*|\$\{[^{}\s]+\}|\$?\{\{[^}]*\}\}|%[A-Za-z_]\w*%|<[^<>]+>|\[[^[\]]+\])$/;
-// One line of a .netrc file: its password values, in the shape readLine returns. The tree scan and the push scan's added lines both call it.
-const netrcLine = (line) => [...line.matchAll(NETRC_PASSWORD)].filter((m) => !NETRC_REFERENCE.test(m[1].replace(/^"|"$/g, ''))).map((m) => ({ pattern: 'netrc-password', value: m[1] }));
+const NETRC_KEYWORDS = '(?:machine|login|password|account|default|macdef)';
+// before each character inside a bracketed placeholder: not a space that opens a whole-word keyword (the bound keeps each attempt at 200 steps)
+const NETRC_IN = `(?!\\s${NETRC_KEYWORDS}\\s)`;
+const NETRC_VALUE = `"(?:[^"\\\\]|\\\\.)*(?:"\\S*)?|(?:\\$?\\{\\{(?:${NETRC_IN}(?:[^}]|\\}(?!\\}))){0,200}\\}\\}|<(?:${NETRC_IN}[^<>]){0,200}>|\\[(?:${NETRC_IN}[^\\]]){0,200}\\])\\S*|\\S+`;
+const NETRC_VALUE_AT = new RegExp(NETRC_VALUE, 'iy'); // a password's value, from its first character; a keyword in any case ends a bracket
+const NETRC_PASSWORD = /(?<![^\s"])password\s+(?=\S)/gi; // every `password` token with a token after it, wherever it stands (a quote may be glued before it)
+const NETRC_KEYWORD_FIRST = new RegExp(`^\\s*${NETRC_KEYWORDS}(?!\\S)`, 'i');
+const NETRC_TAKES_VALUE = /^(?:machine|login|password|account|macdef)$/i; // `default` takes none
+const NETRC_REFERENCE = /^(?:\$[A-Z_][A-Z0-9_]*|\$\{[^{}\s]+\}|\$?\{\{(?:[^}]|\}(?!\}))*\}\}|%[A-Za-z_]\w*%|<[^<>]+>|\[[^[\]]+\])$/;
+// only a matching pair of quotes comes off before the reference test: `$ABC"` and an unclosed `"$ABC` are values, not references
+const netrcUnquote = (v) => (v.length >= 2 && v[0] === '"' && v[v.length - 1] === '"' ? v.slice(1, -1) : v);
+const netrcHit = (v) => (NETRC_REFERENCE.test(netrcUnquote(v)) ? [] : [{ pattern: 'netrc-password', value: v }]);
+// One line of a .netrc file: { found, wait }. found: its password values, in the shape readLine returns; wait: the next token, on a later line, is a
+// password's value. `wait` in is that from the line before (a blank line passes it on). The tree scan and the push scan's added lines both call it.
+function netrcLine(line, wait = false) {
+  const first = line.search(/\S/);
+  if (first < 0) return { found: [], wait };
+  const starts = [...line.matchAll(NETRC_PASSWORD)].map((m) => m.index + m[0].length);
+  if (wait && !NETRC_KEYWORD_FIRST.test(line)) starts.unshift(first);
+  const found = [];
+  let end = 0; // where the last reported value ends: a start inside it is already reported, as part of it
+  for (const at of starts) {
+    if (at < end) continue;
+    NETRC_VALUE_AT.lastIndex = at;
+    const value = NETRC_VALUE_AT.exec(line)[0];
+    const hits = netrcHit(value);
+    if (hits.length) end = at + value.length;
+    found.push(...hits);
+  }
+  let taker = '', last = ''; // taker: the keyword the next token is the value of
+  for (const [token] of line.matchAll(/\S+/g)) { taker = !taker && NETRC_TAKES_VALUE.test(token) ? token : ''; last = token; }
+  return { found, wait: /^password$/i.test(taker) || /"password$/i.test(last) || (wait && line[first] === '#') };
+}
 // Scan a whole text. hits: [{ line, pattern, fp }]. opts.nulDrop: false skips the NUL-removed second reading of each line (default on).
 export function scanText(text, file = '', opts = {}) {
   const nulDrop = opts.nulDrop !== false;
   const hits = [];
   const lines = String(text).split(/\r?\n/);
   const netrc = NETRC_FILE.test(file);
+  let wait = false;
   for (let i = 0; i < lines.length; i++) {
     for (const h of readLine(lines[i], nulDrop)) hits.push({ line: i + 1, pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) });
-    if (netrc) for (const h of netrcLine(lines[i])) hits.push({ line: i + 1, pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) });
+    if (!netrc) continue;
+    const r = netrcLine(lines[i], wait);
+    wait = r.wait;
+    for (const h of r.found) hits.push({ line: i + 1, pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) });
   }
   return hits;
 }
@@ -555,7 +616,7 @@ export function scanText(text, file = '', opts = {}) {
 // 00 00 FE FF for UTF-32), or their NULs fall on a code unit's high-byte positions at least WIDE_SKEW times as often as on the other positions
 // (ASCII in UTF-16 puts its NUL on one byte parity; in UTF-32 on three of four positions), and number at least WIDE_MIN_NULS on each high-byte
 // position. Bytes that are not text scatter their NULs over every position, so neither the decoded readings nor the NUL-removed reading is run on
-// them and neither can add a hit to them; only the provider keys in their wide spellings are searched in such bytes (WIDE-SPELLED KEYS, below). A known gap: UTF-16 with no mark, dense with characters whose low byte is itself NUL now and then
+// them and neither can add a hit to them; only the provider keys in their wide spellings are searched in such bytes (WIDE-SPELLED KEYS, below; a caller may ask for the plain spelling too, see PLAIN_SPELLING). A known gap: UTF-16 with no mark, dense with characters whose low byte is itself NUL now and then
 // (random CJK, about 1 in 256), puts enough NULs on the other parity to defeat the skew; a byte-order mark decides such a file.
 // Every run of bytes is decoded at every alignment in both byte orders: a blob can start with a stray byte, and a hunk of added lines starts
 // wherever git's line break fell (even inside a character whose low byte is 0x0A). A reading at a wrong alignment or order can only add a hit,
@@ -574,7 +635,7 @@ function bomKinds(b) {
 // ------------------------------------------------------------ WIDE-SPELLED KEYS
 // A file with no mark whose NULs the skew test does not read as wide text (big-endian and little-endian text in one file, balancing each other; or text
 // of one order beside other NUL-bearing bytes) is NOT guessed to be wide text: a guess from the shape of the NULs reads fonts and PE files as text
-// (a review finding on that rule). Its raw bytes are searched instead for the PATTERNS' keys in their four wide spellings: each character followed by one
+// (a review finding on that rule). Its raw bytes are searched instead for the PATTERNS' keys in their four wide spellings (and in the plain one, when a caller asks): each character followed by one
 // NUL (UTF-16LE) or preceded by one (UTF-16BE), followed by three (UTF-32LE) or preceded by three (UTF-32BE), at every byte offset. Only the
 // provider patterns run on what is found, never the generic high-entropy rule: a binary's bytes match a provider key's prefix and body only when it
 // holds the key. A run of such characters (printable ASCII or a tab) holds no line break, so it is one line; a match is reported at the raw line where
@@ -589,6 +650,12 @@ const SPELLINGS = [
   spelling(`${SPELL_CH}\0\0\0`, 4, 0), // UTF-32LE: [c, 0, 0, 0]
   spelling(`\0\0\0${SPELL_CH}`, 4, 3), // UTF-32BE: [0, 0, 0, c]
 ];
+// The PLAIN spelling: one byte a character, no NUL between, so a provider key written as ordinary ASCII. Searched only where a caller asks for it
+// ({ plain: true } to spelledHits or spelledProbe), for a file named as a binary whose bytes read as binary, where the key would otherwise pass unseen
+// (the binary-named case). A room's gate may ask for it; the canon's scripts/secret-gate.mjs does not, so there such a file stays skipped by the
+// tree scan unless its first bytes open a key container, as the canon row says. A run is WIDE_MIN_NULS or more printable characters, the floor of the wide spellings: no key the patterns accept is shorter (the shortest is 15). A key glued to a word character is refused by the start guard, as in text, so a length byte written as a letter hides the key. Limit: a key-shaped body of about 7 MiB or more throws RangeError in spelledHits (the 8 MiB cap holds twice the characters in this spelling), and a caller that asked for it must then fail closed.
+const PLAIN_SPELLING = { re: new RegExp(`${SPELL_CH}{${WIDE_MIN_NULS},}`, 'g'), w: 1, lead: 0 };
+const PLAIN_SPELLINGS = [...SPELLINGS, PLAIN_SPELLING];
 // The literal every match of each pattern holds, by pattern name (split like the patterns, so this file holds no key-shaped text). A run without any of
 // them is skipped before the patterns run: most wide runs in a binary are its own strings. A pattern with no entry here turns the skip off for every
 // run, so a rule added to PATTERNS is never passed over here.
@@ -602,9 +669,9 @@ const SPELL_LITERAL = {
   'private-key-pem-base64': B64_PEM_HEAD,
 };
 const SPELL_GATE = PATTERNS.every((p) => SPELL_LITERAL[p.name]) ? new RegExp(PATTERNS.map((p) => `(?:${SPELL_LITERAL[p.name]})`).join('|')) : null;
-// The keys in wide spellings in a latin1 view of bytes: onMatch(pattern, value, offset of the key's first character in the view). Native regex passes, no loop a byte.
-function spelledIn(text, onMatch) {
-  for (const { re, w, lead } of SPELLINGS) {
+// The keys in the spellings (the wide ones, and the plain one when the list has it) in a latin1 view of bytes: onMatch(pattern, value, offset of the key's first character in the view). Native regex passes, no loop a byte.
+function spelledIn(text, onMatch, onRaw, spellings = SPELLINGS) {
+  for (const { re, w, lead } of spellings) {
     re.lastIndex = 0;
     for (const run of text.matchAll(re)) {
       const first = run.index + lead; // the run's first character
@@ -621,7 +688,10 @@ function spelledIn(text, onMatch) {
       if (SPELL_GATE && !SPELL_GATE.test(line)) continue;
       for (const p of GLOBAL) {
         for (const m of line.matchAll(p.re)) {
-          if (m.index < ctx || (p.check && !p.check(m[0]))) continue;
+          if (m.index < ctx) continue;
+          // before the check: a cut form the check refuses still reaches the window's end, and must be read again
+          onRaw(first + (m.index - ctx) * w, m[0].length * w, w);
+          if (p.check && !p.check(m[0])) continue;
           onMatch(p.name, m[0], first + (m.index - ctx) * w, w);
         }
       }
@@ -634,10 +704,10 @@ function spelledIn(text, onMatch) {
 // owns from 0) up to SPELL_EDGE bytes past the next window's start (the last owns to the end), so the owners tile the file. The window's text runs on past
 // what it owns by SPELL_CARRY - SPELL_EDGE bytes, longer than any provider key the patterns accept whole: a match it owns ends inside its text, so a word cut
 // by the window's end (the end of the text satisfying a pattern's closing boundary) is never reported, and a key that crosses an edge is fingerprinted whole.
-// SPELL_EDGE bytes before what a window owns keep the character before a key in view, so a glued key is refused as anywhere. A window with no NUL, or no
-// character a spelling can hold, is skipped (a run of zeros costs one scan for each). The gap (a match longer than SPELL_CARRY - SPELL_EDGE bytes cut at
-// its owner's text end) is closed in spelledHits: a window whose owned match reaches its text end is read again further, so the match keeps its whole value.
-// The gate's probe needs no such read: a cut match of an open-ended pattern still matches, and the probe keeps no value, only whether a key was seen.
+// SPELL_EDGE bytes before what a window owns keep the character before a key in view, so a glued key is refused as anywhere. A window with no NUL is skipped for the wide
+// spellings (a plain window is searched without one), and one with no character a spelling can hold is skipped (a run of zeros costs one scan for each). The gap (a match longer than SPELL_CARRY - SPELL_EDGE bytes cut at
+// its owner's text end) is closed in spelledHits: a window whose owned match reaches its text end is read again further, up to SPELL_REREAD_MAX (LIMITS).
+// The probe cannot read a window again, so a run that reaches a window's end counts as seen: it can say found where spelledHits does not, never the other way.
 // FINGERPRINTS THAT MOVED (a match cut at the window's text end, now kept whole), for a repository that committed an acknowledgment of one: a wide-spelled match longer than SPELL_CARRY - SPELL_EDGE bytes that
 // runs past its window's text end (it starts in the window's owned range, wherever, and start + length passes the window's start + 1 MiB + 16 KiB; a file not
 // read as wide text and larger than 1 MiB) was fingerprinted on the cut value and is now fingerprinted on the whole value (measured by a review of that fix: a
@@ -656,48 +726,88 @@ const SPELL_CARRY = 16384;
 const SPELL_WINDOW = 1 << 20;
 const SPELL_EDGE = 8; // a UTF-32 unit and the character before it
 const SPELL_LEAD = 2048;
+// The most text one search reads from a window's start: the re-read of a window stops here, so the spelling scan never reads a run past it. Measured on
+// the head before this bound (2026-12-04): a 7 and an 8 MiB run were read whole, a 12 MiB run threw RangeError (Maximum call stack size exceeded) at the
+// spelling scan. A match still cut at this bound is the incomplete outcome (LIMITS), never a value.
+export const SPELL_REREAD_MAX = 8 << 20;
+// The name of the incomplete outcome: a run still cut at the cap (see LIMITS). A hit of this pattern is never a value and is never acknowledged.
+export const SPELL_INCOMPLETE = 'spelled-run-past-reread-cap';
 const SPELL_ANY = new RegExp(SPELL_CH);
 // One window: text is its latin1 view, of which the first `lead` bytes are context before the window's start; base is the window's start in the stream;
 // first and last say whether it opens or closes the stream.
-function spelledWindow(text, base, lead, first, last, onMatch) {
-  if (text.indexOf(NUL) < 0 || !SPELL_ANY.test(text)) return;
+function spelledWindow(text, base, lead, first, last, onMatch, onCut = () => {}, plain = false) {
+  if ((!plain && text.indexOf(NUL) < 0) || !SPELL_ANY.test(text)) return;
   const from = lead + (first ? 0 : SPELL_EDGE);
   const to = last ? text.length : lead + SPELL_WINDOW + SPELL_EDGE;
-  spelledIn(text, (pattern, value, pos, w) => { if (pos >= from && pos < to) onMatch(pattern, value, base + pos - lead, w); });
+  const owned = (pos) => pos >= from && pos < to;
+  spelledIn(text, (pattern, value, pos, w) => { if (owned(pos)) onMatch(pattern, value, base + pos - lead, w); }, (pos, span, w) => {
+    // the next unit (w bytes) after the run's last whole unit does not fit before the window end, so the run may go on past it: read it again.
+    // Raw, before the check: a cut form that the check refuses still counts as cut.
+    if (!last && owned(pos) && pos + span >= text.length - (w - 1)) onCut(base + pos - lead);
+  }, plain ? PLAIN_SPELLINGS : SPELLINGS);
 }
-// The wide-spelled keys of one run of bytes that is not read as wide text: [{ line, pattern, fp }], each key once, in file order.
-export function spelledHits(bytes, file = '') {
-  if (bytes.indexOf(0) < 0) return [];
+// The spelled keys (wide, and plain with opts.plain) of one run of bytes that is not read as wide text: [{ line, pattern, fp }], each key once, in file order.
+// opts.plain: also search the PLAIN spelling; the NUL-free bytes are then searched too (a binary-named file the gate reads as binary).
+export function spelledHits(bytes, file = '', opts = {}) {
+  const plain = opts.plain === true;
+  if (!plain && bytes.indexOf(0) < 0) return [];
   const seen = new Map(); // one hit a pattern and an offset: the 16-bit spellings overlap (big-endian text read one byte on is little-endian)
+  const incomplete = []; // { pos, pattern: SPELL_INCOMPLETE, stop }: an owned run still cut at the cap
   for (let at = 0; ; at += SPELL_WINDOW) {
     const last = at + SPELL_WINDOW + SPELL_CARRY >= bytes.length;
     const lead = at === 0 ? 0 : SPELL_LEAD;
     // A match the window owns that reaches the end of its text may be cut there, so the window is read again over twice as many bytes
-    // past its start, until every match it owns ends inside its text or the text reaches the file's end; only then are its matches kept, whole.
+    // past its start, until every match it owns ends inside its text or the text reaches the file's end or SPELL_REREAD_MAX bytes past its start;
+    // only then are its matches kept, whole; a match still cut at the bound is the incomplete outcome (LIMITS).
     let end = last ? bytes.length : at + SPELL_WINDOW + SPELL_CARRY;
     for (;;) {
       const mine = [];
-      let cut = false;
-      spelledWindow(bytes.toString('latin1', at - lead, end), at, lead, at === 0, last, (pattern, value, pos, w) => {
+      const cutAt = []; // the owned runs that reach this text's end, from their raw reading: each is cut here, whatever its check says
+      spelledWindow(bytes.toString('latin1', at - lead, end), at, lead, at === 0, last, (pattern, value, pos) => {
         mine.push({ pattern, value, pos });
-        if (pos + value.length * w >= end) cut = true;
-      });
-      if (!cut || end >= bytes.length) { for (const h of mine) { const k = h.pattern + NUL + h.pos; if (!seen.has(k)) seen.set(k, h); } break; }
-      end = Math.min(bytes.length, at + 2 * (end - at));
+      }, (pos) => { cutAt.push(pos); }, plain);
+      const cut = cutAt.length > 0;
+      const capped = cut && end < bytes.length && end - at >= SPELL_REREAD_MAX; // still cut at the cap: the run goes on past what was read
+      // one value an offset: the longer reading of it is the key (a little-endian reading one byte on holds it less its last character)
+      if (!cut || end >= bytes.length || capped) {
+        if (capped) for (const pos of cutAt) incomplete.push({ pos, pattern: SPELL_INCOMPLETE, stop: end });
+        const cutSet = new Set(cutAt);
+        for (const h of mine) {
+          if (capped && cutSet.has(h.pos)) continue; // a prefix of a key still cut at the cap: never a value
+          const k = h.pattern + NUL + h.pos; const had = seen.get(k); if (!had || h.value.length > had.value.length) seen.set(k, h);
+        }
+        break;
+      }
+      end = Math.min(bytes.length, at + Math.min(2 * (end - at), SPELL_REREAD_MAX));
     }
     if (last) break;
   }
-  const found = [...seen.values()];
+  const found = [...seen.values(), ...incomplete];
   if (!found.length) return [];
   const breaks = [];
   for (let i = bytes.indexOf(0x0a); i >= 0; i = bytes.indexOf(0x0a, i + 1)) breaks.push(i);
   const lineAt = (pos) => { let lo = 0, hi = breaks.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (breaks[mid] < pos) lo = mid + 1; else hi = mid; } return lo + 1; };
-  return found.sort((a, b) => a.pos - b.pos).map((h) => ({ line: lineAt(h.pos), pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) }));
+  // One incomplete hit a line and stop. The readings of one cut run are several (big-endian: one byte apart, distinct fingerprints) and
+  // all name the same line and stop, so they are one refusal; the gate prints one line for each (line, stop) anyway.
+  // Two different runs cut at the cap on one line share the refusal: a stated choice.
+  const incompleteSeen = new Set();
+  return found.sort((a, b) => a.pos - b.pos).map((h) => (h.pattern === SPELL_INCOMPLETE
+    ? { line: lineAt(h.pos), pattern: SPELL_INCOMPLETE, fp: fingerprint(file, SPELL_INCOMPLETE, String(h.pos)), stop: h.stop }
+    : { line: lineAt(h.pos), pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) }))
+    .filter((h) => {
+      if (h.pattern !== SPELL_INCOMPLETE) return true;
+      const key = h.line + ':' + h.stop;
+      if (incompleteSeen.has(key)) return false;
+      incompleteSeen.add(key);
+      return true;
+    });
 }
 // The same search over a stream, for the gate: feed(piece) in order from the blob's first byte, end() when the blob ends, then found() says whether any key
 // was seen. The windows are spelledHits' own, so the verdict equals spelledHits' on the whole blob; at most SPELL_LEAD + SPELL_WINDOW + SPELL_CARRY bytes and
 // one piece are held. No value leaves.
-export function spelledProbe() {
+// opts.plain: as spelledHits' opts.plain.
+export function spelledProbe(opts = {}) {
+  const plain = opts.plain === true;
   let found = false;
   let pend = ''; // from the current window's start less its lead
   let base = 0;
@@ -709,13 +819,13 @@ export function spelledProbe() {
       pend += piece.toString('latin1');
       // a window is run only once a byte past it has arrived, so it is known not to be the last
       while (pend.length > lead + SPELL_WINDOW + SPELL_CARRY && !found) {
-        spelledWindow(pend.slice(0, lead + SPELL_WINDOW + SPELL_CARRY), base, lead, base === 0, false, hit);
+        spelledWindow(pend.slice(0, lead + SPELL_WINDOW + SPELL_CARRY), base, lead, base === 0, false, hit, () => { found = true; }, plain);
         pend = pend.slice(lead + SPELL_WINDOW - SPELL_LEAD); // the next window starts SPELL_WINDOW on and keeps SPELL_LEAD bytes before it
         base += SPELL_WINDOW;
         lead = SPELL_LEAD;
       }
     },
-    end() { if (!found && (pend.length > lead || base === 0)) spelledWindow(pend, base, lead, base === 0, true, hit); pend = ''; },
+    end() { if (!found && (pend.length > lead || base === 0)) spelledWindow(pend, base, lead, base === 0, true, hit, undefined, plain); pend = ''; },
     found: () => found,
   };
 }
@@ -911,7 +1021,8 @@ function scanPatchWide(bytes, opts) {
       else {
         const decoded = wideTexts(runBytes, mark.kinds);
         const texts = decoded.length ? [...decoded, runBytes.toString('utf8')] : [];
-        if (!decoded.length) for (const h of spelledHits(runBytes, file)) hits.push({ commit, file, line: start + h.line - 1, pattern: h.pattern, fp: h.fp }); // the same rule as scanBytes
+        // the same rule as scanBytes. stop, when set, counts from the start of runBytes (the added lines of this run), never from the file: scope says so.
+        if (!decoded.length) for (const h of spelledHits(runBytes, file)) hits.push({ commit, file, line: start + h.line - 1, pattern: h.pattern, fp: h.fp, ...(h.stop === undefined ? {} : { stop: h.stop, scope: 'run' }) });
         // With the committed file's line map, a decoded reading's line counts from the decoded line where the hunk starts, and the UTF-8 reading's
         // raw line is mapped as a whole; with none (a run that holds line 1, or a file with no mark) the lines are git's, as before
         const at = (raw) => (mark.lineOf ? mark.lineOf(raw) : raw);
@@ -1168,11 +1279,12 @@ function scanPatchText(patch, opts, nulDrop) {
   const hits = [];
   // inHeader: a `+++ ` line is a file header only between `diff --git` and the first `@@`. Inside
   // a hunk, an ADDED line whose content starts with "++ " reads as `+++ ` too, and must be scanned.
-  let commit = '', file = null, lineNo = 0, inHeader = false;
+  // netrcWait: the next token of a .netrc file's added lines in this hunk is a password's value (netrcLine's wait)
+  let commit = '', file = null, lineNo = 0, inHeader = false, netrcWait = false;
   for (const raw of String(patch).split('\n')) {
     const l = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
-    if (l.startsWith('\0COMMIT ')) { commit = l.slice(8).trim(); file = null; inHeader = false; continue; }
-    if (l.startsWith('diff --git ') || l.startsWith('diff --cc ')) { file = null; inHeader = true; continue; }
+    if (l.startsWith('\0COMMIT ')) { commit = l.slice(8).trim(); file = null; inHeader = false; netrcWait = false; continue; }
+    if (l.startsWith('diff --git ') || l.startsWith('diff --cc ')) { file = null; inHeader = true; netrcWait = false; continue; }
     if (inHeader && l.startsWith('+++ ')) {
       // git ends a `+++` path with ONE TAB when the name holds a space, quoted or not (git 2.56.0). An unquoted name never holds a
       // raw TAB (git writes it as \t), so that one trailing TAB is the separator and never part of the name.
@@ -1183,12 +1295,12 @@ function scanPatchText(patch, opts, nulDrop) {
     }
     if (l.startsWith('@@') && (inHeader || file !== null)) {
       const m = /^@@@? -\d+(?:,\d+)? (?:-\d+(?:,\d+)? )?\+(\d+)(?:,\d+)? @@/.exec(l);
-      if (m) { lineNo = Number(m[1]); inHeader = false; continue; }
+      if (m) { lineNo = Number(m[1]); inHeader = false; netrcWait = false; continue; }
     }
     if (inHeader) continue;
     if (l.startsWith('+') && file !== null) {
       const found = readLine(l.slice(1), nulDrop);
-      if (NETRC_FILE.test(file)) found.push(...netrcLine(l.slice(1)));
+      if (NETRC_FILE.test(file)) { const r = netrcLine(l.slice(1), netrcWait); netrcWait = r.wait; found.push(...r.found); }
       for (const h of found) hits.push({ commit, file, line: lineNo, pattern: h.pattern, fp: fingerprint(file, h.pattern, h.value) });
       lineNo++;
     }

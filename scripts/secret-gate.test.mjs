@@ -127,6 +127,53 @@ test('a tracked file carrying a key shape fails: exit 1, file, line and pattern 
   assert.ok(!r.out.includes(KEY) && !r.err.includes(KEY), 'the matched value must never be printed');
 });
 
+test('the FAIL line names every file too large to decode, a sixth and a seventh too', () => {
+  // the fixture's scanner answers seven too-large hits for `big.txt`: seven files past 8 MiB are too slow to build for every test run
+  const dir = repo([{ 'big.txt': 'x\n' }]);
+  fs.renameSync(path.join(dir, 'scripts', 'lib', 'secret-scan.mjs'), path.join(dir, 'scripts', 'lib', 'real-scan.mjs'));
+  fs.writeFileSync(path.join(dir, 'scripts', 'lib', 'secret-scan.mjs'), [
+    "import * as real from './real-scan.mjs';",
+    "export * from './real-scan.mjs';",
+    "export function scanBytes(bytes, file) { return file === 'big.txt' ? Array.from({ length: 7 }, (_, i) => ({ line: i + 1, pattern: real.WIDE_TOO_LARGE, fp: String(i + 1).repeat(16) })) : real.scanBytes(bytes, file); }",
+  ].join('\n'));
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'override');
+  const r = run(dir);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  for (let i = 1; i <= 7; i++) assert.ok(r.out.includes(`tree "big.txt":${i} wide-text-too-large-to-decode (fp ${String(i).repeat(16)})`), `too-large hit ${i} is named`);
+  assert.doesNotMatch(r.out, / \.\.\.$/m, 'no line ends in dots');
+});
+
+test('a spelled run cut at the scanner\'s re-read cap fails the gate whatever the acknowledgements say', () => {
+  // the fixture's scanner is the real one with spelledHits answering one cut run for `cut.bin` (and its stream probe keeping every binary-named blob): an 8 MiB run is too slow to build for every test run
+  const dir = repo([{ 'cut.bin': Buffer.from([0, 1, 2, 3, 0, 5]).toString('latin1'), 'run.bin': Buffer.from([0, 1, 2, 3, 0, 6]).toString('latin1') }]);
+  fs.renameSync(path.join(dir, 'scripts', 'lib', 'secret-scan.mjs'), path.join(dir, 'scripts', 'lib', 'real-scan.mjs'));
+  fs.writeFileSync(path.join(dir, 'scripts', 'lib', 'secret-scan.mjs'), [
+    "import * as real from './real-scan.mjs';",
+    "export * from './real-scan.mjs';",
+    "export function spelledProbe() { return { feed() {}, end() {}, found: () => true }; }",
+    "export function spelledHits(bytes, file, opts) { return file === 'cut.bin' || file === 'run.bin' ? [{ line: 1, pattern: real.SPELL_INCOMPLETE, fp: 'abcdef0123456789', stop: 8388608, ...(file === 'run.bin' ? { scope: 'run' } : {}) }] : real.spelledHits(bytes, file, opts); }",
+  ].join('\n'));
+  fs.writeFileSync(path.join(dir, 'secret-scan.acks'), 'abcdef0123456789\n');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'ack it');
+  const r = run(dir);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.match(r.out, /FAIL SECRETS: 2 spelled run\(s\) go on past the scanner's re-read cap \(8 MiB\).*tree "cut\.bin":1 \(read stopped at byte 8388608\)/);
+  // a pushed run's offset counts from the start of that run of added lines (the scanner's `scope: 'run'`), and the line says so
+  assert.match(r.out, /"run\.bin":1 \(read stopped at byte 8388608 of that run of added lines\)/);
+  assert.doesNotMatch(r.out, /acknowledged hit/);
+});
+
+test('the FAIL line names every hit, a sixth and a seventh too, never the first five and dots', () => {
+  const files = Object.fromEntries(Array.from({ length: 7 }, (_, i) => [`k${i + 1}.txt`, `x ${KEY} y\n`]));
+  const r = run(repo([files]));
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.match(r.out, /FAIL SECRETS: 7 secret-shaped match\(es\)/);
+  for (let i = 1; i <= 7; i++) assert.match(r.out, new RegExp(`tree "k${i}\\.txt":1 aws-access-key-id \\(fp [0-9a-f]{16}\\)`), `hit ${i} is named`);
+  assert.doesNotMatch(r.out, / \.\.\.$/m, 'no line ends in dots');
+});
+
 test('an ack silences a hit only when it is committed: the fingerprint in a committed secret-scan.acks passes, an uncommitted one does not', () => {
   const dir = repo([{ 'notes.txt': `x ${KEY}\n` }]);
   const fp = run(dir).out.match(/fp ([0-9a-f]{16})/)[1];
