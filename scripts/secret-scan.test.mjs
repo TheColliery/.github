@@ -2228,8 +2228,8 @@ test('a JWK member is judged by the object it sits in, in the tree and in a push
   const d = '"d": "' + pickFrom(B64URL_ALPHA, 43) + '"', k = '"k": "' + pickFrom(B64URL_ALPHA, 43) + '"', oct = '"kty": "oct"';
   const lines = (text) => scanText(text, 'a.json').map((h) => `${h.line}:${h.pattern}`);
   const at = (n) => [n + ':jwk-private-key'];
-  // "d" is an ordinary name in an object seen whole with no "kty"
-  for (const text of [`{"id": 1, ${d}}`, `{\n  "a": "}",\n  ${d}\n}`, `{"kty": "EC", "in": {${d}}}`]) assert.deepStrictEqual(lines(text), [], text.replace(d, 'd'));
+  // "d" is an ordinary name in an object seen whole with no sign of a JWK in it or around it
+  for (const text of [`{"id": 1, ${d}}`, `{\n  "a": "}",\n  ${d}\n}`, `{"id": 1, "in": {${d}}}`, `{"a": {${d}}, "b": {"kty": "EC"}}`]) assert.deepStrictEqual(lines(text), [], text.replace(d, 'd'));
   assert.deepStrictEqual(lines(`{"kty": "EC", ${d}}`), at(1));
   assert.deepStrictEqual(lines(`{\n  ${d},\n  "x": "{",\n  "kty": "OKP"\n}`), at(2), 'the "kty" after it, a brace in a string between');
   assert.deepStrictEqual(lines(`const jwk = { kty, crv, ${d} };`), at(1), 'a "kty" with no quotes');
@@ -2284,12 +2284,100 @@ test('a JWK member name written with an escape is read as the name it is; an esc
   assert.deepStrictEqual(lines(`{"a": 1, "${every('d')}": ${v}}`), [], 'an escaped "d" in an object with no "kty"');
   // an escaped name that is read and is another name settles nothing: the object is still seen whole
   for (const name of [`a${E}"b`, `a${E}${E}b`, `caf${E}u00e9`, `k${E}ty`, `a${E}/b`]) assert.deepStrictEqual(lines(`{"${name}": 1, ${d}}`), [], name);
-  // the escape sits in an outer object: the inner one is whole and holds no "kty"
-  assert.deepStrictEqual(lines(`{"${E}153ty": "EC", "in": {${d}}}`), []);
+  assert.deepStrictEqual(lines(`{"${E}153ty": "EC", "in": {${d}}}`), hit, 'the escape sits in the object around it, whose name it may be');
   assert.deepStrictEqual(lines(`{"re": "${E}153", ${d}}`), [], 'an undecoded escape in a value names nothing');
   // the push reads it as the tree does
   const text = `{"${E}u006bty": "EC", ${d}}`;
   assert.deepStrictEqual(scanPatch(added('a.json', 1, text)).map((h) => h.fp), scanText(text, 'a.json').map((h) => h.fp));
+});
+
+test('a "d" in an object with no "kty" is a private key when another JWK member or a spread stands in that object, or a sign of a JWK around it', () => {
+  const v = (n) => pickFrom(B64URL_ALPHA, n), d = '"d": "' + v(43) + '"', E = String.fromCharCode(92);
+  const both = (text) => [scanText(text, 'a.json'), scanPatch(added('a.json', 1, ...text.split('\n')))].map((hits) => hits.map((h) => h.pattern));
+  const found = [['jwk-private-key'], ['jwk-private-key']], quiet = [[], []];
+  const sixth = v(171);
+  for (const text of [
+    `{"crv": "Ed25519", "x": "${v(43)}", "y": "${v(43)}", ${d}}`,
+    `{"d": "${v(342)}", "p": "${sixth}", "q": "${sixth}", "dp": "${sixth}", "dq": "${sixth}", "qi": "${sixth}"}`,
+    `const priv = { ...pub, ${d} };`, `priv = {${d}, **pub}`, `const priv = {crv, ${d}};`,
+    `{"kty": "EC", "private": {${d}}}`, `{"private": {"a": {${d}}}, "kty": "EC"}`, `{"crv": "Ed25519", "private": {${d}}}`,
+    ...['crv', 'x', 'y', 'n', 'e', 'p', 'q', 'dp', 'dq', 'qi'].flatMap((name) => [`{"${name}": "a", ${d}}`, `{${name}: "a", ${d}}`, `{${d},\n "${name}"\n: "a"}`]),
+  ]) assert.deepStrictEqual(both(text), found, text.replace(/[\w-]{40,}/g, '...'));
+  // a member's name inside a value, a spread inside a string, and what stands outside every brace are no sign
+  for (const text of [`{"id": "x", "axis": "y", ${d}}`, `{"id": "...", "b": "**", ${d}}`, `**bold** text ... x: 1\n{"id": 1, ${d}}`]) assert.deepStrictEqual(both(text), quiet, text.replace(/[\w-]{40,}/g, '...'));
+  // a backslash outside double quotes is a sign only where it can spell a name
+  const k = '"k": "' + v(43) + '"';
+  for (const text of [`const m = {${k}, re: /${E}d+/};`, `const m = {${d}, re: /${E}d+/};`, `path: C:${E}Users${E}me\n${k}`]) assert.deepStrictEqual(both(text), quiet, text.replace(/[\w-]{40,}/g, '...'));
+  for (const name of [`k${E}u0074y`, `k${E}u{74}y`]) assert.deepStrictEqual(both(`{${name}: "oct", ${k}}`), found, name);
+});
+
+test('a marker\'s fingerprint covers a body in short lines, in lines that hold other text, and its last line', () => {
+  const D = '-'.repeat(5), E = String.fromCharCode(92), head = D + 'BEGIN ' + 'PRIVATE KEY' + D, end = D + 'END ' + 'PRIVATE KEY' + D;
+  const wrap = (n, count) => Array.from({ length: count }, () => pickFrom(B62_ALPHA, n));
+  const shared = wrap(64, 2);
+  const forms = {
+    'a last line of two characters': () => [head, ...shared, pickFrom(B62_ALPHA, 2) + '==', end],
+    'a last line of fifteen': () => [head, ...shared, pickFrom(B62_ALPHA, 15), end],
+    'a mail quoted three deep': () => [head, ...wrap(64, 2), end].map((l) => '> > > ' + l),
+    'an encrypted key in a quoted mail': () => [head, 'Proc-Type: 4,ENCRYPTED', 'DEK-Info: DES-EDE3-CBC,00', '', ...wrap(64, 2), end].map((l) => '> ' + l),
+    'a log line': () => [head, ...wrap(64, 2), end].map((l) => '2026-01-01 10:00:00 INFO app - ' + l),
+    'a source line of five tokens': () => [head, ...wrap(64, 2), end].map((l) => `key = key + "${l}" ;`),
+    'short lines in code': () => [head, ...wrap(12, 4), end].map((l) => `  '${l}${E}n' +`),
+  };
+  for (const n of [8, 12, 15]) {
+    forms['lines of ' + n] = () => [head, ...wrap(n, 6), end];
+    forms['lines of ' + n + ' in a JSON string'] = () => ['"key": "' + [head, ...wrap(n, 6), end].join(E + 'n') + '"'];
+  }
+  const one = (text) => { const hits = scanText(text, 'k').filter((h) => h.pattern === 'private-key-pem'); assert.strictEqual(hits.length, 1); return hits[0].fp; };
+  for (const [what, make] of Object.entries(forms)) {
+    const [a, b] = [make(), make()].map((l) => l.join('\n'));
+    assert.notStrictEqual(one(a), one(b), what + ': two keys, two fingerprints');
+    assert.strictEqual(one('note\n' + a + '\n\nmore text about it\n'), one(a), what + ': the text around the key does not move it');
+  }
+  // a line of very many runs is read, not thrown on
+  one(head + '\n' + (pickFrom(B62_ALPHA, 16) + '.').repeat(200000));
+  for (const text of ['\nExample', '\nCertificate is', '\n-------- Important --------', '\n...\n' + shared[0], ' + body +\nThe rest is prose.']) assert.strictEqual(one(head + text), one(head), 'no body: ' + JSON.stringify(text.slice(0, 12)));
+});
+
+test('a big-endian body that ends the bytes with no line end is fingerprinted to its last character', () => {
+  const D = '-'.repeat(5), head = D + 'BEGIN ' + 'PRIVATE KEY' + D, b = pickFrom(B62_ALPHA, 63);
+  const wide = Buffer.from('little '.repeat(40), 'utf16le');
+  const front = Buffer.concat([wide, Buffer.from(wide).swap16(), Buffer.from('\n')]);
+  const spelled = { utf16le: (s) => Buffer.from(s, 'utf16le'), utf16be: (s) => Buffer.from(s, 'utf16le').swap16(), utf32le: (s) => Buffer.from([...s].flatMap((c) => [c.charCodeAt(0), 0, 0, 0])), utf32be: (s) => Buffer.from([...s].flatMap((c) => [0, 0, 0, c.charCodeAt(0)])) };
+  for (const [name, spell] of Object.entries(spelled)) for (const c of 'AB') {
+    assert.deepStrictEqual(scanLib.spelledHits(Buffer.concat([front, spell(head + '\n' + b + c)]), 'k').map((h) => h.fp), [scanText(head + '\n' + b + c, 'k')[0].fp], name);
+  }
+});
+
+test('the plain search of a binary finds a provider key with a stray NUL inside it, named as the text reading names it, at a window\'s edge too', () => {
+  const N = cc(0), W = 1 << 20;
+  let x = 5;
+  const noise = (n) => Buffer.from(Array.from({ length: n }, () => ((x = (x * 1103515245 + 12345) & 0x7fffffff) >> 12) & 0xff));
+  const hits = (bytes) => scanLib.spelledHits(bytes, 'p.png', { plain: true }).map((h) => `${h.pattern} ${h.fp}`);
+  const probe = (bytes) => { const p = scanLib.spelledProbe({ plain: true }); for (let i = 0; i < bytes.length; i += 65536) p.feed(bytes.subarray(i, i + 65536)); p.end(); return p.found(); };
+  const id = (k, name) => [`${name} ${fingerprint('p.png', name, k)}`];
+  const tail = noise(40000), long = noise(2 * W + 100);
+  for (const name of ['aws-access-key-id', 'github-token', 'google-api-key']) {
+    const key = SAMPLES[name];
+    for (const at of [50, W - 9, W + 3, 2 * W - 2]) for (const cut of [1, key.length - 1]) {
+      const bytes = Buffer.concat([long.subarray(0, at), Buffer.from(' ' + key.slice(0, cut) + N + N + key.slice(cut) + ' '), tail]);
+      assert.deepStrictEqual([hits(bytes), probe(bytes)], [id(key, name), true], `${name} at ${at}, cut at ${cut}`);
+    }
+  }
+  // the body under a marker that holds the NUL is part of its fingerprint
+  const D = '-'.repeat(5), head = D + 'BEGIN ' + 'PRIVATE KEY' + D, cutHead = head.slice(0, 9) + N + head.slice(9), body = '\n' + pickFrom(B62_ALPHA, 64);
+  for (const under of [body, body.slice(0, 20) + N + body.slice(20)]) assert.deepStrictEqual(hits(Buffer.concat([noise(20), Buffer.from('\n' + cutHead + under)])), [`private-key-pem ${scanText(head + body, 'p.png')[0].fp}`]);
+  // a key longer than one window's overlap is read whole, and what the text reading names twice is named twice here
+  const open = SAMPLES['gitlab-pat'], more = mixed(30000);
+  for (const [at, bytes] of [[W - 500, open + more.slice(0, 9) + N + more.slice(9)], [70, open + N + more.slice(0, 9)]]) {
+    const want = scanLib.scanBytes(Buffer.from(' ' + bytes + ' '), 'p.png').filter((h) => h.pattern === 'gitlab-pat').map((h) => `${h.pattern} ${h.fp}`);
+    assert.deepStrictEqual(hits(Buffer.concat([long.subarray(0, at), Buffer.from(' ' + bytes + ' '), tail])).sort(), want.sort(), 'at ' + at);
+  }
+  // a whole key between NULs is one hit; a key in a wide spelling is still the one hit of that spelling; random bytes hold none
+  const aws = SAMPLES['aws-access-key-id'];
+  assert.deepStrictEqual(hits(Buffer.concat([noise(20), Buffer.from(N + aws + N), tail])), id(aws, 'aws-access-key-id'));
+  assert.strictEqual(hits(Buffer.concat([noise(99), Buffer.from('\n '), Buffer.from(' ' + aws + ' ', 'utf16le'), noise(99)])).length, 1);
+  assert.deepStrictEqual([hits(long), probe(long)], [[], false]);
 });
 
 test('a fingerprint follows a value\'s own bytes where they are not UTF-8, in the tree and in the push', () => {
@@ -2452,7 +2540,7 @@ test('a private key found by its marker is fingerprinted with the body under it:
   for (const text of [head, 'A key opens with ' + head + ' and a body', head + '\nThe header above opens a key.\n' + b64(), head + '\n...\n' + b64()]) assert.strictEqual(scanText(text, 'k')[0].fp, alone, text.slice(-30));
   assert.notStrictEqual(scanText(head + '\n' + b64(), 'k')[0].fp, alone);
   // a sentence that holds a long run is prose, not a body
-  assert.strictEqual(scanText(head + '\nthe id of that key is ' + b64(), 'k')[0].fp, alone);
+  assert.strictEqual(scanText(head + '\nthe id of the key that signed the first public release is ' + pickFrom(B62_ALPHA, 40), 'k')[0].fp, alone);
   // the body of one marker ends at the next, on the next line too when that line is itself base64
   const [p, q] = [forms['a PKCS#12 store in base64'](), forms['a PKCS#12 store in base64']()].map((l) => l[0].slice(4));
   assert.deepStrictEqual(scanText(p + '\n' + q, 'k').map((h) => h.fp), [p, q].map((l) => scanText(l, 'k')[0].fp));
