@@ -2701,6 +2701,15 @@ test('prev-stable step behaviour (UMB3-193): a stretch of tag-less commits betwe
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+// UMB4-390: the flock's text decoder is one blob. A change to it is made in its first home and carried here with both ids moved, never edited in the template alone.
+test('the text decoder and its table of forms are the ruled blobs, and the canon row names the three files', () => {
+  const lib = (f) => gitBlobId(fs.readFileSync(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', f), 'utf8'));
+  assert.equal(lib('read-text.cjs'), 'cafaff451a1f6e92e7cca56ea6221c52c4ad774f');
+  assert.equal(lib('read-text-forms.mjs'), 'b8403cf51da905d4f815ea1ec08e8b25955eb2f4');
+  const row = PATTERN.split('\n').find((l) => l.startsWith('| `scripts/lib/read-text.cjs`'));
+  for (const re of [/read-text-forms\.mjs/, /read-text\.test\.mjs/, /written back only when it decoded/, /a backup copies the bytes/]) assert.match(row ?? '', re);
+});
+
 // UMB3-193 round 5 (2026-11-09): the CI check for the class "a test hands a child process the real environment" (main's ruling on CodeRabbit's three cries in one CoalWash review).
 // The canon held instances, so it is a RATCHET: a file that cannot be fixed yet is pinned here by blob id with its reason ({ rel, blob, why }); an edit to it spends the
 // pin and the file is read again. The ratchet closed at 21i: the scanner gate test (scripts/ and its two template copies) writes TEMP, TMP and TMPDIR out in its gate

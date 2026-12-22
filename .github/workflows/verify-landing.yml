@@ -78,6 +78,7 @@ jobs:
                    templates/overlay-coal-skill/scripts/lib/git-env-census.test.mjs \
                    templates/overlay-coal-skill/scripts/lib/child-env-census.test.mjs \
                    templates/overlay-coal-skill/scripts/lib/asset-upload-mode.test.mjs \
+                   templates/overlay-coal-skill/scripts/lib/read-text.test.mjs \
                    templates/overlay-coal-skill/scripts/release-notes.test.mjs \
                    templates/overlay-coal-skill/scripts/verify-release-shape.test.mjs \
                    templates/overlay-coal-skill/scripts/decide-upload.test.mjs \
@@ -99,6 +100,7 @@ jobs:
                       templates/overlay-coal-skill/scripts/lib/git-env-census.test.mjs \
                       templates/overlay-coal-skill/scripts/lib/child-env-census.test.mjs \
                       templates/overlay-coal-skill/scripts/lib/asset-upload-mode.test.mjs \
+                      templates/overlay-coal-skill/scripts/lib/read-text.test.mjs \
                       templates/overlay-coal-skill/scripts/release-notes.test.mjs \
                       templates/overlay-coal-skill/scripts/verify-release-shape.test.mjs \
                       templates/overlay-coal-skill/scripts/decide-upload.test.mjs \
