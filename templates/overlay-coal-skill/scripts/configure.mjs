@@ -17,7 +17,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { CONFIG_SCHEMA, validateValue } from './lib/config-schema.mjs';
-import { writeFileAtomic, RepoWriteRefused, readConfigBounded } from './lib/repo-fs.mjs';
+import { writeFileAtomic, writeFileNew, RepoWriteRefused, readConfigBounded } from './lib/repo-fs.mjs';
 import { decodeText } from './lib/read-text.cjs';
 import projectRoots from './lib/project-root.js';
 
@@ -198,28 +198,25 @@ function main() {
     } catch (e) {
       process.exitCode = 1;
       if (!sameBytes(readPath, rawBytes)) changed(written);
-      // A backup that holds other bytes may be the only copy of an earlier config, so it is never replaced; one that holds these bytes already is the backup
-      // of its own: a link there would name the rebuilt config afterwards, and anything but a file is never opened.
-      let there = null; // stays null, and so refused, where the system will not say what is there
-      try { there = fs.lstatSync(bak, { throwIfNoEntry: false }); } catch { /* refused below */ }
-      const held = there?.isFile() === true && sameBytes(bak, rawBytes);
-      if (!held && there !== undefined) {
-        console.error(`FAIL ${bak}: something else is already there, perhaps an earlier backup -- move it away, or repair the config, and re-run; the malformed config ${readPath} was left untouched and nothing was written`);
-        process.exit(1);
-      }
       try {
-        // The backup goes through the same temp-then-rename route as the config (lib/repo-fs.mjs), never a copyFileSync that writes through a link at the
-        // destination; it takes the mode of the config it copies, as copyFileSync gave it. Written from the bytes the bounded read holds, never a second read
+        // A plain file that holds these bytes already is the backup. Anything else there may be the only copy of an earlier config, so it is never replaced; a link would
+        // name the rebuilt config afterwards, and a pipe is never opened.
+        const held = fs.lstatSync(bak, { throwIfNoEntry: false })?.isFile() === true && sameBytes(bak, rawBytes);
+        // The backup is made as a new file (lib/repo-fs.mjs writeFileNew), so whatever stands there, since the look above too, is met here and kept, and a link at the
+        // path is never followed; it takes the mode of the config it copies. Written from the bytes the bounded read holds, never a second read
         // by name (unbounded, through a link, and possibly other bytes than the ones that failed to parse)
         if (!held) {
-          writeFileAtomic(bak, rawBytes, readPath);
+          writeFileNew(bak, rawBytes, readPath);
           written = `only the backup ${bak} was written`;
         }
         console.warn(`Warning: existing config is malformed — backed it up to ${bak} and rebuilding.`);
       } catch (e2) {
+        if (e2.code === 'EEXIST') {
+          console.error(`FAIL ${bak}: something else is already there, perhaps an earlier backup -- move it away, or repair the config, and re-run; the malformed config ${readPath} was left untouched and nothing was written`);
+          process.exit(1);
+        }
         // a config that cannot be backed up is NOT overwritten: the malformed original may be the only copy the user can repair
-        const why = e2 instanceof RepoWriteRefused ? e2.message : `${bak}: the backup could not be written (${e2 && e2.code ? e2.code : e2.message}) -- free that path and re-run`;
-        console.error(`FAIL ${why}; the malformed config ${readPath} was left untouched and nothing was written`);
+        console.error(`FAIL ${bak}: the backup could not be written (${e2.code ?? e2.message}) -- free that path and re-run; the malformed config ${readPath} was left untouched and nothing was written`);
         process.exit(1);
       }
     }

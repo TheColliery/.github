@@ -57,15 +57,14 @@ export function readConfigBounded(file, { refuseLink = false } = {}) {
 // node/runtime.md section 5: a state file the tool reads back later is NEVER rewritten in place. A plain writeFileSync follows a link (or a hard link) at the target and is torn
 // by a kill mid-write. This writes a per-pid temp in the SAME directory, opened O_EXCL (a brand-new name, so a link planted at the temp name is never followed), then renames it
 // over the target: a rename REPLACES the directory entry, it does not write through whatever the entry names, and a reader sees the old file or the new one. The failure branch
-// keeps the old file, deletes the temp in finally, and never falls back to an in-place write. A REPLACED regular file keeps its own permission bits, and `modeFrom` names another
-// regular file whose bits the result takes (a .bak takes its config's, what copyFileSync gave it); a new file keeps the default creation mode. The whole buffer goes through the
+// keeps the old file, deletes the temp in finally, and never falls back to an in-place write. A REPLACED regular file keeps its own permission bits; a new file keeps the default creation mode. The whole buffer goes through the
 // descriptor (writeFileSync on an fd loops until every byte is out). Leaves open, named: the folder above the target swapped for a junction between the check and the temp's creation.
 function modeOf(p) {
   try { const st = fs.lstatSync(p); return st.isFile() ? st.mode & 0o7777 : undefined; } catch { return undefined; }
 }
-export function writeFileAtomic(target, content, modeFrom = target) {
+export function writeFileAtomic(target, content) {
   const temp = `${target}.tmp-${process.pid}`;
-  const mode = modeOf(modeFrom);
+  const mode = modeOf(target);
   let fd;
   try {
     fd = fs.openSync(temp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL);
@@ -87,5 +86,22 @@ export function writeFileAtomic(target, content, modeFrom = target) {
     throw new RepoWriteRefused(target, `it could not be written (${e.code || e.message})`, TEMP_FIX);
   } finally {
     if (!renamed) { try { fs.unlinkSync(temp); } catch {} }
+  }
+}
+
+// Makes a file that is not there yet, with the permission bits of `modeFrom`: whatever stands at the path, a link included, answers EEXIST and is left as it is.
+// One that cannot be written whole is taken away again. A run killed inside the write leaves a short file; for a .bak the config it copies is still in place then.
+export function writeFileNew(target, content, modeFrom) {
+  const mode = modeOf(modeFrom);
+  const fd = fs.openSync(target, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL);
+  let whole = false;
+  try {
+    try {
+      if (mode !== undefined) { try { fs.fchmodSync(fd, mode); } catch { /* a volume with no POSIX bits keeps its own */ } }
+      fs.writeFileSync(fd, content);
+    } finally { fs.closeSync(fd); }
+    whole = true;
+  } finally {
+    if (!whole) { try { fs.unlinkSync(target); } catch {} }
   }
 }

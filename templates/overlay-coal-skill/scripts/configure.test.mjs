@@ -17,7 +17,8 @@ const made = [];
 const sandbox = (dir, extra = {}) => ({ ...process.env, ...extra, HOME: dir, USERPROFILE: dir, XDG_CONFIG_HOME: dir, TEMP: dir, TMP: dir, TMPDIR: dir });
 // a system tool takes the two variables it needs and the fixture's folder as its home and temp folder
 const bare = (dir) => ({ SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, HOME: dir, USERPROFILE: dir, TEMP: dir, TMP: dir, TMPDIR: dir });
-const tmp = (tag) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), `configure-${tag}-`)); made.push(d); return d; };
+// the real path: the walk to the project root expands a short 8.3 name (a hosted Windows temp folder has one) and a linked temp folder, and a row compares paths with it
+const tmp = (tag) => { const d = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), `configure-${tag}-`)); made.push(d); return d; };
 process.on('exit', () => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} } });
 
 const STUB = "export const CONFIG_SCHEMA = [{ key: 'mode', type: 'enum', values: ['auto', 'off'], help: 'the mode' }];\nexport function validateValue() { return null; }\n";
@@ -311,7 +312,8 @@ function saverPreload(when) {
   const at = {
     'the writable check': "const o = fs.openSync; fs.openSync = function (f, flag, ...rest) { if (!done && flag === 'r+') save(); return o.call(this, f, flag, ...rest); };",
     'the first look at a missing config': "const o = fs.openSync; fs.openSync = function (f, ...rest) { if (done || f !== process.env.CFG_FILE) return o.call(this, f, ...rest); try { return o.call(this, f, ...rest); } finally { save(); } };",
-    'the backup': "const r = fs.renameSync; fs.renameSync = function (from, to) { r.call(this, from, to); if (!done && to.endsWith('.bak')) save(); };",
+    'the backup': "const o = fs.openSync; fs.openSync = function (f, ...rest) { const fd = o.call(this, f, ...rest); if (!done && String(f).includes('.bak')) save(); return fd; };",
+    'the look at the backup path': "const l = fs.lstatSync; fs.lstatSync = function (f, ...rest) { const st = l.call(this, f, ...rest); if (!done && f === process.env.CFG_FILE) save(); return st; };",
     'the read': 'let at = -1; const o = fs.openSync; fs.openSync = function (f, ...rest) { const fd = o.call(this, f, ...rest); if (f === process.env.CFG_FILE) at = fd; return fd; }; const r = fs.readSync; fs.readSync = function (fd, ...rest) { if (!done && fd === at) save(); return r.call(this, fd, ...rest); };',
   }[when];
   fs.writeFileSync(p, `import fs from 'node:fs';\nconst write = fs.writeFileSync;\nlet done = false;\n${save}\n${at}\n`);
@@ -337,6 +339,28 @@ for (const [name, before, when, saved, backup] of [
     assert.deepStrictEqual(listing(dir), backup ? ['.{{TOOL}}.json', '.{{TOOL}}.json.bak'] : ['.{{TOOL}}.json'], 'and nothing else is left');
   });
 }
+
+test('a backup that another program makes after this run saw none is never replaced', () => {
+  const { dir, cfg } = project();
+  fs.writeFileSync(cfg, '{oops');
+  const r = run(dir, ['--mode', 'auto'], saverPreload('the look at the backup path'), { CFG_FILE: cfg + '.bak', CFG_SAVED: Buffer.from('theirs').toString('base64') });
+  assert.strictEqual(fs.readFileSync(cfg + '.bak', 'utf8'), 'theirs', r.out);
+  assert.strictEqual(r.code, 1, r.out);
+  assert.match(r.out, /FAIL .*\.bak: something else is already there, .*nothing was written/);
+  assert.strictEqual(fs.readFileSync(cfg, 'utf8'), '{oops', 'and the malformed config is left');
+  assert.deepStrictEqual(listing(dir), ['.{{TOOL}}.json', '.{{TOOL}}.json.bak']);
+});
+
+test('a backup that cannot be written whole is taken away again, and the malformed config is left', () => {
+  const { dir, cfg } = project();
+  fs.writeFileSync(cfg, '{oops');
+  const full = path.join(tmp('full'), 'full.mjs');
+  fs.writeFileSync(full, "import fs from 'node:fs';\nconst w = fs.writeFileSync;\nfs.writeFileSync = function (f, data, ...rest) { w.call(this, f, data.subarray(0, 2), ...rest); throw Object.assign(new Error('full'), { code: 'ENOSPC' }); };\n");
+  const r = run(dir, ['--mode', 'auto'], full);
+  assert.strictEqual(r.code, 1, r.out);
+  assert.match(r.out, /FAIL .*\.bak: the backup could not be written \(ENOSPC\).*nothing was written/);
+  assert.deepStrictEqual([listing(dir), fs.readFileSync(cfg, 'utf8')], [['.{{TOOL}}.json'], '{oops']);
+});
 
 // AccessSync(W_OK) sees only the read-only attribute on Windows, never an ACL, and the rename needs DELETE on the
 // target, not WRITE, so a config its user denied write to (icacls /deny <user>:(WD)) was replaced. Windows only; elsewhere the read-only test above is the same case.
@@ -364,11 +388,11 @@ test('an existing config whose owner is denied write by an ACL is refused like a
 
 // A junction at the config path (a folder link any user may make on Windows) was handled, refused with nothing written outside, but no
 // test held it. The junction points at a folder outside the project; after the run that folder holds only what it held, and no temp file is left beside the config.
-test('a junction at the config path is refused, and nothing is written through it or left beside it', () => {
+test('a junction at the config path is refused, and nothing is written through it or left beside it', (t) => {
   const { dir, cfg } = project();
   const outside = tmp('junction-target');
   fs.writeFileSync(path.join(outside, 'held.txt'), 'held\n');
-  fs.symlinkSync(outside, cfg, 'junction');
+  try { fs.symlinkSync(outside, cfg, 'junction'); } catch (e) { t.skip(`no folder link can be made here (${e.code})`); return; }
   const before = fs.readdirSync(path.dirname(cfg)).sort();
   const r = run(dir, ['--mode', 'auto']);
   assert.strictEqual(r.code, 1, r.out);
@@ -377,9 +401,9 @@ test('a junction at the config path is refused, and nothing is written through i
   assert.deepStrictEqual(fs.readdirSync(path.dirname(cfg)).sort(), before, 'no temp file or backup is left beside the config');
 });
 
-test('a junction at the config path to a folder that is gone is refused as a link, never read as a config that is not there', () => {
+test('a junction at the config path to a folder that is gone is refused as a link, never read as a config that is not there', (t) => {
   const { dir, cfg } = project();
-  fs.symlinkSync(path.join(tmp('gone'), 'gone'), cfg, 'junction');
+  try { fs.symlinkSync(path.join(tmp('gone'), 'gone'), cfg, 'junction'); } catch (e) { t.skip(`no folder link can be made here (${e.code})`); return; }
   const r = run(dir, ['--mode', 'auto']);
   assert.strictEqual(r.code, 1, r.out);
   assert.match(r.out, /it is a link, .*nothing was written/);
