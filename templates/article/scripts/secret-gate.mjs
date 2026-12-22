@@ -399,7 +399,10 @@ async function main() {
       if (refusedWhole) {
         const commits = gitIn([...(scan.NO_REPLACE ?? []), 'rev-list', '--count', ...whole]).trim(); // those refs' own, not every ref's
         const why = bareUrl ? 'the push names a URL, not a configured remote' : `this clone holds no tracking refs of ${remote ? esc(remote) : 'any remote'}`;
-        wholeNote = `the WHOLE history of ${whole.length} pushed ref(s) was read, ${commits} commit(s), because ${why}: a "pushed" match named here can sit in a commit that is already public. To have only the new commits read, set the remote named origin to the repository you push to (git remote set-url origin <its URL>, or git remote add origin <its URL>), run git fetch origin, then push to origin by name`;
+        const how = remote ? `run git fetch ${esc(remote)}, then push again`
+          : bareUrl ? 'push to a configured remote by name: git remote add <name> <the URL> if none names it, git fetch <name>, git push <name>'
+          : 'fetch the remote you push to and pass its name (--remote=<name>)';
+        wholeNote = `the WHOLE history of ${whole.length} pushed ref(s) was read, ${commits} commit(s), because ${why}: a "pushed" match named here can sit in a commit that is already public. To have only the new commits read, ${how}`;
       }
       const against = remote ? `new commits measured against ${esc(remote)}'s tracking refs`
         : bareUrl ? 'new commits measured against no remote\'s tracking refs (a push to a bare URL names no remote: a new branch or an unheld remote sha is read whole)'

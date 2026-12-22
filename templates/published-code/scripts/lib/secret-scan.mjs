@@ -36,7 +36,7 @@
 // single-case `sk-` body (that pattern requires mixed case), and
 // these forms inside a named container: a GnuPG private key with a line
 // break after its first token, an encrypted PKCS#8 key under a PBES1 scheme, a JWK whose `"k"` is shorter than 22 characters, whose `"k"`
-// was pushed without its `"kty"` in one hunk, or whose `"d"` or `"k"` value was pushed without its name in one hunk (the tree scan finds both), a WireGuard
+// was pushed without its `"kty"` in one hunk, a `"d"` in a JSON object seen whole when neither that object nor one around it holds a sign of a JWK (JWK MEMBER, below), or whose `"d"` or `"k"` value was pushed without its name in one hunk (the tree scan finds both), a WireGuard
 // `PresharedKey`, and a Cloudflare token made before its prefixed format; a `password` written in .netrc syntax (no `=` or `:`) in a file not
 // named `.netrc` or `_netrc` (in prose the same words are English, so the rule reads only those files), or, in such a file, a password that is wholly
 // of a reference's shape (`$NAME` in capitals, `${...}`, `{{...}}`, `%NAME%`, `<...>`, `[...]`), one on the line after its keyword when the password is itself a .netrc keyword, or, in a pushed range, one whose
@@ -51,9 +51,7 @@
 // from more places. A provider-shaped key is found anywhere on the line.
 //
 // A NUL byte that stands inside a provider key in ordinary text is read away (STRAY NUL, below). For the generic rule one inside a value is a
-// character of that value, and one inside the NAME hides the name, so the value is not judged. In the tree scan a caller may search
-// a binary-named binary file only for keys in one unbroken spelling (the gate does), and there a key with a stray NUL is not found; the push scan reads
-// such a file's added lines as text and finds it.
+// character of that value, and one inside the NAME hides the name, so the value is not judged.
 //
 // A wide-spelled key that runs past the re-read cap (SPELL_REREAD_MAX: 8 MiB of text from a window's start) is not read whole and is not reported as a
 // cut value. spelledHits gives one hit of pattern SPELL_INCOMPLETE (spelled-run-past-reread-cap) at its line, with `stop`, the byte offset where reading
@@ -576,34 +574,71 @@ function readKeepingBytes(bytes, read) {
 }
 
 // WHAT A LINE'S HIT TAKES FROM THE LINES AROUND IT. Two kinds of hit are not settled by their own line, so a text's lines are read together.
-// (1) A MARKER names a private key by its first line and says nothing of which key, so its fingerprint covers the key's body too: the long base64 or
-// hex runs after the marker, on its line and on the lines below while they read as a body (blank, one of the formats' header fields, or at most three
-// words with such a run), up to the next marker. An acknowledgement of one made-up key then does not clear another put in its place. A marker with no
+// (1) A MARKER names a private key by its first line and says nothing of which key, so its fingerprint covers the key's body too: the base64 or hex runs
+// after the marker, on its line and on the lines below while they read as a body, up to the next marker. A line written with `\n` or `\r` in it (a key in a
+// JSON string, in code) is read as its lines. A line reads as a body when it is blank (or holds only marks of a quote or a comment), is one of the formats'
+// header fields (after such marks too), or is made of base64 for at least half of what is not space: a run of 16 characters or more, or ONE run of 8 or more, or of any length
+// under a body already begun (a key's last line). A line of at most three words with a run of 16 or more is one too. OUT, stated: a body wrapped at fewer
+// than 8 characters a line, and one whose lines hold more other text than base64.
+// FINGERPRINTS THAT MOVED, for a repository that committed an acknowledgement of one: a marker's, when its body has lines (the last one too) shorter than 16 characters or lines of four words or more.
+// An acknowledgement of one made-up key then does not clear another put in its place. A marker with no
 // body under it (a header named in prose) keeps the fingerprint of the marker alone. A canonical GnuPG key is binary, so its body is all that follows, line ends as
 // they stand. A pushed hunk can hold a marker and not the body under it, so the push takes such a hit's fingerprint from the committed file
 // (markerFingerprints).
 const MARKERS = new Set(['private-key-pem', 'putty-private-key', 'ssh2-private-key', 'gnupg-private-key', 'private-key-pem-base64', 'pkcs12-key-store-base64']);
 const BODY_RUN = /[A-Za-z0-9+/]{16,}/g;
-const BODY_FIELD = /^(?:Proc-Type|DEK-Info|Encryption|Comment|Subject|Version|Hash|Charset|MessageID|(?:Public|Private)-Lines|Private-MAC|Key-Derivation|Argon2-[A-Za-z]+|Created|Key):/;
-const isBodyLine = (line) => { const t = line.trim(); return t === '' || BODY_FIELD.test(t) || (t.search(BODY_RUN) >= 0 && t.split(/\s+/, 4).length <= 3); };
+const BODY_FIELD = /^[\s>#*|]*(?:Proc-Type|DEK-Info|Encryption|Comment|Subject|Version|Hash|Charset|MessageID|(?:Public|Private)-Lines|Private-MAC|Key-Derivation|Argon2-[A-Za-z]+|Created|Key):/;
+const BODY_BLANK = /^[\s>#*|/]*$/;
+// The base64 runs a line gives to a body, or null when it does not read as one.
+function bodyRuns(line, begun) {
+  if (BODY_BLANK.test(line)) return [];
+  const t = line.trim(), long = t.match(BODY_RUN) ?? [];
+  if (BODY_FIELD.test(t)) return long;
+  const solid = t.replace(/\s+/g, '').length;
+  const half = (run) => run.length * 2 >= solid;
+  if (long.length) return t.split(/\s+/, 4).length <= 3 || long.some(half) ? long : null;
+  const runs = (t.match(/[A-Za-z0-9+/]+/g) ?? []).filter((run) => /[A-Za-z0-9]/.test(run));
+  return runs.length === 1 && runs[0].length >= (begun ? 1 : 8) && half(runs[0]) ? runs : null;
+}
+// The body that starts right after a marker: `first` is the rest of its line, `below` gives each line under it, or undefined at the end.
+function bodyUnder(first, below) {
+  const body = [];
+  for (let k = 0, line = first; line !== undefined; line = below(k++)) {
+    const parts = line.split(/(?<!\\)\\+[nr]/);
+    for (let j = 0; j < parts.length; j++) {
+      if (parts.length > 1 && !/[A-Za-z0-9]/.test(parts[j])) continue; // what is left of a quote and a `+` around a line in code
+      const runs = bodyRuns(parts[j], body.length > 0);
+      if (!runs && k + j > 0) return body; // the rest of the marker's own line ends nothing
+      for (const run of runs ?? []) body.push(run);
+    }
+  }
+  return body;
+}
 function markerBodies(lines, found, raw) {
   const marked = found.map((list) => list.filter((h) => MARKERS.has(h.pattern)).sort((a, b) => a.at - b.at));
   marked.forEach((list, i) => list.forEach((h, j) => {
     const whole = /^\(\d/.test(h.value);
-    const text = [raw[i].slice(h.at + h.value.length, list[j + 1]?.at)];
-    if (j === list.length - 1) for (let k = i + 1; k < lines.length && !marked[k].length && (whole || isBodyLine(lines[k])); k++) text.push(raw[k]);
-    const body = whole ? text.join('\n').trimEnd() : (text.join('\n').match(BODY_RUN) ?? []).join('\n');
+    const first = raw[i].slice(h.at + h.value.length, list[j + 1]?.at);
+    const below = (k) => (j === list.length - 1 && !marked[i + 1 + k]?.length ? raw[i + 1 + k] : undefined);
+    let body = first;
+    if (whole) for (let k = 0, line; (line = below(k)) !== undefined; k++) body += '\n' + line;
+    body = whole ? body.trimEnd() : bodyUnder(first, below).join('\n');
     if (body) h.value += `\n${body}`;
   }));
 }
-// (2) A JWK MEMBER is judged by the object it sits in. `"d"` is also an ordinary JSON name: its hit is dropped when its object is seen whole and
-// holds no `kty`, the member every JWK has (RFC 7517), and kept when the object is not seen whole (a pushed hunk, a cut). `"k"` is a key only beside
+// (2) A JWK MEMBER is judged by the object it sits in. `"d"` is also an ordinary JSON name: its hit is dropped only when its object is seen whole and neither
+// that object nor one around it holds a sign of a JWK: `kty`, the member every JWK has (RFC 7517); another member of one (`crv`, `dp`, `dq` or `qi` anywhere,
+// `x`, `y`, `n`, `e`, `p` or `q` as a name); or a spread (`...` or `**`), which brings in members the text does not show. It is kept when its object is not
+// seen whole (a pushed hunk, a cut). What stands outside every brace is a sign only when it is `kty`, or an escape that could spell it. `"k"` is a key only beside
 // `"kty": "oct"` (a symmetric key, 128 bits or more: 22 characters), so it is reported only where both are read in one object. An object is what
 // stands between a brace and its match, braces inside double quotes not counted. A name's value may stand on a later line. A name or a value written with
-// escapes is decoded before it is judged (RFC 8259: `"\u006bty"` is `"kty"`); an escape this reader does not decode, or one outside double quotes, could
-// spell any name, so its object is not seen whole.
+// escapes is decoded before it is judged (RFC 8259: `"\u006bty"` is `"kty"`); an escape this reader does not decode, or a `\u` escape outside double quotes
+// (the one escape a bare name can hold), could spell any name, so its object is not seen whole. Any other backslash outside double quotes (a regular
+// expression, a path) says nothing.
 const JWK_NAME = /"(?:\\?[dk]|\\(?:u00|u\{0{0,4}|x)6[4bB]\}?)"[ \t]*(?::|$)/; // "d" or "k" in every spelling the reader decodes: without one there is nothing to judge
-const JWK_TOKEN = /"((?:[^"\\]|\\.)*)"?|\w+|[^\s\w]/g;
+const JWK_TOKEN = /"((?:[^"\\]|\\.)*)"?|\w+|\\u(?:[0-9a-fA-F]{4}|\{[0-9a-fA-F]+\})|\.{3}|\*\*|[^\s\w]/g;
+const JWK_SIGN = new Set(['crv', 'dp', 'dq', 'qi']);
+const JWK_LETTER = new Set(['x', 'y', 'n', 'e', 'p', 'q']); // everyday words, so only as a name
 const JWK_MIN = { d: 40, k: 22 };
 // The text of a quoted string, or null when it holds an escape this reader does not decode or a NUL byte.
 function unescaped(text) {
@@ -621,18 +656,24 @@ function jwkMembers(lines, found) {
   const seen = new Set(found.flatMap((list, i) => list.filter((h) => h.pattern === 'jwk-private-key').map((h) => `${i} ${h.at}`)));
   const quiet = new Set();
   const report = ({ i, at, value }) => { if (!seen.has(`${i} ${at}`)) found[i].push({ pattern: 'jwk-private-key', value, at }); };
+  const inner = []; // the "d" of every closed object with no sign of its own: an object around it may still hold one
   const settle = (o, closed) => {
-    for (const h of o.d) if (closed && !o.odd && !o.kty) quiet.add(`${h.i} ${h.at}`); else report(h);
+    const sign = o.kty || o.odd || (o.near && o !== stack[0]);
+    for (const h of o.d) if (closed && !sign) inner.push(h); else report(h);
+    if (sign) inner.splice(o.from).forEach(report);
     if (o.oct || (o.odd && !o.kty)) o.k.forEach(report);
   };
-  const open = () => ({ kty: false, oct: false, odd: false, d: [], k: [] });
+  const open = () => ({ kty: false, oct: false, odd: false, near: false, from: inner.length, d: [], k: [] });
   const stack = [open()]; // the first is what stands outside every object seen to open
   let last = null, name = null; // the string just read, and the name whose value comes next, each { text, i, at }
+  let word = ''; // the token before this one, a string by its text
   lines.forEach((line, i) => {
     for (const m of line.matchAll(JWK_TOKEN)) {
       const o = stack[stack.length - 1];
+      const text = m[1] === undefined ? m[0] : unescaped(m[1]);
+      if (JWK_SIGN.has(text) || m[0] === '...' || m[0] === '**' || (m[0] === ':' && JWK_LETTER.has(word))) o.near = true;
+      word = text;
       if (m[1] !== undefined || m[0] === 'kty') {
-        const text = m[1] === undefined ? m[0] : unescaped(m[1]);
         if (text === 'kty') o.kty = true;
         if (name?.text === 'kty') o.oct ||= text === 'oct' || text === null;
         else if (JWK_MIN[name?.text] <= text?.length && /^[\w-]+$/.test(text) && m[0].endsWith('"')) {
@@ -650,11 +691,12 @@ function jwkMembers(lines, found) {
         continue;
       } else if (m[0] === '{') stack.push(open());
       else if (m[0] === '}') { if (stack.length > 1) settle(stack.pop(), true); }
-      else if (m[0] === '\\') o.odd = true;
+      else if (/^\\u./.test(m[0])) o.odd = true;
       last = name = null;
     }
   });
   for (const o of stack) settle(o, false);
+  for (const h of inner) quiet.add(`${h.i} ${h.at}`);
   found.forEach((list, i) => {
     const kept = list.filter((h) => h.pattern !== 'jwk-private-key' || !quiet.has(`${i} ${h.at}`));
     if (kept.length < list.length) found[i] = kept;
@@ -685,22 +727,21 @@ function readLines(lines, nulDrop = true, raw = lines) {
     if (!lines[i].includes(NUL)) return;
     // a Set, not a scan of `found` per hit: a line of many distinct tokens (each NUL-separated) would otherwise cost the square of their count
     const seen = new Set(found[i].map((f) => `${f.pattern}${NUL}${f.value}`));
-    const inside = stray && extra.length ? nulsInside(lines[i]) : null;
+    const before = stray && extra.length ? nulsBefore(lines[i]) : null;
     for (const h of extra) {
       const length = h.value.split('\n', 1)[0].length; // less a marker's body
-      if (inside) { const n = inside(h.at, length); if (n === 0 || n >= length - 1) continue; }
+      if (before) { const n = before(h.at + length) - before(h.at + 1); if (n === 0 || n >= length - 1) continue; }
       const k = `${h.pattern}${NUL}${h.value}`;
       if (!seen.has(k)) { seen.add(k); found[i].push(h); }
     }
   });
   return found;
 }
-// How many of a line's NULs stand between the first and the last of `length` characters from `at`, both counted in the line without its NULs.
-function nulsInside(line) {
+// How many of a line's NULs stand before its n-th character, counted from 1 in the line without its NULs.
+function nulsBefore(line) {
   const nuls = []; // for each NUL, how many other characters stand before it
   for (let p = line.indexOf(NUL); p >= 0; p = line.indexOf(NUL, p + 1)) nuls.push(p - nuls.length);
-  const before = (n) => { let lo = 0, hi = nuls.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (nuls[mid] < n) lo = mid + 1; else hi = mid; } return lo; };
-  return (at, length) => before(at + length) - before(at + 1);
+  return (n) => { let lo = 0, hi = nuls.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (nuls[mid] < n) lo = mid + 1; else hi = mid; } return lo; };
 }
 
 // The pattern NAMES that hit one line. Never the matched text.
@@ -887,6 +928,26 @@ function spelledIn(text, onMatch, onRaw, spellings = SPELLINGS) {
     }
   }
 }
+// STRAY NUL, in bytes: the plain search reads a window again with its NULs removed and keeps what the text reading keeps (readLines): a match with a NUL inside it and not one
+// beside every character. Its place is that of its first character in the bytes.
+function strayIn(text, onMatch, onRaw) {
+  if (text.indexOf(NUL) < 0) return;
+  const bytes = Buffer.from(text, 'latin1'); // a window of a binary is mostly NULs: moved down in place, ten times as fast as a split
+  let kept = 0;
+  for (let i = 0; i < bytes.length; i++) if (bytes[i] !== 0) bytes[kept++] = bytes[i];
+  const line = bytes.toString('latin1', 0, kept);
+  if (SPELL_GATE && !SPELL_GATE.test(line)) return;
+  const before = nulsBefore(text);
+  const place = (n) => n + before(n + 1);
+  for (const p of GLOBAL) {
+    for (const m of line.matchAll(p.re)) {
+      const pos = place(m.index), span = place(m.index + m[0].length - 1) - pos + 1, nuls = span - m[0].length;
+      if (nuls === 0 || nuls >= m[0].length - 1) continue;
+      onRaw(p.name, pos, span, 1, 0);
+      if (!p.check || p.check(m[0])) onMatch(p.name, m[0], pos, 1, true);
+    }
+  }
+}
 // The search over bytes in windows of SPELL_WINDOW + SPELL_CARRY bytes, each starting SPELL_WINDOW after the one before, so neighbours overlap by SPELL_CARRY
 // and a window holds a bounded number of bytes whatever the file's size. Found on a carrier's pull request (CodeRabbit Verify's false rejection, and the fingerprint of a
 // key cut by a window): a match is reported by ONE window, the one that OWNS its first byte. A window owns from SPELL_EDGE bytes past its start (the first
@@ -930,19 +991,22 @@ function spelledWindow(text, base, lead, first, last, onMatch, onCut = () => {},
   const to = last ? text.length : lead + SPELL_WINDOW + SPELL_EDGE;
   const owned = (pos) => pos >= from && pos < to;
   const cut = new Map(), ended = new Map(); // pattern and character offset: a run that reaches the text's end, and the longest one that stops before it
-  spelledIn(text, (pattern, value, pos, w) => { if (owned(pos)) onMatch(pattern, value, base + pos - lead, w); }, (pattern, pos, span, w, unitLead) => {
+  const found = (pattern, value, pos, w, stray) => { if (owned(pos)) onMatch(pattern, value, base + pos - lead, w, stray); };
+  const raw = (pattern, pos, span, w, unitLead) => {
     // the next unit (w bytes) after the run's last whole unit does not fit before the window end, so the run may go on past it: read it again.
     // Raw, before the check: a cut form that the check refuses still counts as cut. `pos` is a character's byte, `unitLead` bytes into its unit.
     if (last || !owned(pos)) return;
     const k = pattern + NUL + pos;
     if (pos - unitLead + span + w > text.length) cut.set(k, { pos, span }); else ended.set(k, Math.max(span, ended.get(k) ?? 0));
-  }, plain ? PLAIN_SPELLINGS : SPELLINGS);
+  };
+  spelledIn(text, found, raw, plain ? PLAIN_SPELLINGS : SPELLINGS);
+  if (plain) strayIn(text, found, raw);
   // One big-endian run is also a little-endian run read one byte on, whose next unit straddles the window end: a run cut only in that reading is not cut
   // when the reading its bytes were written in ends it inside the text, at the same character and no shorter.
   for (const [k, { pos, span }] of cut) if (!(ended.get(k) >= span)) onCut(base + pos - lead);
 }
 // A marker found by its spelling takes the body under it, as in text (markerBodies): the bytes from the marker to the next one of its unit size, decoded.
-// Big-endian text is read one byte on, from the marker's own first byte, as little-endian. A body mostly ends near its marker, so a part is read first, and twice as much until reading more changes nothing.
+// Big-endian text is read one byte on, from the marker's own first byte, as little-endian; its last character then has no zero bytes after it, so at the end of the bytes they are put back. A body mostly ends near its marker, so a part is read first, and twice as much until reading more changes nothing.
 // FINGERPRINTS THAT MOVED, for a repository that committed an acknowledgement of one: a private-key marker with a body under it, found by its spelling (in
 // a file named as a binary, or spelled wide in bytes that do not read as wide text). It was fingerprinted by its header alone, so an acknowledgement of
 // one key cleared another put in its place, and the push gave the same key another fingerprint than the tree.
@@ -953,7 +1017,9 @@ function spelledBodies(bytes, markers) {
     const h = markers[i], start = h.pos, stop = next.get(h.w) ?? bytes.length;
     next.set(h.w, start);
     const read = (end) => {
-      const part = bytes.subarray(start, end);
+      let part = bytes.subarray(start, end);
+      if (h.stray) part = Buffer.from(part.filter((c) => c !== 0));
+      if (end === bytes.length && part.length % h.w) part = Buffer.concat([part, Buffer.alloc(h.w - (part.length % h.w))]);
       const raw = (h.w === 1 ? textKeepingBytes(part) : decodeUnits(part, h.w, 0, true)).split('\n');
       if (end === stop && stop < bytes.length && raw.length > 1) raw.pop(); // the next marker's own line is no body of this one
       const hit = { ...h, at: 0 };
@@ -987,8 +1053,8 @@ export function spelledHits(bytes, file = '', opts = {}) {
     for (;;) {
       const mine = [];
       const cutAt = []; // the owned runs that reach this text's end, from their raw reading: each is cut here, whatever its check says
-      spelledWindow(bytes.toString('latin1', at - lead, end), at, lead, at === 0, last, (pattern, value, pos, w) => {
-        mine.push({ pattern, value, pos, w });
+      spelledWindow(bytes.toString('latin1', at - lead, end), at, lead, at === 0, last, (pattern, value, pos, w, stray = false) => {
+        mine.push({ pattern, value, pos, w, stray });
       }, (pos) => { cutAt.push(pos); }, plain);
       const cut = cutAt.length > 0;
       const capped = cut && end < bytes.length && end - at >= SPELL_REREAD_MAX; // still cut at the cap: the run goes on past what was read
@@ -998,7 +1064,7 @@ export function spelledHits(bytes, file = '', opts = {}) {
         const cutSet = new Set(cutAt);
         for (const h of mine) {
           if (capped && cutSet.has(h.pos)) continue; // a prefix of a key still cut at the cap: never a value
-          const k = h.pattern + NUL + h.pos; const had = seen.get(k); if (!had || h.value.length > had.value.length) seen.set(k, h);
+          const k = h.pattern + NUL + h.pos + (h.stray ? NUL : ''); const had = seen.get(k); if (!had || h.value.length > had.value.length) seen.set(k, h);
         }
         break;
       }

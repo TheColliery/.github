@@ -886,12 +886,14 @@ test('a stray NUL inside a provider key does not hide it: refused in the tree, a
   assert.strictEqual(run(dir).code, 0, 'the tree at HEAD is clean');
   const p = run(dir, ['--pre-push'], `refs/heads/main ${git(dir, 'rev-parse', 'HEAD')} refs/heads/main ${ZERO}\n`);
   assert.strictEqual(p.code, 1, p.out + p.err);
-  for (const name of ['stray.txt', 'photo.png']) assert.match(p.out, new RegExp(`pushed [0-9a-f]{12} "${name.replace('.', '[.]')}":1 aws-access-key-id`));
-  fs.writeFileSync(path.join(dir, 'stray.txt'), text);
+  const fps = (out, where) => ['stray.txt', 'photo.png'].map((name) => (new RegExp(`${where} "${name.replace('.', '[.]')}":1 aws-access-key-id (\\(fp [0-9a-f]{16}\\))`).exec(out) ?? [])[1]);
+  const pushed = fps(p.out, 'pushed [0-9a-f]{12}');
+  assert.ok(pushed.every(Boolean), p.out);
+  for (const name of ['stray.txt', 'photo.png']) fs.writeFileSync(path.join(dir, name), text);
   git(dir, 'add', '-A');
   const r = run(dir);
   assert.strictEqual(r.code, 1, r.out + r.err);
-  assert.match(r.out, /tree "stray\.txt":1 aws-access-key-id/);
+  assert.deepStrictEqual(fps(r.out, 'tree'), pushed, 'the tree names both, a file named as a binary too, with the push\'s fingerprints: ' + r.out);
 });
 
 test('a key header committed above a body that was already there takes the tree\'s fingerprint in the push, so one acknowledgement clears both', () => {
@@ -2177,20 +2179,31 @@ test('a refusal over the whole history says that it read it, why, and how to hav
   const dir = repo([{ 'k.txt': `${KEY}\n` }, { 'k.txt': null }, { 'b.txt': 'two\n' }]);
   const tip = git(dir, 'rev-parse', 'HEAD');
   const fresh = `refs/heads/main ${tip} refs/heads/main ${ZERO}\n`;
-  const WHOLE = /FAIL SECRETS: the WHOLE history of 1 pushed ref\(s\) was read, 3 commit\(s\), because ([^:]+): .*already public.*git remote set-url origin .*git fetch origin, then push to origin by name/;
-  const because = (args, why) => {
+  const WHOLE = /FAIL SECRETS: the WHOLE history of 1 pushed ref\(s\) was read, 3 commit\(s\), because ([^:]+): .*already public.*To have only the new commits read, (.*)$/m;
+  const because = (args, why, how) => {
     const r = run(dir, ['--pre-push', ...args], fresh);
     assert.strictEqual(r.code, 1, r.out + r.err);
     assert.match(r.out, /pushed [0-9a-f]{12} "k\.txt":1 aws-access-key-id/, 'the refusal itself stands');
-    assert.strictEqual((WHOLE.exec(r.out) ?? [])[1], why, r.out);
+    assert.deepStrictEqual((WHOLE.exec(r.out) ?? []).slice(1), [why, how], r.out);
     assert.doesNotMatch(r.out, /no-verify|skip/i);
   };
-  because(['--remote=https://example.invalid/p.git'], 'the push names a URL, not a configured remote');
-  because([], 'this clone holds no tracking refs of any remote');
+  because(['--remote=https://example.invalid/p.git'], 'the push names a URL, not a configured remote', 'push to a configured remote by name: git remote add <name> <the URL> if none names it, git fetch <name>, git push <name>');
+  because([], 'this clone holds no tracking refs of any remote', 'fetch the remote you push to and pass its name (--remote=<name>)');
   git(dir, 'remote', 'add', 'origin', 'https://example.invalid/p.git');
-  because(['--remote=origin'], 'this clone holds no tracking refs of "origin"');
+  const fetchIt = (name) => `run git fetch "${name}", then push again`;
+  because(['--remote=origin'], 'this clone holds no tracking refs of "origin"', fetchIt('origin'));
   git(dir, 'update-ref', 'refs/remotes/other/main', git(dir, 'rev-parse', 'HEAD~2'));
-  because(['--remote=origin'], 'this clone holds no tracking refs of "origin"'); // another remote's refs measure nothing for this one
+  because(['--remote=origin'], 'this clone holds no tracking refs of "origin"', fetchIt('origin')); // another remote's refs measure nothing for this one
+  // a remote of another name, never fetched, beside an origin that was (a fork and its source): the words name the remote pushed to and leave origin's address alone
+  const fork = repo([{ 'k.txt': `${KEY}\n` }, { 'k.txt': null }, { 'b.txt': 'two\n' }]);
+  for (const name of ['origin', 'upstream']) git(fork, 'remote', 'add', name, `https://example.invalid/${name}.git`);
+  git(fork, 'update-ref', 'refs/remotes/origin/main', git(fork, 'rev-parse', 'HEAD~1'));
+  const line = `refs/heads/main ${git(fork, 'rev-parse', 'HEAD')} refs/heads/main ${ZERO}\n`;
+  const up = run(fork, ['--pre-push', '--remote=upstream'], line);
+  assert.deepStrictEqual((WHOLE.exec(up.out) ?? []).slice(1), ['this clone holds no tracking refs of "upstream"', fetchIt('upstream')], up.out);
+  assert.doesNotMatch(up.out, /set-url/);
+  git(fork, 'update-ref', 'refs/remotes/upstream/main', git(fork, 'rev-parse', 'HEAD~1')); // what that fetch leaves
+  assert.strictEqual(run(fork, ['--pre-push', '--remote=upstream'], line).code, 0);
   // a remote sha this clone does not hold is read whole too
   const unheld = run(dir, ['--pre-push', '--remote=origin'], `refs/heads/main ${tip} refs/heads/main ${'1'.repeat(40)}\n`);
   assert.match(unheld.out, WHOLE);
