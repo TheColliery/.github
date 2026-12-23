@@ -585,3 +585,32 @@ test('the first stop reason is the one reported: a later one does not replace it
   assert.match(r.stderr, /hang\.test\.mjs was killed after 15 seconds \(the time limit of one file\)/);
   assert.doesNotMatch(r.stderr, /\(the time limit\)/, 'the second reason is not printed in its place');
 });
+
+test('a file that ran fewer tests than at its last green run, with the same bytes, fails the run by name', () => {
+  const dir = scratchRepo();
+  fs.writeFileSync(path.join(dir, 'list.txt'), 'a b c');
+  const text = "import test from 'node:test';\nimport fs from 'node:fs';\nfor (const n of fs.readFileSync('list.txt', 'utf8').split(' ')) test(n, () => {});\n";
+  fs.writeFileSync(path.join(dir, 'list.test.mjs'), text);
+  const kept = path.join(dir, '.git', 'tests-counted');
+  const go = (list, files = ['list.test.mjs', 'good.test.mjs']) => { fs.writeFileSync(path.join(dir, 'list.txt'), list); return run(dir, files); };
+  assert.equal(go('a b c').status, 0, 'nothing is known of it yet');
+  for (let i = 0; i < 2; i++) {
+    const r = go('a b');
+    assert.deepEqual([r.status, /^gate-test-run: list\.test\.mjs ran 2 tests, and 3 at its last green run with the same bytes; .*tests-counted/m.test(r.stderr)], [1, true], `and it is said again until the count is back: ${r.stderr}`);
+  }
+  assert.match(fs.readFileSync(LOG(dir), 'utf8'), /ran 2 tests, and 3 at/);
+  assert.equal(go('a b', ['good.test.mjs']).status, 0, 'a run that leaves it out says nothing of it');
+  assert.equal(go('a b').status, 1, 'and does not forget it');
+  assert.equal(go('a b c d', ['list.test.mjs', 'bad.test.mjs']).status, 1);
+  assert.match(go('a b c').stderr, /ran 3 tests, and 4 at/, 'a green file of a failing run counts');
+  fs.writeFileSync(path.join(dir, 'list.test.mjs'), `${text}// changed\n`);
+  assert.equal(go('a').status, 0, 'other bytes, another count');
+  fs.writeFileSync(kept, '{"list.test.mjs":');
+  assert.equal(go('a').status, 0, 'a list that cannot be read is no list');
+  fs.writeFileSync(kept, 'null');
+  assert.equal(go('a b').status, 0);
+  assert.equal(go('a').status, 1);
+  fs.rmSync(kept);
+  assert.equal(go('a').status, 0, 'the way out the line names');
+  assert.deepEqual(fs.readdirSync(path.join(dir, '.git')).filter((n) => /tests-counted./.test(n)), []);
+});
