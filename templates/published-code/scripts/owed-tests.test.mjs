@@ -318,6 +318,27 @@ test('a gate that left a test out counts no longer than that test\'s own receipt
   assert.notEqual(due(root).due, 'nothing', 'and so did that of the tree that passed before it');
 });
 
+test('a gate that left out two tests with receipts of different days counts from the older one', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-15T12:00:00Z') });
+  const root = clone(); // GATE and WAVE passed on the 15th
+  t.mock.timers.setTime(Date.parse('2026-01-18T12:00:00Z'));
+  change(root, 'tpl/scripts/lib/wave-run.mjs'); // a file WAVE answers for, so WAVE runs again
+  git(root, 'add', '-A');
+  const second = owedTests(root, ALL, HOOK);
+  assert.deepEqual(second.left, [GATE]);
+  second.passed();
+  gatePassed(root, 'pre-push', due(root).due);
+  t.mock.timers.setTime(Date.parse('2026-01-20T12:00:00Z'));
+  change(root, OTHER);
+  git(root, 'add', '-A');
+  const third = owedTests(root, ALL, HOOK);
+  assert.deepEqual(third.left, [GATE, WAVE], 'receipts of the 15th and of the 18th');
+  third.passed();
+  gatePassed(root, 'pre-push', due(root).due);
+  const last = fs.readFileSync(path.join(root, '.git', 'tests-passed'), 'utf8').trim().split('\n').at(-1);
+  assert.equal(last.split(' ')[1].slice(0, 10), '2026-01-15');
+});
+
 test('the day of a gate is that of the tests it left out: neither a list that lost their receipts nor a test nobody asked for changes it', (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-15T12:00:00Z') });
   const list = (root) => path.join(root, '.git', 'tests-passed'), last = (root) => fs.readFileSync(list(root), 'utf8').trim().split('\n').at(-1);
