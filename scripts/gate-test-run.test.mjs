@@ -151,6 +151,18 @@ test('a skipped test with no reason fails the run by name, in either report; one
   }
 });
 
+test('a file that fails for a skip with no reason leaves no count: the count of before stays, or none is kept', () => {
+  const dir = scratchRepo();
+  const counts = () => { try { return JSON.parse(fs.readFileSync(path.join(dir, '.git', 'tests-counted'), 'utf8')); } catch { return {}; } };
+  const write = (skip) => fs.writeFileSync(path.join(dir, 'skips.test.mjs'), `import test from 'node:test';\ntest('runs', () => {});\ntest('left out', { skip: ${skip} }, () => {});\n`);
+  write('true');
+  assert.equal(run(dir, ['skips.test.mjs', 'good.test.mjs']).status, 1);
+  assert.deepEqual(Object.keys(counts()), ['good.test.mjs'], 'the green file of the run is counted, the failed one is not');
+  write("'not on this system'");
+  assert.equal(run(dir, ['skips.test.mjs']).status, 0);
+  assert.equal(counts()['skips.test.mjs'][1], 2);
+});
+
 test('both git hooks run the suite through the runner, and still name every test file twice (the roster)', () => {
   for (const h of ['pre-commit', 'pre-push']) {
     const t = fs.readFileSync(path.join(ROOT, '.githooks', h), 'utf8');
@@ -596,7 +608,7 @@ test('a file that ran fewer tests than at its last green run, with the same byte
   assert.equal(go('a b c').status, 0, 'nothing is known of it yet');
   for (let i = 0; i < 2; i++) {
     const r = go('a b');
-    assert.deepEqual([r.status, /^gate-test-run: list\.test\.mjs ran 2 tests, and 3 at its last green run with the same bytes; .*tests-counted/m.test(r.stderr)], [1, true], `and it is said again until the count is back: ${r.stderr}`);
+    assert.deepEqual([r.status, /^gate-test-run: list\.test\.mjs ran 2 tests, and 3 at its last green run with the same bytes; when that is meant, write 2 in place of 3 beside its name in .*tests-counted$/m.test(r.stderr)], [1, true], `and it is said again until the count is back: ${r.stderr}`);
   }
   assert.match(fs.readFileSync(LOG(dir), 'utf8'), /ran 2 tests, and 3 at/);
   assert.equal(go('a b', ['good.test.mjs']).status, 0, 'a run that leaves it out says nothing of it');
@@ -610,7 +622,12 @@ test('a file that ran fewer tests than at its last green run, with the same byte
   fs.writeFileSync(kept, 'null');
   assert.equal(go('a b').status, 0);
   assert.equal(go('a').status, 1);
-  fs.rmSync(kept);
+  const others = () => JSON.parse(fs.readFileSync(kept, 'utf8'))['good.test.mjs'];
+  const good = others();
+  fs.writeFileSync(kept, fs.readFileSync(kept, 'utf8').replace(/("list\.test\.mjs":\["[0-9a-f]{64}",)2\]/, '$11]'));
   assert.equal(go('a').status, 0, 'the way out the line names');
+  assert.deepEqual(others(), good, 'and the count of every other file stays');
+  fs.rmSync(kept);
+  assert.equal(go('a').status, 0, 'no list, no count of before');
   assert.deepEqual(fs.readdirSync(path.join(dir, '.git')).filter((n) => /tests-counted./.test(n)), []);
 });

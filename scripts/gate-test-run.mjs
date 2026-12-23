@@ -28,7 +28,15 @@
 // Exit:    the runner's own (0 green, 1 any failure) · 1 a missing test file · 64 usage error
 // Log:     <git dir>/hook-test-last.log (one file; the latest failing run replaces the last). Each run writes its own owner-only temporary
 //          <log>.<pid>.<time>.tmp and publishes it by rename only when it fails; a green run removes only a log older than itself.
-// Counts:  <git dir>/tests-counted (the tests of each file at its last green run; delete it when a smaller number is meant)
+// Counts:  <git dir>/tests-counted (the tests of each file at its last green run; write the smaller number there when it is meant, and every other file keeps its own)
+//
+// WHAT A FILE THAT EXITS 0 MUST STILL SHOW, or it fails the run by name:
+//  - A test of its own that was not skipped. A file whose every test is skipped fails WITH a reason at each one too, so a file that skips all of them on one system turns
+//    the gate red there. A file whose tests are all `todo` passes: they are not skipped.
+//  - A reason at each skipped test. NOT SEEN: one in the part of a report past HELD_MAX (4 MiB) that was written out already and is not held.
+//  - No fewer tests than at its last green run here with the same bytes. NOT SEEN: a fall in CI, where a fresh clone has no list to compare with; a fall that comes with a
+//    change of the test file's own bytes; a test that turns from run to skipped with a reason, because the count is of all its tests, the skipped among them. Two runs that end
+//    together each write the list from their own reading: the later one stands, and the new counts of the other are lost until the next green run (never a false finding).
 // Report a problem: TheColliery/.github issues. Zero dependencies: node builtins and this repository's own canon.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -108,7 +116,7 @@ function fellShort(counts, bytes, log, emit) {
     const was = now[file];
     if (Array.isArray(was) && was[0] === bytes.get(file) && n < was[1]) {
       short = true;
-      emit(process.stderr, `gate-test-run: ${file} ran ${n} tests, and ${was[1]} at its last green run with the same bytes; when that is meant, delete ${path.resolve(at)}\n`);
+      emit(process.stderr, `gate-test-run: ${file} ran ${n} tests, and ${was[1]} at its last green run with the same bytes; when that is meant, write ${n} in place of ${was[1]} beside its name in ${path.resolve(at)}\n`);
     } else now[file] = [bytes.get(file), n];
   }
   const tmp = `${at}.${process.pid}.tmp`;
@@ -205,13 +213,13 @@ async function runInWaves(files, stop, emit, log) {
         const o = out.take();
         const e = err.take();
         const hollow = c === 0 && noTestOfItsOwn(o.text, file);
-        if (c === 0 && !hollow) total.counts.set(file, Number([...o.text.matchAll(SUMMARY)].pop()[2]));
+        const bare = bareSkips(o.text);
+        if (c === 0 && !hollow && !bare.length) total.counts.set(file, Number([...o.text.matchAll(SUMMARY)].pop()[2]));
         emit(process.stdout, takeSummary(o.text, hollow ? { sums: [] } : total), o.over); // a stream past the bound is in the log already
         emit(process.stderr, e.text, e.over);
         const rest = log.whole() ? 'all of it is in the log a failing run keeps' : 'there is no log to hold the rest';
         for (const s of [o, e]) if (s.over) emit(process.stderr, `gate-test-run: ${file} printed ${s.printed} bytes; only the newest ${s.shown} are shown here (${rest})\n`);
         if (hollow) { code = 1; emit(process.stderr, `gate-test-run: ${file} ended with no test of its own, so nothing in it passed\n`); }
-        const bare = bareSkips(o.text);
         for (const name of bare) { code = 1; emit(process.stderr, `gate-test-run: ${file} skips a test and gives no reason: ${name}\n`); }
         if (c !== 0 || hollow || bare.length) total.bad++;
         if (c !== 0) code = 1; // one failing answer of our own, never a child's raw code
