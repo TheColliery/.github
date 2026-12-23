@@ -160,7 +160,7 @@ async function runInWaves(files, stop, emit, log) {
   let wake = () => {};
   stop.kill = () => { for (const child of running) killTree(child); };
   // A hook of a commit made from a linked worktree gets GIT_DIR and GIT_INDEX_FILE: no test file gets a GIT_ name, or a fixture's git would work in the repository being committed to
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k) && k !== 'OWED_TESTS_ONLY'));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k) && k !== 'OWED_TESTS_ONLY' && k !== 'FORCE_COLOR')); // the counts are read from plain lines
   const start = (file) => {
     const child = spawn(process.execPath, [`--max-old-space-size=${HEAP_CAP_MB}`, '--test', `--test-timeout=${PER_TEST_TIMEOUT_MS}`, file], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
     running.add(child);

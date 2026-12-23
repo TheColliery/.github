@@ -22,7 +22,10 @@ import path from 'node:path';
 
 const KEEP = 100; // receipts kept, the newest
 const SCAN = ['scripts/secret-gate.mjs', 'scripts/lib/secret-scan.mjs'];
-const parts = (name, last) => Object.fromEntries([1, 2, 3, 4, 5].slice(0, last).map((n) => [`scripts/${name}${n > 1 ? `-${n}` : ''}.test.mjs`, [`scripts/${name}.test.mjs`, ...SCAN]]));
+const parts = (name, last) => { // the first part reads the others
+  const [first, ...more] = [1, 2, 3, 4, 5].slice(0, last).map((n) => `scripts/${name}${n > 1 ? `-${n}` : ''}.test.mjs`);
+  return { [first]: [...more, ...SCAN], ...Object.fromEntries(more.map((f) => [f, [first, ...SCAN]])) };
+};
 export const CARRIED = { // only a test that reads nothing else of the repository: the front-door links test reads every markdown file, so it is not here
   ...parts('secret-gate', 5),
   ...parts('secret-scan', 3),
@@ -104,9 +107,7 @@ export function gateDue(root, hook, refLines = '', env = process.env) {
   if (!other.length) return { due: own };
   return { refused: other.map((t) => (t.tree === null ? `${t.name} (${t.sha}) is no commit this clone can read a tree of`
     : `${t.name} is tree ${t.tree}, which has not passed this gate here, and this gate would judge the checkout, ${tree ? `tree ${tree}` : 'which has changes that are not staged'}`)).join('\n  ')
-    + (new Set(owed.map((t) => t.tree)).size > 1
-      ? `\n  for each of ${owed.map((t) => t.sha).join(' ')}: git checkout --detach <it>, then sh ${here.git('rev-parse', '--git-path', 'hooks')}/pre-push </dev/null; then this push again`
-      : `\n  push from a checkout of what is pushed: git worktree add <new folder> ${other[0].sha}, then push from that folder`) };
+    + [...new Set(other.filter((t) => t.tree !== null).map((t) => t.sha))].map((sha) => `\n  push it alone from a checkout of it: git worktree add <new folder> ${sha}, then push from that folder`).join('') };
 }
 // The last step of a hook: the word gateDue gave is kept as a receipt when the checkout still is what it was then.
 export function gatePassed(root, hook, due, env = process.env) {

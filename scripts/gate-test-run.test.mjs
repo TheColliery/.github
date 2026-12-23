@@ -133,7 +133,7 @@ test('a test file with no test in it fails the run by name; a file whose tests a
   const r = run(dir, ['good.test.mjs', ...Object.keys(files)]);
   assert.equal(r.status, 1, r.stdout);
   assert.deepEqual([...r.stderr.matchAll(/^gate-test-run: (\S+) ended with no test of its own/gm)].map((m) => m[1]).sort(), ['empty.test.mjs', 'hollow.test.mjs', 'quits.test.mjs']);
-  assert.equal(run(dir, ['good.test.mjs', 'skipped.test.mjs']).status, 0);
+  assert.equal(run(dir, ['good.test.mjs', 'skipped.test.mjs'], { FORCE_COLOR: '1' }).status, 0, 'colour asked for by the caller hides no count');
 });
 
 test('both git hooks run the suite through the runner, and still name every test file twice (the roster)', () => {

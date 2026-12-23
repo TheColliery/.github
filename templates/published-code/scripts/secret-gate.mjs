@@ -235,7 +235,7 @@ const pushesWhereItFetches = ({ from, to }, url) => (url ? [url] : to).every((u)
 function remoteAddresses() {
   const all = new Map();
   for (const line of gitIn(['remote', '-v']).split(/\r?\n/).filter(Boolean)) {
-    const [, name, address, , push] = /^(\S+)\t(?:(.*) \((fetch|(push))\).*)?$/.exec(line);
+    const [, name, address, , push] = /^([^\t]+)\t(?:(.*) \((fetch|(push))\).*)?$/.exec(line);
     if (!all.has(name)) all.set(name, { from: name, to: [] });
     if (push) all.get(name).to.push(address); else if (address) all.get(name).from = address;
   }

@@ -196,14 +196,16 @@ test('a push hook whose list of pushed refs cannot be read refuses; an empty lis
   const box = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-reads-'));
   MADE.push(box);
   fs.mkdirSync(path.join(box, 'bin'));
-  fs.writeFileSync(path.join(box, 'bin', 'node'), '#!/bin/sh\ncat > /dev/null\necho nothing\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(box, 'bin', 'node'), '#!/bin/sh\nwhile read -r line; do :; done\necho nothing\n', { mode: 0o755 });
+  fs.mkdirSync(path.join(box, 'broken')); // a cat that cannot read, the same on every system; a closed stdin is not: some shells give its number to the pipe of $(cat)
+  fs.writeFileSync(path.join(box, 'broken', 'cat'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   const env = { ...sandboxEnv(box), PATH: path.join(box, 'bin') + path.delimiter + process.env.PATH };
   const sh = (cmd) => spawnSync('sh', ['-c', cmd], { cwd: box, encoding: 'utf8', timeout: 60000, env });
   if (sh('exit 0').status !== 0) { t.skip('no sh on the path of this run'); return; }
-  for (const rel of HOOKS.filter((h) => read(h).includes('$(cat)'))) {
+  for (const rel of ['.githooks/pre-commit', '.githooks/pre-push', 'templates/published-code/.githooks/pre-commit', 'templates/published-code/.githooks/pre-push']) {
     fs.writeFileSync(path.join(box, 'pre-push'), read(rel), { mode: 0o755 });
-    const [closed, empty] = ['<&-', '</dev/null'].map((from) => sh(`sh ./pre-push to ../to.git ${from}`));
-    assert.deepEqual([closed.status, /the gate finished/.test(closed.stdout)], [1, false], rel + closed.stdout + closed.stderr);
+    const [unread, empty] = ['PATH="$PWD/broken:$PATH" ', ''].map((before) => sh(`${before}sh ./pre-push to ../to.git </dev/null`));
+    assert.deepEqual([unread.status, /the gate finished/.test(unread.stdout)], [1, false], rel + unread.stdout + unread.stderr);
     assert.deepEqual([empty.status, /the gate finished/.test(empty.stdout)], [0, true], rel + empty.stdout + empty.stderr);
   }
 });

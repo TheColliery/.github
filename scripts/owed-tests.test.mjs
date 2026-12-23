@@ -77,7 +77,7 @@ for (const [what, make] of [['an unstaged change', (r) => change(r, OTHER)], ['a
   });
 }
 
-for (const [f, back] of [[GATE, [GATE]], ['scripts/secret-gate.mjs', [GATE]], ['scripts/lib/secret-scan.mjs', [GATE]], [WAVE, [WAVE]], ['tpl/scripts/lib/machine-reading.mjs', [WAVE]], ['.git/hooks/pre-push', [GATE, WAVE]]]) {
+for (const [f, back] of [[GATE, [GATE]], ['scripts/secret-gate-2.test.mjs', [GATE]], ['scripts/secret-gate.mjs', [GATE]], ['scripts/lib/secret-scan.mjs', [GATE]], [WAVE, [WAVE]], ['tpl/scripts/lib/machine-reading.mjs', [WAVE]], ['.git/hooks/pre-push', [GATE, WAVE]]]) {
   test(`one changed byte brings back the tests that answer for it: ${f}`, () => {
     const root = clone();
     change(root, f);
@@ -122,14 +122,9 @@ test('a push is judged by the tree of each pushed ref: a receipt passes it, the 
   assert.ok(due(root, v2, { CI: '1' }).refused, 'and in CI');
   change(root, GATE);
   const three = commit(root, 'three'), both = v2 + line('refs/heads/three', three);
-  git(root, 'checkout', '-q', '--detach', three);
-  const { refused } = due(root, both);
-  assert.ok(refused.includes(`for each of ${tag} ${three}: git checkout --detach <it>, then sh `) && !refused.includes('worktree add'), refused);
-  gatePassed(root, 'pre-push', due(root).due); // what the hook's last step does in that checkout
-  git(root, 'checkout', '-q', '--detach', tag);
-  gatePassed(root, 'pre-push', due(root).due);
   git(root, 'checkout', '-q', '--detach', one);
-  assert.equal(due(root, both).due, 'nothing', 'the cure the refusal names');
+  const { refused } = due(root, both);
+  for (const sha of [tag, three]) assert.ok(refused.includes(`push it alone from a checkout of it: git worktree add <new folder> ${sha}`), refused);
   assert.match(due(root, old, { CI: '1' }).due, /^[0-9a-f]{64}$/, 'CI takes no receipt');
   assert.match(due(root, line('refs/heads/none', '1'.repeat(40))).refused, /^refs\/heads\/none \(1{40}\) is no commit/);
   git(root, 'checkout', '-q', '--detach', two);
