@@ -17,6 +17,8 @@ on:
   # work on a doc-only pull request does it inside the run, in a job-level gate (SKILL-REPO-PATTERN.md).
   pull_request:
     branches: [main]
+  schedule:
+    - cron: '23 20 * * *' # daily: the two macOS legs a pull request does not run (the matrix below)
 
 permissions:
   contents: read
@@ -24,7 +26,7 @@ permissions:
 # cancel-in-progress: TRUE -- ci.yml only reads, tests and compares; it publishes nothing and
 # touches no external state, so a superseded run has nothing to leave half-done.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -35,6 +37,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         node: [22, 24, 26]  # supported LTS only (26 Active, 24 and 22 Maintenance; Release WG schedule.json, read 2026-11-29); 18/20 are EOL — bump as the Node LTS schedule moves
+        # One macOS leg on a pull request, the middle Node. GitHub's macOS machines are short, and a leg no machine takes ends cancelled after 15 minutes (actions/runner-images issue 15291, read 2026-12-23),
+        # so each leg more is one more chance of a run that says nothing about the change. Linux and Windows keep every Node. The other two macOS legs run on main, and the daily run asks them again.
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"macos-latest","node":22},{"os":"macos-latest","node":26}]' || github.event_name == 'schedule' && '[{"os":"ubuntu-latest"},{"os":"windows-latest"},{"os":"macos-latest","node":24}]' || '[]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20 # testing.md: every run has a finite clock; a room re-sizes this from its own measured suite time
     steps:

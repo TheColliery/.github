@@ -1524,7 +1524,7 @@ test("this repo's own workflows each carry a top-level concurrency group, sized 
     'dependabot-auto-merge.yml': { group: /^dependabot-auto-merge-\$\{\{ github\.event\.pull_request\.number \}\}$/, cancel: 'true' },
     'markdownlint.yml': { group: /^markdownlint-\$\{\{ github\.ref \}\}$/, cancel: 'true' },
     'zizmor.yml': { group: /^zizmor-\$\{\{ github\.ref \}\}$/, cancel: 'true' },
-    'verify-landing.yml': { group: /^verify-landing-\$\{\{ github\.ref \}\}$/, cancel: 'true' },
+    'verify-landing.yml': { group: /^verify-landing-\$\{\{ github\.ref \}\}-\$\{\{ github\.event_name \}\}$/, cancel: 'true' },
     'update-readme.yml': { group: /^update-readme$/, cancel: 'false' },
   };
   for (const [name, w] of Object.entries(want)) {
@@ -3316,6 +3316,22 @@ test('the private-name wall reads the org-default community files and the profil
     }
     assert.ok(PRIVATE_REPOS.includes('template-private-working'), 'the list names the private template repository');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+// A pull request waits on one macOS leg, main asks for all three, and the daily run asks for the two again: read from the matrix and its exclude, worked out here for each event.
+test('the two gate workflows run one macOS leg on a pull request, every leg on main, and the other two macOS legs once a day', () => {
+  for (const file of [path.join(ROOT, '.github', 'workflows', 'verify-landing.yml'), path.join(TEMPLATES, 'published-code', '.github', 'workflows', 'ci.yml')]) {
+    const wf = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+    const list = (key) => new RegExp(`^ {8}${key}: \\[([^\\]]+)\\]`, 'm').exec(wf)[1].split(', ');
+    const [, pull, daily, rest] = /^ {8}exclude: \$\{\{ fromJSON\(github\.event_name == 'pull_request' && '([^']+)' \|\| github\.event_name == 'schedule' && '([^']+)' \|\| '([^']+)'\) \}\}$/m.exec(wf) ?? assert.fail(file + ': the exclude line');
+    const legs = (json) => list('os').flatMap((os) => list('node').map((node) => ({ os, node: Number(node) }))).filter((l) => !JSON.parse(json).some((x) => Object.entries(x).every(([k, v]) => l[k] === v))).map((l) => `${l.os.split('-')[0]} ${l.node}`).sort();
+    const all = ['macos 22', 'macos 24', 'macos 26', 'ubuntu 22', 'ubuntu 24', 'ubuntu 26', 'windows 22', 'windows 24', 'windows 26'];
+    assert.deepEqual(legs(rest), all, file);
+    assert.deepEqual(legs(pull), all.filter((l) => l !== 'macos 22' && l !== 'macos 26'), file);
+    assert.deepEqual(legs(daily), ['macos 22', 'macos 26'], file);
+    assert.match(wf, /^ {2}schedule:\n {4}- cron: '[1-9][0-9]? [0-9]+ \* \* \*'/m, file + ': once a day, off the hour');
+    assert.match(wf, /^ {2}group: [a-z-]+-\$\{\{ github\.ref \}\}-\$\{\{ github\.event_name \}\}$/m, file + ': the daily run and a push to main do not cancel each other');
+  }
+  assert.match(PATTERN, /one macOS leg on a pull request/, 'the canon row says it');
 });
 // 29d items 4 and 8 (node/runtime.md section 6, the umbrella rule of 4e721170): the published-code template's CI Node matrix is every LTS line, so Node 26 (Active LTS since 2026-10-28, the Release WG
 // schedule.json read 2026-11-29) joins [22, 24]; NEW-REPO-WIZARD.md names the same matrix, so the two move together and neither is left on the old pair.
