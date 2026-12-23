@@ -7,7 +7,7 @@
 // Only a hook asks (OWED_TESTS_ONLY=1 for the tests): a run by hand runs what it was given. A CI run leaves nothing out and keeps nothing. The secret scan is not asked about: the
 // hook runs it on every commit and push, over what is pushed, whatever this file answers.
 // The receipts are lines in the clone's git folder (tests-passed, in the one all its worktrees share), written after a green end and only then: what did not finish leaves none. A receipt counts for a week. Delete that
-// file to run everything again. A checkout with a file git does not track, or a change not staged, earns no receipt for its tree. NOT SEEN: a file git ignores, a setting of the machine
+// file to run everything again. A checkout with a file git does not track, or a change not staged, earns no receipt for its tree. NOT SEEN: a file git ignores (one that lay in any worktree of the clone vouches for all of them), a setting of the machine
 // a test reads, a change that was made and taken back while the gate ran, and, where a pushed tree has no receipt, a file git does not track beside the checkout of it (the gate runs with it there).
 //
 //   const owed = owedTests(root, files);   // a runner: run owed.run; print owed.line when it is not empty
@@ -79,12 +79,14 @@ export function owedTests(root, files, env = process.env) {
     };
     const now = keys();
     // asked again after the run: what changed while the tests ran is not what passed
-    all.passed = () => { try { const then = keys(); here.keep([...now].filter(([f, k]) => then.get(f) === k).map(([, k]) => k)); } catch { /* no receipt: the tests run again next time */ } };
+    let ran = files;
+    all.passed = () => { try { const then = keys(); here.keep([...now].filter(([f, k]) => ran.includes(f) && then.get(f) === k).map(([, k]) => k)); } catch { /* no receipt: the tests run again next time */ } };
     if (env.OWED_TESTS_ONLY !== '1') return all;
     const when = here.when();
     const left = files.filter((f) => when.has(now.get(f)));
     if (!left.length) return all;
-    return { run: files.filter((f) => !left.includes(f)), left, passed: all.passed,
+    ran = files.filter((f) => !left.includes(f)); // what was left out keeps the day it last ran
+    return { run: ran, left, passed: all.passed,
       line: `left out ${left.length} of ${files.length} test files: they test files this repository only carries, and passed here with the same bytes, hooks, node and git; CI runs them; delete ${here.kept} to run them here again` };
   } catch { return all; } // what cannot be read is no reason to leave a test out
 }
@@ -93,7 +95,7 @@ export function owedTests(root, files, env = process.env) {
 export function gateDue(root, hook, refLines = '', env = process.env) {
   const here = clone(root);
   const tree = here.checkout();
-  const own = tree && here.alone() ? here.gateKey(hook, tree) : 'all';
+  const own = tree && here.alone() ? here.gateKey(hook, tree) : tree ? `all-${tree}` : 'all'; // all: the gate runs and earns no receipt
   const when = inCi(env) ? new Map() : here.when();
   const again = `with the same hooks, node and git; nothing of it runs again here, and CI runs it all; delete ${here.kept} to run it here again`;
   const pushed = refLines.split(/\r?\n/).filter((l) => l.trim()).map((l) => l.trim().split(/\s+/));
@@ -113,13 +115,13 @@ export function gateDue(root, hook, refLines = '', env = process.env) {
 }
 // The last step of a hook: the word gateDue gave is kept as a receipt when the checkout still is what it was then. false: a push was judged by files that changed meanwhile.
 export function gatePassed(root, hook, due, env = process.env) {
-  if (inCi(env)) return true;
   let same = false;
   try {
     const here = clone(root);
     const tree = here.checkout();
-    same = tree !== '' && here.alone() && here.gateKey(hook, tree) === due;
-    if (same) here.keep([due]);
+    const earned = tree !== '' && here.gateKey(hook, tree) === due;
+    same = earned || (tree !== '' && due === `all-${tree}`);
+    if (earned && !inCi(env) && here.alone()) here.keep([due]);
   } catch { /* no receipt: the gate runs again next time */ }
   return same || due === 'all' || hook !== 'pre-push';
 }

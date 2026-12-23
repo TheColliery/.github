@@ -70,9 +70,10 @@ for (const [what, make] of [['an unstaged change', (r) => change(r, OTHER)], ['a
   test(`a checkout that is not one tree has no receipt for the whole gate, and earns none: ${what}`, () => {
     const root = clone();
     make(root);
-    assert.equal(due(root).due, 'all');
-    gatePassed(root, 'pre-push', 'all');
-    assert.equal(due(root).due, 'all');
+    const word = due(root).due;
+    assert.match(word, /^all/);
+    gatePassed(root, 'pre-push', word);
+    assert.equal(due(root).due, word);
     assert.deepEqual(run(root), [OTHER], 'the carried tests go by their own bytes');
   });
 }
@@ -130,7 +131,7 @@ test('a push is judged by the tree of each pushed ref: a receipt passes it, the 
   git(root, 'checkout', '-q', '--detach', two);
   fs.writeFileSync(path.join(root, 'new.txt'), '');
   fs.rmSync(path.join(root, '.git', 'tests-passed'));
-  assert.equal(due(root, v2).due, 'all', 'a file git does not track: the gate runs, and earns no receipt');
+  assert.match(due(root, v2).due, /^all-[0-9a-f]{40}$/, 'a file git does not track: the gate runs, and earns no receipt');
   change(root, GATE);
   assert.match(due(root, v2).refused, /the checkout, which has changes that are not staged/);
 });
@@ -152,16 +153,23 @@ test('a push whose checkout changed while the gate ran is refused at the end; a 
   git(root, 'add', '-A');
   const word = due(root).due, commitWord = gateDue(root, 'pre-commit', '', {}).due;
   change(root, OTHER);
-  assert.deepEqual([gatePassed(root, 'pre-push', word), gatePassed(root, 'pre-commit', commitWord), gatePassed(root, 'pre-push', 'all'), gatePassed(root, 'pre-push', word, { CI: '1' })], [false, true, true, true]);
+  assert.deepEqual([gatePassed(root, 'pre-push', word), gatePassed(root, 'pre-commit', commitWord), gatePassed(root, 'pre-push', word, { CI: '1' })], [false, true, false]);
   git(root, 'add', '-A');
-  assert.equal(gatePassed(root, 'pre-push', due(root).due), true);
+  const again = due(root).due;
+  fs.writeFileSync(path.join(root, 'new.txt'), '');
+  const beside = due(root).due;
+  assert.deepEqual([gatePassed(root, 'pre-push', again), gatePassed(root, 'pre-push', beside)], [true, true], 'a file git does not track changes nothing that is pushed');
+  assert.equal(due(root).due, beside, 'and it earned no receipt');
+  change(root, OTHER);
+  assert.equal(gatePassed(root, 'pre-push', beside), false, 'a tracked file that changed beside it does');
 });
 
 test('a program beside the files is not taken for git', (t) => {
   if (process.platform !== 'win32') { t.skip('Windows alone looks in the current folder first'); return; }
   const root = clone();
   fs.copyFileSync(path.join(process.env.SystemRoot, 'System32', 'whoami.exe'), path.join(root, 'git.exe'));
-  assert.deepEqual(cli(root, '', '--due', 'pre-push').slice(0, 2), [0, 'all']);
+  const [code, word] = cli(root, '', '--due', 'pre-push');
+  assert.deepEqual([code, /^all-[0-9a-f]{40}$/.test(word)], [0, true], word);
 });
 
 test('a receipt earned in one worktree counts in every other of the same clone', () => {
@@ -227,7 +235,8 @@ test('the receipts are replaced whole, never written over in place', () => {
   assert.deepEqual(fs.readdirSync(path.join(root, '.git')).filter((f) => f.startsWith('tests-passed')), ['tests-passed']);
 });
 
-test('a receipt counts for a week, and one from a day that has not come does not count', () => {
+test('a receipt counts for a week, and one from a day that has not come does not count', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-15T12:00:00Z') });
   const root = clone();
   const kept = path.join(root, '.git', 'tests-passed');
   const at = (days) => fs.writeFileSync(kept, fs.readFileSync(kept, 'utf8').replace(/ \S+$/gm, ` ${new Date(Date.now() + days * 86400000).toISOString()}`));
@@ -235,6 +244,20 @@ test('a receipt counts for a week, and one from a day that has not come does not
     at(days);
     assert.deepEqual([due(root).due !== 'nothing', run(root).length === ALL.length], [owed, owed], `${days} days`);
   }
+});
+
+test('a run renews no receipt of a test it left out', () => {
+  const root = clone();
+  const kept = path.join(root, '.git', 'tests-passed');
+  const lines = () => fs.readFileSync(kept, 'utf8').split('\n').filter(Boolean);
+  fs.writeFileSync(kept, fs.readFileSync(kept, 'utf8').replace(/ \S+$/gm, ` ${new Date(Date.now() - 86400000).toISOString()}`));
+  const before = lines();
+  change(root, GATE);
+  const owed = owedTests(root, ALL, HOOK);
+  assert.deepEqual([owed.run, owed.left], [[OTHER, GATE], [WAVE]]);
+  owed.passed();
+  assert.equal(lines().length, before.length + 1, 'one receipt more, for the one carried test that ran');
+  assert.deepEqual(lines().slice(0, -1), before, 'every other line keeps its day');
 });
 
 test('a run that does not end green leaves no receipt, and neither does what changed while the tests ran', () => {

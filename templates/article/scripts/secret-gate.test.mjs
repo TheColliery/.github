@@ -2215,7 +2215,9 @@ test('an address with a line break in it stops no scan, and the push is read who
 test('a remote whose name holds a no-break space is read like any other', () => {
   const dir = repo([{ 'a.txt': 'one\n' }]);
   git(dir, 'remote', 'add', 'team\u{a0}mirror', 'https://example.invalid/m.git');
+  git(dir, 'update-ref', 'refs/remotes/team\u{a0}mirror/main', 'HEAD');
   assert.strictEqual(run(dir).code, 0);
+  assert.match(git(dir, 'config', '--get', 'remote.team\u{a0}mirror.secretgateaddress'), /^[0-9a-f]{64}$/, 'its address was read');
 });
 
 test('a remote that pushes to another address than it fetches from measures nothing: a new branch is read whole, and the refusal says so', () => {
