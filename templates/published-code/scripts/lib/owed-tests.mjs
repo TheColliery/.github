@@ -20,9 +20,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const KEEP = 100; // receipts kept, the newest
+const KEEP = 500; // receipts kept, the newest: many more than all gates of one clone write while one of them runs
 const COUNTS_FOR_MS = 7 * 24 * 60 * 60 * 1000; // what a receipt cannot see (the header) is asked again after a week
-const GATE_AT_MOST_MS = 2 * 60 * 60 * 1000; // a receipt that ended while the gate ran was still good when it was asked for
 const SCAN = ['scripts/secret-gate.mjs', 'scripts/lib/secret-scan.mjs'];
 const parts = (name, last) => { // the first part reads the others
   const [first, ...more] = [1, 2, 3, 4, 5].slice(0, last).map((n) => `scripts/${name}${n > 1 ? `-${n}` : ''}.test.mjs`);
@@ -67,6 +66,7 @@ function clone(root) {
       const b = this.base();
       return new Map(files.map((f) => [f, subjects(path.relative(root, path.resolve(root, f)))]).filter(([, s]) => s).map(([f, s]) => [f, digest(b, 'carried', ...s.names.flatMap((x) => [Buffer.from(x), bytesOf(path.resolve(root, s.folder + x))]))]));
     },
+    leftKey(tree) { return digest(this.base(), 'left out', tree); }, // its line holds the day of the oldest receipt a gate over this tree relied on
     gateKey(hook, tree) { return digest(this.base(), 'gate', bytesOf(path.join(hooks, hook)), tree); },
     // the tree the tracked files on disk are, or '' when they are not one tree: a change that is not staged, or a file git is told not to look at
     checkout() { try { if (/^[a-zS] /m.test(git('ls-files', '-v'))) return ''; git('diff', '--quiet'); return git('write-tree'); } catch { return ''; } },
@@ -89,6 +89,9 @@ export function owedTests(root, files, env = process.env) {
     const left = files.filter((f) => { const k = now.get(f); if (!k) return false; if (when.has(k) || once.has(k)) return true; once.add(k); return false; });
     if (!left.length) return all;
     ran = files.filter((f) => !left.includes(f)); // what was left out keeps the day it last ran
+    const oldest = left.map((f) => when.get(now.get(f))).filter(Boolean).sort()[0];
+    const tree = oldest && here.checkout(), key = tree && here.leftKey(tree);
+    if (key) here.keep([key], [oldest, when.get(key) ?? oldest].sort()[0]); // before the run: when this cannot be kept, every test runs
     return { run: ran, left, passed: all.passed,
       line: `left out ${left.length} of ${files.length} test files: they test files this repository only carries, and passed here with the same bytes, hooks, node and git, or run in this gate in another folder that holds the same bytes; CI runs them; delete ${here.kept} to run them here again` };
   } catch { return all; } // what cannot be read is no reason to leave a test out
@@ -102,7 +105,7 @@ export function gateDue(root, hook, refLines = '', env = process.env) {
   const when = inCi(env) ? new Map() : here.when();
   const again = `with the same hooks, node and git; nothing of it runs again here, and CI runs it all; delete ${here.kept} to run it here again`;
   const pushed = refLines.split(/\r?\n/).filter((l) => l.trim()).map((l) => l.trim().split(/\s+/));
-  if (!pushed.length) return when.has(own) ? { due: 'nothing', line: `this very tree passed this gate at ${when.get(own)}, ${again}` } : { due: own };
+  if (!pushed.length) return when.has(own) ? { due: 'nothing', line: `this very tree passed this gate here before, on a receipt that counts from ${when.get(own)}, ${again}` } : { due: own };
   const trees = pushed.filter(([, sha]) => !/^0+$/.test(sha)).map(([ref, sha]) => {
     const name = ref.replace(/[^\x21-\x7e]/g, '?');
     try { return { name, sha, tree: here.git('rev-parse', '--verify', '--end-of-options', `${sha}^{tree}`) }; } catch { return { name, sha, tree: null }; }
@@ -124,10 +127,7 @@ export function gatePassed(root, hook, due, env = process.env) {
     const tree = here.checkout();
     const earned = tree !== '' && here.gateKey(hook, tree) === due;
     same = earned || (tree !== '' && due === `all-${tree}`);
-    if (earned && !inCi(env) && here.alone()) {
-      const when = here.when(COUNTS_FOR_MS + GATE_AT_MOST_MS), names = here.git('ls-files', '-z').split('\0');
-      here.keep([due], [...here.carried(names).values()].map((k) => when.get(k)).filter(Boolean).sort()[0]); // the day of the oldest one, which is today's when every test ran
-    }
+    if (earned && !inCi(env) && here.alone()) here.keep([due], here.when(Infinity).get(here.leftKey(tree))); // that day, or now when no test was left out on a receipt
   } catch { /* no receipt: the gate runs again next time */ }
   return same || due === 'all' || hook !== 'pre-push';
 }

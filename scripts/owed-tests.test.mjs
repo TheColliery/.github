@@ -48,7 +48,7 @@ test('the same tree: nothing of the gate is owed, and one line says so and how t
   const root = clone();
   const owed = due(root);
   assert.equal(owed.due, 'nothing');
-  assert.match(owed.line, /^this very tree passed this gate at \d{4}-.*CI runs it all; delete .*tests-passed to run it here again$/);
+  assert.match(owed.line, /^this very tree passed this gate here before, on a receipt that counts from \d{4}-.*CI runs it all; delete .*tests-passed to run it here again$/);
 });
 
 test('another tree owes the repository\'s own tests again, and leaves out the carried ones alone', () => {
@@ -318,6 +318,23 @@ test('a gate that left a test out counts no longer than that test\'s own receipt
   assert.notEqual(due(root).due, 'nothing', 'and so did that of the tree that passed before it');
 });
 
+test('the day of a gate is that of the tests it left out: neither a list that lost their receipts nor a test nobody asked for changes it', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-15T12:00:00Z') });
+  const list = (root) => path.join(root, '.git', 'tests-passed'), last = (root) => fs.readFileSync(list(root), 'utf8').trim().split('\n').at(-1);
+  const clones = [clone(), clone()];
+  t.mock.timers.setTime(Date.parse('2026-01-20T12:00:00Z'));
+  for (const root of clones) { change(root, OTHER); git(root, 'add', '-A'); }
+  const days = clones.map((root, i) => {
+    assert.deepEqual(run(root, [[OTHER, GATE], [OTHER]][i]), [OTHER]);
+    if (i === 0) fs.writeFileSync(list(root), `${last(root)}\n`);
+    gatePassed(root, 'pre-push', due(root).due);
+    return last(root).split(' ')[1].slice(0, 10);
+  });
+  assert.deepEqual(days, ['2026-01-15', '2026-01-20']);
+  t.mock.method(fs, 'renameSync', () => { throw new Error('no'); });
+  assert.deepEqual(run(clones[1]), ALL, 'the day cannot be kept, so every test runs');
+});
+
 test('a clone of many files is still one tree: the list git gives is read whole', () => {
   const root = clone();
   const deep = path.join(...['a', 'b', 'c'].map((c) => c.repeat(240)));
@@ -335,11 +352,13 @@ test('a run renews no receipt of a test it left out', () => {
   fs.writeFileSync(kept, fs.readFileSync(kept, 'utf8').replace(/ \S+$/gm, ` ${new Date(Date.now() - 86400000).toISOString()}`));
   const before = lines();
   change(root, GATE);
+  git(root, 'add', '-A');
   const owed = owedTests(root, ALL, HOOK);
   assert.deepEqual([owed.run, owed.left], [[OTHER, GATE], [WAVE]]);
   owed.passed();
-  assert.equal(lines().length, before.length + 1, 'one receipt more, for the one carried test that ran');
-  assert.deepEqual(lines().slice(0, -1), before, 'every other line keeps its day');
+  assert.equal(lines().length, before.length + 2, 'two lines more: the carried test that ran, and the day of the receipt the other was left out on');
+  assert.deepEqual(lines().slice(0, -2), before, 'every other line keeps its day');
+  assert.equal(lines().at(-2).split(' ')[1], before[0].split(' ')[1]);
 });
 
 test('a run that does not end green leaves no receipt, and neither does what changed while the tests ran', () => {
