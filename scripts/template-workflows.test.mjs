@@ -2701,11 +2701,16 @@ test('prev-stable step behaviour (UMB3-193): a stretch of tag-less commits betwe
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('the walk to the project root is the ruled blob, the same in every room that carries the walk, and the canon row names it', () => {
+  assert.equal(gitBlobId(fs.readFileSync(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', 'project-root.cjs'), 'utf8')), '4dadee89b4af21d5641769d3f355dc790b104814');
+  const row = PATTERN.split('\n').find((l) => l.startsWith('| `scripts/lib/project-root.cjs`'));
+  for (const re of [/with or without a `package\.json`/, /on Windows only inside the home folder/, /FOURTH TENSE/]) assert.match(row ?? '', re);
+});
+
 // UMB4-390: the flock's text decoder is one blob. A change to it is made in its first home and carried here with both ids moved, never edited in the template alone.
 test('the text decoder and its table of forms are the ruled blobs, and the canon row names the three files', () => {
   const lib = (f) => gitBlobId(fs.readFileSync(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', f), 'utf8'));
   assert.equal(lib('read-text.cjs'), 'cafaff451a1f6e92e7cca56ea6221c52c4ad774f');
-  assert.equal(lib('project-root.js'), '4dadee89b4af21d5641769d3f355dc790b104814', 'the flock\'s one walk to the project root, as every room carries it');
   assert.equal(lib('read-text-forms.mjs'), 'b8403cf51da905d4f815ea1ec08e8b25955eb2f4');
   for (const f of ['scripts/lib/read-text.cjs', 'templates/published-code/scripts/lib/read-text.cjs']) assert.equal(gitBlobId(fs.readFileSync(path.join(ROOT, f), 'utf8')), lib('read-text.cjs'), f);
   const row = PATTERN.split('\n').find((l) => l.startsWith('| `scripts/lib/read-text.cjs`'));
