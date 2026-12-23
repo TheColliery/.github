@@ -2080,7 +2080,7 @@ const readText = (rel) => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'u
 // The canon secret gate keeps GIT_INDEX_FILE BY DESIGN (commit mode reads the commit's own index, which a hook names through that variable), and GIT_INDEX_FILE is outside the three
 // GIT_ names the rule allows, so its two git spawns are findings the census is right to give. It is the ONE pinned carrier, at this blob; any edit spends the pin. The Bankfire source test was
 // the second until Bankfire returned gitEnv()'s literal alone (bd328f2e, 2026-10-09): it now passes the census with no pin, like the gate test.
-const GATE_PIN = { rel: 'scripts/secret-gate.mjs', blob: 'b92a7f6551a6bd41883c0a4cdd771c4d6de4e65d', why: 'canon secret gate: keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (its gitEnv() copies process.env minus the other GIT_ names); the census counts gitIn\'s execFileSync, the one finding, and the streamed cat-file child (started by spawn, which the census does not count, its rule 5) takes the same gitEnv()' };
+const GATE_PIN = { rel: 'scripts/secret-gate.mjs', blob: 'eb81f9df12a7c01380df75155ec7e4eb2b8295d9', why: 'canon secret gate: keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (its gitEnv() copies process.env minus the other GIT_ names); the census counts gitIn\'s execFileSync, the one finding, and the streamed cat-file child (started by spawn, which the census does not count, its rule 5) takes the same gitEnv()' };
 
 test('the canon secret-gate test passes the canon census with no pin: it builds every git environment from named keys, in all three places it lives -- RED before 08d D3', () => {
   for (const dir of CARRIER_DIRS) {
@@ -2730,12 +2730,12 @@ const CHILD_ENV_PINS = [];
 const CHILD_ENV_UNREAD = {
   'scripts/front-door-links.test.mjs': 9,
   'scripts/gate-check-source.test.mjs': 1,
-  'scripts/gate-test-run.test.mjs': 10,
+  'scripts/gate-test-run.test.mjs': 9,
   'scripts/new-repo.test.mjs': 1,
   'scripts/overlay-entry-guards.test.mjs': 2,
-  'scripts/owed-tests.test.mjs': 1,
+  'scripts/owed-tests.test.mjs': 2,
   'scripts/secret-gate.test.mjs': 25,
-  'scripts/secret-scan-copies.test.mjs': 2,
+  'scripts/secret-scan-copies.test.mjs': 3,
   'scripts/secret-scan.test.mjs': 10,
   'scripts/skeleton-check.test.mjs': 9,
   'scripts/template-workflows.test.mjs': 9,
@@ -2750,7 +2750,7 @@ const CHILD_ENV_UNREAD = {
   'templates/overlay-coal-skill/scripts/verify-release-shape.test.mjs': 1,
   'templates/overlay-llm-deploy/scripts/post-deploy-check.test.mjs': 2,
   'templates/published-code/scripts/front-door-links.test.mjs': 9,
-  'templates/published-code/scripts/owed-tests.test.mjs': 1,
+  'templates/published-code/scripts/owed-tests.test.mjs': 2,
   'templates/published-code/scripts/secret-gate.test.mjs': 25,
   'templates/published-code/scripts/secret-scan.test.mjs': 10,
 };

@@ -1,14 +1,19 @@
-// Which of its tests a git hook still owes. A push repeats the commit's whole list over the same files, and every commit repeats the tests of files a repository
-// carries byte for byte and never edits. Both are left out, and one line says so, when these very tests passed before in this clone and nothing they answer for changed:
-//   the whole list: the checkout is one tree with nothing beside it, and that tree passed the same list;
-//   a carried test: the bytes of that test and of the files it tests (CARRIED below, a kept list, never a guess from a name) passed.
-// Both also need the same bytes of this file and of the repository's hooks, and the same node, git and operating system. One changed byte brings the tests back.
-// Only a hook asks (OWED_TESTS_ONLY=1): a run by hand runs what it was given. A CI run leaves nothing out and keeps nothing. The secret scan is not a test: the hook runs
-// it on every commit and push, whatever this file answers.
-// The receipts are lines in the clone's git folder (`git rev-parse --git-path tests-passed`), written after a green run and only then: a run that did not finish leaves none. Delete that file to run everything again. NOT SEEN: a file git ignores, and a setting of the machine a test reads.
+// What a git hook still owes. A push repeats the commit's whole gate over the same files, every commit repeats the tests of files a repository carries byte for byte and
+// never edits, and a push gate that reads the checkout judges the wrong files when another commit is pushed. Three answers, each said in one line:
+//   nothing: every tree of this push (or the one tree being committed) passed this whole gate before in this clone;
+//   refused: a pushed tree has no such receipt and the checkout is not that tree, so the gate would judge files that are not pushed;
+//   all of it, but not a carried test (CARRIED below, a kept list, never a guess from a name) whose bytes, and those of the files it tests, passed here before.
+// A receipt also needs the same bytes of this file and of the repository's hooks, and the same node, git and operating system. One changed byte brings the work back.
+// Only a hook asks (OWED_TESTS_ONLY=1 for the tests): a run by hand runs what it was given. A CI run leaves nothing out and keeps nothing. The secret scan is not asked about: the
+// hook runs it on every commit and push, over what is pushed, whatever this file answers.
+// The receipts are lines in the clone's git folder (`git rev-parse --git-path tests-passed`), written after a green end and only then: what did not finish leaves none. Delete that
+// file to run everything again. A checkout with a file git does not track, or a change not staged, earns no receipt for its tree. NOT SEEN: a file git ignores, a setting of the machine
+// a test reads, and, where a pushed tree has no receipt, a file git does not track beside the checkout of it (the gate runs with it there).
 //
-//   const owed = owedTests(root, files);   // run owed.run; print owed.line when it is not empty
+//   const owed = owedTests(root, files);   // a runner: run owed.run; print owed.line when it is not empty
 //   if (everyTestPassed) owed.passed();
+//   due=$(node scripts/lib/owed-tests.mjs --due pre-push) || exit 1    a hook, git's ref lines on stdin for a push: 'nothing', or the word to give back
+//   node scripts/lib/owed-tests.mjs --passed pre-push "$due"           as its last step
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -33,40 +38,93 @@ function subjects(file) {
   return of ? [f, ...of.map((s) => f.slice(0, at) + s)] : null;
 }
 const bytesOf = (f) => { try { return fs.readFileSync(f); } catch (e) { if (e.code === 'ENOENT') return Buffer.from('no such file'); throw e; } };
+const digest = (...of) => of.reduce((h, b) => h.update(`${b.length}\n`).update(b), createHash('sha256')).digest('hex');
+const inCi = (env) => Boolean(env.CI || env.GITHUB_ACTIONS);
+
+// this clone: its git, its kept receipts, and what every receipt needs the same
+function clone(root) {
+  const git = (...a) => execFileSync('git', ['-c', 'core.useReplaceRefs=false', ...a], { cwd: root, encoding: 'utf8', timeout: 60000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const [hooks, kept] = git('rev-parse', '--git-path', 'hooks', '--git-path', 'tests-passed').split(/\r?\n/).map((p) => path.resolve(root, p));
+  const lines = () => String(bytesOf(kept)).split('\n').filter((l) => /^[0-9a-f]{64} \S+$/.test(l));
+  return {
+    git, kept,
+    when: () => new Map(lines().map((l) => l.split(' '))),
+    keep(keys) {
+      const rest = lines().filter((l) => !keys.includes(l.slice(0, 64)));
+      fs.writeFileSync(kept, [...rest, ...keys.map((k) => `${k} ${new Date().toISOString()}`)].slice(-KEEP).map((l) => `${l}\n`).join(''));
+    },
+    base: () => digest(...[process.version, git('--version'), os.platform(), os.release(), os.arch()].map((s) => Buffer.from(s)),
+      bytesOf(import.meta.filename), ...['pre-commit', 'pre-push'].map((h) => bytesOf(path.join(hooks, h)))),
+    gateKey(hook, tree) { return digest(this.base(), 'gate', bytesOf(path.join(hooks, hook)), tree); },
+    // the tree the tracked files on disk are, or '' when they are not one tree: a change that is not staged
+    checkout() { try { git('diff', '--quiet'); return git('write-tree'); } catch { return ''; } },
+    alone: () => git('ls-files', '-o', '--exclude-standard') === '',
+  };
+}
 
 export function owedTests(root, files, env = process.env) {
   const all = { run: files, left: [], line: '', passed() {} };
-  if (env.CI || env.GITHUB_ACTIONS) return all;
+  if (inCi(env)) return all;
   try {
-    const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8', timeout: 60000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    const [hooks, kept] = git('rev-parse', '--git-path', 'hooks', '--git-path', 'tests-passed').split(/\r?\n/).map((p) => path.resolve(root, p));
-    const digest = (...of) => of.reduce((h, b) => h.update(`${b.length}\n`).update(b), createHash('sha256')).digest('hex');
-    const base = () => digest(...[process.version, git('--version'), os.platform(), os.release(), os.arch()].map((s) => Buffer.from(s)),
-      bytesOf(import.meta.filename), ...['pre-commit', 'pre-push'].map((h) => bytesOf(path.join(hooks, h))));
-    // the tree of the whole checkout, or '' when the files on disk are not one tree: an unstaged change, or a file git does not track
-    const tree = () => { try { git('diff', '--quiet'); } catch { return ''; } return git('ls-files', '-o', '--exclude-standard') ? '' : git('write-tree'); };
+    const here = clone(root);
     const keys = () => {
-      const b = base(), t = tree();
-      return { whole: t && digest(b, 'whole', t, files.join('\n')),
-        of: new Map(files.map((f) => [f, subjects(f)]).filter(([, s]) => s).map(([f, s]) => [f, digest(b, 'carried', ...s.flatMap((x) => [x, bytesOf(path.resolve(root, x))]))])) };
+      const b = here.base();
+      return new Map(files.map((f) => [f, subjects(f)]).filter(([, s]) => s).map(([f, s]) => [f, digest(b, 'carried', ...s.flatMap((x) => [x, bytesOf(path.resolve(root, x))]))]));
     };
     const now = keys();
-    const lines = () => String(bytesOf(kept)).split('\n').filter((l) => /^[0-9a-f]{64} \S+$/.test(l));
     // asked again after the run: what changed while the tests ran is not what passed
-    all.passed = () => {
-      try {
-        const then = keys();
-        const good = [now.whole && now.whole === then.whole ? now.whole : '', ...[...now.of].map(([f, k]) => (then.of.get(f) === k ? k : ''))].filter(Boolean);
-        const rest = lines().filter((l) => !good.includes(l.slice(0, 64)));
-        fs.writeFileSync(kept, [...rest, ...good.map((k) => `${k} ${new Date().toISOString()}`)].slice(-KEEP).map((l) => `${l}\n`).join(''));
-      } catch { /* no receipt: the tests run again next time */ }
-    };
+    all.passed = () => { try { const then = keys(); here.keep([...now].filter(([f, k]) => then.get(f) === k).map(([, k]) => k)); } catch { /* no receipt: the tests run again next time */ } };
     if (env.OWED_TESTS_ONLY !== '1') return all;
-    const when = new Map(lines().map((l) => l.split(' ')));
-    if (when.has(now.whole)) return { run: [], left: files, passed() {}, line: `left out all ${files.length} test files: the same list passed on this very tree at ${when.get(now.whole)}, with the same hooks, node and git; CI runs them; delete ${kept} to run them here again` };
-    const left = files.filter((f) => when.has(now.of.get(f)));
+    const when = here.when();
+    const left = files.filter((f) => when.has(now.get(f)));
     if (!left.length) return all;
     return { run: files.filter((f) => !left.includes(f)), left, passed: all.passed,
-      line: `left out ${left.length} of ${files.length} test files: they test files this repository only carries, and passed here with the same bytes, hooks, node and git; CI runs them; delete ${kept} to run them here again` };
+      line: `left out ${left.length} of ${files.length} test files: they test files this repository only carries, and passed here with the same bytes, hooks, node and git; CI runs them; delete ${here.kept} to run them here again` };
   } catch { return all; } // what cannot be read is no reason to leave a test out
 }
+
+// Asked by a hook before the long part of its gate: { due: 'nothing' } or { due: <word for gatePassed> }, with one line to print, or { refused: <why> }.
+export function gateDue(root, hook, refLines = '', env = process.env) {
+  const here = clone(root);
+  const tree = here.checkout();
+  const own = tree && here.alone() ? here.gateKey(hook, tree) : 'all';
+  const when = inCi(env) ? new Map() : here.when();
+  const again = `with the same hooks, node and git; nothing of it runs again here, and CI runs it all; delete ${here.kept} to run it here again`;
+  const pushed = refLines.split(/\r?\n/).filter((l) => l.trim()).map((l) => l.trim().split(/\s+/));
+  if (!pushed.length) return when.has(own) ? { due: 'nothing', line: `this very tree passed this gate at ${when.get(own)}, ${again}` } : { due: own };
+  const trees = pushed.filter(([, sha]) => !/^0+$/.test(sha)).map(([ref, sha]) => {
+    const name = ref.replace(/[^\x21-\x7e]/g, '?');
+    try { return { name, sha, tree: here.git('rev-parse', '--verify', '--end-of-options', `${sha}^{tree}`) }; } catch { return { name, sha, tree: null }; }
+  });
+  if (!trees.length) return { due: 'nothing', line: 'this push only deletes, so there is nothing to judge' };
+  const owed = trees.filter((t) => t.tree === null || !when.has(here.gateKey(hook, t.tree)));
+  if (!owed.length) return { due: 'nothing', line: `what is pushed passed this gate here before, ${again}` };
+  const other = owed.filter((t) => t.tree === null || t.tree !== tree);
+  if (!other.length) return { due: own };
+  return { refused: other.map((t) => (t.tree === null ? `${t.name} (${t.sha}) is no commit this clone can read a tree of`
+    : `${t.name} is tree ${t.tree}, which has not passed this gate here, and this gate would judge the checkout, ${tree ? `tree ${tree}` : 'which has changes that are not staged'}`)).join('\n  ')
+    + `\n  push from a checkout of what is pushed: git worktree add <new folder> ${other[0].sha}, then push from that folder` };
+}
+// The last step of a hook: the word gateDue gave is kept as a receipt when the checkout still is what it was then.
+export function gatePassed(root, hook, due) {
+  try {
+    const here = clone(root);
+    const tree = here.checkout();
+    if (tree && here.alone() && here.gateKey(hook, tree) === due) here.keep([due]);
+  } catch { /* no receipt: the gate runs again next time */ }
+}
+
+const USAGE = 'usage: node scripts/lib/owed-tests.mjs --due <pre-commit|pre-push> | --passed <pre-commit|pre-push> <word>\n  a git hook asks what it still owes (a push hands git\'s ref lines on stdin) and says when it finished\n'
+  + '  example: due=$(node scripts/lib/owed-tests.mjs --due pre-commit)\n  exit 0 answered (nothing, or a word to give back) · 1 the push is refused, or the question could not be answered · 64 usage error';
+function main([ask, hook, word, ...more]) {
+  if (ask === '-h' || ask === '--help') { console.log(USAGE); return 0; }
+  if (!['pre-commit', 'pre-push'].includes(hook) || more.length || (ask === '--due' ? word !== undefined : ask !== '--passed' || !word)) { console.error(USAGE); return 64; }
+  if (ask === '--passed') { gatePassed('.', hook, word); return 0; }
+  const r = gateDue('.', hook, hook === 'pre-push' ? fs.readFileSync(0, 'utf8') : '');
+  if (r.refused) { console.error(`${hook}: REFUSED, the gate cannot judge what is pushed:\n  ${r.refused}`); return 1; }
+  if (r.line) console.error(`${hook}: ${r.line}`);
+  console.log(r.due);
+  return 0;
+}
+const isMain = () => { try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(import.meta.filename); } catch { return false; } };
+if (isMain()) { try { process.exitCode = main(process.argv.slice(2)); } catch (e) { console.error(`owed-tests: ${e && e.message ? e.message.split('\n')[0] : e}`); process.exitCode = 1; } }

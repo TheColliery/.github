@@ -16,11 +16,18 @@ trap 'echo "$(basename "$0"): stopped from outside before the gate finished; thi
 # UMB-282 (a): the house secret scan (scripts/secret-gate.mjs). git hands only pre-push the ref lines on stdin, so only
 # pre-push passes --pre-push (every pushed commit, message and tag); pre-commit scans the staged tree (the index). One file, two
 # hook names, identical bytes, so the branch is on the name git invoked.
+refs=
 if [ "$(basename "$0")" = "pre-push" ]; then
-  node scripts/secret-gate.mjs --pre-push "--remote=$1" "--url=$2" || exit 1
+  [ ! -t 0 ] || { echo "pre-push: git hands this hook the pushed refs on stdin, and a terminal is no such list" >&2; exit 1; }
+  refs=$(cat) # git's ref lines, read once: the secret scan asks them, and so does the question below
+  printf '%s\n' "$refs" | node scripts/secret-gate.mjs --pre-push "--remote=$1" "--url=$2" || exit 1
 else
   node scripts/secret-gate.mjs || exit 1
 fi
+# What of the rest is still owed (scripts/lib/owed-tests.mjs)? Nothing, when the tree that is pushed or committed passed this gate here before. A push of another tree than the
+# checkout, with no such receipt, is refused: the rest of this gate reads the checkout, so it would judge files that are not pushed. A deletion has nothing to judge.
+due=$(printf '%s\n' "$refs" | node scripts/lib/owed-tests.mjs --due "$(basename "$0")") || exit 1
+if [ "$due" != "nothing" ]; then
 
 # `node --test` silently ignores a missing path arg (on Node 24 it is reinterpreted
 # as a zero-match name filter), so a renamed test would drop out of the gate with a
@@ -75,4 +82,6 @@ OWED_TESTS_ONLY=1 node scripts/gate-test-run.mjs scripts/verify-landing.test.mjs
             templates/overlay-coal-skill/scripts/configure.test.mjs || exit 1
 node scripts/verify-landing.mjs || exit 1
 node scripts/doc-refs.mjs || exit 1
+node scripts/lib/owed-tests.mjs --passed "$(basename "$0")" "$due" || exit 1 # the receipt, written only here
+fi
 echo "$(basename "$0"): the gate finished, every check passed"

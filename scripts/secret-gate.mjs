@@ -19,7 +19,7 @@
 // that remote's refs speak for the place the push goes to. They speak only for the address they were fetched from: the gate keeps a digest of that address with the
 // remote (remote.<name>.secretgateaddress in this clone's own config, which git removes with the remote and carries along in a rename), written by the first run that sees
 // the remote with tracking refs, at a commit or a push. Once the address changes, that remote measures nothing until it is removed and added again, or its refs are gone.
-// NOT seen: a change made before the first run in a clone, and refs filled by a fetch from an address given for that one fetch. The cure for both: remove the remote, add it, fetch.
+// NOT seen: a change made before the first run in a clone, refs filled by a fetch from an address given for that one fetch, and two remotes whose own fetch lines were written by hand into one folder of refs. The cure for the first two: remove the remote, add it, fetch.
 //
 // A SCAN THAT CANNOT RUN FAILS: a scanner that will not load, a tracked file that cannot be read, stdin that is a
 // terminal, a range git cannot list, a staged blob git cannot read. Never a pass, never a note (a git pre-* hook must be

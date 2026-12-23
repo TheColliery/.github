@@ -98,21 +98,24 @@ test('usage: no test file, or a missing one, is an error that names it (the rost
   assert.equal(run(dir, ['--help']).status, 0);
 });
 
-test('a hook\'s second run over the same tree runs no file and says so; a failing run earns no receipt, and a test file never sees the hook\'s switch', () => {
+test('a hook\'s second run leaves a carried test out and says so; a failing run earns no receipt, and a test file never sees the hook\'s switch', () => {
   const dir = scratchRepo();
   const hook = { OWED_TESTS_ONLY: '1', CI: '', GITHUB_ACTIONS: '' };
   fs.writeFileSync(path.join(dir, 'env.test.mjs'), "import test from 'node:test';\nimport assert from 'node:assert';\ntest('no switch', () => assert.equal(process.env.OWED_TESTS_ONLY, undefined));\n");
-  const add = () => assert.equal(spawnSync('git', ['add', '-A'], { cwd: dir, env: childEnv(dir), timeout: 30000 }).status, 0);
-  add();
-  for (let i = 0; i < 2; i++) assert.equal(run(dir, ['good.test.mjs', 'bad.test.mjs'], hook).status, 1, 'a failing list is run again each time');
-  add(); // the failing run left its log in the git folder, nothing in the tree
-  const first = run(dir, ['good.test.mjs', 'env.test.mjs'], hook);
+  const carried = 'scripts/front-door-links.test.mjs';
+  fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+  fs.copyFileSync(path.join(dir, 'good.test.mjs'), path.join(dir, carried));
+  for (let i = 0; i < 2; i++) assert.doesNotMatch(run(dir, [carried, 'bad.test.mjs'], hook).stdout, /left out/, 'a failing list is run again each time');
+  const first = run(dir, [carried, 'env.test.mjs'], hook);
   assert.equal(first.status, 0, first.stdout + first.stderr);
   assert.match(first.stdout, /pass 2$/m);
-  const second = run(dir, ['good.test.mjs', 'env.test.mjs'], hook);
+  const second = run(dir, [carried, 'env.test.mjs'], hook);
   assert.equal(second.status, 0, second.stderr);
-  assert.match(second.stdout, /^gate-test-run: left out all 2 test files: the same list passed on this very tree at /);
-  assert.match(run(dir, ['good.test.mjs', 'env.test.mjs'], { ...hook, OWED_TESTS_ONLY: '' }).stdout, /pass 2$/m, 'by hand it runs');
+  assert.match(second.stdout, /pass 1$/m);
+  assert.match(second.stdout, /^gate-test-run: left out 1 of 2 test files: /m);
+  const none = run(dir, [carried], hook);
+  assert.deepEqual([none.status, /left out 1 of 1 test files/.test(none.stdout)], [0, true], none.stdout + none.stderr);
+  assert.match(run(dir, [carried, 'env.test.mjs'], { ...hook, OWED_TESTS_ONLY: '' }).stdout, /pass 2$/m, 'by hand it runs');
 });
 
 test('a runner child that ends on a code of its own is answered as 1, never handed on: a hook\'s reader may keep only a part of a larger code', () => {

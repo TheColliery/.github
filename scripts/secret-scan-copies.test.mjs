@@ -160,7 +160,7 @@ test('every hook starts with the trap, ends with the line only a finished gate p
     const code = read(rel).trimEnd().split('\n').filter((l) => !l.startsWith('#') || l.startsWith('#!'));
     assert.deepEqual(code.slice(0, 2), ['#!/bin/sh', `trap 'echo "\$(basename "\$0"): stopped from outside before the gate finished; this is refused" >&2; exit 1' HUP INT PIPE ALRM TERM USR1 USR2`], rel);
     assert.equal(code.at(-1), 'echo "$(basename "$0"): the gate finished, every check passed"', rel);
-    const joined = code.join('\n').replace(/\\\n/g, ' ').split('\n').filter((l) => /^\s*(?:[A-Z_]+=1 )?node /.test(l));
+    const joined = code.join('\n').replace(/\\\n/g, ' ').split('\n').filter((l) => /(?:^|[|&;(])\s*(?:[A-Z_]+=1 )?node /.test(l) && !/^\s*#/.test(l)).map((l) => l.replace(/ # .*$/, ''));
     assert.ok(joined.length > 0 && joined.every((l) => /\|\| (exit 1|\{)$/.test(l)), rel + ': a check that fails stops the hook before its last line');
     assert.ok(!code.some((l) => /\bexec\b|\bexit 0\b/.test(l)), rel + ': the shell stays to the end, and no way out passes by the last line');
   }
@@ -190,3 +190,46 @@ for (const [rel, signal] of [...HOOKS.map((r) => [r, 'TERM']), ...['HUP', 'ALRM'
     assert.match(r.stderr, new RegExp(`${hook}: stopped from outside before the gate finished; this is refused`));
   });
 }
+
+// Real commits and pushes through the published hook pair, its checks stood in for: `verify` leaves a mark each time it runs
+test('a push hook judges what is pushed: a tree that passed is not judged again, the checkout is judged when it is that tree, and another tree is refused', { skip: !GIT_OK && 'no git on this machine' }, () => {
+  const box = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-judges-'));
+  MADE.push(box);
+  const env = { ...sandboxEnv(box), BOX: box.replaceAll('\\', '/') };
+  const at = (dir, ...a) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...a], { cwd: path.join(box, dir), encoding: 'utf8', timeout: 120000, env }); return { code: r.status, out: r.stdout + r.stderr }; };
+  const git = (...a) => { const r = at('w', ...a); assert.equal(r.code, 0, `${a.join(' ')}: ${r.out}`); return r.out; };
+  const ran = () => { const f = path.join(box, 'ran'); const n = fs.existsSync(f) ? fs.readFileSync(f, 'utf8').length : 0; fs.rmSync(f, { force: true }); return n; };
+  const write = (f, text, o) => { fs.mkdirSync(path.dirname(path.join(box, 'w', f)), { recursive: true }); fs.writeFileSync(path.join(box, 'w', f), text, o); };
+  write('scripts/secret-gate.mjs', "import fs from 'node:fs';\nif (process.argv.includes('--pre-push')) console.log('scanned ' + fs.readFileSync(0, 'utf8').trim().split('\\n').length + ' ref(s)');\n");
+  write('scripts/verify.mjs', "import fs from 'node:fs';\nfs.appendFileSync(process.env.BOX + '/ran', 'x');\n");
+  write('scripts/test.mjs', '');
+  write('scripts/lib/owed-tests.mjs', read('templates/published-code/scripts/lib/owed-tests.mjs'));
+  for (const h of ['pre-commit', 'pre-push']) write(`.githooks/${h}`, read(`templates/published-code/.githooks/${h}`), { mode: 0o755 });
+  git('init', '-q', '-b', 'main', '.'); git('init', '-q', '--bare', '../to.git'); git('config', 'core.hooksPath', '.githooks'); git('config', 'core.autocrlf', 'false'); git('remote', 'add', 'to', '../to.git');
+  const push = (dir, ...refs) => at(dir, 'push', 'to', ...refs);
+  const landed = (ref) => at('.', '--git-dir=to.git', 'rev-parse', '--verify', '-q', ref).code === 0;
+  git('add', '-A'); git('commit', '-q', '-m', 'one');
+  assert.equal(ran(), 1, 'the commit was judged');
+  const first = push('w', 'main');
+  assert.deepEqual([first.code, ran(), landed('main')], [0, 0, true], first.out);
+  for (const said of [/scanned 1 ref\(s\)/, /pre-push: what is pushed passed this gate here before/, /pre-push: the gate finished, every check passed/]) assert.match(first.out, said);
+  // a commit that never passed here, and its tag, pushed from the checkout of another
+  git('checkout', '-q', '-b', 'side'); write('new.txt', 'x'); git('add', '-A'); git('commit', '-q', '--no-verify', '-m', 'two'); git('tag', '-a', 'v1', '-m', 'v1'); git('checkout', '-q', 'main');
+  for (const refs of [['v1'], ['main:again', 'side']]) {
+    const r = push('w', ...refs);
+    assert.deepEqual([r.code, ran(), landed('v1'), landed('side'), landed('again')], [1, 0, false, false, false], r.out);
+    assert.match(r.out, /pre-push: REFUSED, the gate cannot judge what is pushed:/);
+    assert.doesNotMatch(r.out, /the gate finished/);
+  }
+  git('worktree', 'add', '-q', '--detach', '../cure', 'v1');
+  const cure = push('cure', 'v1');
+  assert.deepEqual([cure.code, ran(), landed('v1')], [0, 1, true], 'the cure the refusal names: ' + cure.out);
+  git('checkout', '-q', 'side');
+  const own = push('w', 'side');
+  assert.deepEqual([own.code, ran(), landed('side')], [0, 1, true], own.out);
+  git('checkout', '-q', 'main');
+  const later = push('w', 'side:later');
+  assert.deepEqual([later.code, ran(), landed('later')], [0, 0, true], later.out);
+  const gone = push('w', ':v1');
+  assert.deepEqual([gone.code, ran(), landed('v1')], [0, 0, false], gone.out);
+});
