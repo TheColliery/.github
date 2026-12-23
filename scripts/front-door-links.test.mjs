@@ -199,18 +199,21 @@ const simplify = (links) => links.map((l) => [l.url, l.line]);
 // url only when the old one holds a '(' and is the one-pass url cut at its first ')'. A url with no ')' has no cut.
 const cutAsOld = (url) => { const close = url.indexOf(')'); return close === -1 ? null : url.slice(0, close); };
 const sameLinks = (mine, old) => mine.length === old.length && mine.every(([url, line], i) => line === old[i][1] && (url === old[i][0] || (old[i][0].includes('(') && old[i][0] === cutAsOld(url))));
-// The old alternation never read an address with no mark around it, nor one that is only http:// or https://, so such a link more on the one-pass side is left out before the two are compared, and only where the line does hold the address that way.
-const isBare = ({ url, lineText }) => { if (/^https?:\/\/$/.test(url)) return true; for (let at = lineText.indexOf(url); at >= 0; at = lineText.indexOf(url, at + 1)) if (at === 0 || (/[\s*_~(]/.test(lineText[at - 1]) && !lineText.startsWith('](', at - 2))) return true; return false; };
+// The old alternation never read an address with no mark around it, nor one that is only http:// or https://, so such a link more on the one-pass side is left out before the two are compared, and only as often as the line does hold the address that way.
+const bareTimes = ({ url, lineText }) => { if (/^https?:\/\/$/.test(url)) return Infinity; let times = 0; for (let at = lineText.indexOf(url); at >= 0; at = lineText.indexOf(url, at + 1)) if (at === 0 || (/[\s*_~(]/.test(lineText[at - 1]) && !lineText.startsWith('](', at - 2))) times++; return times; };
 const marked = (text, old) => {
   let i = 0;
+  const left = new Map(); // an address of a line -> how often it was left out
   return simplify(extractLinks(text).filter((l) => {
     if (i < old.length && sameLinks(simplify([l]), [old[i]])) { i++; return true; }
-    return !isBare(l);
+    const k = `${l.line} ${l.url}`, n = left.get(k) ?? 0;
+    left.set(k, n + 1);
+    return n >= bareTimes(l);
   }));
 };
 test('the comparison lets no second marked link pass as one with no mark', () => {
   const text = '[x](https://a.example) [y](https://a.example)', old = simplify(OLD_extractLinks(text)).slice(0, 1);
-  assert.equal(sameLinks(marked(text, old), old), false);
+  for (const more of ['', ' https://a.example']) assert.equal(sameLinks(marked(text + more, old), old), false, more);
   assert.equal(sameLinks(marked('[x](https://a.example) https://a.example', old), old), true);
 });
 const readersAgree = (text) => { const old = simplify(OLD_extractLinks(text)); return sameLinks(marked(text, old), old); };

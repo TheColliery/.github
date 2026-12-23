@@ -41,6 +41,12 @@ test('a destination is read as CommonMark reads it, in each shape a link has', (
     ['[a]()', ['']],
     ['[a](x.md "[b](no.md)") [c](y.md (z) ) [d](z.md "t" no)', ['x.md', 'y.md']],
     ['<a title="a href=no.md" href=x.md>x</a>', ['x.md']],
+    ['<a title="x > y" href=x.md> <a title="href=\'no.md\'"> <a title=\'src="no.md"\' href="y.md">', ['x.md', 'y.md']],
+    ['<a\n  href="x.md" title="t">x</a> don\'t <img alt=\'\' src=y.png>', ['y.png', 'x.md']],
+    ['[a](x.md \'<img src="no.png">\') <img src="y.png"> [b](z.md)', ['x.md', 'z.md', 'y.png']],
+    ['[a](x.md "unfinished) [b](y.md)', ['x.md', 'y.md']],
+    ['[r]: x.md "[b](no.md) <img src=\'no.png\'>"\n[q]: y.md [b](z.md)', ['x.md', 'y.md', 'z.md']],
+    ['[a](w.md "t")\n[r]: x.md "[b](no.md)"\n[q]: y.md "t" [c](z.md)', ['w.md', 'x.md', 'y.md', 'z.md']],
     ['<a class="href=no.md" href=x.md id=y>x</a> <img src = y.png> src=no.png', ['x.md', 'y.png']],
     ['    [a](no.md)\n\n\t[b](no.md)\n    [c](no.md)\n\ntext\n    [d](x.md)\n\n- item\n\n    [e](y.md)\n\n      [f](no.md)', ['x.md', 'y.md']],
     [`[a](${'('.repeat(32)}${')'.repeat(32)}) [b](${'('.repeat(33)}${')'.repeat(33)})`, ['('.repeat(32) + ')'.repeat(32)]],
@@ -96,6 +102,13 @@ test('a tracked symlink is judged by the place it leads to', (t) => {
   try { for (const [name, target] of [['in.txt', 'real.txt'], ['out.txt', '../beside.txt'], ['loose.txt', 'hidden.txt'], ['loop.txt', 'loop.txt']]) fs.symlinkSync(target, path.join(root, name)); } catch (e) { t.skip(`no file symlink here (${e.code})`); return; }
   assert.equal(child(box, 'git', ['add', '-A'], root).status, 0);
   assert.equal(run().out, 'FAIL README.md:1: out.txt: out.txt is a symlink that leads outside the repository\nFAIL README.md:1: loose.txt: loose.txt is a symlink to hidden.txt, which git does not track, so a clone does not have it\nFAIL README.md:1: loop.txt: loop.txt cannot be followed (ELOOP)\n3 finding(s); 4 link(s) in 1 of 1 file(s)\n');
+});
+
+test('a symlink to its own name in another case is judged by that other file', (t) => {
+  const { box, root, run } = repo({ 'README.md': '[a](A.txt)\n', '.gitignore': '/a.txt\n' }, { 'a.txt': '' });
+  try { fs.symlinkSync('a.txt', path.join(root, 'A.txt')); } catch (e) { t.skip(`no such pair of names here (${e.code})`); return; }
+  assert.equal(child(box, 'git', ['add', '-A'], root).status, 0);
+  assert.equal(run().out, 'FAIL README.md:1: A.txt: A.txt is a symlink to a.txt, which git does not track, so a clone does not have it\n1 finding(s); 1 link(s) in 1 of 1 file(s)\n');
 });
 
 test('a named file that cannot be read ends 1; a skipped folder is counted; nothing to read is no pass', () => {

@@ -4,7 +4,7 @@
 // WHY: a markdown linter reads the format, not where a link goes. scripts/front-door-links.mjs asks the links that leave the repository; this one reads those that stay in it.
 //
 // WHAT IS A LINK HERE: a destination in `[text](x)` or `![alt](x)` (angle brackets, a title, balanced parentheses and backslashes read as CommonMark reads them), a reference
-// definition (`[name]: x`), and an HTML `href` or `src`. Code is an example, not a link: fenced and indented blocks and inline spans are not read. An address with a scheme, or one that starts with //,
+// definition (`[name]: x`), and an HTML `href` or `src`. A title that does not end on its line may end on the next, so its link is read. Code is an example, not a link: fenced and indented blocks and inline spans are not read. An address with a scheme, or one that starts with //,
 // leaves the repository and is not judged here. A path that starts with / starts at the repository's top.
 // A FINDING: a target that is not there, that lies outside the repository, or that git does not track (a clone does not have it; a name that differs in case only is one of these) · an anchor
 // that is no heading and no `id` or `name` of its markdown target · a file that cannot be read, or is not UTF-8 text. It is a finding by name, never a file with no links.
@@ -32,6 +32,7 @@ const HEADING_MAX = 1000; // the patterns that render a heading read it more tha
 const PARENS_MAX = 32; // as in cmark; it also bounds what a line of open parentheses costs
 const LEAVES = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 const PUNCT = '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~';
+const TITLE = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)/y;
 const NAMED = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u{a0}' };
 
 const isBlank = (c) => c === ' ' || c === '\t';
@@ -59,7 +60,7 @@ function destination(line, i) {
   }
   return { to: line.slice(i, e), end: e };
 }
-// the rest of a link whose ( is at i, or null: { to, end } with `end` past its ), or past the destination when the title ends on another line
+// the rest of a link whose ( is at i, or null: { to, title, end } with `title` past the destination and `end` past its ), or past the destination when the title may end on another line
 function linkAt(line, i) {
   let e = i + 1;
   while (isBlank(line[e])) e++;
@@ -68,13 +69,12 @@ function linkAt(line, i) {
   e = d.end;
   while (isBlank(line[e])) e++;
   if (e > d.end && e < line.length && `"'(`.includes(line[e])) {
-    const title = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)/y;
-    title.lastIndex = e;
-    if (!title.test(line)) return d;
-    e = title.lastIndex;
+    TITLE.lastIndex = e;
+    if (!TITLE.test(line)) return { to: d.to, title: d.end, end: d.end };
+    e = TITLE.lastIndex;
     while (isBlank(line[e])) e++;
   }
-  return e >= line.length ? { to: d.to, end: e } : line[e] === ')' ? { to: d.to, end: e + 1 } : null;
+  return e >= line.length ? { to: d.to, title: d.end, end: e } : line[e] === ')' ? { to: d.to, title: d.end, end: e + 1 } : null;
 }
 // the lines that are not code: proseLines without its indented blocks, which begin after an empty line or another such block (inside a paragraph the same line is text)
 function textLines(text) {
@@ -86,18 +86,21 @@ function textLines(text) {
     return !block;
   });
 }
-// the values of the named attributes of one line of HTML: a quoted one wherever it stands, one with no quotes only inside a tag that opens on this line
+// the values of the named attributes of one line of HTML. Inside a tag that opens on this line, quoted or not, and never from within another value; on the other lines of a tag, quoted ones only
 function attributes(line, names) {
   const out = [];
+  const inTag = new RegExp(`(?<=[\\s"'])(?:${names})\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\`]+))|"[^"]*"|'[^']*'`, 'gi');
+  const rest = line.replace(/<[a-z](?:[^"'>]|"[^"]*"|'[^']*')*/gi, (tag) => {
+    for (const m of tag.matchAll(inTag)) { const v = m[1] ?? m[2] ?? m[3]; if (v !== undefined) out.push(v); }
+    return ' ';
+  });
   const at = new RegExp(`(?<![\\w-])(?:${names})\\s*=\\s*(["'])`, 'gi');
-  for (let m; (m = at.exec(line));) {
-    const end = line.indexOf(m[1], at.lastIndex);
+  for (let m; (m = at.exec(rest));) {
+    const end = rest.indexOf(m[1], at.lastIndex);
     if (end < 0) break; // an open quote: nothing after it is an attribute either
-    out.push(line.slice(at.lastIndex, end));
+    out.push(rest.slice(at.lastIndex, end));
     at.lastIndex = end + 1;
   }
-  const bare = new RegExp(`\\s(?:${names})\\s*=\\s*([^\\s"'=<>\`]+)`, 'gi');
-  for (const [tag] of line.matchAll(/<[a-z][^>]*/gi)) for (const m of tag.replace(/"[^"]*"|'[^']*'/g, '""').matchAll(bare)) out.push(m[1]);
   return out;
 }
 
@@ -107,8 +110,14 @@ export function links(text) {
   for (const { line, n } of textLines(text)) {
     const add = (to) => out.push({ to: entities(unescape(to)), line: n });
     const def = /^(?: {0,4}>)* {0,4}\[(?!\^)(?:[^\]\\]|\\.)+\]:[ \t]*/.exec(line);
-    if (def && def[0].length < line.length) { const d = destination(line, def[0].length); if (d) add(d.to); }
-    let open = 0;
+    if (def && def[0].length < line.length) {
+      const d = destination(line, def[0].length);
+      if (d) add(d.to);
+      const rest = d ? line.slice(d.end).trim() : '';
+      TITLE.lastIndex = 0;
+      if (TITLE.test(rest) && TITLE.lastIndex === rest.length) continue; // a whole definition: its title is no link
+    }
+    let open = 0, html = '', from = 0; // html: the line without the links' titles
     for (let p = 0; p < line.length; p++) {
       if (line[p] === '\\') p++;
       else if (line[p] === '[') open++;
@@ -118,10 +127,12 @@ export function links(text) {
         const l = linkAt(line, p + 1);
         if (!l) continue;
         add(l.to);
+        html += line.slice(from, l.title);
+        from = l.end;
         p = l.end - 1;
       }
     }
-    for (const to of attributes(line, 'href|src')) add(to);
+    for (const to of attributes(html + line.slice(from), 'href|src')) add(to);
   }
   return out;
 }
@@ -235,8 +246,9 @@ export function checkFiles(files, git) {
         return ['ENOENT', 'ENOTDIR'].includes(e.code) ? `there is no ${rel || '.'}` : `${rel} cannot be followed (${e.code})`;
       }
       if (git.files && !git.files.has(rel) && !git.folders.has(rel)) return `${rel} is here, but git does not track it under that name, so a clone does not have it`;
-      const same = (s) => s.normalize().toLowerCase(); // the disk may write the same name in another case
-      if (same(real) !== same(rel)) {
+      // the disk may write the same name in another case, and then no part of the path is a symlink
+      const same = (s) => s.normalize().toLowerCase(), linked = (_, i, parts) => fs.lstatSync(path.join(root, ...parts.slice(0, i + 1))).isSymbolicLink();
+      if (real !== rel && (same(real) !== same(rel) || rel.split('/').some(linked))) {
         if (outside(real)) return `${rel} is a symlink that leads outside the repository`;
         if (git.files && !git.files.has(real) && !git.folders.has(real)) return `${rel} is a symlink to ${real}, which git does not track, so a clone does not have it`;
       }
