@@ -165,12 +165,16 @@ async function readCapped(response, cap = BODY_CAP) {
 
 // "No new entry" against "no entry found" (UMB4-388): a feed whose entries are all ignored has no news, but only when every entry the reader is
 // owed was read whole: the whole feed, or the first ENTRY_LOOKAHEAD entries. A feed cut by its cap before its first kept entry is not quiet: the
-// kept entry may stand past the cut, and reading `same` there would hide every release for good. With no filter on the row nothing was ignored: entries this reader
-// cannot name are `no entry found`. A small feed whose entries are all ignored and whose last closing tag stands past the cap is loud too: a `bodyCap` on the row answers it.
+// kept entry may stand past the cut, and reading `same` there would hide every release for good. Quiet also needs every entry it read to match
+// the row's filter: with no filter nothing was ignored, and an entry this reader cannot name, beside ignored ones, is `no entry found`. A small feed whose entries are all ignored and whose last closing tag stands past the cap is loud too: a `bodyCap` on the row answers it.
 const feedIsQuiet = (source, body, cut) => {
   if ((source.kind !== 'atom' && source.kind !== 'rss') || !source.ignoreTitle) return false;
+  const ignored = new RegExp(source.ignoreTitle, 'i');
   let whole = 0;
-  for (const _ of body.matchAll(FEED_ENTRY)) if (++whole >= ENTRY_LOOKAHEAD) break;
+  for (const [entry] of body.matchAll(FEED_ENTRY)) {
+    if (!ignored.test(tag(entry, 'title'))) return false;
+    if (++whole >= ENTRY_LOOKAHEAD) break;
+  }
   return whole > 0 && (!cut || whole >= ENTRY_LOOKAHEAD);
 };
 

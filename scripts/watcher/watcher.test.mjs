@@ -166,6 +166,7 @@ test('fetchSource: a body that fills its cap exactly is whole; one byte more is 
   assert.strictEqual((await read(filter, parts(BODY_CAP, 1))).status, 'error', 'a read that ends at the cap says nothing of what follows it');
   const nameless = '<feed><entry><x/></entry><entry><y/></entry></feed>';
   assert.deepStrictEqual([(await read({}, nameless)).error, (await read({ kind: 'rss' }, nameless.replaceAll('entry', 'item'))).error], ['no entry found', 'no entry found'], 'nothing was ignored: the reader cannot name these');
+  assert.strictEqual((await read(filter, capFeed(capEntry('nightly 1', 10), '<entry><x/></entry>'))).error, 'no entry found', 'one entry the filter did not ignore');
   assert.strictEqual((await read({ ...filter, kind: 'raw', keyPattern: 'v[0-9]+' }, '<item><title>nightly</title></item>')).error, 'no entry found', 'a page that is not a feed');
 });
 

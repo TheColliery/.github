@@ -93,7 +93,8 @@ export default {
     { id: 'gcp-run-notes', name: 'Google Cloud · Cloud Run release notes', url: 'https://docs.cloud.google.com/feeds/run-release-notes.xml', kind: 'atom', everyHours: 12 },
     { id: 'gcp-bigquery-notes', name: 'Google Cloud · BigQuery release notes', url: 'https://docs.cloud.google.com/feeds/bigquery-release-notes.xml', kind: 'atom', everyHours: 12 },
     { id: 'colab-blog', name: 'Google Colab · blog', url: 'https://medium.com/feed/google-colab', kind: 'rss', everyHours: 24 },
-    // read to 192 KB: the price list was 123,690 bytes on 2026-12-21, and half its prices stood past the 64 KB default
+    // read to 192 KB: the price list was 123,690 bytes on 2026-12-21, and half its prices stood past the 64 KB default.
+    // The first read at a new cap reports the page as changed once: its key covers more of the page
     { id: 'gemini-api-pricing', name: 'Google · Gemini API pricing', url: 'https://aistudio.google.com/docs/pricing.md', kind: 'raw', everyHours: 12, bodyCap: 196608 },
     { id: 'osi-news', name: 'Open Source Initiative · news', url: 'https://opensource.org/feed', kind: 'rss', everyHours: 24 },
     { id: 'hfapi-common-pile', name: 'Common Pile · newest model on the Hub', url: 'https://huggingface.co/api/models?author=common-pile&sort=createdAt&direction=-1&limit=2&expand[]=createdAt', kind: 'raw', everyHours: 24 },
