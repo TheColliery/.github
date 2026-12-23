@@ -146,7 +146,7 @@ test('a skipped test with no reason fails the run by name, in either report; one
     assert.equal(run(dir, ['why.test.mjs'], env).status, 0);
     const r = run(dir, ['why.test.mjs', 'bare.test.mjs'], env);
     assert.equal(r.status, 1, r.stdout);
-    assert.deepEqual([...r.stderr.matchAll(/^gate-test-run: (\S+) skips a test and gives no reason: (.*)$/gm)].map((m) => [m[1], m[2].replace('\\', '')]), [['bare.test.mjs', 'one # SKIP'], ['bare.test.mjs', 'inner']]);
+    assert.deepEqual([...r.stderr.matchAll(/^gate-test-run: (\S+) skips a test and gives no reason: (.*)$/gm)].map((m) => [m[1], m[2].replaceAll('\\', '')]), [['bare.test.mjs', 'one # SKIP'], ['bare.test.mjs', 'inner']]);
     assert.match(r.stderr, /^gate-test-run: 1 of 2 test files failed$/m);
   }
 });
