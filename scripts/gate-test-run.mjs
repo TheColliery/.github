@@ -80,13 +80,16 @@ function takeSummary(text, total) {
 }
 
 // A file that ends 0 with no test in it (emptied, or gone before its first test) is reported by the runner as one passed test under the file's own name.
-// Its answer is about nothing, so it is a failure here. A report with no count in it says as little.
+// Its answer is about nothing, so it is a failure here. A report with no count in it says as little, and so does one whose every test was skipped.
 function noTestOfItsOwn(text, file) {
   const last = [...text.matchAll(SUMMARY)].pop();
-  if (!last || last[2] === '0') return true;
+  if (!last || last[2] === last[7]) return true; // tests, skipped
   const own = path.resolve(file);
   return last[2] === '1' && text.split('\n').some((l) => { const m = /^(?:✔|ok \d+ -) (.+?)(?: \([\d.]+ms\))?$/.exec(l); return m !== null && [m[1], m[1].replaceAll('\\\\', '\\')].some((n) => path.resolve(n) === own); }); // TAP doubles a backslash
 }
+
+// The skipped tests of a report that give no reason: a reader cannot tell what was not tested, or when it will be.
+const bareSkips = (text) => [...text.matchAll(/^ *(?:﹣ (.+) \([\d.]+ms\)|ok \d+ - (.+)) # SKIP$/gm)].map((m) => m[1] ?? m[2]);
 
 const totalBlock = (total, ms) => `${COUNTS.map((k, i) => `${total.mark} ${k} ${total.sums[i]}\n`).join('')}${total.mark} duration_ms ${ms}\n`;
 
@@ -184,7 +187,9 @@ async function runInWaves(files, stop, emit, log) {
         const rest = log.whole() ? 'all of it is in the log a failing run keeps' : 'there is no log to hold the rest';
         for (const s of [o, e]) if (s.over) emit(process.stderr, `gate-test-run: ${file} printed ${s.printed} bytes; only the newest ${s.shown} are shown here (${rest})\n`);
         if (hollow) { code = 1; emit(process.stderr, `gate-test-run: ${file} ended with no test of its own, so nothing in it passed\n`); }
-        if (c !== 0 || hollow) total.bad++;
+        const bare = bareSkips(o.text);
+        for (const name of bare) { code = 1; emit(process.stderr, `gate-test-run: ${file} skips a test and gives no reason: ${name}\n`); }
+        if (c !== 0 || hollow || bare.length) total.bad++;
         if (c !== 0) code = 1; // one failing answer of our own, never a child's raw code
         ended++;
         wake();

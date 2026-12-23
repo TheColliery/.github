@@ -125,16 +125,30 @@ test('a runner child that ends on a code of its own is answered as 1, never hand
   assert.equal(r.status, 1, r.stdout + r.stderr);
 });
 
-test('a test file with no test in it fails the run by name; a file whose tests are all skipped does not', () => {
+test('a test file with no test in it fails the run by name; so does one whose tests are all skipped', () => {
   const dir = scratchRepo();
   const files = { 'empty.test.mjs': '', 'quits.test.mjs': "import test from 'node:test';\nprocess.exit(0);\ntest('never', () => {});\n", 'hollow.test.mjs': "import { describe } from 'node:test';\ndescribe('nothing in it', () => {});\n",
-    'skipped.test.mjs': "import test from 'node:test';\ntest('not here', { skip: true }, () => {});\n" };
+    'skipped.test.mjs': "import test from 'node:test';\ntest('not here', { skip: 'no such thing here' }, () => {});\n" };
   for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, f), text);
   const r = run(dir, ['good.test.mjs', ...Object.keys(files)]);
   assert.equal(r.status, 1, r.stdout);
-  assert.deepEqual([...r.stderr.matchAll(/^gate-test-run: (\S+) ended with no test of its own/gm)].map((m) => m[1]).sort(), ['empty.test.mjs', 'hollow.test.mjs', 'quits.test.mjs']);
-  assert.deepEqual([/^. pass (\d+)$/m.exec(r.stdout)[1], /^gate-test-run: 3 of 5 test files failed$/m.test(r.stderr)], ['1', true], 'a refused file adds nothing to what passed');
-  assert.equal(run(dir, ['good.test.mjs', 'skipped.test.mjs'], { FORCE_COLOR: '1' }).status, 0, 'colour asked for by the caller hides no count');
+  assert.deepEqual([...r.stderr.matchAll(/^gate-test-run: (\S+) ended with no test of its own/gm)].map((m) => m[1]).sort(), ['empty.test.mjs', 'hollow.test.mjs', 'quits.test.mjs', 'skipped.test.mjs']);
+  assert.deepEqual([/^. pass (\d+)$/m.exec(r.stdout)[1], /^gate-test-run: 4 of 5 test files failed$/m.test(r.stderr)], ['1', true], 'a refused file adds nothing to what passed');
+  assert.equal(run(dir, ['good.test.mjs'], { FORCE_COLOR: '1' }).status, 0, 'colour asked for by the caller hides no count');
+});
+
+test('a skipped test with no reason fails the run by name, in either report; one with a reason does not', () => {
+  const dir = scratchRepo();
+  const head = "import test from 'node:test';\ntest('runs', () => {});\n";
+  fs.writeFileSync(path.join(dir, 'why.test.mjs'), `${head}test('ends in # SKIP', () => {});\ntest('a', { skip: 'no zip here' }, () => {});\ntest('b', (t) => t.skip('no link here'));\n`);
+  fs.writeFileSync(path.join(dir, 'bare.test.mjs'), `${head}test('one # SKIP', { skip: true }, () => {});\ntest('two', async (t) => { await t.test('inner', (u) => u.skip()); });\n`);
+  for (const env of [{}, { NODE_OPTIONS: '--test-reporter=tap' }]) {
+    assert.equal(run(dir, ['why.test.mjs'], env).status, 0);
+    const r = run(dir, ['why.test.mjs', 'bare.test.mjs'], env);
+    assert.equal(r.status, 1, r.stdout);
+    assert.deepEqual([...r.stderr.matchAll(/^gate-test-run: (\S+) skips a test and gives no reason: (.*)$/gm)].map((m) => [m[1], m[2].replaceAll('\\', '')]), [['bare.test.mjs', 'one # SKIP'], ['bare.test.mjs', 'inner']]);
+    assert.match(r.stderr, /^gate-test-run: 1 of 2 test files failed$/m);
+  }
 });
 
 test('both git hooks run the suite through the runner, and still name every test file twice (the roster)', () => {
