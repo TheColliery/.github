@@ -133,6 +133,7 @@ test('a test file with no test in it fails the run by name; a file whose tests a
   const r = run(dir, ['good.test.mjs', ...Object.keys(files)]);
   assert.equal(r.status, 1, r.stdout);
   assert.deepEqual([...r.stderr.matchAll(/^gate-test-run: (\S+) ended with no test of its own/gm)].map((m) => m[1]).sort(), ['empty.test.mjs', 'hollow.test.mjs', 'quits.test.mjs']);
+  assert.deepEqual([/^. pass (\d+)$/m.exec(r.stdout)[1], /^gate-test-run: 3 of 5 test files failed$/m.test(r.stderr)], ['1', true], 'a refused file adds nothing to what passed');
   assert.equal(run(dir, ['good.test.mjs', 'skipped.test.mjs'], { FORCE_COLOR: '1' }).status, 0, 'colour asked for by the caller hides no count');
 });
 
@@ -426,6 +427,8 @@ const NO_CODE_LINE = 'if (c !== 0) code = 1;';
 test('a test run that dies by a signal fails the gate: exit 1 -- venue-only: a death by signal is observable on POSIX, so it skips visibly where it is not', (t) => {
   const w = laidOut(0);
   const { dir } = w;
+  const source = fs.readFileSync(w.runner, 'utf8');
+  assert.equal(source.split(NO_CODE_LINE).length, 2, 'the line that reads a missing exit code as a failure, held on every platform');
   const probe = spawnSync(process.execPath, ['--max-old-space-size=64', '-e', "process.kill(process.pid, 'SIGKILL'); setTimeout(() => {}, 5000)"], { timeout: 30000, env: sandboxEnv(dir) });
   if (probe.signal !== 'SIGKILL') { t.skip(`a self-kill is not reported as a signal here (status ${probe.status}, signal ${probe.signal}): the ubuntu and macOS runners clear this`); return; }
   fs.writeFileSync(path.join(w.dir, 'selfkill.test.mjs'), "process.kill(process.pid, 'SIGKILL');\n");
@@ -434,8 +437,6 @@ test('a test run that dies by a signal fails the gate: exit 1 -- venue-only: a d
     const r = runLaid(w, [f]);
     assert.equal(r.status, 1, `${f}: ${r.stdout}${r.stderr}`);
   }
-  const source = fs.readFileSync(w.runner, 'utf8');
-  assert.equal(source.split(NO_CODE_LINE).length, 2, 'the line that reads a missing exit code as a failure');
   fs.writeFileSync(w.runner, source.replace(NO_CODE_LINE, 'if (c) code = 1;'));
   assert.equal(runLaid(w, ['runkill.test.mjs']).status, 0, 'the second fixture reaches that line');
 });

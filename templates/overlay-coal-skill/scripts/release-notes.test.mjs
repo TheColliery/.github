@@ -373,6 +373,27 @@ test('release-notes.mjs --check: a plain folder inside a repository honours GIT_
   assert.match(open.stdout, /announcement title "Enclosing v1\.2\.0 - /);
 });
 
+// The settings file in each home is one git cannot read, so an answer says whether git was handed that home.
+const homes = (name, value) => ({ HOME: undefined, USERPROFILE: '', HOMEDRIVE: '', HOMEPATH: '', XDG_CONFIG_HOME: undefined, APPDATA: undefined, // no home but the one named
+  ...(name === 'HOMEPATH' && path.isAbsolute(value ?? '') ? { HOMEDRIVE: value.slice(0, 2), HOMEPATH: value.slice(2) } : { [name]: value }) });
+function withSettings(dir) {
+  for (const f of ['.gitconfig', 'git/config', 'Git/config']) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), '[no end of this line\n'); }
+  return dir;
+}
+for (const name of ['HOME', 'USERPROFILE', 'HOMEPATH']) {
+  test(`release-notes.mjs --check: a home that is not an absolute path is not handed to git, an absolute one is: ${name}`, () => {
+    const dir = scratchWithLib();
+    for (const a of [['init', '-q'], ['remote', 'add', 'origin', 'https://github.com/TheColliery/Realrepo.git']]) spawnSync('git', a, { cwd: dir, encoding: 'utf8', timeout: 30000, env: sandboxEnv(dir) });
+    fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), checkEntry(60));
+    const answers = (value, more = {}) => /announcement title "Realrepo /.test(run(dir, { ...homes(name, value), ...more }, ['--check'], Object.keys(homes())).stdout);
+    const own = withSettings(scratchWithLib());
+    assert.equal(answers(own), !(['HOME', 'XDG_CONFIG_HOME'].includes(name) || process.platform === 'win32'), 'an absolute home counts as before: the other names on Windows alone');
+    if (name === 'HOMEPATH') assert.equal(answers(own, { HOMEDRIVE: own, HOMEPATH: '' }), true, 'a home drive with no home path is no home');
+    withSettings(path.join(dir, 'relhome'));
+    for (const value of ['relhome', './relhome']) assert.equal(answers(value), true, value);
+  });
+}
+
 // --repo names the repository for --check only. In the derive step it was silently accepted and ignored.
 test('release-notes.mjs: --repo outside --check is an unknown argument (exit 64), and --check --repo still works', () => {
   const dir = scratchWithLib();

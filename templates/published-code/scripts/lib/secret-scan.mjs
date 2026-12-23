@@ -55,8 +55,8 @@
 //
 // A wide-spelled key that runs past the re-read cap (SPELL_REREAD_MAX: 8 MiB of text from a window's start) is not read whole and is not reported as a
 // cut value. spelledHits gives one hit of pattern SPELL_INCOMPLETE (spelled-run-past-reread-cap) at its line, with `stop`, the byte offset where reading
-// stopped; the gate refuses the push on it whatever secret-scan.acks says, because the bytes past the stop were not read. The cap keeps the wide spelling
-// scan from overflowing the stack on a run of any length; the plain spelling is not capped that way (a stated limit, see PLAIN_SPELLING).
+// stopped; the gate refuses the push on it whatever secret-scan.acks says, because the bytes past the stop were not read. The cap keeps the
+// spelling scan from overflowing the stack on a run of any length, the plain spelling too (measured at 24 MiB).
 //
 // Also for the generic rule only: a BARE (unquoted) value that reads as code is not judged (the
 // five conditions are at CODE_VALUE below), so a bare secret that is itself words and brackets AND
@@ -890,7 +890,7 @@ const SPELLINGS = [
 ];
 // The PLAIN spelling: one byte a character, no NUL between, so a provider key written as ordinary ASCII. Searched only where a caller asks for it
 // ({ plain: true } to spelledHits or spelledProbe), for a file named as a binary whose bytes read as binary, where the key would otherwise pass unseen
-// (the binary-named case); the canon's scripts/secret-gate.mjs asks for it there. A run is WIDE_MIN_NULS or more printable characters, the floor of the wide spellings: no key the patterns accept is shorter (the shortest is 15). A key glued to a word character is refused by the start guard, as in text, so a length byte written as a letter hides the key. Limit: a key-shaped body of about 7 MiB or more throws RangeError in spelledHits (the 8 MiB cap holds twice the characters in this spelling), and a caller that asked for it must then fail closed.
+// (the binary-named case); the canon's scripts/secret-gate.mjs asks for it there. A run is WIDE_MIN_NULS or more printable characters, the floor of the wide spellings: no key the patterns accept is shorter (the shortest is 15). A key glued to a word character is refused by the start guard, as in text, so a length byte written as a letter hides the key. A key-shaped body past the re-read cap (SPELL_REREAD_MAX) is the incomplete outcome here too (SPELL_INCOMPLETE), which a caller refuses.
 const PLAIN_SPELLING = { re: new RegExp(`${SPELL_CH}{${WIDE_MIN_NULS}}${SPELL_CH}*`, 'g'), w: 1, lead: 0 };
 const PLAIN_SPELLINGS = [...SPELLINGS, PLAIN_SPELLING];
 // The literal every match of each pattern holds (the STRAY NUL reading asks it of a line too), by pattern name (split like the patterns, so this file holds no key-shaped text). A run without any of
@@ -1657,9 +1657,10 @@ export function parsePushRefs(stdinText) {
 // for every reader that honours it, so the range, the objects and the text must all be read with replace refs off.
 export const NO_REPLACE = ['-c', 'core.useReplaceRefs=false'];
 
-// Whether this clone holds a commit (git cat-file -e). The scanner and the gate's name rule read one pushed range through this one test.
+// Whether this clone holds a commit. The scanner and the gate's name rule read one pushed range through this one test. git ends 1 for an object it does not have; any other end (killed,
+// out of time, a damaged object: 128) is no answer, and is thrown, because a commit read as absent changes the range.
 export function holdsCommit(git) {
-  return (sha) => { try { git([...NO_REPLACE, 'cat-file', '-e', `${sha}^{commit}`]); return true; } catch { return false; } };
+  return (sha) => { try { git([...NO_REPLACE, 'rev-parse', '--verify', '--quiet', `${sha}^{commit}`]); return true; } catch (e) { if (e && e.status === 1) return false; throw e; } };
 }
 
 // The rev-list arguments for one pushed ref, or null for a deletion (nothing is pushed).

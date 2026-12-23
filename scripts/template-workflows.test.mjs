@@ -580,7 +580,7 @@ test('.coderabbit.yaml: the signed shape -- assertive, inheritance, the knowledg
   const paths = lines.map((l, i) => ({ l, i })).filter((x) => /^ {4}- path: /.test(x.l));
   assert.deepEqual(paths.map((x) => x.l.trim()), [
     '- path: "hooks/**"', '- path: "scripts/**"', '- path: "{README,SECURITY,CONTRIBUTING}.md"', '- path: ".github/workflows/**"',
-    '- path: "scripts/{lib/secret-scan.mjs,secret-scan*.test.mjs,secret-gate.mjs,secret-gate*.test.mjs}"',
+    '- path: "scripts/{lib/secret-scan.mjs,secret-scan.test.mjs,secret-scan-[2-9].test.mjs,secret-gate.mjs,secret-gate.test.mjs,secret-gate-[2-9].test.mjs}"',
   ]);
   for (const x of paths) {
     assert.match(lines[x.i - 1], /^ {4}# Restates /, 'the line above ' + x.l.trim() + ' must name the rule it restates');
@@ -664,7 +664,7 @@ test('.coderabbit.yaml article kind: derived from the canon -- no hooks block, t
   const paths = art.filter((l) => /^ {4}- path: /.test(l)).map((l) => l.trim());
   assert.deepEqual(paths, [
     '- path: "{scripts,tools}/**"', '- path: "{README,SECURITY,CONTRIBUTING}.md"', '- path: ".github/workflows/**"',
-    '- path: "scripts/{lib/secret-scan.mjs,secret-scan*.test.mjs,secret-gate.mjs,secret-gate*.test.mjs}"',
+    '- path: "scripts/{lib/secret-scan.mjs,secret-scan.test.mjs,secret-scan-[2-9].test.mjs,secret-gate.mjs,secret-gate.test.mjs,secret-gate-[2-9].test.mjs}"',
   ]);
   for (const p of paths) {
     const line = '    ' + p;
@@ -686,7 +686,7 @@ test('.coderabbit.yaml article kind: derived from the canon -- no hooks block, t
 
 test('.coderabbit.yaml scanner block: it restates the parity contract (the fix lands at the canon\'s source) and never lowers a finding -- a contract, not a suppression -- RED before BB-82', () => {
   for (const p of [CR_TEMPLATE, CR_OWN, CR_ARTICLE]) {
-    const text = crBlock(crLines(p), '    - path: "scripts/{lib/secret-scan.mjs,secret-scan*.test.mjs,secret-gate.mjs,secret-gate*.test.mjs}"');
+    const text = crBlock(crLines(p), '    - path: "scripts/{lib/secret-scan.mjs,secret-scan.test.mjs,secret-scan-[2-9].test.mjs,secret-gate.mjs,secret-gate.test.mjs,secret-gate-[2-9].test.mjs}"');
     assert.match(text, /^ {4}# Restates the scanner canon's parity contract/m);
     assert.match(text, /report every finding at its severity/);
     assert.match(text, /the fix is made at the canon's source and arrives here by blob id at the next sync/);
@@ -2080,7 +2080,7 @@ const readText = (rel) => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'u
 // The canon secret gate keeps GIT_INDEX_FILE BY DESIGN (commit mode reads the commit's own index, which a hook names through that variable), and GIT_INDEX_FILE is outside the three
 // GIT_ names the rule allows, so its two git spawns are findings the census is right to give. It is the ONE pinned carrier, at this blob; any edit spends the pin. The Bankfire source test was
 // the second until Bankfire returned gitEnv()'s literal alone (bd328f2e, 2026-10-09): it now passes the census with no pin, like the gate test.
-const GATE_PIN = { rel: 'scripts/secret-gate.mjs', blob: '7feb509ab6619b854423461eb34361829a7cc653', why: 'canon secret gate: keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (its gitEnv() copies process.env minus the other GIT_ names); the census counts gitIn\'s execFileSync, the one finding, and the streamed cat-file child (started by spawn, which the census does not count, its rule 5) takes the same gitEnv()' };
+const GATE_PIN = { rel: 'scripts/secret-gate.mjs', blob: '30eb92831a2da7f41e23d3edbb3d44e0d0a68524', why: 'canon secret gate: keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (its gitEnv() copies process.env minus the other GIT_ names); the census counts gitIn\'s execFileSync, the one finding, and the streamed cat-file child (started by spawn, which the census does not count, its rule 5) takes the same gitEnv()' };
 
 test('the canon secret-gate test passes the canon census with no pin: it builds every git environment from named keys, in all three places it lives -- RED before 08d D3', () => {
   for (const dir of CARRIER_DIRS) {
@@ -2151,12 +2151,12 @@ test('the canon release-notes.mjs and its test (the list\'s P1 and P2) read clea
   }
 });
 
-test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob f6f5d9db; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
+test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob b161fc64; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
   for (const name of ['secret-scan.test.mjs', 'secret-gate.test.mjs', 'secret-gate.mjs', 'secret-gate-2.test.mjs', 'secret-gate-3.test.mjs', 'secret-gate-4.test.mjs', 'secret-gate-5.test.mjs', 'secret-scan-2.test.mjs', 'secret-scan-3.test.mjs']) {
     const blobs = CARRIER_DIRS.map((d) => gitBlobId(readText(`${d}/${name}`)));
     assert.equal(new Set(blobs).size, 1, `${name} differs between the three places: ${blobs.join(' ')}`);
   }
-  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('f6f5d9db'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
+  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('b161fc64'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
 });
 
 test('the public hooks say what the secret scan does NOT catch, including a token header with a scheme word: the answer to CoalMine LOW-1 -- the scan-limit sentence', () => {
@@ -2748,7 +2748,7 @@ const CHILD_ENV_UNREAD = {
   'templates/overlay-coal-skill/scripts/decide-upload.test.mjs': 1,
   'templates/overlay-coal-skill/scripts/lib/wave-run.test.mjs': 40,
   'templates/overlay-coal-skill/scripts/prune-release-zips.test.mjs': 1,
-  'templates/overlay-coal-skill/scripts/release-notes.test.mjs': 3,
+  'templates/overlay-coal-skill/scripts/release-notes.test.mjs': 4,
   'templates/overlay-coal-skill/scripts/verify-release-shape.test.mjs': 1,
   'templates/overlay-llm-deploy/scripts/post-deploy-check.test.mjs': 2,
   'templates/published-code/scripts/front-door-links.test.mjs': 9,

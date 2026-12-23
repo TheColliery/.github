@@ -19,7 +19,8 @@
 // that remote's refs speak for the place the push goes to. They speak only for the address they were fetched from: the gate keeps a digest of that address with the
 // remote (remote.<name>.secretgateaddress in this clone's own config, which git removes with the remote and carries along in a rename), written by the first run that sees
 // the remote with tracking refs, at a commit or a push. Once the address changes, that remote measures nothing until it is removed and added again, or its refs are gone.
-// NOT seen: a change made before the first run in a clone, refs filled by a fetch from an address given for that one fetch, and two remotes whose own fetch lines were written by hand into one folder of refs. The cure for the first two: remove the remote, add it, fetch.
+// NOT seen: a change made before the first run that saw the remote's tracking refs, refs filled by a fetch from an address given for that one fetch, and two remotes whose own fetch lines were written by hand into one folder of refs. The cure for the first two: remove the remote, add it, fetch.
+// Read whole more often than needed, never less: a remote whose address is an absolute path in the POSIX spelling (/c/...), under Git for Windows, whose shell hands this script another spelling of it.
 //
 // A SCAN THAT CANNOT RUN FAILS: a scanner that will not load, a tracked file that cannot be read, stdin that is a
 // terminal, a range git cannot list, a staged blob git cannot read. Never a pass, never a note (a git pre-* hook must be
@@ -38,6 +39,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 
 const USAGE = 'usage: node scripts/secret-gate.mjs [--pre-push [--remote=<name>] [--url=<address>]] | --rename-odd=<hex>:<blob> --to=<new name> | --drop-twin=<drop hex>:<keep hex>:<blob> | -h\n'
   + '  scans the staged files (the index); with --pre-push also every commit being pushed (git\'s ref lines on stdin)\n'
@@ -70,7 +72,17 @@ const showBytes = (b) => asciiOf(b, (x) => PRINTABLE(x) && x !== 0x5c && x !== 0
 // GIT_INDEX_FILE, which names the index a commit is made from and is the thing commit mode must read, and GIT_CEILING_DIRECTORIES, which only NARROWS where git
 // searches for the repository (a folder under a ceiling is not part of a repository above it; the worst a wrong value does is make the gate fail closed).
 const KEPT = new Set(['GIT_INDEX_FILE', 'GIT_CEILING_DIRECTORIES']);
-const gitEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k) || KEPT.has(k.toUpperCase()))), LC_ALL: 'C', LANGUAGE: 'C' });
+// A home that is not an absolute path is not handed to git; an absolute one is, as it is. A home drive and a home path count only together, as one absolute path. Node on Windows fills
+// USERPROFILE, HOMEDRIVE and HOMEPATH in again when they are missing, so these three are handed on empty; the others are left out.
+function settleHome(env) {
+  const keysOf = (...names) => Object.keys(env).filter((k) => names.includes(k.toUpperCase()));
+  for (const key of keysOf('HOME', 'XDG_CONFIG_HOME', 'APPDATA')) if (!path.isAbsolute(env[key])) delete env[key];
+  for (const key of keysOf('USERPROFILE')) if (!path.isAbsolute(env[key])) env[key] = '';
+  const pair = ['HOMEDRIVE', 'HOMEPATH'].map((name) => env[keysOf(name)[0]]);
+  if (!pair[0] || !path.isAbsolute(pair.join(''))) for (const key of keysOf('HOMEDRIVE', 'HOMEPATH')) env[key] = '';
+  return env;
+}
+const gitEnv = () => settleHome({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k) || KEPT.has(k.toUpperCase()))), LC_ALL: 'C', LANGUAGE: 'C' });
 // Windows looks for a program in the CURRENT folder before PATH, and the current folder is the checkout being scanned, so a git.exe planted in
 // it ran in git's place with the committer's rights (measured 2026-11-03; CWE-426). Windows' own switch turns that lookup off, and Node reads it
 // from THIS process's environment, never from a child's env option (measured), so the gate sets it for itself before its first spawn. Elsewhere
@@ -231,11 +243,13 @@ function wholeHistoryRefs(scan, stdin, remote, bareUrl) {
 // a run by hand) the remote's configured push addresses are compared, every one of them.
 const pushesWhereItFetches = ({ from, to }, url) => (url ? [url] : to).every((u) => u === from);
 // Every remote of this clone with its addresses, as git uses them (`insteadOf` applied): the hook is handed that text, never the raw value. One call for all of them.
-// A remote with no address lists none; git takes its name for one.
+// A remote with no address lists none; git takes its name for one. null: a row of another shape (an address may hold a line break), so nothing is known of any.
 function remoteAddresses() {
   const all = new Map();
   for (const line of gitIn(['remote', '-v']).split(/\r?\n/).filter(Boolean)) {
-    const [, name, address, , push] = /^([^\t]+)\t(?:(.*) \((fetch|(push))\).*)?$/.exec(line);
+    const row = /^([^\t]+)\t(?:(.*) \((fetch|(push))\).*)?$/.exec(line);
+    if (!row) return null;
+    const [, name, address, , push] = row;
     if (!all.has(name)) all.set(name, { from: name, to: [] });
     if (push) all.get(name).to.push(address); else if (address) all.get(name).from = address;
   }
@@ -287,6 +301,16 @@ async function main() {
       if (!m) throw new Error('unreadable index entry');
       if (!Buffer.from(text, 'utf8').equals(entry)) { const raw = entry.subarray(entry.indexOf(9) + 1); oddPaths.push({ shown: showBytes(raw), hex: raw.toString('hex'), mode: m[1], sha: m[2] }); continue; }
       tracked.push({ mode: m[1], sha: m[2], name: m[4] });
+    }
+    // an empty list is an answer only before the first commit (HEAD names nothing: status 1); a git that fails here falls to the catch below
+    if (!listing.length) {
+      let head = '';
+      try { head = gitIn(['rev-parse', '--verify', '--quiet', 'HEAD']); } catch (e) { if (!e || e.status !== 1) throw e; }
+      if (head) {
+        console.log('FAIL SECRETS: git lists no tracked file, and this repository has a commit; the scan did NOT run');
+        process.exitCode = 1;
+        return;
+      }
     }
   } catch (e) {
     const err = String((e && e.stderr) || '');
@@ -420,11 +444,11 @@ async function main() {
   // name's staged change; the gate's own --rename-odd (renameOdd, below) removes exactly the entry it named, by its bytes and its blob, in one index update.
   if (oddPaths.length) fails.push(`${oddPaths.length} staged path(s) are not valid UTF-8, so the gate cannot give their hits a fingerprint of their own and did NOT scan them. This refusal is about the path, not about a key in it. Rename each in the index with the command printed for it (git mv cannot name such a path, and a wildcard can also match a valid name): it removes exactly that entry, found by its bytes and its blob, and stages the same blob under the new name; the working tree is not touched: ${oddPaths.slice(0, 3).map((o) => `${o.shown}: node scripts/secret-gate.mjs --rename-odd=${o.hex}:${o.sha} --to="<new name>"`).join(' | ')}${oddPaths.length > 3 ? ' ...' : ''}`);
 
-  let remotes = new Map(), moved = [];
+  let remotes = new Map(), moved = [], unlisted = false;
   try {
-    remotes = remoteAddresses();
-    moved = movedRemotes(remotes);
-  } catch (e) { fails.push(`the address of a remote could not be read, or its digest could not be kept in this clone's config (${e && e.code ? e.code : 'git error'}), so what a push has to read cannot be told; make .git/config writable and run it again`); }
+    const listed = remoteAddresses();
+    if (listed) moved = movedRemotes(remotes = listed); else unlisted = true;
+  } catch (e) { fails.push(`the address of a remote could not be read, or its digest could not be kept in this clone's config (${e && e.code ? e.code : 'git error'}), so what a push has to read cannot be told; if .git/config.lock is there and no git is running, remove it; else make .git/config writable; then run it again`); }
 
   let rangeNote = 'no pushed range (tree mode)';
   let wholeNote = '';
@@ -437,7 +461,8 @@ async function main() {
       let remote = null;
       let bareUrl = false;
       let apart = ''; // why the named remote's tracking refs do not speak for the place this push goes to; never the address itself: it can hold a password
-      if (remoteArg) {
+      if (unlisted) { bareUrl = true; apart = 'the list of remotes cannot be read (an address with a line break in it)'; }
+      else if (remoteArg) {
         const known = remotes.has(remoteArg);
         if (known && !pushesWhereItFetches(remotes.get(remoteArg), pushUrl)) apart = pushUrl ? `this push goes to another address than ${esc(remoteArg)} fetches from` : `${esc(remoteArg)} pushes to another address than it fetches from`;
         else if (known && [...remotes.keys()].some((n) => n.startsWith(`${remoteArg}/`))) apart = `another remote's tracking refs lie among those of ${esc(remoteArg)}`; // git refuses such a name now, a config can still hold it

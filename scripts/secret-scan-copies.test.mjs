@@ -243,7 +243,9 @@ test('a push hook judges what is pushed: a tree that passed is not judged again,
   git('worktree', 'add', '-q', '--detach', '../cure', 'v1');
   const cure = push('cure', 'v1');
   assert.deepEqual([cure.code, ran(), landed('v1')], [0, 1, true], 'the cure the refusal names: ' + cure.out);
-  git('checkout', '-q', 'side');
+  const beside = push('w', 'v1^{}:refs/heads/beside');
+  assert.deepEqual([beside.code, ran(), landed('beside')], [0, 0, true], 'what passed in one worktree passed in the clone: ' + beside.out);
+  git('checkout', '-q', 'side'); write('more.txt', 'y'); git('add', '-A'); git('commit', '-q', '--no-verify', '-m', 'three');
   const own = push('w', 'side');
   assert.deepEqual([own.code, ran(), landed('side')], [0, 1, true], own.out);
   git('checkout', '-q', 'main');

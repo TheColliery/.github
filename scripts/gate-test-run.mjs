@@ -153,7 +153,7 @@ async function runInWaves(files, stop, emit, log) {
   const queue = [...files];
   const running = new Set();
   const closes = [];
-  const total = { mark: null, sums: COUNTS.map(() => 0) };
+  const total = { mark: null, sums: COUNTS.map(() => 0), bad: 0 };
   let code = 0;
   let broke = null;
   let ended = 0;
@@ -178,11 +178,13 @@ async function runInWaves(files, stop, emit, log) {
         running.delete(child);
         const o = out.take();
         const e = err.take();
-        emit(process.stdout, takeSummary(o.text, total), o.over); // a stream past the bound is in the log already
+        const hollow = c === 0 && noTestOfItsOwn(o.text, file);
+        emit(process.stdout, takeSummary(o.text, hollow ? { sums: [] } : total), o.over); // a stream past the bound is in the log already
         emit(process.stderr, e.text, e.over);
         const rest = log.whole() ? 'all of it is in the log a failing run keeps' : 'there is no log to hold the rest';
         for (const s of [o, e]) if (s.over) emit(process.stderr, `gate-test-run: ${file} printed ${s.printed} bytes; only the newest ${s.shown} are shown here (${rest})\n`);
-        if (c === 0 && noTestOfItsOwn(o.text, file)) { code = 1; emit(process.stderr, `gate-test-run: ${file} ended with no test of its own, so nothing in it passed\n`); }
+        if (hollow) { code = 1; emit(process.stderr, `gate-test-run: ${file} ended with no test of its own, so nothing in it passed\n`); }
+        if (c !== 0 || hollow) total.bad++;
         if (c !== 0) code = 1; // one failing answer of our own, never a child's raw code
         ended++;
         wake();
@@ -237,6 +239,7 @@ async function main(args) {
   }
   const { code, total, unstarted, broke } = ran;
   if (total.mark) emit(process.stdout, totalBlock(total, Date.now() - startedAt));
+  if (total.bad) emit(process.stderr, `gate-test-run: ${total.bad} of ${owed.run.length} test files failed\n`);
   if (owed.line) emit(process.stdout, `gate-test-run: ${owed.line}\n`);
   const why = stop.why;
   if (broke) emit(process.stderr, `gate-test-run: ${broke.message || broke}\n`);
