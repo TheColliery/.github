@@ -103,10 +103,11 @@ The set is derived from the workflow, so the list cannot rot. The files it names
     the old config is intact, and a later run is not blocked (its temp has its own
     process id), so the leftover stays until it is deleted by hand. Nothing sweeps it on
     its own, because the script cannot tell a dead run's temp from a live one's.
-  - `scripts/lib/project-root.js`—the flock's one walk to the project root, the same bytes
+  - `scripts/lib/project-root.cjs`—the flock's one walk to the project root, the same bytes
     as the rooms' (`CoalMine/scripts/lib/project-root.js`, where its own tests live): a
     `.git` above the start folder counts inside the home folder, or where the runner owns
-    it. A home folder that is not an absolute path is no home, so `--global` is refused.
+    it; on Windows only inside the home folder, because Node reports no owner there. It is
+    `.cjs` so that it loads whatever `type` a `package.json` names. A home folder that is not an absolute path is no home, so `--global` is refused.
   - `scripts/lib/read-text.cjs`—the flock's one text decoder, taken as bytes from
     `CoalHearth`: bytes in, `{ text, why }` out, and a refusal is a value the caller must
     handle. `configure.mjs` reads the config through it and refuses, writing nothing,

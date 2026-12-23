@@ -22,7 +22,7 @@ import path from 'path';
 import { CONFIG_SCHEMA, validateValue } from './lib/config-schema.mjs';
 import { writeFileAtomic, writeFileNew, RepoWriteRefused, readConfigBounded } from './lib/repo-fs.mjs';
 import { decodeText } from './lib/read-text.cjs';
-import projectRoots from './lib/project-root.js';
+import projectRoots from './lib/project-root.cjs';
 
 // Why a config was not read as text, as a person reads it (the names are lib/read-text.cjs DECODE_REFUSALS; its cap is the bounded read's own, so too-large never comes here)
 const NOT_TEXT = { 'utf-16': 'it looks like UTF-16, or it holds NUL bytes', 'nul-byte': 'it holds NUL bytes', 'not-utf-8': 'it holds bytes that are not UTF-8' };
@@ -32,7 +32,7 @@ function homeDir() {
   try { const h = os.homedir(); return path.isAbsolute(h) ? h : null; } catch { return null; }
 }
 
-// Where the project starts is the flock's one walk (lib/project-root.js), so the CLI and a room's hooks cannot disagree; with no home the top of the disk stands in, which it reads as none
+// Where the project starts is the flock's one walk (lib/project-root.cjs), so the CLI and a room's hooks cannot disagree; with no home the top of the disk stands in, which it reads as none
 const findGitRoot = (start, home) => projectRoots.findMarkedRoot(start, home ?? path.parse(path.resolve(start)).root, (dir) => fs.existsSync(path.join(dir, '.git'))) || start;
 
 // usage goes to stdout when asked for (--help), to stderr when it answers an error (an unknown flag; coding-style, User-Invoked CLI Surface)
@@ -191,7 +191,7 @@ function main() {
   };
   const bak = readPath + '.bak';
   // A plain file that holds these bytes is the backup. Anything else there may be the only copy of an earlier config, so it is never replaced; a link would name the
-  // rebuilt config afterwards, and a pipe is never opened.
+  // rebuilt config afterwards; the read refuses a link, a pipe and a folder itself too.
   const backedUp = () => fs.lstatSync(bak, { throwIfNoEntry: false })?.isFile() === true && sameBytes(bak, rawBytes);
   let rebuilding = false;
   let written = 'nothing was written';

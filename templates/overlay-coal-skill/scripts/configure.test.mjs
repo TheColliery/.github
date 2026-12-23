@@ -27,7 +27,7 @@ function project() {
   fs.mkdirSync(path.join(dir, '.git'));
   fs.mkdirSync(path.join(dir, 'scripts', 'lib'), { recursive: true });
   fs.copyFileSync(path.join(HERE, 'configure.mjs'), path.join(dir, 'scripts', 'configure.mjs'));
-  for (const name of ['repo-fs.mjs', 'read-text.cjs', 'project-root.js'].filter((n) => fs.existsSync(path.join(HERE, 'lib', n)))) fs.copyFileSync(path.join(HERE, 'lib', name), path.join(dir, 'scripts', 'lib', name));
+  for (const name of ['repo-fs.mjs', 'read-text.cjs', 'project-root.cjs'].filter((n) => fs.existsSync(path.join(HERE, 'lib', n)))) fs.copyFileSync(path.join(HERE, 'lib', name), path.join(dir, 'scripts', 'lib', name));
   fs.writeFileSync(path.join(dir, 'scripts', 'lib', 'config-schema.mjs'), STUB);
   return { dir, cfg: path.join(dir, '.{{TOOL}}.json') };
 }
@@ -91,7 +91,7 @@ test('a link at the project config is refused before it is read: no backup, no w
   }
 });
 
-// lib/project-root.js, the flock's one walk: a .git above the start folder is the project's only inside home, or where the runner owns it, and the walk stops at home
+// lib/project-root.cjs, the flock's one walk: a .git above the start folder is the project's only inside home, or where the runner owns it, and the walk stops at home
 test('a .git that is not the runner\'s, above a start folder outside home, is not the project; the runner\'s own inside home is', () => {
   const others = path.join(tmp('uid'), 'uid.mjs');
   fs.writeFileSync(others, 'process.getuid = () => 987654;\n');
@@ -470,6 +470,14 @@ test('an existing config that is read-only is refused by name before anything is
   assert.ok(!fs.existsSync(m.cfg + '.bak'), 'no backup is made of a config the run will not replace');
 });
 
+test('the configurator runs whatever type the package.json beside it names', () => {
+  for (const type of ['module', 'commonjs']) {
+    const { dir, cfg } = project();
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type }));
+    const r = run(dir);
+    assert.deepEqual([r.code, fs.existsSync(cfg)], [0, true], type + r.out);
+  }
+});
 test('with no config there, one is made that holds only what was set, in the project and in the global folder that did not exist', () => {
   for (const args of [['--mode', 'off'], ['--global', '--mode', 'off']]) {
     const { dir } = project();
