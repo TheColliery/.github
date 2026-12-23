@@ -5,12 +5,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CARRIED, gateDue, gatePassed, owedTests } from './lib/owed-tests.mjs';
+import { CARRIED, gateDue, gatePassed as gateEnded, owedTests } from './lib/owed-tests.mjs';
 
 const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
 const GATE = 'scripts/secret-gate.test.mjs', WAVE = 'tpl/scripts/lib/wave-run.test.mjs', OTHER = 'scripts/other.test.mjs';
 const ALL = [OTHER, GATE, WAVE];
 const HOOK = { OWED_TESTS_ONLY: '1' };
+const gatePassed = (root, hook, word, env = {}) => gateEnded(root, hook, word, env); // never this run's own environment: a runner in CI keeps no receipt
 const MADE = [];
 after(() => { for (const d of MADE) fs.rmSync(d, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 }); });
 
@@ -25,6 +26,7 @@ function clone() {
   for (const a of [['init', '-q', '--template=', '.'], ['add', '-A']]) git(root, ...a);
   fs.mkdirSync(path.join(root, '.git', 'hooks'));
   fs.writeFileSync(path.join(root, '.git', 'hooks', 'pre-push'), 'x');
+  git(root, 'config', 'core.hooksPath', '.git/hooks'); // the library asks git in this process's environment, where a machine may name a folder of its own
   const first = owedTests(root, ALL, HOOK);
   assert.deepEqual([first.run, first.line], [ALL, ''], 'nothing passed here yet: every test is owed');
   first.passed();
@@ -118,14 +120,24 @@ test('a push is judged by the tree of each pushed ref: a receipt passes it, the 
     assert.ok(r.refused.includes(`refs/tags/v2 is tree ${tree}, which has not passed this gate here`) && r.refused.includes(`git worktree add <new folder> ${tag}`), r.refused);
   }
   assert.ok(due(root, v2, { CI: '1' }).refused, 'and in CI');
+  change(root, GATE);
+  const three = commit(root, 'three'), both = v2 + line('refs/heads/three', three);
+  git(root, 'checkout', '-q', '--detach', three);
+  const { refused } = due(root, both);
+  assert.ok(refused.includes(`for each of ${tag} ${three}: git checkout --detach <it>, then sh `) && !refused.includes('worktree add'), refused);
+  gatePassed(root, 'pre-push', due(root).due); // what the hook's last step does in that checkout
+  git(root, 'checkout', '-q', '--detach', tag);
+  gatePassed(root, 'pre-push', due(root).due);
+  git(root, 'checkout', '-q', '--detach', one);
+  assert.equal(due(root, both).due, 'nothing', 'the cure the refusal names');
   assert.match(due(root, old, { CI: '1' }).due, /^[0-9a-f]{64}$/, 'CI takes no receipt');
   assert.match(due(root, line('refs/heads/none', '1'.repeat(40))).refused, /^refs\/heads\/none \(1{40}\) is no commit/);
   git(root, 'checkout', '-q', '--detach', two);
   fs.writeFileSync(path.join(root, 'new.txt'), '');
+  fs.rmSync(path.join(root, '.git', 'tests-passed'));
   assert.equal(due(root, v2).due, 'all', 'a file git does not track: the gate runs, and earns no receipt');
   change(root, GATE);
   assert.match(due(root, v2).refused, /the checkout, which has changes that are not staged/);
-  assert.equal(due(root, old).due, 'nothing');
 });
 
 test('the command a hook calls answers with a word on stdout, refuses with exit 1, and knows its own usage', () => {
@@ -152,6 +164,10 @@ test('CI leaves nothing out and keeps nothing; a run by hand leaves nothing out;
     assert.deepEqual(owed.run, ALL);
     owed.passed();
   }
+  change(root, OTHER);
+  git(root, 'add', '-A');
+  const { due: word } = due(root, '', { CI: '1' });
+  for (const env of [{ CI: 'true' }, { GITHUB_ACTIONS: 'true' }]) gatePassed(root, 'pre-push', word, env);
   assert.equal(fs.readFileSync(kept, 'utf8'), before, 'CI wrote nothing');
   assert.match(due(root, '', { CI: '1' }).due, /^[0-9a-f]{64}$/, 'CI owes the whole gate');
   assert.deepEqual(run(root, ALL, {}), ALL, 'by hand');
@@ -159,6 +175,18 @@ test('CI leaves nothing out and keeps nothing; a run by hand leaves nothing out;
   fs.mkdirSync(kept);
   assert.deepEqual(run(root), ALL);
   assert.throws(() => due(root), 'a gate that cannot ask does not pass');
+});
+
+test('the receipts are replaced whole, never written over in place', () => {
+  const root = clone();
+  const kept = path.join(root, '.git', 'tests-passed');
+  const before = fs.readFileSync(kept, 'utf8');
+  fs.linkSync(kept, path.join(root, '.git', 'same-file')); // a second name of the file that is there now
+  change(root, GATE);
+  owedTests(root, ALL, HOOK).passed();
+  assert.notEqual(fs.readFileSync(kept, 'utf8'), before);
+  assert.equal(fs.readFileSync(path.join(root, '.git', 'same-file'), 'utf8'), before);
+  assert.deepEqual(fs.readdirSync(path.join(root, '.git')).filter((f) => f.startsWith('tests-passed')), ['tests-passed']);
 });
 
 test('a run that does not end green leaves no receipt, and neither does what changed while the tests ran', () => {

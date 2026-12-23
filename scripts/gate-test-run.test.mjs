@@ -102,8 +102,8 @@ test('a hook\'s second run leaves a carried test out and says so; a failing run 
   const dir = scratchRepo();
   const hook = { OWED_TESTS_ONLY: '1', CI: '', GITHUB_ACTIONS: '' };
   fs.writeFileSync(path.join(dir, 'env.test.mjs'), "import test from 'node:test';\nimport assert from 'node:assert';\ntest('no switch', () => assert.equal(process.env.OWED_TESTS_ONLY, undefined));\n");
-  const carried = 'scripts/front-door-links.test.mjs';
-  fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+  const carried = 'scripts/lib/wave-run.test.mjs';
+  fs.mkdirSync(path.join(dir, 'scripts', 'lib'), { recursive: true });
   fs.copyFileSync(path.join(dir, 'good.test.mjs'), path.join(dir, carried));
   for (let i = 0; i < 2; i++) assert.doesNotMatch(run(dir, [carried, 'bad.test.mjs'], hook).stdout, /left out/, 'a failing list is run again each time');
   const first = run(dir, [carried, 'env.test.mjs'], hook);
@@ -125,6 +125,17 @@ test('a runner child that ends on a code of its own is answered as 1, never hand
   assert.equal(r.status, 1, r.stdout + r.stderr);
 });
 
+test('a test file with no test in it fails the run by name; a file whose tests are all skipped does not', () => {
+  const dir = scratchRepo();
+  const files = { 'empty.test.mjs': '', 'quits.test.mjs': "import test from 'node:test';\nprocess.exit(0);\ntest('never', () => {});\n", 'hollow.test.mjs': "import { describe } from 'node:test';\ndescribe('nothing in it', () => {});\n",
+    'skipped.test.mjs': "import test from 'node:test';\ntest('not here', { skip: true }, () => {});\n" };
+  for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, f), text);
+  const r = run(dir, ['good.test.mjs', ...Object.keys(files)]);
+  assert.equal(r.status, 1, r.stdout);
+  assert.deepEqual([...r.stderr.matchAll(/^gate-test-run: (\S+) ended with no test of its own/gm)].map((m) => m[1]).sort(), ['empty.test.mjs', 'hollow.test.mjs', 'quits.test.mjs']);
+  assert.equal(run(dir, ['good.test.mjs', 'skipped.test.mjs']).status, 0);
+});
+
 test('both git hooks run the suite through the runner, and still name every test file twice (the roster)', () => {
   for (const h of ['pre-commit', 'pre-push']) {
     const t = fs.readFileSync(path.join(ROOT, '.githooks', h), 'utf8');
@@ -137,7 +148,7 @@ test('both git hooks run the suite through the runner, and still name every test
 // the runaway test child). A hung test file must not hold a hook forever, and its whole process tree dies with it.
 test('the test children run under a heap cap (about 2 GB), not the default of this machine -- RED before the cap', () => {
   const dir = scratchRepo();
-  fs.writeFileSync(path.join(dir, 'heap.test.mjs'), "import v8 from 'node:v8';\nconsole.log('HEAP-LIMIT-MB=' + Math.round(v8.getHeapStatistics().heap_size_limit / 1048576));\n");
+  fs.writeFileSync(path.join(dir, 'heap.test.mjs'), "import v8 from 'node:v8';\nimport test from 'node:test';\ntest('heap', () => console.log('HEAP-LIMIT-MB=' + Math.round(v8.getHeapStatistics().heap_size_limit / 1048576)));\n");
   const r = run(dir, ['heap.test.mjs']);
   assert.equal(r.status, 0, r.stderr);
   const mb = Number(r.stdout.match(/HEAP-LIMIT-MB=(\d+)/)[1]);

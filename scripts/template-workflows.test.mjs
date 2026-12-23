@@ -2736,7 +2736,7 @@ const CHILD_ENV_UNREAD = {
   'scripts/overlay-entry-guards.test.mjs': 2,
   'scripts/owed-tests.test.mjs': 2,
   'scripts/secret-gate.test.mjs': 25,
-  'scripts/secret-scan-copies.test.mjs': 3,
+  'scripts/secret-scan-copies.test.mjs': 4,
   'scripts/secret-scan.test.mjs': 10,
   'scripts/skeleton-check.test.mjs': 9,
   'scripts/template-workflows.test.mjs': 9,

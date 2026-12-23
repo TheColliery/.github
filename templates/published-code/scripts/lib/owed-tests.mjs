@@ -8,7 +8,7 @@
 // hook runs it on every commit and push, over what is pushed, whatever this file answers.
 // The receipts are lines in the clone's git folder (`git rev-parse --git-path tests-passed`), written after a green end and only then: what did not finish leaves none. Delete that
 // file to run everything again. A checkout with a file git does not track, or a change not staged, earns no receipt for its tree. NOT SEEN: a file git ignores, a setting of the machine
-// a test reads, and, where a pushed tree has no receipt, a file git does not track beside the checkout of it (the gate runs with it there).
+// a test reads, a change that was made and taken back while the gate ran, and, where a pushed tree has no receipt, a file git does not track beside the checkout of it (the gate runs with it there).
 //
 //   const owed = owedTests(root, files);   // a runner: run owed.run; print owed.line when it is not empty
 //   if (everyTestPassed) owed.passed();
@@ -23,10 +23,9 @@ import path from 'node:path';
 const KEEP = 100; // receipts kept, the newest
 const SCAN = ['scripts/secret-gate.mjs', 'scripts/lib/secret-scan.mjs'];
 const parts = (name, last) => Object.fromEntries([1, 2, 3, 4, 5].slice(0, last).map((n) => [`scripts/${name}${n > 1 ? `-${n}` : ''}.test.mjs`, [`scripts/${name}.test.mjs`, ...SCAN]]));
-export const CARRIED = {
+export const CARRIED = { // only a test that reads nothing else of the repository: the front-door links test reads every markdown file, so it is not here
   ...parts('secret-gate', 5),
   ...parts('secret-scan', 3),
-  'scripts/front-door-links.test.mjs': ['scripts/front-door-links.mjs', 'scripts/lib/front-door-links.mjs'],
   'scripts/lib/wave-run.test.mjs': ['scripts/lib/wave-run.mjs', 'scripts/lib/machine-reading.mjs', 'scripts/lib/stdout-sync.mjs'],
 };
 
@@ -51,7 +50,9 @@ function clone(root) {
     when: () => new Map(lines().map((l) => l.split(' '))),
     keep(keys) {
       const rest = lines().filter((l) => !keys.includes(l.slice(0, 64)));
-      fs.writeFileSync(kept, [...rest, ...keys.map((k) => `${k} ${new Date().toISOString()}`)].slice(-KEEP).map((l) => `${l}\n`).join(''));
+      const next = `${kept}.${process.pid}.tmp`; // renamed over the old one, so no reader sees half of it
+      fs.writeFileSync(next, [...rest, ...keys.map((k) => `${k} ${new Date().toISOString()}`)].slice(-KEEP).map((l) => `${l}\n`).join(''));
+      try { fs.renameSync(next, kept); } catch (e) { fs.rmSync(next, { force: true }); throw e; }
     },
     base: () => digest(...[process.version, git('--version'), os.platform(), os.release(), os.arch()].map((s) => Buffer.from(s)),
       bytesOf(import.meta.filename), ...['pre-commit', 'pre-push'].map((h) => bytesOf(path.join(hooks, h)))),
@@ -103,10 +104,13 @@ export function gateDue(root, hook, refLines = '', env = process.env) {
   if (!other.length) return { due: own };
   return { refused: other.map((t) => (t.tree === null ? `${t.name} (${t.sha}) is no commit this clone can read a tree of`
     : `${t.name} is tree ${t.tree}, which has not passed this gate here, and this gate would judge the checkout, ${tree ? `tree ${tree}` : 'which has changes that are not staged'}`)).join('\n  ')
-    + `\n  push from a checkout of what is pushed: git worktree add <new folder> ${other[0].sha}, then push from that folder` };
+    + (new Set(owed.map((t) => t.tree)).size > 1
+      ? `\n  for each of ${owed.map((t) => t.sha).join(' ')}: git checkout --detach <it>, then sh ${here.git('rev-parse', '--git-path', 'hooks')}/pre-push </dev/null; then this push again`
+      : `\n  push from a checkout of what is pushed: git worktree add <new folder> ${other[0].sha}, then push from that folder`) };
 }
 // The last step of a hook: the word gateDue gave is kept as a receipt when the checkout still is what it was then.
-export function gatePassed(root, hook, due) {
+export function gatePassed(root, hook, due, env = process.env) {
+  if (inCi(env)) return;
   try {
     const here = clone(root);
     const tree = here.checkout();

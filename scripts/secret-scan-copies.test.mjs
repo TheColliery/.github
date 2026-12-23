@@ -191,6 +191,23 @@ for (const [rel, signal] of [...HOOKS.map((r) => [r, 'TERM']), ...['HUP', 'ALRM'
   });
 }
 
+// git's ref lines say what is pushed. A hook that cannot read them has not seen an empty list, so it stops before any check
+test('a push hook whose list of pushed refs cannot be read refuses; an empty list is an answer', (t) => {
+  const box = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-reads-'));
+  MADE.push(box);
+  fs.mkdirSync(path.join(box, 'bin'));
+  fs.writeFileSync(path.join(box, 'bin', 'node'), '#!/bin/sh\ncat > /dev/null\necho nothing\n', { mode: 0o755 });
+  const env = { ...sandboxEnv(box), PATH: path.join(box, 'bin') + path.delimiter + process.env.PATH };
+  const sh = (cmd) => spawnSync('sh', ['-c', cmd], { cwd: box, encoding: 'utf8', timeout: 60000, env });
+  if (sh('exit 0').status !== 0) { t.skip('no sh on the path of this run'); return; }
+  for (const rel of HOOKS.filter((h) => read(h).includes('$(cat)'))) {
+    fs.writeFileSync(path.join(box, 'pre-push'), read(rel), { mode: 0o755 });
+    const [closed, empty] = ['<&-', '</dev/null'].map((from) => sh(`sh ./pre-push to ../to.git ${from}`));
+    assert.deepEqual([closed.status, /the gate finished/.test(closed.stdout)], [1, false], rel + closed.stdout + closed.stderr);
+    assert.deepEqual([empty.status, /the gate finished/.test(empty.stdout)], [0, true], rel + empty.stdout + empty.stderr);
+  }
+});
+
 // Real commits and pushes through the published hook pair, its checks stood in for: `verify` leaves a mark each time it runs
 test('a push hook judges what is pushed: a tree that passed is not judged again, the checkout is judged when it is that tree, and another tree is refused', { skip: !GIT_OK && 'no git on this machine' }, () => {
   const box = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-judges-'));
