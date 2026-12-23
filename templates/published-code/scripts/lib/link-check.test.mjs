@@ -1,0 +1,134 @@
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { anchors, links } from './link-check.mjs';
+
+const CLI = path.join(import.meta.dirname, 'link-check.mjs');
+const MADE = [];
+after(() => { for (const d of MADE) fs.rmSync(d, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 }); });
+const child = (box, cmd, args, cwd, more = {}) => spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: 60000,
+  env: { ...more, PATH: more.PATH ?? process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: box, HOME: box, USERPROFILE: box, TEMP: box, TMP: box, TMPDIR: box } });
+// a repository that tracks `files`, with `loose` beside them on the disk
+function repo(files, loose = {}, { git = true } = {}) {
+  const made = fs.mkdtempSync(path.join(os.tmpdir(), 'link-check-'));
+  MADE.push(made);
+  const box = fs.realpathSync.native(made);
+  const root = path.join(box, 'r');
+  const put = (set) => { for (const [f, text] of Object.entries(set)) { fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true }); fs.writeFileSync(path.join(root, f), text); } };
+  put(files);
+  if (git) for (const a of [['init', '-q', '--template=', '.'], ['add', '-A']]) assert.equal(child(box, 'git', a, root).status, 0);
+  put(loose);
+  return { box, root, run: (args = [], cwd = root, env = {}) => { const r = child(box, process.execPath, ['--max-old-space-size=256', CLI, ...args], cwd, env); return { code: r.status, out: r.stdout.replaceAll('\\', '/'), err: r.stderr }; } };
+}
+const to = (text) => links(text).map((l) => l.to);
+
+test('a destination is read as CommonMark reads it, in each shape a link has', () => {
+  for (const [text, want] of [
+    ['[a](x.md) ![b](y.png "t") [c]( z.md \'t\' )', ['x.md', 'y.png', 'z.md']],
+    ['[a](<a b.md>) [b](<c(1.md> "t") [c](<d\\>e.md>)', ['a b.md', 'c(1.md', 'd>e.md']],
+    ['[a](x(1).md) [b](x\\).md) [c](a\\_b.md)', ['x(1).md', 'x).md', 'a_b.md']],
+    ['[![b](in.png)](out.md)', ['in.png', 'out.md']],
+    ['[a](x.md?a=1&amp;b=2) [t](x.md (title))', ['x.md?a=1&b=2', 'x.md']],
+    ['[a](x&constructor;.md) [b](x&AMP;y.md)', ['x&constructor;.md', 'x&y.md']],
+    ['[r]: x.md "t"\n> [q]: <a b.md>\n[^1]: a note', ['x.md', 'a b.md']],
+    ['<a href="x.md">x</a> <img alt="" src=\'y.png\'> <i data-src="no">', ['x.md', 'y.png']],
+    ['[a](x.md\n"title on the next line")', ['x.md']],
+    ['array[0](see below) \\[a](no.md) a](no.md)', []],
+    ['`[a](no.md)` ``[b](`no.md)``\n```\n[c](no.md)\n```\n- 1\n\n  ~~~\n  [d](no.md)\n  ~~~', []],
+    ['[a]()', ['']],
+  ]) assert.deepEqual(to(text), want, text);
+  assert.deepEqual(links('one\n\n[a](x)'), [{ to: 'x', line: 3 }]);
+});
+
+test('an anchor is made as GitHub makes it', () => {
+  for (const [text, want] of [
+    ['# Hello, World!\n## Hello, World!\n### Hello World 1', ['hello-world', 'hello-world-1', 'hello-world-1-1']],
+    ['# A — B & C\n# \u{1F50C} Plug', ['a--b--c', '-plug']],
+    ['# `rot-canary` pilot ##\n# a_b_c and _d_ and **e** and \\_f\\_', ['rot-canary-pilot', 'a_b_c-and-d-and-e-and-_f_']],
+    ['# [text](x.md) and ![alt](y.png) and [r][s] and <b>bold</b> &amp; <https://e.example>', ['text-and-alt-and-r-and-bold--httpseexample']],
+    ['# การใช้งาน เบื้องต้น\n# \u{3a3}\u{3a3}', ['การใช้งาน-เบื้องต้น', '\u{3c3}\u{3c3}']],
+    ['Under\n===\n\nAlso *under*\n---\n\ntwo\nlines\n---', ['under', 'also-under']],
+    ['> ## Quoted\n   # three spaces\n#not a heading\n####### seven', ['quoted', 'three-spaces']],
+    ['```\n# code\n```\n<a id="Mine"></a> <a name=\'old\'></a>', ['Mine', 'old']],
+    ['#', ['']],
+  ]) assert.deepEqual([...anchors(text)], want, text);
+});
+
+test('a link that leads somewhere is quiet: file, folder, anchor, picture with a query, from the top, by its encoded name', () => {
+  const { run, box, root } = repo({
+    'README.md': '# Top\n[a](docs/a.md) [b](docs/a.md#part-two) [c](docs) [d](docs/) [e](/docs/a.md) [f](#top) [g](#) [h](p.png?raw=true) [i](a%20B.md) [j](<a B.md>) [k](ไทย.md#%E0%B8%AB%E0%B8%B1%E0%B8%A7) [l](https://x.example/no) [m](mailto:a@b.example) [n](//x.example) [o](code.js#L10) [p](docs#x)\n',
+    'docs/a.md': '# Part one\n## Part two\n[up](#top) [own](#part-one)\n', 'p.png': '', 'a B.md': '', 'ไทย.md': '# หัว\n', 'code.js': '', 'docs/UPPER.MD': '[x](a.md)\n',
+  });
+  const r = run();
+  assert.deepEqual([r.code, r.out, r.err], [0, '0 finding(s); 16 link(s) in 5 of 5 file(s)\n', '']);
+  assert.match(run([], path.join(root, 'docs')).out, /16 link\(s\) in 5 of 5/, 'from a folder below the top, the same files');
+  assert.equal(run(['docs/a.md'], root, { GIT_DIR: path.join(box, 'elsewhere') }).code, 0, 'a git variable of the caller does not move it to another repository');
+});
+
+test('a link that leads nowhere is a finding with its file, line and reason', () => {
+  const { run } = repo({
+    'README.md': '# Top\n[a](gone.md)\n[b](docs/a.md#gone)\n[c](#Top-2)\n[d](loose.md)\n[e](../out.md)\n[f](DOCS/a.md)\n[r]: gone.png\n<img src="gone.svg">\n[g](bad.md#x)\n',
+    'docs/a.md': '# A\n', 'bad.md': Buffer.from([0xff, 0xfe, 0x41, 0]), '.gitignore': 'loose.md\n',
+  }, { 'loose.md': '' });
+  const r = run();
+  assert.equal(r.code, 1);
+  const lines = r.out.trim().split('\n');
+  for (const want of [/^FAIL README\.md:2: gone\.md: there is no gone\.md$/, /^FAIL README\.md:3: docs\/a\.md#gone: no heading of docs\/a\.md has the anchor #gone$/, /^FAIL README\.md:4: #Top-2: no heading of README\.md has/,
+    /^FAIL README\.md:5: loose\.md: loose\.md is here, but git does not track it/, /^FAIL README\.md:6: \.\.\/out\.md: leads outside the repository$/, /^FAIL README\.md:7: DOCS\/a\.md: /,
+    /^FAIL README\.md:8: gone\.png: there is no/, /^FAIL README\.md:9: gone\.svg: there is no/, /^FAIL README\.md:10: bad\.md#x: bad\.md cannot be read \(utf-16\)$/, /^FAIL bad\.md: cannot be read \(utf-16\), so its links are not checked$/]) {
+    assert.equal(lines.filter((l) => want.test(l)).length, 1, `${want}\n${r.out}`);
+  }
+  assert.equal(lines.at(-1), '10 finding(s); 9 link(s) in 2 of 3 file(s)');
+});
+
+test('a named file that cannot be read ends 1; a skipped folder is counted; nothing to read is no pass', () => {
+  const { run } = repo({ 'a.md': '[x](a.md)\n', 'plugin/b.md': '[x](gone.md)\n', 'plugins.md': '' });
+  assert.deepEqual([run(['gone.md']).code, run(['.']).code, run(['a.md']).code], [1, 1, 0]);
+  assert.match(run(['gone.md', 'a.md']).out, /^FAIL gone\.md: cannot be read \(ENOENT\)[^]*1 finding\(s\); 1 link\(s\) in 1 of 2 file\(s\)/);
+  assert.equal(run().code, 1);
+  for (const s of ['plugin', './plugin/']) assert.deepEqual([run([`--skip=${s}`]).code, run([`--skip=${s}`]).out], [0, '0 finding(s); 1 link(s) in 2 of 2 file(s), 1 more under a skipped folder\n']);
+  const linked = repo({ 'a.md': '' });
+  const blob = child(linked.box, 'git', ['hash-object', '-w', 'a.md'], linked.root).stdout.trim();
+  assert.equal(child(linked.box, 'git', ['update-index', '--add', '--cacheinfo', `120000,${blob},other.md`], linked.root).status, 0);
+  assert.deepEqual([linked.run().code, linked.run().out], [0, '0 finding(s); 0 link(s) in 1 of 1 file(s)\n'], 'a tracked link is no page of its own');
+  const none = repo({ 'x.txt': '' }).run();
+  assert.deepEqual([none.code, none.err], [1, 'link-check: no markdown file to read (0 under a skipped folder)\n']);
+  for (const a of [['--nope'], ['--skip='], ['--skip=plugin', 'a.md']]) assert.equal(run(a).code, 64, a.join(' '));
+  assert.deepEqual([run(['-h']).code, run(['-h']).out.startsWith('usage: ')], [0, true]);
+});
+
+test('with no repository only the disk is asked, and it says so; a git that fails is no pass', () => {
+  const { run, root } = repo({ 'a.md': '[x](b.txt) [y](gone.txt)\n', 'b.txt': '' }, {}, { git: false });
+  const r = run(['a.md']);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /^link-check: this folder is not in a git repository, so a target is asked for on the disk only\nFAIL a\.md:1: gone\.txt: [^\n]*\n1 finding/);
+  assert.deepEqual([run().code, run().err], [1, 'link-check: with no git to list them, name the files to read\n']);
+  assert.match(run(['a.md'], root, { PATH: root }).out, /^link-check: git is not here/);
+  fs.writeFileSync(path.join(root, '.git'), 'gitdir: nowhere\n');
+  const broken = run(['a.md']);
+  assert.equal(broken.code, 1);
+  assert.match(broken.err, /^link-check: git rev-parse failed: /);
+});
+
+test('a program beside the files is not taken for git', (t) => {
+  if (process.platform !== 'win32') { t.skip('Windows alone looks in the current folder first'); return; }
+  const { run, root } = repo({ 'a.md': '[x](a.md)\n' });
+  fs.copyFileSync(path.join(process.env.SystemRoot, 'System32', 'whoami.exe'), path.join(root, 'git.exe'));
+  assert.deepEqual([run().code, run().out], [0, '0 finding(s); 1 link(s) in 1 of 1 file(s)\n']);
+});
+
+test('a forged line cannot be printed from a link', () => {
+  const { run } = repo({ 'a.md': '[x](gone&#10;PASS)\n' });
+  assert.equal(run().out.split('\n').filter((l) => l.startsWith('PASS')).length, 0);
+});
+
+// A pattern that can match one run of characters in many ways does not end on some of these lines in any time worth waiting for; the runner's own clock on this file is the guard
+test('the reader comes to an end on lines made to hold it up', () => {
+  const n = 20000;
+  for (const s of ['> '.repeat(n), '['.repeat(n), '[]('.repeat(n), '[](<'.repeat(n), `[${'a'.repeat(n)}`, 'href="'.repeat(n), `# a${' '.repeat(n)}b`, `# ${'<a'.repeat(n)}`, `# ${'`'.repeat(n)}`, '# a\n'.repeat(n)]) {
+    assert.ok(Array.isArray(links(s)) && anchors(s).size >= 0, s.slice(0, 9));
+  }
+});

@@ -65,6 +65,18 @@ test('extractLinks: markdown links, autolinks and HTML hrefs are read with their
   assert.deepEqual(extractLinks('```\n[x](https://x.example)\n'), [], 'an unclosed fence hides the rest');
 });
 
+test('extractLinks: an address with no mark around it is a link, cut where GitHub cuts it, and hides no other link', () => {
+  for (const [text, want] of [
+    ['see https://a.example/c. And (https://b.example/d), **http://c.example**', ['https://a.example/c', 'https://b.example/d', 'http://c.example']],
+    ['[r]: https://a.example/x "title"', ['https://a.example/x']],
+    ['https://a.example/x<br>', ['https://a.example/x']],
+    ['https://a.example/c(d)). https://a.example/?x=1&amp;&quot; <b>https://a.example/e</b>', ['https://a.example/c(d)', 'https://a.example/?x=1']],
+    ['[see https://a.example/1](https://b.example/2) [https://c.example](https://d.example)', ['https://a.example/1', 'https://b.example/2', 'https://d.example']],
+    ['https://a.example/x"href="https://b.example/y"', ['https://a.example/x"href="https://b.example/y', 'https://b.example/y']],
+    ['xhttps://a.example "https://a.example" https://... https://<host>/x https://{host}/x https://*.example/x `https://a.example`', []],
+  ]) assert.deepEqual(extractLinks(text).map((l) => l.url), want, text);
+});
+
 test('probe: follows a chain by hand and reports the final status and URL; a loop, a timeout and an unreadable location are errors, never throws', async () => {
   assert.deepEqual(await probe(fetch, `${base}/moved`, LONG), { status: 200, finalUrl: `${base}/ok`, hops: 1 });
   assert.deepEqual(await probe(fetch, `${base}/missing`, LONG), { status: 404, finalUrl: `${base}/missing`, hops: 0 });
@@ -139,6 +151,13 @@ const run = (args, env = {}) => new Promise((resolve) => {
   child.on('close', (status) => resolve({ status, stdout, stderr }));
 });
 
+test('a link whose address is only http:// or https:// is a finding, in each shape a link has', async () => {
+  const text = '[a](https://)\n![b](http://)\n<https://>\n<a href="http://">x</a>\nthe word https:// alone is no link\n';
+  const r = await checkFiles([{ name: 'x', text }], { ...LONG, fetchFn: () => assert.fail('nothing to fetch') });
+  assert.deepEqual(r.findings.map((f) => [f.line, f.url, f.message]), [[1, 'https://'], [2, 'http://'], [3, 'https://'], [4, 'http://']].map((f) => [...f, 'not a readable URL']));
+  assert.equal(r.links, 4);
+});
+
 test('CLI: FAIL lines name file, line, url and why, the summary line always prints, exit 1 on a finding, 0 on a clean file, 1 on an unreadable file, 64 on a usage error, 0 on -h', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
   try {
@@ -178,7 +197,16 @@ const simplify = (links) => links.map((l) => [l.url, l.line]);
 // url only when the old one holds a '(' and is the one-pass url cut at its first ')'. A url with no ')' has no cut.
 const cutAsOld = (url) => { const close = url.indexOf(')'); return close === -1 ? null : url.slice(0, close); };
 const sameLinks = (mine, old) => mine.length === old.length && mine.every(([url, line], i) => line === old[i][1] && (url === old[i][0] || (old[i][0].includes('(') && old[i][0] === cutAsOld(url))));
-const readersAgree = (text) => sameLinks(simplify(extractLinks(text)), simplify(OLD_extractLinks(text)));
+// The old alternation never read an address with no mark around it, nor one that is only http:// or https://, so such a link more on the one-pass side is left out before the two are compared, and only where the line does hold the address that way.
+const isBare = ({ url, lineText }) => { if (/^https?:\/\/$/.test(url)) return true; for (let at = lineText.indexOf(url); at >= 0; at = lineText.indexOf(url, at + 1)) if (at === 0 || /[\s*_~(]/.test(lineText[at - 1])) return true; return false; };
+const marked = (text, old) => {
+  let i = 0;
+  return simplify(extractLinks(text).filter((l) => {
+    if (i < old.length && sameLinks(simplify([l]), [old[i]])) { i++; return true; }
+    return !isBare(l);
+  }));
+};
+const readersAgree = (text) => { const old = simplify(OLD_extractLinks(text)); return sameLinks(marked(text, old), old); };
 
 // The files the tree-wide comparison reads: what git tracks, so the verdict is the same on every box. A walk of the disk reads every ignored scratch file too (CoalWash: 2,018 markdown files on disk, 19 tracked), and a clone
 // of the same commit then passes on one machine and fails on another. The stated fallback: where the root is no git tree, or git is absent or answers an error, walk the disk (no dot folder, no node_modules). Git's search upward stops at the root's parent (GIT_CEILING_DIRECTORIES), so a root with no .git of its own is not read from the tree around it.
@@ -190,7 +218,7 @@ const markdownToRead = (root) => {
 };
 
 test('the link reader does linear work on the repeated <https:// shapes: steps per character stay bounded, and doubling the text at most doubles the steps', () => {
-  const shapes = { repeatedAutolink: (n) => '<https://x'.repeat(n), openAutolink: (n) => '<https://' + 'a'.repeat(n) };
+  const shapes = { repeatedAutolink: (n) => '<https://x'.repeat(n), openAutolink: (n) => '<https://' + 'a'.repeat(n), bare: (n) => '(https://x'.repeat(n), bareEnd: (n) => 'https://x' + '&amp;)'.repeat(n) };
   for (const [name, make] of Object.entries(shapes)) {
     const at = (n) => { const c = { steps: 0 }; const text = make(n); extractLinks(text, c); return { chars: text.length, steps: c.steps }; };
     const small = at(1000), big = at(2000);
@@ -230,7 +258,8 @@ test('the one-pass reader returns the same links as the old alternation on every
     let s = '';
     const n = Math.floor(rnd() * 40);
     for (let j = 0; j < n; j++) s += pieces[Math.floor(rnd() * pieces.length)];
-    assert.deepEqual(simplify(extractLinks(s)), simplify(OLD_extractLinks(s)), JSON.stringify(s));
+    const old = simplify(OLD_extractLinks(s));
+    assert.deepEqual(marked(s, old), old, JSON.stringify(s));
   }
 });
 

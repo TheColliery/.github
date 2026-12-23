@@ -1,0 +1,241 @@
+#!/usr/bin/env node
+// link-check.mjs -- every link inside the repository leads to something a reader of a clone has: a tracked file or folder, and the heading an anchor names.
+//
+// WHY: a markdown linter reads the format, not where a link goes. scripts/front-door-links.mjs asks the links that leave the repository; this one reads those that stay in it.
+//
+// WHAT IS A LINK HERE: a destination in `[text](x)` or `![alt](x)` (angle brackets, a title, balanced parentheses and backslashes read as CommonMark reads them), a reference
+// definition (`[name]: x`), and an HTML `href` or `src`. Code is an example, not a link: fenced blocks and inline spans are not read. An address with a scheme, or one that starts with //,
+// leaves the repository and is not judged here. A path that starts with / starts at the repository's top.
+// A FINDING: a target that is not there, that lies outside the repository, or that git does not track (a clone does not have it; a name that differs in case only is one of these) · an anchor
+// that is no heading and no `id` or `name` of its markdown target · a file that cannot be read, or is not UTF-8 text. It is a finding by name, never a file with no links.
+// ANCHORS are compared as GitHub makes them: the heading's rendered text in lower case, every character but letters, marks, digits, connectors, spaces and hyphens dropped, each space a
+// hyphen, and a repeated one numbered.
+// NOT SEEN: a destination on another line than its `](`; a reference that has no definition; an anchor into a folder or into a file that is not markdown; a heading inside a list item, or an
+// underlined one of more than one line; an emoji name between colons in a heading. Headings are read to HEADING_MAX characters.
+// Where there is no git, or no repository, only the presence of the target is asked, and a line says so. A git that fails in another way ends the run.
+//
+// Usage:   node scripts/lib/link-check.mjs [--skip=<folder>]... [<file.md> ...]      no file named: every tracked markdown file (*.md in any case), but those under a skipped folder
+// Example: node scripts/lib/link-check.mjs --skip=plugin --skip=scripts/fixtures
+// Exit:    0 every link leads somewhere · 1 a finding, or nothing to read · 64 usage error
+// Needs scripts/front-door-links.mjs, scripts/lib/front-door-links.mjs and scripts/lib/read-text.cjs beside it. Zero dependencies.
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { isMainModule, printable, readBounded } from '../front-door-links.mjs';
+import { proseLines } from './front-door-links.mjs';
+import { decodeText } from './read-text.cjs';
+
+const USAGE = 'usage: node scripts/lib/link-check.mjs [--skip=<folder>]... [<file.md> ...] | -h\n  checks that every link inside the repository leads to a tracked file or folder, and to the heading it names\n'
+  + '  no file named: every tracked markdown file\n  example: node scripts/lib/link-check.mjs --skip=plugin\n  exit 0 every link leads somewhere · 1 a finding, or nothing to read · 64 usage error';
+const HEADING_MAX = 1000; // the patterns that render a heading read it more than once
+const LEAVES = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
+const PUNCT = '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~';
+const NAMED = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u{a0}' };
+
+const isBlank = (c) => c === ' ' || c === '\t';
+const unescape = (s) => s.replace(/\\(.)/gsu, (all, c) => (PUNCT.includes(c) ? c : all));
+const entities = (s) => s.replace(/&(?:#x([0-9a-f]{1,6})|#([0-9]{1,7})|([a-z]+));/gi, (all, hex, dec, name) => {
+  if (name) return Object.hasOwn(NAMED, name.toLowerCase()) ? NAMED[name.toLowerCase()] : all;
+  const cp = hex ? parseInt(hex, 16) : Number(dec);
+  return cp <= 0x10ffff ? String.fromCodePoint(cp) : all;
+});
+const percent = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
+
+// the destination that starts at i, or null: { to, end } with `end` past it
+function destination(line, i) {
+  if (line[i] === '<') {
+    for (let e = i + 1; e < line.length && line[e] !== '<'; e++) {
+      if (line[e] === '\\') e++;
+      else if (line[e] === '>') return { to: line.slice(i + 1, e), end: e + 1 };
+    }
+    return null;
+  }
+  let depth = 0, e = i;
+  for (; e < line.length && !/\s/.test(line[e]); e++) {
+    if (line[e] === '\\' && e + 1 < line.length && !/\s/.test(line[e + 1])) e++;
+    else if (line[e] === '(') depth++;
+    else if (line[e] === ')' && depth-- === 0) break;
+  }
+  return { to: line.slice(i, e), end: e };
+}
+// the values of the named attributes of one line of HTML
+function attributes(line, names) {
+  const out = [];
+  const at = new RegExp(`(?<![\\w-])(?:${names})\\s{0,9}=\\s{0,9}(["'])`, 'gi');
+  for (let m; (m = at.exec(line));) {
+    const end = line.indexOf(m[1], at.lastIndex);
+    if (end < 0) break; // an open quote: nothing after it is an attribute either
+    out.push(line.slice(at.lastIndex, end));
+    at.lastIndex = end + 1;
+  }
+  return out;
+}
+
+/** The destinations of a markdown text, as written but for escapes and entities: [{ to, line }]. */
+export function links(text) {
+  const out = [];
+  for (const { line, n } of proseLines(text)) {
+    const add = (to) => out.push({ to: entities(unescape(to)), line: n });
+    const def = /^(?: {0,4}>)* {0,4}\[(?!\^)(?:[^\]\\]|\\.)+\]:[ \t]*/.exec(line);
+    if (def && def[0].length < line.length) { const d = destination(line, def[0].length); if (d) add(d.to); }
+    let open = 0;
+    for (let p = 0; p < line.length; p++) {
+      if (line[p] === '\\') p++;
+      else if (line[p] === '[') open++;
+      else if (line[p] === ']' && open > 0) {
+        open--;
+        if (line[p + 1] !== '(') continue;
+        let i = p + 2;
+        while (isBlank(line[i])) i++;
+        const d = destination(line, i);
+        if (!d) continue;
+        let e = d.end;
+        while (isBlank(line[e])) e++;
+        // after the destination a link ends, or a title begins; at the end of the line it may begin on the next one
+        if (e < line.length && line[e] !== ')' && !(e > d.end && `"'(`.includes(line[e]))) continue;
+        add(d.to);
+        p = d.end - 1;
+      }
+    }
+    for (const to of attributes(line, 'href|src')) add(to);
+  }
+  return out;
+}
+
+// a heading's source as the text GitHub shows for it; a code span keeps its text as it is
+function rendered(source) {
+  const spans = /(`+)([^]*?[^`])\1(?!`)/g;
+  const plain = (s) => {
+    let t = s.replace(/<(https?:[^>\s]+)>/gi, '$1').replace(/!?\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])/g, '$1');
+    for (let was; was !== t;) { was = t; t = t.replace(/<\/?[a-z][^>]*>/gi, ''); }
+    // an escaped _ or * is a character, not the mark of an emphasis: it steps aside while the marks are taken out
+    t = t.replace(/\\_/g, '\u{1}').replace(/\\\*/g, '\u{2}');
+    t = unescape(t).replace(/(^|[^\p{L}\p{N}_])(_+)(?=\S)([^]*?\S)\2(?![\p{L}\p{N}_])/gu, '$1$3');
+    return entities(t.replaceAll('\u{1}', '_').replaceAll('\u{2}', '*'));
+  };
+  let out = '', last = 0;
+  for (const m of source.matchAll(spans)) { out += plain(source.slice(last, m.index)) + m[2]; last = m.index + m[0].length; }
+  return out + plain(source.slice(last));
+}
+const slug = (s) => [...rendered(s)].map((c) => c.toLowerCase()).join('').replace(/[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control} -]/gu, '').replaceAll(' ', '-');
+
+/** The anchors of a markdown text: its headings', as GitHub numbers them, and the `id` and `name` attributes in it. */
+export function anchors(text) {
+  const out = new Set(), count = new Map();
+  let before = null; // the line above, when it can be the text of an underlined heading
+  for (const { raw, line, n } of proseLines(text)) {
+    const body = raw.replace(/^(?: {0,4}>)+ ?/, '').replace(/^ {1,3}(?! )/, '').trimEnd();
+    const atx = /^#{1,6}(?=[ \t]|$)/.exec(body);
+    const under = before && before.n === n - 1 && !before.follows && /^(?:=+|-+)$/.test(body);
+    if (atx || under) {
+      const base = slug((atx ? body.slice(atx[0].length).replace(/(?<=^|[ \t])#+$/, '') : before.body).trim().slice(0, HEADING_MAX));
+      let name = base;
+      while (count.has(name)) { count.set(base, count.get(base) + 1); name = `${base}-${count.get(base)}`; }
+      count.set(name, 0);
+      out.add(name);
+    }
+    for (const id of attributes(line, 'id|name')) out.add(id);
+    before = body && !atx && !under ? { body, n, follows: before?.n === n - 1 } : null;
+  }
+  return out;
+}
+
+if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1'; // as in secret-gate.mjs: git is looked for on PATH, never beside the files
+
+// what git tracks from the repository's top: { root, files, folders }, { why } where only the disk can be asked, or a throw
+function trackedFiles() {
+  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))), LC_ALL: 'C', LANGUAGE: 'C' };
+  const git = (...a) => {
+    const r = spawnSync('git', a, { encoding: 'utf8', env, timeout: 60000, maxBuffer: 256 << 20 });
+    if (r.status === 0) return r.stdout;
+    if (r.error?.code === 'ENOENT') return { why: 'git is not here' };
+    if (/not a git repository \(or any /.test(r.stderr)) return { why: 'this folder is not in a git repository' };
+    throw new Error(`git ${a[0]} failed: ${r.error?.code ?? (r.stderr.split('\n')[0] || `exit ${r.status}`)}`);
+  };
+  const up = git('rev-parse', '--show-cdup');
+  if (up.why) return up;
+  const root = path.resolve(up.trim() || '.');
+  const files = new Map(git('ls-files', '-s', '-z', '--full-name', '--', ':/').split('\0').filter(Boolean).map((l) => [l.slice(l.indexOf('\t') + 1), l.slice(0, 6)]));
+  const folders = new Set(['']);
+  for (const f of files.keys()) for (let i = f.indexOf('/'); i > 0; i = f.indexOf('/', i + 1)) folders.add(f.slice(0, i));
+  return { root, files, folders };
+}
+
+const relative = (root, at) => path.relative(root, at).split(path.sep).join('/');
+const isMarkdown = (f) => /\.md$/i.test(f);
+
+/** Reads the files (paths from the working folder) and judges their links: { findings: [{ file, line, to, message }], links, read }. `git` is what trackedFiles answers. */
+export function checkFiles(files, git) {
+  const findings = [], texts = new Map(), known = new Map();
+  const root = git.root ?? path.resolve('.');
+  let total = 0, read = 0;
+  const textOf = (at) => {
+    if (!texts.has(at)) {
+      let r;
+      try { r = decodeText(readBounded(at)); } catch (e) { r = { why: e.code || e.message }; }
+      texts.set(at, r.why ? { why: r.why } : { text: r.text });
+    }
+    return texts.get(at);
+  };
+  const anchorsOf = (at) => { if (!known.has(at)) known.set(at, anchors(textOf(at).text)); return known.get(at); };
+  const judge = (from, to) => {
+    const hash = to.indexOf('#');
+    const anchor = hash < 0 ? '' : percent(to.slice(hash + 1));
+    let name = percent(hash < 0 ? to : to.slice(0, hash));
+    let at = from;
+    if (name) {
+      const place = (s) => (s.startsWith('/') ? path.join(root, s) : path.resolve(path.dirname(from), s));
+      if (!fs.existsSync(place(name)) && name.includes('?')) name = name.slice(0, name.indexOf('?')); // `x.png?raw=true`: the page's own question, not the name
+      at = name ? place(name) : from;
+      const rel = relative(root, at);
+      if (rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return 'leads outside the repository';
+      if (!fs.existsSync(at)) return `there is no ${rel || '.'}`;
+      if (git.files && !git.files.has(rel) && !git.folders.has(rel)) return `${rel} is here, but git does not track it under that name, so a clone does not have it`;
+    }
+    if (!anchor || anchor.toLowerCase() === 'top' || !isMarkdown(at) || !fs.statSync(at).isFile()) return null;
+    const { why } = textOf(at);
+    if (why) return `${relative(root, at)} cannot be read (${why})`;
+    return anchorsOf(at).has(anchor) ? null : `no heading of ${relative(root, at)} has the anchor #${anchor}`;
+  };
+  for (const file of files) {
+    const at = path.resolve(file);
+    const { text, why } = textOf(at);
+    if (why) { findings.push({ file, line: 0, to: '', message: `cannot be read (${why}), so its links are not checked` }); continue; }
+    read++;
+    for (const { to, line } of links(text)) {
+      if (LEAVES.test(to)) continue;
+      total++;
+      const message = judge(at, to);
+      if (message) findings.push({ file, line, to, message });
+    }
+  }
+  return { findings, links: total, read };
+}
+
+function main(argv) {
+  if (argv.includes('-h') || argv.includes('--help')) { console.log(USAGE); return 0; }
+  const skip = [], named = [];
+  for (const a of argv) {
+    if (/^--skip=./.test(a)) skip.push(a.slice('--skip='.length).replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, ''));
+    else if (a.startsWith('-')) { console.error(`link-check: unknown flag ${JSON.stringify(a)}\n${USAGE}`); return 64; }
+    else named.push(a);
+  }
+  if (skip.length && named.length) { console.error(`link-check: --skip goes with no named file\n${USAGE}`); return 64; }
+  const git = trackedFiles();
+  if (git.why) console.log(`link-check: ${git.why}, so a target is asked for on the disk only`);
+  let files = named, left = 0;
+  if (!named.length) {
+    if (!git.files) { console.error('link-check: with no git to list them, name the files to read'); return 1; }
+    const all = [...git.files].filter(([f, mode]) => isMarkdown(f) && mode !== '120000').map(([f]) => f); // a link's target is read under its own name
+    const kept = all.filter((f) => !skip.some((s) => f.startsWith(`${s}/`)));
+    left = all.length - kept.length;
+    files = kept.map((f) => path.relative('.', path.join(git.root, f)));
+    if (!files.length) { console.error(`link-check: no markdown file to read (${left} under a skipped folder)`); return 1; }
+  }
+  const r = checkFiles(files, git);
+  for (const f of r.findings) console.log(`FAIL ${printable(f.file)}${f.line ? `:${f.line}` : ''}: ${f.to ? `${printable(f.to)}: ` : ''}${printable(f.message)}`);
+  console.log(`${r.findings.length} finding(s); ${r.links} link(s) in ${r.read} of ${files.length} file(s)${left ? `, ${left} more under a skipped folder` : ''}`);
+  return r.findings.length ? 1 : 0;
+}
+
+if (isMainModule(import.meta.url)) { try { process.exitCode = main(process.argv.slice(2)); } catch (e) { console.error(`link-check: ${printable(e && e.message ? e.message : e)}`); process.exitCode = 1; } }
