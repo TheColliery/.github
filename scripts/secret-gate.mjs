@@ -12,7 +12,8 @@
 // TWO SCANS. (1) The STAGED tree, always: every blob in the index except a binary one (a blob whose every staged path has a binary-looking name AND whose bytes are binary is skipped, below, unless the scanner's wide-text rule reads it as UTF-16 or UTF-32: then it is decoded and scanned; or unless the scanner's search for a provider key, as plain ASCII or in a wide spelling, finds one: then it is read again and searched whole), which is what a commit records and what a CI checkout
 // holds (a staged edit is scanned even when the working file was changed back; an unstaged edit cannot be committed or
 // pushed and is not reported). A commit made with "git commit -a" or a partial commit reads the index that commit uses
-// (GIT_INDEX_FILE), one of the two GIT_* variables the gate keeps. (2) With --pre-push (the hook passes it,
+// (GIT_INDEX_FILE), one of the two GIT_* variables the gate keeps. With --commit, the last act of a commit hook, the files are those of the tree git would
+// commit now, and the run is refused when the staged files are not that tree any more at its end. (2) With --pre-push (the hook passes it,
 // with git's ref lines on stdin): the ADDED lines of every commit being pushed, so a key added and then deleted inside the
 // range is still found, plus every pushed commit message and annotated-tag message. --remote=<name> narrows a new branch
 // to the commits that remote does not already have, and --url=<address> (git's own address for this push, the hook's second word) says whether
@@ -30,7 +31,7 @@
 // secret-scan.acks, read from a COMMITTED tree only (HEAD's for the tree scan, the pushed ref's tip for a pushed hit), so an
 // ack only works if it travels in the push, where a reviewer sees it. A hit never prints its value.
 //
-// Usage:   node scripts/secret-gate.mjs [--pre-push [--remote=<name>] [--url=<address>]]
+// Usage:   node scripts/secret-gate.mjs [--commit | --pre-push [--remote=<name>] [--url=<address>]]
 //          node scripts/secret-gate.mjs --rename-odd=<path as hex>:<blob> --to=<new name>   (the rename a refusal prints)
 // Example: node scripts/secret-gate.mjs
 // Exit:    0 clean · 1 a hit, or a scan that could not run · 64 usage error
@@ -41,8 +42,9 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const USAGE = 'usage: node scripts/secret-gate.mjs [--pre-push [--remote=<name>] [--url=<address>]] | --rename-odd=<hex>:<blob> --to=<new name> | --drop-twin=<drop hex>:<keep hex>:<blob> | -h\n'
+const USAGE = 'usage: node scripts/secret-gate.mjs [--commit | --pre-push [--remote=<name>] [--url=<address>]] | --rename-odd=<hex>:<blob> --to=<new name> | --drop-twin=<drop hex>:<keep hex>:<blob> | -h\n'
   + '  scans the staged files (the index); with --pre-push also every commit being pushed (git\'s ref lines on stdin)\n'
+  + '  --commit, for a commit hook: scans the tree git would commit now, and fails when the staged files change meanwhile\n'
   + '  --rename-odd renames, in the index only, the one staged path that is not valid UTF-8 named by its bytes as hex and its blob (a refusal prints it)\n'
   + '  a rename stopped after its add (a kill prints nothing) leaves both names staged on one blob: run it again, and its refusal prints\n'
   + '  the --drop-twin=<drop hex>:<keep hex>:<blob> commands that finish it or undo it (each names the entry it removes and the one that must remain)\n'
@@ -53,7 +55,7 @@ const BINARY = /\.(png|jpe?g|gif|webp|ico|pdf|zip|gz|tgz|7z|woff2?|ttf|otf|eot|m
 const BACKSLASH = String.fromCharCode(92);
 
 const args = process.argv.slice(2);
-const known = (a) => a === '--pre-push' || a.startsWith('--remote=') || a.startsWith('--url=') || a.startsWith('--rename-odd=') || a.startsWith('--to=') || a.startsWith('--drop-twin=');
+const known = (a) => a === '--commit' || a === '--pre-push' || a.startsWith('--remote=') || a.startsWith('--url=') || a.startsWith('--rename-odd=') || a.startsWith('--to=') || a.startsWith('--drop-twin=');
 
 // JSON.stringify neutralises CR, LF, controls, quotes and backslashes; every other character that can forge a line or hide
 // text in a terminal is escaped BY CATEGORY (Cc, Cf, Zl, Zp), never by a list (CWE-117, log injection).
@@ -287,12 +289,13 @@ async function main() {
   const valueOf = (flag) => (args.find((a) => a.startsWith(flag)) || '').slice(flag.length);
   const remoteArg = valueOf('--remote='), pushUrl = valueOf('--url=');
   const fails = [];
-  let tracked;
+  let tracked, tree = '';
   // The listing is split as BYTES, and a path that does not survive a round trip through UTF-8 is set aside and named, never
   // decoded to U+FFFD: two such paths would become one name, and their hits one fingerprint that one acknowledgment clears for both
   const oddPaths = [];
   try {
-    const listing = gitIn(['ls-files', '-s', '-z'], { buffer: true });
+    if (args.includes('--commit')) tree = gitIn(['write-tree']).trim();
+    const listing = gitIn(tree ? ['ls-tree', '-r', '-z', '--full-tree', tree] : ['ls-files', '-s', '-z'], { buffer: true });
     tracked = [];
     for (let s = 0; s < listing.length;) {
       let e = listing.indexOf(0, s);
@@ -301,10 +304,10 @@ async function main() {
       s = e + 1;
       if (!entry.length) continue;
       const text = entry.toString('utf8');
-      const m = /^(\d+) ([0-9a-f]{40,64}) (\d)\t([\s\S]*)$/.exec(text);
+      const m = /^(\d+) (?:(?:blob|commit) )?([0-9a-f]{40,64})(?: \d)?\t([\s\S]*)$/.exec(text); // an index entry ends in a stage, a tree entry names its kind
       if (!m) throw new Error('unreadable index entry');
       if (!Buffer.from(text, 'utf8').equals(entry)) { const raw = entry.subarray(entry.indexOf(9) + 1); oddPaths.push({ shown: showBytes(raw), hex: raw.toString('hex'), mode: m[1], sha: m[2] }); continue; }
-      tracked.push({ mode: m[1], sha: m[2], name: m[4] });
+      tracked.push({ mode: m[1], sha: m[2], name: m[3] });
     }
     // an empty list is an answer only before the first commit (HEAD names nothing: status 1); a git that fails here falls to the catch below
     if (!listing.length) {
@@ -454,7 +457,7 @@ async function main() {
     if (listed) moved = movedRemotes(remotes = listed); else unlisted = true;
   } catch (e) { fails.push(`the address of a remote could not be read, or its digest could not be kept in this clone's config (${e && e.code ? e.code : 'git error'}), so what a push has to read cannot be told; if .git/config.lock is there and no git is running, remove it; else make .git/config writable; then run it again`); }
 
-  let rangeNote = 'no pushed range (tree mode)';
+  let rangeNote = tree ? 'the tree to be committed' : 'no pushed range (tree mode)';
   let wholeNote = '';
   if (prePush) {
     try {
@@ -520,6 +523,7 @@ async function main() {
   if (cutRuns.size) fails.push(`${cutRuns.size} spelled run(s) go on past the scanner's re-read cap (${(scan.SPELL_REREAD_MAX || 0) >> 20} MiB), so the bytes past each stop were NOT read; an acknowledgement does not clear this. Remove the file or split the run: ${[...cutRuns].join('; ')}`);
   if (matches.length) fails.push(`${matches.length} secret-shaped match(es), values never printed. Remove each and rotate it if it was real, or acknowledge a known public value by fingerprint in ${ACKS}, committed where the gate reads it: for a "tree" hit in HEAD (the commit checked out), for a "pushed" hit in the tip of the ref you push: ${matches.join('; ')}`);
   if (wholeNote) fails.push(wholeNote);
+  if (tree && gitIn(['write-tree']).trim() !== tree) fails.push('the staged files changed while they were scanned, so what was scanned is not what would be committed; commit again'); // the last question of all
   if (fails.length) {
     for (const f of fails) console.log(`FAIL SECRETS: ${f}`);
     process.exitCode = 1;
@@ -662,6 +666,8 @@ const renameArg = args.find((a) => a.startsWith('--rename-odd='));
 const dropArg = args.find((a) => a.startsWith('--drop-twin='));
 const unknown = args.filter((a) => !known(a));
 if (args.includes('-h') || args.includes('--help')) console.log(USAGE);
+else if (args.includes('--commit') && args.length > 1) { console.error(`secret-gate: --commit goes alone
+${USAGE}`); process.exitCode = 64; }
 else if (unknown.length) { console.error(`secret-gate: unknown argument ${JSON.stringify(unknown[0])}
 ${USAGE}`); process.exitCode = 64; }
 else if (dropArg) { try { dropTwin(dropArg.slice('--drop-twin='.length)); } catch (e) { console.error(`secret-gate: the removal could not run (${e && e.code ? e.code : 'git error'}); the index is as git left it, check git ls-files -s`); process.exitCode = 1; } }

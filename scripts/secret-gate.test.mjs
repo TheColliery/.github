@@ -467,6 +467,34 @@ test('a staged text file with a binary-looking name is still scanned: the bytes 
   assert.doesNotMatch(r.out, /real\.png/, 'a blob whose first bytes hold a NUL is binary by its content and stays out of the text scan');
 });
 
+// The run a commit hook ends with. A preload stages one more file while the gate runs, right after git answered it the call named by STAGE_AFTER
+test('--commit scans the tree a commit would hold, and refuses when the staged files are not that tree any more', () => {
+  const dir = repo([{ 'README.md': 'hello\n' }]);
+  const preload = path.join(SANDBOX, `stage-meanwhile-${made.length}.mjs`);
+  fs.writeFileSync(preload, [
+    "import cp from 'node:child_process';",
+    "import { syncBuiltinESMExports } from 'node:module';",
+    'const orig = cp.execFileSync;',
+    "cp.execFileSync = function (file, args) { const r = orig.apply(this, arguments); if (process.env.STAGE_AFTER && args.includes(process.env.STAGE_AFTER)) { delete process.env.STAGE_AFTER; orig('git', ['add', 'late.txt'], { timeout: 60000 }); } return r; };",
+    'syncBuiltinESMExports();',
+  ].join('\n'));
+  const go = (after, ...args) => run(dir, args, '', { NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`].filter(Boolean).join(' '), STAGE_AFTER: after });
+  const good = go('', '--commit');
+  assert.deepEqual([good.code, /^PASS SECRETS: tree scan of \d+ tracked text file\(s\) clean; the tree to be committed\b/m.test(good.out)], [0, true], good.out + good.err);
+  fs.writeFileSync(path.join(dir, 'late.txt'), 'nothing in it\n');
+  for (const after of ['write-tree', 'ls-tree']) {
+    git(dir, 'rm', '-q', '--cached', '--ignore-unmatch', 'late.txt');
+    const r = go(after, '--commit');
+    assert.deepEqual([r.code, /^FAIL SECRETS: the staged files changed while they were scanned/m.test(r.out)], [1, true], `${after}: ${r.out}${r.err}`);
+  }
+  assert.strictEqual(go('', '--commit').code, 0, 'the same files, staged before the run, pass');
+  fs.writeFileSync(path.join(dir, 'late.txt'), `id ${KEY}\n`);
+  git(dir, 'add', 'late.txt');
+  const hit = go('', '--commit');
+  assert.deepEqual([hit.code, /tree "late\.txt":1 /.test(hit.out)], [1, true], hit.out + hit.err);
+  assert.strictEqual(run(dir, ['--commit', '--pre-push']).code, 64, 'one question at a time');
+});
+
 test('a blob id staged at several paths is handed to git cat-file once, and every path is still reported', () => {
   const dir = repo([{ 'a.txt': `id ${KEY}\n`, 'b.txt': `id ${KEY}\n`, 'c/d.txt': `id ${KEY}\n`, 'README.md': 'hello\n' }]);
   // A preload records what the gate hands to cat-file; the gate's own code is never changed for the test.
