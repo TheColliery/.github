@@ -620,6 +620,17 @@ test('every node child this test file starts carries a heap cap and a kill-timeo
   }
 });
 
+test('an empty list of tracked files is a clean scan only before the first commit', () => {
+  const dir = repo([{ 'a.txt': 'x' }]);
+  git(dir, 'read-tree', '--empty');
+  for (const args of [[], ['--pre-push']]) {
+    const r = run(dir, args);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /^FAIL SECRETS: git lists no tracked file, and this repository has a commit; the scan did NOT run/m);
+  }
+  assert.equal(run(repo([])).code, 0, 'a repository with no commit yet has nothing to read');
+});
+
 // The stream parser's guards, each witnessed by a cat-file that answers wrongly: a preload swaps the gate's cat-file child for a node script that asks
 // the real git, then cuts or bends the answer. The gate must refuse with its own named error ("git could not read the staged files"), never pass the
 // tree and never throw a TypeError. early: the stream ends after the first object, exit 0 · negsize: the first header says size -1 · nonl: the newline
@@ -2185,6 +2196,22 @@ test('the whole-history words stand only beside a hit from a ref that was read w
   assert.doesNotMatch(mixed.out, /WHOLE history|"k\.txt"/);
 });
 
+test('an address with a line break in it stops no scan, and the push is read whole', () => {
+  const dir = repo([{ 'k.txt': `${KEY}\n` }, { 'k.txt': null }, { 'b.txt': 'two\n' }]);
+  const old = git(dir, 'rev-parse', 'HEAD~1'), ref = `refs/heads/main ${git(dir, 'rev-parse', 'HEAD')} refs/heads/main ${ZERO}\n`;
+  git(dir, 'remote', 'add', 'origin', 'https://example.invalid/o.git');
+  git(dir, 'update-ref', 'refs/remotes/origin/main', old);
+  assert.strictEqual(run(dir, ['--pre-push', '--remote=origin'], ref).code, 0, 'only the new commit is read');
+  git(dir, 'config', 'remote.odd.url', 'a\nb');
+  const tree = run(dir);
+  assert.strictEqual(tree.code, 0, tree.out);
+  for (const args of [['--pre-push', '--remote=origin'], ['--pre-push']]) {
+    const r = run(dir, args, ref);
+    assert.strictEqual(r.code, 1, r.out);
+    assert.match(r.out, /because the list of remotes cannot be read \(an address with a line break in it\), so its tracking refs/);
+  }
+});
+
 test('a remote whose name holds a no-break space is read like any other', () => {
   const dir = repo([{ 'a.txt': 'one\n' }]);
   git(dir, 'remote', 'add', 'team\u{a0}mirror', 'https://example.invalid/m.git');
@@ -2325,7 +2352,7 @@ test('a digest that cannot be kept fails the run and says what to do, never a pa
   fs.writeFileSync(path.join(dir, '.git', 'config.lock'), ''); // git's own lock: no other write to the config goes through
   const r = run(dir);
   assert.strictEqual(r.code, 1, r.out);
-  assert.match(r.out, /digest could not be kept in this clone's config .*make \.git\/config writable and run it again/);
+  assert.match(r.out, /digest could not be kept in this clone's config .*if \.git\/config\.lock is there and no git is running, remove it; else make \.git\/config writable; then run it again/);
   fs.rmSync(path.join(dir, '.git', 'config.lock'));
   assert.strictEqual(run(dir).code, 0);
 });

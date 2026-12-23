@@ -1460,10 +1460,26 @@ test('a replace ref under a remote sha this clone does not hold cannot shrink th
     assert.deepStrictEqual(where(scanPushed(refLine(top, unheld), gitAt(d)).hits), ['diff:k.txt:aws-access-key-id']);
   });
 });
-// holdsCommit's pin, for a held remote commit that a replace ref turns into a blob. Pinned, cat-file -e finds the commit, so the push range is
+// A key added and deleted on another pushed branch, then merged: only the range from the remote's own commit reads it. A git that was killed or ran out of time has not said that the
+// commit is absent, so the scan ends with that error instead of reading the shorter range.
+test('a git that fails on the question whether a remote commit is here ends the scan; only its own no is a no', () => {
+  inTemp((root) => {
+    const d = repoIn(root, 'asked');
+    const base = commitIn(d, { 'a.txt': 'hello\n' }, 'base');
+    const top = commitIn(d, { 'k.txt': `aws = ${SAMPLES['aws-access-key-id']}\n` }, 'key');
+    const git = gitAt(d);
+    const failing = (how) => (args, ...o) => { if (args.some((a) => a === `${base}^{commit}`)) throw Object.assign(new Error('git did not answer'), how); return git(args, ...o); };
+    for (const how of [{ status: null, signal: 'SIGTERM' }, { status: null, code: 'ETIMEDOUT' }, { status: 128 }]) {
+      assert.throws(() => scanPushed(refLine(top, base), failing(how)), /git did not answer/, JSON.stringify(how));
+    }
+    assert.deepStrictEqual(where(scanPushed(refLine(top, base), failing({ status: 1 })).hits), ['diff:k.txt:aws-access-key-id'], 'absent: every commit no tracking ref holds is read');
+    assert.deepStrictEqual(where(scanPushed(refLine(top, '1'.repeat(40)), git).hits), ['diff:k.txt:aws-access-key-id'], 'the real git, asked for a commit it does not have');
+  });
+});
+// holdsCommit's pin, for a held remote commit that a replace ref turns into a blob. Pinned, git finds the commit, so the push range is
 // remote..local and the old key on the remote's own history is not reported. Unpinned, the sha reads as unheld, the range runs back to every
 // remote-tracking ref (none in this clone), and the key is reported.
-test('a replace ref that turns a held remote commit into a blob keeps the push range to its own commits, the pinned cat-file -e', () => {
+test('a replace ref that turns a held remote commit into a blob keeps the push range to its own commits, the pinned question', () => {
   inTemp((root) => {
     const d = repoIn(root, 'heldblob');
     commitIn(d, { 'k.txt': `aws = ${SAMPLES['aws-access-key-id']}\n` }, 'an old key, already on the remote');
@@ -1725,7 +1741,7 @@ function tagStub(tagText) {
     const args = given.slice(2);
     if (args[0] === 'cat-file' && args[1] === '-t' && args[2].endsWith('^{}')) return 'commit\n';
     if (args[0] === 'cat-file' && args[1] === '-t') return 'tag\n';
-    if (args[0] === 'cat-file' && args[1] === '-e') throw new Error('absent');
+    if (args[0] === 'rev-parse') throw Object.assign(new Error('absent'), { status: 1 });
     if (args[0] === 'rev-list') return '';
     if (args[0] === 'cat-file' && args[1] === 'tag') { stub.reads++; return tagText; }
     throw new Error(`unexpected git call: ${args.join(' ')}`);

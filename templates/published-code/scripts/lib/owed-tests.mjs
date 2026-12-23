@@ -6,7 +6,7 @@
 // A receipt also needs the same bytes of this file and of the repository's hooks, and the same node, git and operating system. One changed byte brings the work back.
 // Only a hook asks (OWED_TESTS_ONLY=1 for the tests): a run by hand runs what it was given. A CI run leaves nothing out and keeps nothing. The secret scan is not asked about: the
 // hook runs it on every commit and push, over what is pushed, whatever this file answers.
-// The receipts are lines in the clone's git folder (`git rev-parse --git-path tests-passed`), written after a green end and only then: what did not finish leaves none. Delete that
+// The receipts are lines in the clone's git folder (tests-passed, in the one all its worktrees share), written after a green end and only then: what did not finish leaves none. A receipt counts for a week. Delete that
 // file to run everything again. A checkout with a file git does not track, or a change not staged, earns no receipt for its tree. NOT SEEN: a file git ignores, a setting of the machine
 // a test reads, a change that was made and taken back while the gate ran, and, where a pushed tree has no receipt, a file git does not track beside the checkout of it (the gate runs with it there).
 //
@@ -21,6 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const KEEP = 100; // receipts kept, the newest
+const COUNTS_FOR_MS = 7 * 24 * 60 * 60 * 1000; // what a receipt cannot see (the header) is asked again after a week
 const SCAN = ['scripts/secret-gate.mjs', 'scripts/lib/secret-scan.mjs'];
 const parts = (name, last) => { // the first part reads the others
   const [first, ...more] = [1, 2, 3, 4, 5].slice(0, last).map((n) => `scripts/${name}${n > 1 ? `-${n}` : ''}.test.mjs`);
@@ -46,11 +47,12 @@ const inCi = (env) => Boolean(env.CI || env.GITHUB_ACTIONS);
 // this clone: its git, its kept receipts, and what every receipt needs the same
 function clone(root) {
   const git = (...a) => execFileSync('git', ['-c', 'core.useReplaceRefs=false', ...a], { cwd: root, encoding: 'utf8', timeout: 60000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  const [hooks, kept] = git('rev-parse', '--git-path', 'hooks', '--git-path', 'tests-passed').split(/\r?\n/).map((p) => path.resolve(root, p));
+  const [hooks, shared] = git('rev-parse', '--git-path', 'hooks', '--git-common-dir').split(/\r?\n/).map((p) => path.resolve(root, p));
+  const kept = path.join(shared, 'tests-passed'); // one list for every worktree of the clone
   const lines = () => String(bytesOf(kept)).split('\n').filter((l) => /^[0-9a-f]{64} \S+$/.test(l));
   return {
     git, kept,
-    when: () => new Map(lines().map((l) => l.split(' '))),
+    when: () => new Map(lines().map((l) => l.split(' ')).filter(([, at]) => { const age = Date.now() - Date.parse(at); return age >= 0 && age < COUNTS_FOR_MS; })),
     keep(keys) {
       const rest = lines().filter((l) => !keys.includes(l.slice(0, 64)));
       const next = `${kept}.${process.pid}.tmp`; // renamed over the old one, so no reader sees half of it
@@ -60,8 +62,8 @@ function clone(root) {
     base: () => digest(...[process.version, git('--version'), os.platform(), os.release(), os.arch()].map((s) => Buffer.from(s)),
       bytesOf(import.meta.filename), ...['pre-commit', 'pre-push'].map((h) => bytesOf(path.join(hooks, h)))),
     gateKey(hook, tree) { return digest(this.base(), 'gate', bytesOf(path.join(hooks, hook)), tree); },
-    // the tree the tracked files on disk are, or '' when they are not one tree: a change that is not staged
-    checkout() { try { git('diff', '--quiet'); return git('write-tree'); } catch { return ''; } },
+    // the tree the tracked files on disk are, or '' when they are not one tree: a change that is not staged, or a file git is told not to look at
+    checkout() { try { if (/^[a-zS] /m.test(git('ls-files', '-v'))) return ''; git('diff', '--quiet'); return git('write-tree'); } catch { return ''; } },
     alone: () => git('ls-files', '-o', '--exclude-standard') === '',
   };
 }
@@ -106,25 +108,34 @@ export function gateDue(root, hook, refLines = '', env = process.env) {
   const other = owed.filter((t) => t.tree === null || t.tree !== tree);
   if (!other.length) return { due: own };
   return { refused: other.map((t) => (t.tree === null ? `${t.name} (${t.sha}) is no commit this clone can read a tree of`
-    : `${t.name} is tree ${t.tree}, which has not passed this gate here, and this gate would judge the checkout, ${tree ? `tree ${tree}` : 'which has changes that are not staged'}`)).join('\n  ')
+    : `${t.name} is tree ${t.tree}, which has not passed this gate here, and this gate would judge the checkout, ${tree ? `tree ${tree}` : 'which has changes that are not staged, or files git is told not to look at'}`)).join('\n  ')
     + [...new Set(other.filter((t) => t.tree !== null).map((t) => t.sha))].map((sha) => `\n  push it alone from a checkout of it: git worktree add <new folder> ${sha}, then push from that folder`).join('') };
 }
-// The last step of a hook: the word gateDue gave is kept as a receipt when the checkout still is what it was then.
+// The last step of a hook: the word gateDue gave is kept as a receipt when the checkout still is what it was then. false: a push was judged by files that changed meanwhile.
 export function gatePassed(root, hook, due, env = process.env) {
-  if (inCi(env)) return;
+  if (inCi(env)) return true;
+  let same = false;
   try {
     const here = clone(root);
     const tree = here.checkout();
-    if (tree && here.alone() && here.gateKey(hook, tree) === due) here.keep([due]);
+    same = tree !== '' && here.alone() && here.gateKey(hook, tree) === due;
+    if (same) here.keep([due]);
   } catch { /* no receipt: the gate runs again next time */ }
+  return same || due === 'all' || hook !== 'pre-push';
 }
 
+if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1'; // as in secret-gate.mjs: git is looked for on PATH, never beside the files
+
 const USAGE = 'usage: node scripts/lib/owed-tests.mjs --due <pre-commit|pre-push> | --passed <pre-commit|pre-push> <word>\n  a git hook asks what it still owes (a push hands git\'s ref lines on stdin) and says when it finished\n'
-  + '  example: due=$(node scripts/lib/owed-tests.mjs --due pre-commit)\n  exit 0 answered (nothing, or a word to give back) · 1 the push is refused, or the question could not be answered · 64 usage error';
+  + '  example: due=$(node scripts/lib/owed-tests.mjs --due pre-commit)\n  exit 0 answered (nothing, or a word to give back) · 1 the push is refused, or changed files were judged, or the question could not be answered · 64 usage error';
 function main([ask, hook, word, ...more]) {
   if (ask === '-h' || ask === '--help') { console.log(USAGE); return 0; }
   if (!['pre-commit', 'pre-push'].includes(hook) || more.length || (ask === '--due' ? word !== undefined : ask !== '--passed' || !word)) { console.error(USAGE); return 64; }
-  if (ask === '--passed') { gatePassed('.', hook, word); return 0; }
+  if (ask === '--passed') {
+    if (gatePassed('.', hook, word)) return 0;
+    console.error(`${hook}: REFUSED, the checkout changed while this gate ran, so it did not judge what is pushed; push again`);
+    return 1;
+  }
   const r = gateDue('.', hook, hook === 'pre-push' ? fs.readFileSync(0, 'utf8') : '');
   if (r.refused) { console.error(`${hook}: REFUSED, the gate cannot judge what is pushed:\n  ${r.refused}`); return 1; }
   if (r.line) console.error(`${hook}: ${r.line}`);
