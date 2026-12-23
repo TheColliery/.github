@@ -431,10 +431,12 @@ async function main() {
       if (remoteArg) {
         const known = remotes.includes(remoteArg);
         if (known && !pushesWhereItFetches(remoteArg, pushUrl)) apart = pushUrl ? `this push goes to another address than ${esc(remoteArg)} fetches from` : `${esc(remoteArg)} pushes to another address than it fetches from`;
+        else if (known && [...remotes].some((n) => n.startsWith(`${remoteArg}/`))) apart = `another remote's tracking refs lie among those of ${esc(remoteArg)}`; // git refuses such a name now, a config can still hold it
         else if (known && moved.includes(remoteArg)) apart = `the address of ${esc(remoteArg)} was changed after its tracking refs were fetched`;
         if (known && !apart) remote = remoteArg;
         else bareUrl = true;
-      }
+      } else if (pushUrl) bareUrl = true; // a place no name was given for
+      else if (moved.length) { bareUrl = true; apart = `the address of ${esc(moved[0])} was changed after its tracking refs were fetched`; } // by hand every remote counts, so each must speak for its place
       const stdin = fs.readFileSync(0, 'utf8');
       const r = scan.scanPushed(stdin, gitIn, { remote, bareUrl });
       const whole = wholeHistoryRefs(scan, stdin, remote, bareUrl);

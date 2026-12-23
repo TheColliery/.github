@@ -1,6 +1,7 @@
 #!/bin/sh
-trap 'exit 1' TERM HUP INT
-# The line above: a gate that is stopped from outside refuses. The last line below: a finished gate prints it, and a push or a commit is judged by that line.
+trap 'echo "$(basename "$0"): stopped from outside before the gate finished; this is refused" >&2; exit 1' HUP INT PIPE ALRM TERM USR1 USR2
+# The line above: a gate that is stopped from outside refuses. No exec below: the shell stays to the end. The last line below: a finished gate prints it, and a push or a commit
+# is judged by that line, read as the last one of the whole output.
 # {{REPO_NAME}} pre-push fence.
 #
 # THIS IS THE FIRST FENCE, before CI. The org ruleset private-main-guard blocks deletion and

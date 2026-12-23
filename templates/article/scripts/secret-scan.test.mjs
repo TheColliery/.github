@@ -58,19 +58,18 @@ test('every named pattern fires on its own runtime-assembled sample, and names o
 const RUN_6M = 'aB1'.repeat(2 << 20);
 const longRuns = () => {
   const ghs = 'gh' + 's_', pem = '-'.repeat(5) + 'BEGIN ' + 'PRIVATE KEY' + '-'.repeat(5);
-  const own = (file, pattern, head, run = RUN_6M, tail = '') => ({ file, pattern, line: head + run + tail });
   return [
-    own('a.txt', 'github-token', ghs), own('a.txt', 'gitlab-pat', 'gl' + 'pat-'), own('a.txt', 'square-access-token', 'sq0' + 'atp-'), own('a.txt', 'square-oauth-secret', 'sq0' + 'csp-'),
-    own('a.txt', 'anthropic-api-key', 'sk' + '-ant-'), own('a.txt', 'cloudflare-api-token', 'cf' + 'k_'), own('a.txt', 'openai-style-api-key', 'sk' + '-proj-'), own('a.txt', 'slack-token', 'xo' + 'xb-'),
-    own('a.txt', 'stripe-live-key', 'sk' + '_live_'), own('a.txt', 'age-secret-key', 'AGE-SECRET-' + 'KEY' + '-1', 'QPZ'.repeat(2 << 20)), own('a.txt', 'bip32-private-key', 'x' + 'prv'),
-    own('a.txt', 'nostr-secret-key', 'nsec' + '1', 'qpz'.repeat(2 << 20)),
-    own('a.json', 'jwk-private-key', '{"kty":"EC","' + 'd":"', RUN_6M, '"}'), own('a.json', 'jwk-private-key', '{"kty":"oct","' + 'k":"', RUN_6M, '"}'),
-    own('a.json', 'jwk-private-key', '{"kty":"oct","note":"', 'a b '.repeat(3 << 20), '","' + 'k":"' + 'A1b2_-'.repeat(8) + '"}'), // a long string beside the key
-    own('a.js', 'jwk-private-key', '{kty: "oct", x: ', RUN_6M, ', "' + 'k": "' + 'A1b2_-'.repeat(8) + '"}'), // a long bare word beside it
-    own('a.txt', 'private-key-pem', pem + '\n'), own('a.txt', 'private-key-pem', pem + '\n', '//' + RUN_6M),
-    own('.netrc', 'netrc-password', 'machine h login u password ', RUN_6M + RUN_6M), own('.netrc', 'netrc-password', 'machine h login u password "', 'a b '.repeat(3 << 20), '"'),
-    own('.netrc', 'netrc-password', 'machine h login u password "a"'), own('.netrc', 'netrc-password', 'machine h login u password <a>'),
-  ];
+    ['a.txt', 'github-token', ghs], ['a.txt', 'gitlab-pat', 'gl' + 'pat-'], ['a.txt', 'square-access-token', 'sq0' + 'atp-'], ['a.txt', 'square-oauth-secret', 'sq0' + 'csp-'],
+    ['a.txt', 'anthropic-api-key', 'sk' + '-ant-'], ['a.txt', 'cloudflare-api-token', 'cf' + 'k_'], ['a.txt', 'openai-style-api-key', 'sk' + '-proj-'], ['a.txt', 'slack-token', 'xo' + 'xb-'],
+    ['a.txt', 'stripe-live-key', 'sk' + '_live_'], ['a.txt', 'age-secret-key', 'AGE-SECRET-' + 'KEY' + '-1', 'QPZ'.repeat(2 << 20)], ['a.txt', 'bip32-private-key', 'x' + 'prv'],
+    ['a.txt', 'nostr-secret-key', 'nsec' + '1', 'qpz'.repeat(2 << 20)],
+    ['a.json', 'jwk-private-key', '{"kty":"EC","' + 'd":"', RUN_6M, '"}'], ['a.json', 'jwk-private-key', '{"kty":"oct","' + 'k":"', RUN_6M, '"}'],
+    ['a.json', 'jwk-private-key', '{"kty":"oct","note":"', 'a b '.repeat(3 << 20), '","' + 'k":"' + 'A1b2_-'.repeat(8) + '"}'], // a long string beside the key
+    ['a.js', 'jwk-private-key', '{kty: "oct", x: ', RUN_6M, ', "' + 'k": "' + 'A1b2_-'.repeat(8) + '"}'], // a long bare word beside it
+    ['a.txt', 'private-key-pem', pem + '\n'], ['a.txt', 'private-key-pem', pem + '\n', '//' + RUN_6M],
+    ['.netrc', 'netrc-password', 'machine h login u password ', RUN_6M + RUN_6M], ['.netrc', 'netrc-password', 'machine h login u password "', 'a b '.repeat(3 << 20), '"'],
+    ['.netrc', 'netrc-password', 'machine h login u password "a"'], ['.netrc', 'netrc-password', 'machine h login u password <a>'],
+  ].map(([file, pattern, head, run = RUN_6M, tail = '']) => ({ file, pattern, line: head + run + tail }));
 };
 test('a run of six million characters does not stop the scan: each key is found in a text, and in what a push adds', () => {
   for (const { file, pattern, line } of longRuns()) {
