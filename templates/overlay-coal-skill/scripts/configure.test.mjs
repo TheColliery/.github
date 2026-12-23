@@ -133,6 +133,7 @@ test('a malformed config is backed up before it is rebuilt; a .bak that holds an
   const r = run(dir);
   assert.strictEqual(r.code, 1, r.out);
   assert.strictEqual(fs.readFileSync(cfg + '.bak', 'utf8'), '{oops', 'the .bak holds the malformed config');
+  assert.ok(!/Successfully/.test(r.out) && r.out.includes(`Rebuilt the malformed configuration in: ${cfg}`), 'exit 1 and its words agree: ' + r.out);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(cfg, 'utf8')), { mode: 'auto' }, 'and the config is rebuilt');
 
   // an earlier backup: other bytes, an empty config after a whole one, a link to a file elsewhere, one too large to be read
@@ -312,7 +313,7 @@ function saverPreload(when) {
   const at = {
     'the writable check': "const o = fs.openSync; fs.openSync = function (f, flag, ...rest) { if (!done && flag === 'r+') save(); return o.call(this, f, flag, ...rest); };",
     'the first look at a missing config': "const o = fs.openSync; fs.openSync = function (f, ...rest) { if (done || f !== process.env.CFG_FILE) return o.call(this, f, ...rest); try { return o.call(this, f, ...rest); } finally { save(); } };",
-    'the backup': "const o = fs.openSync; fs.openSync = function (f, ...rest) { const fd = o.call(this, f, ...rest); if (!done && String(f).includes('.bak')) save(); return fd; };",
+    'the backup': "const o = fs.openSync; fs.openSync = function (f, ...rest) { const fd = o.call(this, f, ...rest); if (!done && f === process.env.CFG_FILE + '.bak') save(); return fd; };",
     'the look at the backup path': "const l = fs.lstatSync; fs.lstatSync = function (f, ...rest) { const st = l.call(this, f, ...rest); if (!done && f === process.env.CFG_FILE) save(); return st; };",
     'the read': 'let at = -1; const o = fs.openSync; fs.openSync = function (f, ...rest) { const fd = o.call(this, f, ...rest); if (f === process.env.CFG_FILE) at = fd; return fd; }; const r = fs.readSync; fs.readSync = function (fd, ...rest) { if (!done && fd === at) save(); return r.call(this, fd, ...rest); };',
   }[when];
@@ -361,6 +362,23 @@ test('a backup that cannot be written whole is taken away again, and the malform
   assert.match(r.out, /FAIL .*\.bak: the backup could not be written \(ENOSPC\).*nothing was written/);
   assert.deepStrictEqual([listing(dir), fs.readFileSync(cfg, 'utf8')], [['.{{TOOL}}.json'], '{oops']);
 });
+
+// Another program puts a file of its own at the .bak: once the backup stands, or in the middle of a write that then fails. Either way that file and the malformed config stay
+for (const [name, body, words] of [
+  ['after it was written', "const c = fs.closeSync; let done = false; const o = fs.openSync; let at = -1; fs.openSync = function (f, ...rest) { const fd = o.call(this, f, ...rest); if (f === B && !done) at = fd; return fd; }; fs.closeSync = function (fd) { c.call(this, fd); if (!done && fd === at) { done = true; swap(); } };", /FAIL .*\.bak: the backup changed while this ran -- re-run; the malformed config .* was left untouched/],
+  ['while its write fails', "fs.writeFileSync = function () { swap(); throw Object.assign(new Error('full'), { code: 'ENOSPC' }); };", /FAIL .*\.bak: the backup could not be written \(ENOSPC\)/],
+]) {
+  test(`a backup that another program replaced is neither deleted nor taken for this run's: ${name}`, () => {
+    const { dir, cfg } = project();
+    fs.writeFileSync(cfg, '{oops');
+    const pre = path.join(tmp('swap'), 'swap.mjs');
+    fs.writeFileSync(pre, `import fs from 'node:fs';\nconst B = process.env.CFG_FILE + '.bak', w = fs.writeFileSync;\nconst swap = () => { fs.unlinkSync(B); w.call(fs, B, 'theirs'); };\n${body}\n`);
+    const r = run(dir, ['--mode', 'auto'], pre, { CFG_FILE: cfg });
+    assert.deepStrictEqual([fs.readFileSync(cfg + '.bak', 'utf8'), fs.readFileSync(cfg, 'utf8')], ['theirs', '{oops'], r.out);
+    assert.strictEqual(r.code, 1, r.out);
+    assert.match(r.out, words);
+  });
+}
 
 // AccessSync(W_OK) sees only the read-only attribute on Windows, never an ACL, and the rename needs DELETE on the
 // target, not WRITE, so a config its user denied write to (icacls /deny <user>:(WD)) was replaced. Windows only; elsewhere the read-only test above is the same case.

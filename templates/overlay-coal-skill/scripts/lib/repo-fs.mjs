@@ -90,18 +90,21 @@ export function writeFileAtomic(target, content) {
 }
 
 // Makes a file that is not there yet, with the permission bits of `modeFrom`: whatever stands at the path, a link included, answers EEXIST and is left as it is.
-// One that cannot be written whole is taken away again. A run killed inside the write leaves a short file; for a .bak the config it copies is still in place then.
+// One that cannot be written whole is taken away again, unless another file stands at the path by then. A run killed inside the write leaves a short file; for a .bak the config it copies is still in place then.
 export function writeFileNew(target, content, modeFrom) {
   const mode = modeOf(modeFrom);
   const fd = fs.openSync(target, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL);
-  let whole = false;
+  let whole = false, ours = false;
   try {
     try {
       if (mode !== undefined) { try { fs.fchmodSync(fd, mode); } catch { /* a volume with no POSIX bits keeps its own */ } }
       fs.writeFileSync(fd, content);
-    } finally { fs.closeSync(fd); }
+    } finally {
+      try { const a = fs.fstatSync(fd, { bigint: true }), b = fs.lstatSync(target, { bigint: true }); ours = a.dev === b.dev && a.ino === b.ino; } catch {} // cannot be told: not ours to delete
+      fs.closeSync(fd);
+    }
     whole = true;
   } finally {
-    if (!whole) { try { fs.unlinkSync(target); } catch {} }
+    if (!whole && ours) { try { fs.unlinkSync(target); } catch {} }
   }
 }

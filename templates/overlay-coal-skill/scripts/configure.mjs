@@ -187,6 +187,10 @@ function main() {
     return now === null || bytes === null ? now === bytes : now.equals(bytes);
   };
   const bak = readPath + '.bak';
+  // A plain file that holds these bytes is the backup. Anything else there may be the only copy of an earlier config, so it is never replaced; a link would name the
+  // rebuilt config afterwards, and a pipe is never opened.
+  const backedUp = () => fs.lstatSync(bak, { throwIfNoEntry: false })?.isFile() === true && sameBytes(bak, rawBytes);
+  let rebuilding = false;
   let written = 'nothing was written';
   if (rawConfig !== null) {
     try {
@@ -199,16 +203,14 @@ function main() {
       process.exitCode = 1;
       if (!sameBytes(readPath, rawBytes)) changed(written);
       try {
-        // A plain file that holds these bytes already is the backup. Anything else there may be the only copy of an earlier config, so it is never replaced; a link would
-        // name the rebuilt config afterwards, and a pipe is never opened.
-        const held = fs.lstatSync(bak, { throwIfNoEntry: false })?.isFile() === true && sameBytes(bak, rawBytes);
         // The backup is made as a new file (lib/repo-fs.mjs writeFileNew), so whatever stands there, since the look above too, is met here and kept, and a link at the
         // path is never followed; it takes the mode of the config it copies. Written from the bytes the bounded read holds, never a second read
         // by name (unbounded, through a link, and possibly other bytes than the ones that failed to parse)
-        if (!held) {
+        if (!backedUp()) {
           writeFileNew(bak, rawBytes, readPath);
           written = `only the backup ${bak} was written`;
         }
+        rebuilding = true;
         console.warn(`Warning: existing config is malformed — backed it up to ${bak} and rebuilding.`);
       } catch (e2) {
         if (e2.code === 'EEXIST') {
@@ -224,6 +226,10 @@ function main() {
 
   for (const [key, value] of chosen) cfg[key] = value;
   if (!sameBytes(readPath, rawBytes)) changed(written);
+  if (rebuilding && !backedUp()) {
+    console.error(`FAIL ${bak}: the backup changed while this ran -- re-run; the malformed config ${readPath} was left untouched`);
+    process.exit(1);
+  }
   try {
     fs.mkdirSync(path.dirname(readPath), { recursive: true });
     // Through a temp file and a rename (lib/repo-fs.mjs), never in place: a link at the global config is replaced, not written through, and a kill mid-write leaves the old one
@@ -232,7 +238,7 @@ function main() {
       console.error(`FAIL ${e.message}`);
       process.exit(1);
     }
-    console.log(`Successfully updated configuration in: ${readPath}`);
+    console.log(`${rebuilding ? 'Rebuilt the malformed' : 'Successfully updated'} configuration in: ${readPath}`);
     console.log(JSON.stringify(cfg, null, 2));
   } catch (e) {
     console.error(`Error: Failed to write to config file: ${e.message}`);
