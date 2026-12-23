@@ -2482,6 +2482,13 @@ for (const name of ['HOME', 'USERPROFILE', 'HOMEPATH', 'XDG_CONFIG_HOME', 'APPDA
     for (const value of ['relhome', './relhome']) assert.equal(answers(value), true, value);
   });
 }
+test('the gate: the folder of a home drive and a home path is not looked for when HOME counts', () => {
+  const dir = repo([{ 'a.txt': 'one\n' }]);
+  const probe = path.join(dir, 'probe.cjs'), seen = path.join(dir, 'seen'), far = path.join(dir, 'far');
+  fs.writeFileSync(probe, `const fs = require('node:fs'), s = fs.statSync; fs.statSync = (p, ...a) => { if (p === ${JSON.stringify(far)}) fs.writeFileSync(${JSON.stringify(seen)}, ''); return s(p, ...a); };`);
+  const looked = (home) => { fs.rmSync(seen, { force: true }); run(dir, [], '', { ...homes('HOMEPATH', far), HOME: home, NODE_OPTIONS: `--require "${probe.replaceAll('\\', '/')}"` }); return fs.existsSync(seen); };
+  assert.deepEqual([looked(dir), looked('relhome')], [false, true]);
+});
 test('the gate: on Windows, with no home left, a path from the home names nothing', (t) => {
   if (process.platform !== 'win32') { t.skip('elsewhere git refuses such a path when it has no home'); return; }
   const dir = repo([{ 'a.txt': 'one\n' }]), answers = (env) => run(dir, [], '', env).code === 0;

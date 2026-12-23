@@ -400,6 +400,13 @@ for (const name of ['HOME', 'USERPROFILE', 'HOMEPATH']) {
   });
 }
 
+test('release-notes.mjs --check: the folder of a home drive and a home path is not looked for when HOME counts', () => {
+  const dir = realrepo();
+  const probe = path.join(dir, 'probe.cjs'), seen = path.join(dir, 'seen'), far = path.join(dir, 'far');
+  fs.writeFileSync(probe, `const fs = require('node:fs'), s = fs.statSync; fs.statSync = (p, ...a) => { if (p === ${JSON.stringify(far)}) fs.writeFileSync(${JSON.stringify(seen)}, ''); return s(p, ...a); };`);
+  const looked = (home) => { fs.rmSync(seen, { force: true }); run(dir, { ...homes('HOMEPATH', far), HOME: home, NODE_OPTIONS: `--require "${probe.replaceAll('\\', '/')}"` }, ['--check'], [...Object.keys(homes()), 'NODE_OPTIONS']); return fs.existsSync(seen); };
+  assert.deepEqual([looked(dir), looked('relhome')], [false, process.platform === 'win32']);
+});
 test('release-notes.mjs --check: on Windows, with no home left, a path from the home names nothing', (t) => {
   if (process.platform !== 'win32') { t.skip('elsewhere git refuses such a path when it has no home'); return; }
   const dir = realrepo(), answers = (env) => /announcement title "Realrepo /.test(run(dir, env, ['--check'], Object.keys(homes())).stdout);
