@@ -2705,6 +2705,7 @@ test('prev-stable step behaviour (UMB3-193): a stretch of tag-less commits betwe
 test('the text decoder and its table of forms are the ruled blobs, and the canon row names the three files', () => {
   const lib = (f) => gitBlobId(fs.readFileSync(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', f), 'utf8'));
   assert.equal(lib('read-text.cjs'), 'cafaff451a1f6e92e7cca56ea6221c52c4ad774f');
+  assert.equal(lib('project-root.js'), '4dadee89b4af21d5641769d3f355dc790b104814', 'the flock\'s one walk to the project root, as every room carries it');
   assert.equal(lib('read-text-forms.mjs'), 'b8403cf51da905d4f815ea1ec08e8b25955eb2f4');
   const row = PATTERN.split('\n').find((l) => l.startsWith('| `scripts/lib/read-text.cjs`'));
   for (const re of [/read-text-forms\.mjs/, /read-text\.test\.mjs/, /written back only when it decoded/, /a backup copies the bytes/]) assert.match(row ?? '', re);
@@ -2722,7 +2723,7 @@ const CHILD_ENV_PINS = [];
 // with the edit that moves it. WHAT A COUNT IS: calls not yet written in a shape the census proves, never exposures (the whole-question read above finds nothing in these files, and each
 // group below names what sandboxes its children). BRINGING ONE DOWN means rewriting a call so that its environment is a literal at the call with the five keys last, or `sandboxEnv` there;
 // a count never falls because the census was made to read more as `ok`. 2026-12-04l (UMB4-192): the counts of four files moved UP, by 7 calls on the tree it was measured on (the map below is the tree's own reading, re-measured at each rebase): a key whose folder name the
-// file did not make (a parameter, a name destructured from an object, a name a helper returns) was read `ok` and is `unread`; the whole-question read above still finds nothing. 2026-12-06: `scripts/skeleton-check.test.mjs` moved UP by 1 (8 to 9), the one new call being the control that a workflow with no concurrency group is the whole reason a run over the shared room exits 1; its environment is `sandboxEnv`, as its neighbours' are. 2026-12-17: the overlay's `wave-run.test.mjs` moved UP by 1 (39 to 40), the one new call being the run whose slow test is read; its literal writes the five keys last, and it is `unread` because no `runWaves` call of that file is proved. Why they stand, by file group:
+// file did not make (a parameter, a name destructured from an object, a name a helper returns) was read `ok` and is `unread`; the whole-question read above still finds nothing. 2026-12-06: `scripts/skeleton-check.test.mjs` moved UP by 1 (8 to 9), the one new call being the control that a workflow with no concurrency group is the whole reason a run over the shared room exits 1; its environment is `sandboxEnv`, as its neighbours' are. 2026-12-17: the overlay's `wave-run.test.mjs` moved UP by 1 (39 to 40), the one new call being the run whose slow test is read; its literal writes the five keys last, and it is `unread` because no `runWaves` call of that file is proved. 2026-12-23: the overlay's `configure.test.mjs` moved UP by 1 (5 to 6), the one new call being the `mkfifo` of the pipe rows, with the environment its neighbour `icacls` has. Why they stand, by file group:
 //   the scanner family (secret-gate and secret-scan tests, here and in the two templates): carried from the scanner canon and not changed here; their environments are built by
 //   gitEnv(), gateEnv() and childEnv(), and the last two write the caller's object after the keys. The gate test moved UP by 1 on 2026-12-23 (24 to 25, in all three copies): a real `git push` through the hook, under `gitEnv()`; and the copies test by 1 (1 to 2), its git calls through each stopped hook, under `sandboxEnv`;
 //   decide-upload, prune-release-zips, release-notes and verify-release-shape: a childEnv that lets a case override a sandbox key it names in `allow`, refused at run time otherwise;
@@ -2741,7 +2742,7 @@ const CHILD_ENV_UNREAD = {
   'templates/article/scripts/secret-gate.test.mjs': 25,
   'templates/article/scripts/secret-scan.test.mjs': 10,
   'templates/overlay-coal-skill/scripts/build-claude-ai-zips.test.mjs': 14,
-  'templates/overlay-coal-skill/scripts/configure.test.mjs': 5,
+  'templates/overlay-coal-skill/scripts/configure.test.mjs': 6,
   'templates/overlay-coal-skill/scripts/decide-upload.test.mjs': 1,
   'templates/overlay-coal-skill/scripts/lib/wave-run.test.mjs': 40,
   'templates/overlay-coal-skill/scripts/prune-release-zips.test.mjs': 1,
