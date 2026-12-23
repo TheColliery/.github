@@ -12,7 +12,8 @@
 // hyphen, and a repeated one numbered.
 // NOT SEEN: a character written by a name other than amp, lt, gt, quot, apos and nbsp (`&eacute;`; its number is read); a destination on another line than its `](`, or one that nests more
 // than PARENS_MAX parentheses; a reference that has no definition; an anchor into a folder or into a file that is not markdown; a heading inside a list item, or an
-// underlined one of more than one line; that an attribute's value began on the line before (the rest of it is read as if it stood alone); an emoji name between colons in a heading. Headings are read to HEADING_MAX characters.
+// underlined one of more than one line; that an attribute's value began on the line before (the rest of it is read as if it stood alone);
+// an attribute's value without quotes on a later line of its tag, so an `href` or `src` there is not asked; that an `id` or `name` stands in a link's title (it counts as an anchor, so a link to it passes); an emoji name between colons in a heading. Headings are read to HEADING_MAX characters.
 // Where there is no git, or no repository, only the presence of the target is asked, and a line says so. A git that fails in another way ends the run.
 //
 // Usage:   node scripts/lib/link-check.mjs [--skip=<folder>]... [<file.md> ...]      no file named: every tracked markdown file (*.md in any case), but those under a skipped folder
