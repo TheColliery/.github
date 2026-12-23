@@ -403,7 +403,7 @@ for (const name of ['HOME', 'USERPROFILE', 'HOMEPATH']) {
 test('release-notes.mjs --check: the folder of a home drive and a home path is not looked for when HOME counts', () => {
   const dir = realrepo();
   const probe = path.join(dir, 'probe.cjs'), seen = path.join(dir, 'seen'), far = path.join(dir, 'far');
-  fs.writeFileSync(probe, `const fs = require('node:fs'), s = fs.statSync; fs.statSync = (p, ...a) => { if (p === ${JSON.stringify(far)}) fs.writeFileSync(${JSON.stringify(seen)}, ''); return s(p, ...a); };`);
+  fs.writeFileSync(probe, "const fs = require('node:fs'), path = require('node:path'), s = fs.statSync; fs.statSync = (p, ...a) => { if (path.basename(String(p)) === 'far') fs.writeFileSync(path.join(__dirname, 'seen'), ''); return s(p, ...a); };");
   const looked = (home) => { fs.rmSync(seen, { force: true }); run(dir, { ...homes('HOMEPATH', far), HOME: home, NODE_OPTIONS: `--require "${probe.replaceAll('\\', '/')}"` }, ['--check'], [...Object.keys(homes()), 'NODE_OPTIONS']); return fs.existsSync(seen); };
   assert.deepEqual([looked(dir), looked('relhome')], [false, process.platform === 'win32']);
 });
