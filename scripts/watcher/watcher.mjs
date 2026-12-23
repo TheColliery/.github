@@ -69,7 +69,7 @@ export function headingsKey(html) {
     if (t) heads.push(t);
     if (heads.length === 3) break;
   }
-  return heads.length ? { key: heads.join(' | '), title: heads[1] ?? heads[0], link: '', updated: '' } : null;
+  return heads.length ? { key: heads.join(' | '), title: heads[1] ?? heads[0], link: '', updated: '', short: heads.length < 3 } : null;
 }
 
 // a raw page keyed on the FIRST match of a pattern (a version line, a dated heading) instead of on its whole content: a page whose body moves on every render (a build id, a
@@ -147,27 +147,28 @@ export function pickRun(sources, hourNumber, max) {
   return { run: due.slice(0, max), deferred: due.slice(max) };
 }
 
-// The body to `cap` bytes, and whether it was cut there (the stream had more, or filled the cap exactly: read as cut, the side that cannot hide an entry).
+// The body to `cap` bytes, and whether it was cut there: one read past a body that fills the cap says whether the stream had more.
 async function readCapped(response, cap = BODY_CAP) {
   const reader = response.body.getReader();
-  const chunks = []; let got = 0; let ended = false;
-  while (got < cap) {
+  const chunks = []; let got = 0;
+  while (got <= cap) {
     const { done, value } = await reader.read();
-    if (done) { ended = true; break; }
+    if (done) break;
     chunks.push(value); got += value.length;
   }
   reader.cancel().catch(() => {});
   const all = new Uint8Array(got);
   let at = 0;
   for (const c of chunks) { all.set(c, at); at += c.length; }
-  return { text: new TextDecoder().decode(all.subarray(0, cap)), cut: !ended };
+  return { text: new TextDecoder().decode(all.subarray(0, cap)), cut: got > cap };
 }
 
 // "No new entry" against "no entry found" (UMB4-388): a feed whose entries are all ignored has no news, but only when every entry the reader is
 // owed was read whole: the whole feed, or the first ENTRY_LOOKAHEAD entries. A feed cut by its cap before its first kept entry is not quiet: the
-// kept entry may stand past the cut, and reading `same` there would hide every release for good.
+// kept entry may stand past the cut, and reading `same` there would hide every release for good. With no filter on the row nothing was ignored: entries this reader
+// cannot name are `no entry found`. A small feed whose entries are all ignored and whose last closing tag stands past the cap is loud too: a `bodyCap` on the row answers it.
 const feedIsQuiet = (source, body, cut) => {
-  if (source.kind !== 'atom' && source.kind !== 'rss') return false;
+  if ((source.kind !== 'atom' && source.kind !== 'rss') || !source.ignoreTitle) return false;
   let whole = 0;
   for (const _ of body.matchAll(FEED_ENTRY)) if (++whole >= ENTRY_LOOKAHEAD) break;
   return whole > 0 && (!cut || whole >= ENTRY_LOOKAHEAD);
@@ -188,7 +189,9 @@ export async function fetchSource(source, prev, fetchFn) {
     // a feed of nothing but ignored entries (an alpha-only run of tags) has no news: quiet, not broken; a body cut before any kept entry is an error
     // that names the cap, so the digest reports it once it repeats (feedIsQuiet)
     if (!found) return feedIsQuiet(source, body, cut) ? { source, status: 'same' } : { source, status: 'error', error: cut ? `no entry found inside bodyCap ${cap} (the body was cut there)` : 'no entry found' };
-    const base = { source, key: found.key, to: found.title.slice(0, TITLE_CAP), link: found.link, etag: r.headers.get('etag') || '', lastModified: r.headers.get('last-modified') || '' };
+    // a key made of the page's CONTENT is blind past the cut: a raw page with no keyPattern, or a page cut before its third heading. The digest says so wherever it names the row
+    const blind = cut && ((source.kind === 'raw' && !source.keyPattern) || found.short === true);
+    const base = { source, ...(blind ? { readTo: cap } : {}), key: found.key, to: found.title.slice(0, TITLE_CAP), link: found.link, etag: r.headers.get('etag') || '', lastModified: r.headers.get('last-modified') || '' };
     if (!prev?.key) return { ...base, status: 'new' };
     if (prev.key === found.key) return { ...base, status: 'same' };
     if (recalls(source) && prev.seen?.includes(found.key)) return { ...base, status: 'same', returning: true };
@@ -203,6 +206,7 @@ export async function fetchSource(source, prev, fetchFn) {
 }
 
 // ONE digest for the whole run.
+const readTo = (r) => (r.readTo ? ` (only its first ${r.readTo} bytes are read: a change after them is not seen)` : '');
 export function buildDigest({ at, instance, results }) {
   const changed = results.filter((r) => r.status === 'changed');
   const baselined = results.filter((r) => r.status === 'new');
@@ -210,10 +214,10 @@ export function buildDigest({ at, instance, results }) {
   const lines = [`${instance} change watcher, ${at}`, ''];
   if (changed.length) {
     lines.push(`Changed (${changed.length}):`);
-    for (const r of changed) { lines.push(r.sameTitle ? `  ${r.source.name}: ${r.to ? `the page changed, its newest heading still "${r.to}"` : 'the page changed (no heading to name what is new)'}` : `  ${r.source.name}: ${r.from || '?'} -> ${r.to || '?'}`); if (r.link) lines.push(`    ${r.link}`); else lines.push(`    ${r.source.url}`); }
+    for (const r of changed) { lines.push(r.sameTitle ? `  ${r.source.name}: ${r.to ? `the page changed, its newest heading still "${r.to}"` : 'the page changed (no heading to name what is new)'}${readTo(r)}` : `  ${r.source.name}: ${r.from || '?'} -> ${r.to || '?'}${readTo(r)}`); if (r.link) lines.push(`    ${r.link}`); else lines.push(`    ${r.source.url}`); }
     lines.push('');
   }
-  if (baselined.length) lines.push(`Baselined ${baselined.length} source(s), no earlier state to compare: ${baselined.map((r) => `${r.source.name} (${r.to || 'seen'})`).join(', ')}`, '');
+  if (baselined.length) lines.push(`Baselined ${baselined.length} source(s), no earlier state to compare: ${baselined.map((r) => `${r.source.name} (${r.to || 'seen'})${readTo(r)}`).join(', ')}`, '');
   if (failing.length) {
     lines.push(`Failing (${failing.length}):`);
     for (const r of failing) lines.push(`  ${r.source.name} - ${r.error} ${r.flapping ? `in ${r.failedOf} of the last ${r.window} runs` : `for ${r.fails} runs in a row`} (${r.source.url})`);

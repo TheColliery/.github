@@ -68,7 +68,7 @@ For those three days the value sits in KV in the clear. Anyone who holds a read 
 ## Limits
 
 - A tick reads at most five KV list pages of `ev:` keys (5,000 pending records) and mails the 50 oldest; the rest wait for the next tick. It also reads at most five pages of `ig:` keys, and stops at 50 live ones. KV allows 1,000 list calls a day on the Free plan, and one tick is two to ten.
-- Each delivery whose event name is outside the list costs one KV write, from the same Free-plan budget of 1,000 writes a day that kept events use; its key expires after seven days, and a tick that mails deletes the 50 it read. A name is therefore lost with no trace when no digest is mailed for seven days after its delivery (the counts expire before a mail can carry them). A hook ticked wider than the eighteen events above would spend that budget, and a refused write answers the delivery 500.
+- Each delivery whose event name is outside the list costs one KV write, from the same Free-plan budget of 1,000 writes a day that kept events use; its key expires after seven days, and a tick that mails deletes the 50 it read. A name is therefore lost when no tick composes a digest for seven days after its delivery (the counts expire before a mail can carry them); one whose mail failed still leaves the name in `digest:last`, which can outlive the key. A hook ticked wider than the eighteen events above would spend that budget, and a refused write answers the delivery 500.
 - A private repository's line carries `[private]`; the digest names the repository, the action, the sender's login and one detail, nothing else.
 - The MAC is checked over the raw bytes GitHub sent, before anything is decoded.
 

@@ -155,6 +155,44 @@ test('fetchSource: a feed cut by its body cap before its first kept entry is an 
   }
 });
 
+test('fetchSource: a body that fills its cap exactly is whole; one byte more is cut; a feed is quiet only when its row has a filter, and a page that is no feed never is', async () => {
+  const at = 'https://example.invalid/a.atom';
+  const read = (row, body) => fetchSource({ id: 'a', url: at, kind: 'atom', ...row }, { key: 'old', title: 'v0' }, fakeFetch({ [at]: { body } }));
+  const filled = (size) => { const f = (n) => capFeed(capEntry('nightly 1', n), capEntry('nightly 2', 10)); return f(size - f(0).length); };
+  const filter = { ignoreTitle: 'nightly' };
+  assert.strictEqual(filled(BODY_CAP).length, BODY_CAP);
+  assert.deepStrictEqual([(await read(filter, filled(BODY_CAP))).status, (await read(filter, filled(BODY_CAP + 1))).status], ['same', 'error']);
+  const parts = (...sizes) => new ReadableStream({ start(c) { const all = new TextEncoder().encode(filled(BODY_CAP + 1)); let at = 0; for (const n of sizes) { c.enqueue(all.subarray(at, at + n)); at += n; } c.close(); } });
+  assert.strictEqual((await read(filter, parts(BODY_CAP, 1))).status, 'error', 'a read that ends at the cap says nothing of what follows it');
+  const nameless = '<feed><entry><x/></entry><entry><y/></entry></feed>';
+  assert.deepStrictEqual([(await read({}, nameless)).error, (await read({ kind: 'rss' }, nameless.replaceAll('entry', 'item'))).error], ['no entry found', 'no entry found'], 'nothing was ignored: the reader cannot name these');
+  assert.strictEqual((await read({ ...filter, kind: 'raw', keyPattern: 'v[0-9]+' }, '<item><title>nightly</title></item>')).error, 'no entry found', 'a page that is not a feed');
+});
+
+test('a page keyed on its content and longer than its cap says so in the digest, on a first read and on a change; a page keyed on an entry, or read whole, does not', async () => {
+  const at = 'https://example.invalid/page';
+  const long = (head) => `# ${head}\n${'x'.repeat(BODY_CAP)}`, html = (n) => Array.from({ length: n }, (_, i) => `<h2>h${i}</h2>`).join('') + ' '.repeat(BODY_CAP);
+  const NOTE = ` (only its first ${BODY_CAP} bytes are read: a change after them is not seen)`;
+  for (const [row, body, noted] of [
+    [{ kind: 'raw' }, long('v2'), true], [{ kind: 'raw' }, '# v2\n', false], [{ kind: 'raw', bodyCap: 2 * BODY_CAP }, long('v2'), false], [{ kind: 'raw', keyPattern: 'v[0-9]+' }, long('v2'), false],
+    [{ kind: 'headings' }, html(3), false], [{ kind: 'headings' }, html(2), true], [{ kind: 'headings' }, '<h2>a</h2>', false], [{ kind: 'atom' }, capFeed(capEntry('v2', 10), capEntry('v1', BODY_CAP)), false],
+  ]) {
+    for (const prev of [undefined, { key: 'old', title: 'v1' }]) {
+      const r = await fetchSource({ id: 'p', name: 'Page', url: at, ...row }, prev, fakeFetch({ [at]: { body } }));
+      assert.strictEqual(r.status, prev ? 'changed' : 'new');
+      const { text } = buildDigest({ at: '2026-12-23', instance: 'x', results: [r] });
+      assert.strictEqual(text.includes(NOTE), noted, JSON.stringify(row) + ' ' + r.status + '\n' + text);
+    }
+    const same = await fetchSource({ id: 'p', name: 'Page', url: at, ...row }, { key: 'old', title: row.kind === 'headings' ? 'h1' : 'v2' }, fakeFetch({ [at]: { body } }));
+    if (same.sameTitle) assert.strictEqual(buildDigest({ at: '', instance: 'x', results: [same] }).text.includes(NOTE), noted, 'the line of a page whose newest heading held still');
+  }
+});
+
+test('the Gemini price list is read past the 123,690 bytes it had on 2026-12-21', async () => {
+  const row = (await load('kolwen.mjs')).sources.find((x) => x.id === 'gemini-api-pricing');
+  assert.ok(row.bodyCap > 123690 * 1.5, 'with room for it to grow');
+});
+
 test('fetchSource: a cut feed whose first ten entries are whole and all ignored is quiet; a cut feed of fewer whole entries is not', async () => {
   const s = { id: 'a', url: 'https://example.invalid/a.atom', kind: 'atom', ignoreTitle: 'nightly' };
   const ten = capFeed(...Array.from({ length: 12 }, (_, i) => capEntry('nightly ' + i, 6000)));

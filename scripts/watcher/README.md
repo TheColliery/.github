@@ -24,7 +24,7 @@ A source that fails three runs in a row, or four times within its last eight run
 | Kind | Source | Change key |
 | --- | --- | --- |
 | `atom`, `rss` | a feed | the newest entry that `ignoreTitle` does not match |
-| `raw` | a markdown or text file, or an npm `latest` manifest | a hash of the first 64 KB (the first `bodyCap` bytes when the source sets one), or, with a `keyPattern`, the first match of the pattern |
+| `raw` | a markdown or text file, or an npm `latest` manifest | a hash of the first 64 KB (the first `bodyCap` bytes when the source sets one), or, with a `keyPattern`, the first match of the pattern. With no `keyPattern`, a change past those bytes is not seen, and the digest says so wherever it names a page that is longer |
 | `headings` | an HTML changelog page | its first three headings |
 | `incidents` | a Statuspage v2 `incidents.json` (the history, not the unresolved list) | the ids of its five newest incidents by `created_at`: a new incident moves the key even when it opened and closed between two reads, an update to a known one moves nothing |
 
