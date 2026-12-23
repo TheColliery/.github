@@ -311,7 +311,7 @@ const USAGE = `usage: wave-run.mjs --heap-mb N --file-timeout-ms N --deadline-ms
   --mem-min N          WAIT when free memory is below N percent (passed to the core only when given)
   --serial             one file at a time, no reading
   Prints FAIL/VACUOUS/NOT-RUN lines, one SKIPPED line per skipped test (its name as a JSON string) and ONE summary line, last, on stdout; the diagnostics of a red file go to stderr. Exit 0 green, 1 red, 64 usage.
-  Example: node scripts/lib/wave-run.mjs --heap-mb 2048 --file-timeout-ms 240000 --deadline-ms 600000 -- scripts/a.test.mjs scripts/b.test.mjs
+  Example, in the folder of this script: node wave-run.mjs --heap-mb 2048 --file-timeout-ms 240000 --deadline-ms 600000 -- wave-run.test.mjs
 `;
 
 // A Node timer reads anything above this as 1 ms, so a clock set far out would stop the run at once

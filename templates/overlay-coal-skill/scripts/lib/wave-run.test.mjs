@@ -585,6 +585,12 @@ test('the command line: a file clock that never fires does not hold the process 
   assert.match(r.stdout, /GREEN$/m);
 });
 
+test('the example in the usage text names files that are there, in the folder it names', () => {
+  const names = /^ *Example, in the folder of this script: (.*)$/m.exec(cli(['--help']).stdout)[1].match(/\S+\.mjs/g);
+  assert.deepEqual(names, ['wave-run.mjs', 'wave-run.test.mjs']);
+  for (const n of names) assert.ok(fs.existsSync(path.join(path.dirname(WAVE_RUN), n)), n);
+});
+
 test('the command line: a clock a timer cannot hold is a usage error that names the flag and the range, before any file starts', () => {
   for (const flag of ['--file-timeout-ms', '--deadline-ms', '--file-clock-ms']) {
     for (const value of ['0', '2147483648', '99999999999999999999']) {

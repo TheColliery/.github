@@ -1,6 +1,6 @@
 // "WRITE ONCE, DERIVE EVERYTHING".
 // Parses a CHANGELOG.md's version entry (the top one; with a package, that package's first; with `exact`, the heading of one named version) into the pieces a GitHub Release's title and body
-// are DERIVED from, per RELEASE-PATTERN.md "The title" / "The body": the entry's own ONE-LINE
+// are DERIVED from, per RELEASE-PATTERN.md (github.com/TheColliery/.github/blob/main/RELEASE-PATTERN.md) "The title" / "The body": the entry's own ONE-LINE
 // SUMMARY -- the line immediately below the version heading, before any Keep-a-Changelog
 // `### ` subsection -- becomes both the title's `<summary>` segment and the body's Part 1
 // Lead; the Keep-a-Changelog subsections become the body's Part 2, verbatim. This is the ONE
@@ -109,7 +109,7 @@ export function extractChangelogEntry(changelogText, tagVersion, { previousStabl
 
   // the unfinished entry is named before the date is read: the standard `## [Unreleased]` carries no date, so reaching the date check first reported it as a malformed heading
   if ((pkg ? new RegExp(`^##\\s*\\[${pkg}\\s+unreleased\\s*\\]`, 'i') : /^##\s*\[\s*unreleased\s*\]/i).test(lines[headingIdx])) {
-    throw new ChangelogShapeError('top entry is still [Unreleased] -- the CHANGELOG entry is written and finalized BEFORE the tag (RELEASE-PATTERN.md "The chain around the press", step 1)');
+    throw new ChangelogShapeError('top entry is still [Unreleased] -- the CHANGELOG entry is written and finalized BEFORE the tag (github.com/TheColliery/.github/blob/main/RELEASE-PATTERN.md, "The chain around the press", step 1)');
   }
   const m = lines[headingIdx].match(/^##\s*\[([^\]]+)\]\s*-\s*(\d{4}-\d{2}-\d{2})\s*$/);
   if (!m) throw new ChangelogShapeError(`top heading "${lines[headingIdx].trim()}" is not "## [X.Y.Z] - YYYY-MM-DD"`);
