@@ -2,7 +2,7 @@
 // The re-read rail, run BY the workflow itself now that the workflow is the sole
 // Release creator: a 200 on `gh release create`/`gh release edit` is evidence
 // the request was well-formed, never evidence the body it carried survived transport intact
-// (RELEASE-PATTERN.md "A Release body is re-read after every write" -- the CoalHearth em-dash
+// (github.com/TheColliery/.github/blob/main/RELEASE-PATTERN.md, "A Release body is re-read after every write" -- the CoalHearth em-dash
 // and the PowerShell ETS-decoration incidents it cites are exactly this failure mode, just
 // hit through a different tool). MUST: a SHA256 compare over the UTF-8 BYTES, never a length
 // compare -- a length match proves nothing when the corruption is a same-length substitution.
@@ -85,7 +85,7 @@ function main() {
   }
   // Both titles go out through JSON.stringify (CWE-117): the published name is the API's text, and a newline in it must not forge a line of this log.
   if (!titleMatch) console.error(`verify-release-shape: TITLE MISMATCH -- intended ${JSON.stringify(intendedTitle.trim())}, published ${JSON.stringify(published.name)}`);
-  if (!bodyMatch) console.error('verify-release-shape: BODY MISMATCH -- the published body does not hash to the same bytes as the derived body (see RELEASE-PATTERN.md\'s PS 5.1 / Invoke-RestMethod trap class for how this happens even on a 200)');
+  if (!bodyMatch) console.error('verify-release-shape: BODY MISMATCH -- the published body does not hash to the same bytes as the derived body (how this happens even on a 200: the PS 5.1 / Invoke-RestMethod trap in github.com/TheColliery/.github/blob/main/RELEASE-PATTERN.md)');
   process.exitCode = 1;
 }
 
