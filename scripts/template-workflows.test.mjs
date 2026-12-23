@@ -1605,10 +1605,13 @@ test("the overlay-llm-deploy deploy-check.yml carries a concurrency group, cance
 // UMB-392 / BA-14: the canon says where the title bound lives (the CHANGELOG summary line), what the band is, and where a longer
 // explanation goes; the numbers in the text are the ones the script uses.
 test('a script of a template that prints the name of RELEASE-PATTERN.md prints its address, and its example names no repository', () => {
+  const address = 'github.com/TheColliery/.github/blob/main/RELEASE-PATTERN.md';
+  const codeOf = (f) => lfRead(f).split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
+  const scripts = fs.readdirSync(TEMPLATES, { recursive: true }).filter((f) => /\.[cm]?js$/.test(f) && !/\.test\.[cm]?js$/.test(f));
+  assert.deepEqual(scripts.filter((f) => codeOf(path.join(TEMPLATES, f)).replaceAll(address, '').includes('RELEASE-PATTERN.md')), [], 'the bare name');
   for (const kind of ['overlay-coal-skill', 'article']) for (const f of ['release-notes.mjs', 'verify-release-shape.mjs', 'lib/release-shape.mjs']) {
-    const code = lfRead(path.join(TEMPLATES, kind, 'scripts', f)).split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
-    assert.ok(code.includes('github.com/TheColliery/.github/blob/main/RELEASE-PATTERN.md'), `${kind}/${f}`);
-    assert.doesNotMatch(code, /(?<!github\.com\/TheColliery\/\.github\/blob\/main\/)RELEASE-PATTERN\.md/, `${kind}/${f}`);
+    const code = codeOf(path.join(TEMPLATES, kind, 'scripts', f));
+    assert.ok(code.includes(address), `${kind}/${f}`);
     const examples = code.match(/example: .*/gi) ?? [];
     assert.equal(examples.length, f === 'release-notes.mjs' ? 1 : 0, `${kind}/${f}`);
     assert.doesNotMatch(examples.join('\n'), /--repo/, `${kind}/${f}`);
