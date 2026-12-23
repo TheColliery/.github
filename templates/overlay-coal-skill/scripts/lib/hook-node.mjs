@@ -9,7 +9,8 @@
 //   spawnSync(process.execPath, [...PIN, HOOK], ...);
 // The notice's own test:        spawnSync(process.execPath, [...asNode('<version>'), HOOK], ...);
 // A hook started by a shell:    env.NODE_OPTIONS = [<what it holds>, ...PIN].join(' ');
-// THE PROOF on a healthy machine: put the output of the line below, with an affected version, into NODE_OPTIONS and run each file that starts a hook. A red file needs the setting.
+// THE PROOF on a healthy machine: put the output of the line below, with an affected version, into NODE_OPTIONS and run each file that starts a hook,
+// once without the setting and once with it. Red, then green, is the proof. Green both times proves nothing yet: a spawn whose `env` does not hand NODE_OPTIONS on shows its hook the real number.
 //   node -e "import('./scripts/lib/hook-node.mjs').then((m) => console.log(m.asNode('<version>')[0]))"
 //
 // A healthy runner's own number is left alone, so a CI leg on another Node line still tests that line.
