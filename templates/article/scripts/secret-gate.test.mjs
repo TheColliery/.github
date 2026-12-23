@@ -2184,7 +2184,7 @@ test('a remote that pushes to another address than it fetches from measures noth
   assert.strictEqual(push().code, 0, 'one address: only the new commit is read');
   // any other text is another place, a second spelling of a hosted repository included: a guess could leave commits unread, a difference only reads more
   for (const url of [
-    'https://example.invalid/fork/p.git', 'https://other.invalid/team/p.git', 'https://example.invalid/team/p', 'https://example.invalid:2222/team/p.git',
+    'https://example.invalid/fork/p.git', 'https://example.invalid/Team/p.git', 'https://other.invalid/team/p.git', 'https://example.invalid/team/p', 'https://example.invalid:2222/team/p.git',
     'git@example.invalid:team/p.git', 'ssh://git@example.invalid/team/p.git', '../p.git',
   ]) {
     git(dir, 'config', 'remote.origin.pushurl', url);
@@ -2195,12 +2195,13 @@ test('a remote that pushes to another address than it fetches from measures noth
     assert.doesNotMatch(r.out + r.err, /invalid/, 'the address is not printed: it can hold a password');
   }
   // the same text is the same place, whatever it is
-  for (const url of ['../a.git', 'C:/tmp/a', 'git@example.invalid:team/p.git']) {
-    git(dir, 'config', 'remote.origin.url', url);
+  for (const url of ['../a.git', 'C:/tmp/a', 'git@example.invalid:team/p.git', 'https://example.invalid/team/p.git']) {
+    git(dir, 'remote', 'remove', 'origin'); // its refs and what the gate kept of it go with it
+    git(dir, 'remote', 'add', 'origin', url);
+    git(dir, 'update-ref', 'refs/remotes/origin/main', git(dir, 'rev-parse', 'HEAD~1'));
     git(dir, 'config', 'remote.origin.pushurl', url);
     assert.strictEqual(push().code, 0, url);
   }
-  git(dir, 'config', 'remote.origin.url', 'https://example.invalid/team/p.git');
   // one of several push addresses is enough
   git(dir, 'config', 'remote.origin.pushurl', 'https://example.invalid/team/p.git');
   git(dir, 'config', '--add', 'remote.origin.pushurl', 'https://example.invalid/mirror/p.git');
@@ -2212,6 +2213,152 @@ test('a remote that pushes to another address than it fetches from measures noth
   const ok = run(clean, ['--pre-push', '--remote=origin'], `refs/heads/main ${git(clean, 'rev-parse', 'HEAD')} refs/heads/main ${ZERO}\n`);
   assert.strictEqual(ok.code, 0, ok.out + ok.err);
   assert.match(ok.out, /no remote's tracking refs \("origin" pushes to another address than it fetches from/);
+});
+
+test('an address given for one push is the one that counts: a real push through the hook reads a new branch whole when it goes elsewhere', () => {
+  const dir = repo([{ 'k.txt': `${KEY}\n` }, { 'k.txt': null }]);
+  const [home, other] = ['home.git', 'other.git'].map((name) => {
+    const bare = path.join(fs.mkdtempSync(path.join(SANDBOX, 'secret-gate-')), name).replace(/\\/g, '/');
+    made.push(path.dirname(bare));
+    fs.cpSync(INIT_TEMPLATE, bare, { recursive: true });
+    git(bare, 'config', 'receive.denyCurrentBranch', 'ignore');
+    return bare;
+  });
+  git(dir, 'remote', 'add', 'origin', home);
+  git(dir, 'push', '-q', 'origin', 'main'); // no hook yet: the first repository holds the commit with the key
+  fs.mkdirSync(path.join(dir, 'hooks'));
+  fs.writeFileSync(path.join(dir, 'hooks', 'pre-push'), '#!/bin/sh\nnode scripts/secret-gate.mjs --pre-push "--remote=$1" "--url=$2" || exit 1\n', { mode: 0o755 });
+  git(dir, 'config', 'core.hooksPath', 'hooks');
+  git(dir, 'checkout', '-q', '-b', 'work');
+  git(dir, 'commit', '-q', '--allow-empty', '-m', 'work');
+  const push = (branch, ...conf) => {
+    const r = spawnSync('git', [...GIT_IDENTITY, '-C', dir, ...conf, 'push', 'origin', `work:refs/heads/${branch}`], { encoding: 'utf8', timeout: 120000, env: gitEnv() });
+    return { code: r.status, out: r.stdout + r.stderr };
+  };
+  const has = (bare, branch) => git(bare, 'for-each-ref', `refs/heads/${branch}`) !== '';
+  const usual = push('one');
+  assert.strictEqual(usual.code, 0, 'to the usual address only the new commit is read: ' + usual.out);
+  assert.match(usual.out, /new commits measured against "origin"'s tracking refs/);
+  assert.doesNotMatch(usual.out, /configured addresses/);
+  for (const [i, conf] of [['-c', `remote.origin.pushurl=${other}`], ['-c', `url.${other}.pushInsteadOf=${home}`]].entries()) {
+    const r = push('two' + i, ...conf);
+    assert.notStrictEqual(r.code, 0, conf[1] + ': ' + r.out);
+    assert.match(r.out, /pushed [0-9a-f]{12} "k\.txt":1 aws-access-key-id/);
+    assert.match(r.out, /because this push goes to another address than "origin" fetches from, so its tracking refs do not say what the repository there holds/);
+    assert.ok(!r.out.split('\n').some((l) => l.includes('SECRETS') && l.includes('other.git')), 'the gate does not print the address: ' + r.out);
+    assert.ok(!has(other, 'two' + i), 'nothing reached the other repository');
+  }
+  const same = push('three', '-c', `remote.origin.pushurl=${home}`);
+  assert.strictEqual(same.code, 0, 'the same address in as many words: ' + same.out);
+  git(dir, 'remote', 'set-url', 'origin', other); // the refs of the first repository stay
+  const moved = push('four');
+  assert.notStrictEqual(moved.code, 0, moved.out);
+  assert.match(moved.out, /because the address of "origin" was changed after its tracking refs were fetched/);
+  assert.ok(!has(other, 'four'), 'nothing reached the other repository');
+});
+
+test('a remote pointed at another address after its refs were fetched measures nothing until it is made again; the first run in a clone, a commit\'s included, keeps the address', () => {
+  const history = [{ 'k.txt': `${KEY}\n` }, { 'k.txt': null }, { 'b.txt': 'two\n' }];
+  const A = 'https://user:pw' + '@example.invalid/team/p.git', B = 'https://example.invalid/new/p.git', C = 'https://example.invalid/Team/p.git';
+  const fetched = (dir, name = 'origin') => git(dir, 'update-ref', `refs/remotes/${name}/main`, git(dir, 'rev-parse', 'HEAD~1'));
+  const push = (dir, url, name = 'origin') => run(dir, ['--pre-push', `--remote=${name}`, `--url=${url}`], `refs/heads/main ${git(dir, 'rev-parse', 'HEAD')} refs/heads/main ${ZERO}\n`);
+  const refused = (r) => {
+    assert.strictEqual(r.code, 1, r.out + r.err);
+    assert.match(r.out, /pushed [0-9a-f]{12} "k\.txt":1 aws-access-key-id/);
+    assert.match(r.out, /because the address of "\w+" was changed after its tracking refs were fetched, so its tracking refs do not say what the repository there holds: .*give the address you push to a remote of its own/);
+    assert.doesNotMatch(r.out + r.err, /invalid/, 'no address is printed');
+  };
+  const dir = repo(history);
+  git(dir, 'remote', 'add', 'origin', A);
+  assert.strictEqual(run(dir).code, 0);
+  assert.doesNotMatch(git(dir, 'config', '--local', '--list'), /secretgateaddress/, 'nothing is kept before there are refs to speak of');
+  fetched(dir);
+  assert.strictEqual(run(dir).code, 0, 'the run at a commit keeps the address');
+  assert.match(git(dir, 'config', '--local', '--get', 'remote.origin.secretgateaddress'), /^[0-9a-f]{64}$/, 'as a digest: an address can hold a password');
+  assert.strictEqual(push(dir, A).code, 0);
+  git(dir, 'remote', 'set-url', 'origin', C); // another case is another text
+  refused(push(dir, C));
+  git(dir, 'remote', 'set-url', 'origin', B);
+  refused(push(dir, B));
+  refused(push(dir, B)); // the first refusal does not settle it
+  git(dir, 'remote', 'set-url', 'origin', A);
+  refused(push(dir, A)); // back at the first address the refs may be a mixture
+  git(dir, 'remote', 'rename', 'origin', 'old');
+  refused(push(dir, A, 'old')); // a new name brings the refs along, and what was kept
+  git(dir, 'remote', 'remove', 'old');
+  git(dir, 'remote', 'add', 'old', B);
+  fetched(dir, 'old');
+  assert.strictEqual(push(dir, B, 'old').code, 0, 'removed, added and fetched again: only the new commit is read');
+  // refs that are gone can mislead no one: the next fetch counts again
+  git(dir, 'remote', 'set-url', 'old', A);
+  git(dir, 'update-ref', '-d', 'refs/remotes/old/main');
+  assert.strictEqual(run(dir).code, 0);
+  fetched(dir, 'old');
+  assert.strictEqual(push(dir, A, 'old').code, 0);
+  // a change seen only by a run at a commit is kept as one too
+  git(dir, 'remote', 'set-url', 'old', B);
+  assert.strictEqual(run(dir).code, 0);
+  git(dir, 'remote', 'set-url', 'old', A);
+  refused(push(dir, A, 'old'));
+});
+
+test('a digest that cannot be kept fails the run and says what to do, never a pass that forgets it', () => {
+  const dir = repo([{ 'a.txt': 'one\n' }]);
+  git(dir, 'remote', 'add', 'origin', 'https://example.invalid/p.git');
+  git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  fs.writeFileSync(path.join(dir, '.git', 'config.lock'), ''); // git's own lock: no other write to the config goes through
+  const r = run(dir);
+  assert.strictEqual(r.code, 1, r.out);
+  assert.match(r.out, /digest could not be kept in this clone's config .*make \.git\/config writable and run it again/);
+  fs.rmSync(path.join(dir, '.git', 'config.lock'));
+  assert.strictEqual(run(dir).code, 0);
+});
+
+test('the address of this push decides over the configured ones, and a run that is handed none says so', () => {
+  const dir = repo([{ 'k.txt': `${KEY}\n` }, { 'k.txt': null }, { 'b.txt': 'two\n' }]);
+  const at = 'https://example.invalid/team/p.git';
+  git(dir, 'remote', 'add', 'origin', at);
+  git(dir, 'update-ref', 'refs/remotes/origin/main', git(dir, 'rev-parse', 'HEAD~1'));
+  const line = `refs/heads/main ${git(dir, 'rev-parse', 'HEAD')} refs/heads/main ${ZERO}\n`;
+  const gate = (...flags) => run(dir, ['--pre-push', '--remote=origin', ...flags], line);
+  for (const flags of [[], ['--url=']]) {
+    const r = gate(...flags);
+    assert.strictEqual(r.code, 0, r.out);
+    assert.match(r.out, /"origin"'s tracking refs \(by its configured addresses: the hook handed over no address for this push\)/);
+  }
+  git(dir, 'config', 'remote.origin.pushurl', at);
+  git(dir, 'config', '--add', 'remote.origin.pushurl', 'https://example.invalid/mirror/p.git');
+  assert.strictEqual(gate(`--url=${at}`).code, 0, 'git calls the hook once for each address, and this call is for the one it fetches from');
+  assert.strictEqual(gate('--url=https://example.invalid/mirror/p.git').code, 1);
+  assert.strictEqual(gate().code, 1);
+});
+
+test('a run that names no remote reads a new branch whole when an address was handed over, or when any remote was moved; with neither, every remote still counts', () => {
+  const dir = repo([{ 'k.txt': `${KEY}\n` }, { 'k.txt': null }, { 'b.txt': 'two\n' }]);
+  git(dir, 'remote', 'add', 'origin', 'https://example.invalid/p.git');
+  git(dir, 'update-ref', 'refs/remotes/origin/main', git(dir, 'rev-parse', 'HEAD~1'));
+  const line = `refs/heads/main ${git(dir, 'rev-parse', 'HEAD')} refs/heads/main ${ZERO}\n`;
+  const gate = (...flags) => run(dir, ['--pre-push', ...flags], line);
+  assert.strictEqual(gate().code, 0, 'by hand, nothing moved');
+  const there = gate('--url=https://example.invalid/p.git');
+  assert.strictEqual(there.code, 1, there.out);
+  assert.match(there.out, /because the push names a URL, not a configured remote: /);
+  git(dir, 'remote', 'set-url', 'origin', 'https://example.invalid/other.git');
+  const moved = gate();
+  assert.strictEqual(moved.code, 1, moved.out);
+  assert.match(moved.out, /because the address of "origin" was changed after its tracking refs were fetched, /);
+});
+
+test('a remote whose refs lie among those of the remote pushed to: the branch is read whole', () => {
+  const dir = repo([{ 'k.txt': `${KEY}\n` }, { 'k.txt': null }, { 'b.txt': 'two\n' }]);
+  git(dir, 'config', 'remote.team.url', 'https://example.invalid/p.git');
+  git(dir, 'update-ref', 'refs/remotes/team/fork/main', git(dir, 'rev-parse', 'HEAD~1'));
+  const line = `refs/heads/main ${git(dir, 'rev-parse', 'HEAD')} refs/heads/main ${ZERO}\n`;
+  assert.strictEqual(run(dir, ['--pre-push', '--remote=team'], line).code, 0, 'a branch named fork/main of the one remote');
+  git(dir, 'config', 'remote.team/fork.url', 'https://example.invalid/fork.git');
+  const r = run(dir, ['--pre-push', '--remote=team'], line);
+  assert.strictEqual(r.code, 1, r.out);
+  assert.match(r.out, /because another remote's tracking refs lie among those of "team", /);
 });
 
 test('a refusal over the whole history says that it read it, why, and how to have only the new commits read; it never names a way past the gate', () => {
@@ -2253,7 +2400,7 @@ test('a refusal over the whole history says that it read it, why, and how to hav
   git(dir, 'update-ref', 'refs/remotes/origin/main', git(dir, 'rev-parse', 'HEAD~1'));
   const through = run(dir, ['--pre-push', '--remote=origin'], fresh);
   assert.strictEqual(through.code, 0, through.out + through.err);
-  assert.match(through.out, /1 commit\(s\) with their messages.*measured against "origin"'s tracking refs$/m);
+  assert.match(through.out, /1 commit\(s\) with their messages.*measured against "origin"'s tracking refs \(by its configured addresses[^)]*\)$/m);
   // a refusal over new commits alone does not say it
   fs.writeFileSync(path.join(dir, 'n.txt'), `${KEY}\n`);
   git(dir, 'add', '-A');

@@ -152,9 +152,9 @@ test('private-working pre-push refuses (exit 1) and names scripts/gate.mjs when 
 // UMB-232 (P-4, the Bankfire head via the LLM chief): the hook passes the gate what git hands it -- the remote name
 // as $1 and the pushed refs on stdin -- so a gate can scan the added lines of the push and judge a new branch
 // against the right remote. Bankfire carried it as a named divergence; the template now carries it.
-test('private-working pre-push runs the gate with --pre-push and --remote=$1 (RED before UMB-232)', () => {
+test('private-working pre-push runs the gate with --pre-push, --remote=$1 and --url=$2', () => {
   const hook = fs.readFileSync(PW_PREPUSH, 'utf8');
-  assert.match(hook, /^node "\$gate" --pre-push "--remote=\$1" \|\| \{$/m);
+  assert.match(hook, /^node "\$gate" --pre-push "--remote=\$1" "--url=\$2" \|\| \{$/m);
 });
 
 test('private-working template ships the canonical .gitattributes, byte-identical to published-code\'s (UMB-232)', () => {
@@ -2080,7 +2080,7 @@ const readText = (rel) => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'u
 // The canon secret gate keeps GIT_INDEX_FILE BY DESIGN (commit mode reads the commit's own index, which a hook names through that variable), and GIT_INDEX_FILE is outside the three
 // GIT_ names the rule allows, so its two git spawns are findings the census is right to give. It is the ONE pinned carrier, at this blob; any edit spends the pin. The Bankfire source test was
 // the second until Bankfire returned gitEnv()'s literal alone (bd328f2e, 2026-10-09): it now passes the census with no pin, like the gate test.
-const GATE_PIN = { rel: 'scripts/secret-gate.mjs', blob: '8581e10386476c296fa01bd349d8e55acbe10a85', why: 'canon secret gate: keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (its gitEnv() copies process.env minus the other GIT_ names); the census counts gitIn\'s execFileSync, the one finding, and the streamed cat-file child (started by spawn, which the census does not count, its rule 5) takes the same gitEnv()' };
+const GATE_PIN = { rel: 'scripts/secret-gate.mjs', blob: '540af4aea40626349747bf961aa6ca9a25dbce13', why: 'canon secret gate: keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (its gitEnv() copies process.env minus the other GIT_ names); the census counts gitIn\'s execFileSync, the one finding, and the streamed cat-file child (started by spawn, which the census does not count, its rule 5) takes the same gitEnv()' };
 
 test('the canon secret-gate test passes the canon census with no pin: it builds every git environment from named keys, in all three places it lives -- RED before 08d D3', () => {
   for (const dir of CARRIER_DIRS) {
@@ -2151,12 +2151,12 @@ test('the canon release-notes.mjs and its test (the list\'s P1 and P2) read clea
   }
 });
 
-test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob fd41e7e2; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
+test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob 3182a083; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
   for (const name of ['secret-scan.test.mjs', 'secret-gate.test.mjs', 'secret-gate.mjs']) {
     const blobs = CARRIER_DIRS.map((d) => gitBlobId(readText(`${d}/${name}`)));
     assert.equal(new Set(blobs).size, 1, `${name} differs between the three places: ${blobs.join(' ')}`);
   }
-  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('fd41e7e2'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
+  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('3182a083'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
 });
 
 test('the public hooks say what the secret scan does NOT catch, including a token header with a scheme word: the answer to CoalMine LOW-1 -- the scan-limit sentence', () => {
@@ -2724,7 +2724,7 @@ const CHILD_ENV_PINS = [];
 // a count never falls because the census was made to read more as `ok`. 2026-12-04l (UMB4-192): the counts of four files moved UP, by 7 calls on the tree it was measured on (the map below is the tree's own reading, re-measured at each rebase): a key whose folder name the
 // file did not make (a parameter, a name destructured from an object, a name a helper returns) was read `ok` and is `unread`; the whole-question read above still finds nothing. 2026-12-06: `scripts/skeleton-check.test.mjs` moved UP by 1 (8 to 9), the one new call being the control that a workflow with no concurrency group is the whole reason a run over the shared room exits 1; its environment is `sandboxEnv`, as its neighbours' are. 2026-12-17: the overlay's `wave-run.test.mjs` moved UP by 1 (39 to 40), the one new call being the run whose slow test is read; its literal writes the five keys last, and it is `unread` because no `runWaves` call of that file is proved. Why they stand, by file group:
 //   the scanner family (secret-gate and secret-scan tests, here and in the two templates): carried from the scanner canon and not changed here; their environments are built by
-//   gitEnv(), gateEnv() and childEnv(), and the last two write the caller's object after the keys;
+//   gitEnv(), gateEnv() and childEnv(), and the last two write the caller's object after the keys. The gate test moved UP by 1 on 2026-12-23 (24 to 25, in all three copies): a real `git push` through the hook, under `gitEnv()`; and the copies test by 1 (1 to 2), its git calls through each stopped hook, under `sandboxEnv`;
 //   decide-upload, prune-release-zips, release-notes and verify-release-shape: a childEnv that lets a case override a sandbox key it names in `allow`, refused at run time otherwise;
 //   every other file: an environment held in a name, built by a helper of the file, or spread, which is sandboxed by its own test and not by a shape the census proves.
 const CHILD_ENV_UNREAD = {
@@ -2733,12 +2733,12 @@ const CHILD_ENV_UNREAD = {
   'scripts/gate-test-run.test.mjs': 9,
   'scripts/new-repo.test.mjs': 1,
   'scripts/overlay-entry-guards.test.mjs': 2,
-  'scripts/secret-gate.test.mjs': 24,
-  'scripts/secret-scan-copies.test.mjs': 1,
+  'scripts/secret-gate.test.mjs': 25,
+  'scripts/secret-scan-copies.test.mjs': 2,
   'scripts/secret-scan.test.mjs': 10,
   'scripts/skeleton-check.test.mjs': 9,
   'scripts/template-workflows.test.mjs': 9,
-  'templates/article/scripts/secret-gate.test.mjs': 24,
+  'templates/article/scripts/secret-gate.test.mjs': 25,
   'templates/article/scripts/secret-scan.test.mjs': 10,
   'templates/overlay-coal-skill/scripts/build-claude-ai-zips.test.mjs': 14,
   'templates/overlay-coal-skill/scripts/configure.test.mjs': 5,
@@ -2749,7 +2749,7 @@ const CHILD_ENV_UNREAD = {
   'templates/overlay-coal-skill/scripts/verify-release-shape.test.mjs': 1,
   'templates/overlay-llm-deploy/scripts/post-deploy-check.test.mjs': 2,
   'templates/published-code/scripts/front-door-links.test.mjs': 9,
-  'templates/published-code/scripts/secret-gate.test.mjs': 24,
+  'templates/published-code/scripts/secret-gate.test.mjs': 25,
   'templates/published-code/scripts/secret-scan.test.mjs': 10,
 };
 function childEnvFiles() {

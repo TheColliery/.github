@@ -53,6 +53,48 @@ test('every named pattern fires on its own runtime-assembled sample, and names o
   }
 });
 
+// An open run with a floor keeps an entry a character on the engine's stack, full between 5 and 6 million of them, so one long run stopped the whole scan with a RangeError
+// and no finding to name.
+const RUN_6M = 'aB1'.repeat(2 << 20);
+const longRuns = () => {
+  const ghs = 'gh' + 's_', pem = '-'.repeat(5) + 'BEGIN ' + 'PRIVATE KEY' + '-'.repeat(5);
+  return [
+    ['a.txt', 'github-token', ghs], ['a.txt', 'gitlab-pat', 'gl' + 'pat-'], ['a.txt', 'square-access-token', 'sq0' + 'atp-'], ['a.txt', 'square-oauth-secret', 'sq0' + 'csp-'],
+    ['a.txt', 'anthropic-api-key', 'sk' + '-ant-'], ['a.txt', 'cloudflare-api-token', 'cf' + 'k_'], ['a.txt', 'openai-style-api-key', 'sk' + '-proj-'], ['a.txt', 'slack-token', 'xo' + 'xb-'],
+    ['a.txt', 'stripe-live-key', 'sk' + '_live_'], ['a.txt', 'age-secret-key', 'AGE-SECRET-' + 'KEY' + '-1', 'QPZ'.repeat(2 << 20)], ['a.txt', 'bip32-private-key', 'x' + 'prv'],
+    ['a.txt', 'nostr-secret-key', 'nsec' + '1', 'qpz'.repeat(2 << 20)],
+    ['a.json', 'jwk-private-key', '{"kty":"EC","' + 'd":"', RUN_6M, '"}'], ['a.json', 'jwk-private-key', '{"kty":"oct","' + 'k":"', RUN_6M, '"}'],
+    ['a.json', 'jwk-private-key', '{"kty":"oct","note":"', 'a b '.repeat(3 << 20), '","' + 'k":"' + 'A1b2_-'.repeat(8) + '"}'], // a long string beside the key
+    ['a.js', 'jwk-private-key', '{kty: "oct", x: ', RUN_6M, ', "' + 'k": "' + 'A1b2_-'.repeat(8) + '"}'], // a long bare word beside it
+    ['a.txt', 'private-key-pem', pem + '\n'], ['a.txt', 'private-key-pem', pem + '\n', '//' + RUN_6M],
+    ['.netrc', 'netrc-password', 'machine h login u password ', RUN_6M + RUN_6M], ['.netrc', 'netrc-password', 'machine h login u password "', 'a b '.repeat(3 << 20), '"'],
+    ['.netrc', 'netrc-password', 'machine h login u password "a"'], ['.netrc', 'netrc-password', 'machine h login u password <a>'],
+  ].map(([file, pattern, head, run = RUN_6M, tail = '']) => ({ file, pattern, line: head + run + tail }));
+};
+test('a run of six million characters does not stop the scan: each key is found in a text, and in what a push adds', () => {
+  for (const { file, pattern, line } of longRuns()) {
+    const hits = scanText(line, file);
+    assert.deepStrictEqual(hits.map((h) => h.pattern), [pattern], `${file}: ${line.slice(0, 40)}`);
+    const n = line.split('\n').length;
+    const pushed = scanPatch(`diff --git a/${file} b/${file}\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1,${n} @@\n+${line.split('\n').join('\n+')}\n`);
+    assert.deepStrictEqual(pushed.map((h) => [h.pattern, h.fp]), hits.map((h) => [h.pattern, h.fp]), `pushed: ${line.slice(0, 40)}`);
+  }
+});
+test('the floor of each open run holds in the text reading: one character fewer is not a key', () => {
+  const rows = [['github-token', 'gh' + 's_', 100, 'aB.'], ['gitlab-pat', 'gl' + 'pat-', 20], ['square-access-token', 'sq0' + 'atp-', 22], ['square-oauth-secret', 'sq0' + 'csp-', 43], ['anthropic-api-key', 'sk' + '-ant-', 32],
+    ['cloudflare-api-token', 'cf' + 'k_', 41], ['openai-style-api-key', 'sk' + '-', 32], ['slack-token', 'xo' + 'xb-', 10], ['stripe-live-key', 'sk' + '_live_', 24]];
+  for (const [name, head, floor, run = 'aB1'] of rows) {
+    const of = (n) => scanText(head + run.repeat(40).slice(0, n), 'a.txt').map((h) => h.pattern);
+    assert.deepStrictEqual([of(floor), of(floor - 1)], [[name], []], name);
+  }
+});
+test('a run of six million characters in a file named as a binary is found whole, and one past the most a search reads is the incomplete outcome', () => {
+  const token = 'gh' + 's_' + RUN_6M;
+  const of = (key) => scanLib.spelledHits(Buffer.concat([Buffer.from([0, 1, 2]), Buffer.from(key), Buffer.from([0, 1, 2])]), 'a.bin', { plain: true }).map((h) => [h.pattern, h.fp]);
+  assert.deepStrictEqual(of(token), [['github-token', fingerprint('a.bin', 'github-token', token)]]);
+  assert.deepStrictEqual(of(token + RUN_6M).map(([pattern]) => pattern), [scanLib.SPELL_INCOMPLETE]);
+});
+
 test('prose that names a prefix is not a hit', () => {
   for (const line of [
     'AWS keys start with the access-key prefix; GitHub tokens start with gh and an underscore',
@@ -2289,6 +2331,20 @@ test('a JWK member name written with an escape is read as the name it is; an esc
   // the push reads it as the tree does
   const text = `{"${E}u006bty": "EC", ${d}}`;
   assert.deepStrictEqual(scanPatch(added('a.json', 1, text)).map((h) => h.fp), scanText(text, 'a.json').map((h) => h.fp));
+});
+
+test('a "kty" that a brace in single quotes or in a comment moved into an object of its own still speaks for the members beside it', () => {
+  const v = `"${pickFrom(B64URL_ALPHA, 43)}"`, of = (text) => scanText(text, 'a.js').map((h) => h.pattern), q = "'";
+  for (const [type, name] of [['EC', 'd'], ['oct', 'k']]) {
+    const member = `"${name}": ${v}`, kty = `"kty": "${type}"`;
+    for (const text of [
+      `{ ${q}x${q}: ${q}{${q}, ${kty} /* } */, ${member} }`, `{ ${member}, ${q}x${q}: ${q}{${q}, ${kty} /* } */ }`, `{ ${q}x${q}: ${q}{{${q}, ${kty} /* }} */, ${member} }`,
+      `{\n  // {\n  ${kty}, // }\n  ${member}\n}`,
+    ]) assert.deepStrictEqual(of(text), ['jwk-private-key'], text.replace(v, 'v'));
+  }
+  // the member next to it only: a value in another object of the file is none of its business, nor is an object around one with a public key
+  assert.deepStrictEqual(of(`{"jwk": {"kty": "EC", "x": "a"}, "other": {"d": ${v}}}`), []);
+  assert.deepStrictEqual(of(`{"jwk": {"kty": "EC", "x": "a"}}\n{"d": ${v}}`), []);
 });
 
 test('a "d" in an object with no "kty" is a private key when another JWK member or a spread stands in that object, or a sign of a JWK around it', () => {

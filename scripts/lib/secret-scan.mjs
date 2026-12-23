@@ -496,7 +496,10 @@ function genericValues(line) {
 
 // ---------------------------------------------------------------- SCANNING
 // Global copies of the patterns, so a line is searched for EVERY match, not only the first.
-const GLOBAL = PATTERNS.map((p) => ({ ...p, re: new RegExp(p.re.source, `${p.re.flags}g`) }));
+// An open run with a floor (`[...]{20,}`) keeps an entry a character on the engine's stack, which is full between 5 and 6 million (measured on Node 26): one longer run threw,
+// and the gate refused with no finding to name. The same run written `[...]{20}[...]*` matches the same text and keeps none, so every open run is read in that spelling.
+const openRuns = (source) => source.replace(/(\[(?:[^\]\\]|\\.)*\])\{(\d+),\}/g, '$1{$2}$1*');
+const GLOBAL = PATTERNS.map((p) => ({ ...p, re: new RegExp(openRuns(p.re.source), `${p.re.flags}g`) }));
 
 // PRIVATE: the only place a matched value exists. It never leaves this module; callers get a
 // pattern name and a fingerprint.
@@ -587,7 +590,7 @@ function readKeepingBytes(bytes, read) {
 // they stand. A pushed hunk can hold a marker and not the body under it, so the push takes such a hit's fingerprint from the committed file
 // (markerFingerprints).
 const MARKERS = new Set(['private-key-pem', 'putty-private-key', 'ssh2-private-key', 'gnupg-private-key', 'private-key-pem-base64', 'pkcs12-key-store-base64']);
-const BODY_RUN = /[A-Za-z0-9+/]{16,}/g;
+const BODY_RUN = /[A-Za-z0-9+/]{16}[A-Za-z0-9+/]*/g; // no `{16,}`: openRuns says why
 const BODY_FIELD = /^[\s>#*|]*(?:Proc-Type|DEK-Info|Encryption|Comment|Subject|Version|Hash|Charset|MessageID|(?:Public|Private)-Lines|Private-MAC|Key-Derivation|Argon2-[A-Za-z]+|Created|Key):/;
 const BODY_BLANK = /^[\s>#*|/]*$/;
 // The base64 runs a line gives to a body, or null when it does not read as one.
@@ -637,7 +640,7 @@ function markerBodies(lines, found, raw) {
 // (the one escape a bare name can hold), could spell any name, so its object is not seen whole. Any other backslash outside double quotes (a regular
 // expression, a path) says nothing.
 const JWK_NAME = /"(?:\\?[dk]|\\(?:u00|u\{0{0,4}|x)6[4bB]\}?)"[ \t]*(?::|$)/; // "d" or "k" in every spelling the reader decodes: without one there is nothing to judge
-const JWK_TOKEN = /"((?:[^"\\]|\\.)*)"?|\w+|\\u(?:[0-9a-fA-F]{4}|\{[0-9a-fA-F]+\})|\.{3}|\*\*|[^\s\w]/g;
+const JWK_TOKEN = /"([^"\\]*(?:\\.[^"\\]*)*)"?|\w+|\\u(?:[0-9a-fA-F]{4}|\{[0-9a-fA-F]+\})|\.{3}|\*\*|[^\s\w]/g;
 const JWK_SIGN = new Set(['crv', 'dp', 'dq', 'qi']);
 const JWK_LETTER = new Set(['x', 'y', 'n', 'e', 'p', 'q']); // everyday words, so only as a name
 const JWK_MIN = { d: 40, k: 22 };
@@ -660,11 +663,14 @@ function jwkMembers(lines, found) {
   const inner = []; // the "d" of every closed object with no sign of its own: an object around it may still hold one
   const settle = (o, closed) => {
     const sign = o.kty || o.odd || (o.near && o !== stack[0]);
-    for (const h of o.d) if (closed && !sign) inner.push(h); else report(h);
+    for (const h of o.d) if (closed && !sign && !o.hasKty) inner.push(h); else report(h);
     if (sign) inner.splice(o.from).forEach(report);
-    if (o.oct || (o.odd && !o.kty)) o.k.forEach(report);
+    if (o.oct || o.hasOct || (o.odd && !o.kty)) o.k.forEach(report);
+    // A brace in single quotes or in a comment can open an object that is none and take the "kty" with it, so a member beside such an object is judged with it
+    const around = stack[stack.length - 1];
+    if (closed) { around.hasKty ||= o.kty || o.hasKty; around.hasOct ||= o.oct || o.hasOct; }
   };
-  const open = () => ({ kty: false, oct: false, odd: false, near: false, from: inner.length, d: [], k: [] });
+  const open = () => ({ kty: false, oct: false, odd: false, near: false, hasKty: false, hasOct: false, from: inner.length, d: [], k: [] });
   const stack = [open()]; // the first is what stands outside every object seen to open
   let last = null, name = null; // the string just read, and the name whose value comes next, each { text, i, at }
   let word = ''; // the token before this one, a string by its text
@@ -789,7 +795,7 @@ const netrcWord = (w) => [...w].map((c) => `\\\\?${c}`).join('');
 const NETRC_KEYWORDS = `(?:${['machine', 'login', 'password', 'account', 'default', 'macdef'].map(netrcWord).join('|')})`;
 // before each character inside a bracketed placeholder: not a space that opens a whole-word keyword (the bound keeps each attempt at 200 steps)
 const NETRC_IN = `(?!\\s"?${NETRC_KEYWORDS}"?\\s)`;
-const NETRC_VALUE = `"(?:[^"\\\\]|\\\\(?:.|$))*(?:"\\S*)?|(?:\\$?\\{\\{(?:${NETRC_IN}(?:[^}]|\\}(?!\\}))){0,200}\\}\\}|<(?:${NETRC_IN}[^<>]){0,200}>|\\[(?:${NETRC_IN}[^\\]]){0,200}\\])\\S*|(?:\\\\.|\\S)+`;
+const NETRC_VALUE = `"[^"\\\\]*(?:\\\\(?:.|$)[^"\\\\]*)*(?:"\\S*)?|(?:\\$?\\{\\{(?:${NETRC_IN}(?:[^}]|\\}(?!\\}))){0,200}\\}\\}|<(?:${NETRC_IN}[^<>]){0,200}>|\\[(?:${NETRC_IN}[^\\]]){0,200}\\])\\S*|(?=\\S)[^\\s\\\\]*(?:\\\\.?[^\\s\\\\]*)*`;
 const NETRC_VALUE_AT = new RegExp(NETRC_VALUE, 'iy'); // a password's value, from its first character; a keyword in any case ends a bracket
 // every `password` token with a token after it, wherever it stands: bare or alone between two quotes, a quote glued before it or none
 const NETRC_PW = `(?<![^\\s"])(?:${netrcWord('password')}|"${netrcWord('password')}")`;
@@ -885,7 +891,7 @@ const SPELLINGS = [
 // The PLAIN spelling: one byte a character, no NUL between, so a provider key written as ordinary ASCII. Searched only where a caller asks for it
 // ({ plain: true } to spelledHits or spelledProbe), for a file named as a binary whose bytes read as binary, where the key would otherwise pass unseen
 // (the binary-named case); the canon's scripts/secret-gate.mjs asks for it there. A run is WIDE_MIN_NULS or more printable characters, the floor of the wide spellings: no key the patterns accept is shorter (the shortest is 15). A key glued to a word character is refused by the start guard, as in text, so a length byte written as a letter hides the key. Limit: a key-shaped body of about 7 MiB or more throws RangeError in spelledHits (the 8 MiB cap holds twice the characters in this spelling), and a caller that asked for it must then fail closed.
-const PLAIN_SPELLING = { re: new RegExp(`${SPELL_CH}{${WIDE_MIN_NULS},}`, 'g'), w: 1, lead: 0 };
+const PLAIN_SPELLING = { re: new RegExp(`${SPELL_CH}{${WIDE_MIN_NULS}}${SPELL_CH}*`, 'g'), w: 1, lead: 0 };
 const PLAIN_SPELLINGS = [...SPELLINGS, PLAIN_SPELLING];
 // The literal every match of each pattern holds (the STRAY NUL reading asks it of a line too), by pattern name (split like the patterns, so this file holds no key-shaped text). A run without any of
 // them is skipped before the patterns run: most wide runs in a binary are its own strings. A pattern with no entry here turns the skip off for every
