@@ -115,6 +115,13 @@ test('a hook\'s second run over the same tree runs no file and says so; a failin
   assert.match(run(dir, ['good.test.mjs', 'env.test.mjs'], { ...hook, OWED_TESTS_ONLY: '' }).stdout, /pass 2$/m, 'by hand it runs');
 });
 
+test('a runner child that ends on a code of its own is answered as 1, never handed on: a hook\'s reader may keep only a part of a larger code', () => {
+  const dir = scratchRepo();
+  fs.writeFileSync(path.join(dir, 'nine.cjs'), "if (process.execArgv.includes('--test')) process.exit(9);\n");
+  const r = run(dir, ['good.test.mjs'], { NODE_OPTIONS: '--require ./nine.cjs' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+});
+
 test('both git hooks run the suite through the runner, and still name every test file twice (the roster)', () => {
   for (const h of ['pre-commit', 'pre-push']) {
     const t = fs.readFileSync(path.join(ROOT, '.githooks', h), 'utf8');

@@ -2343,6 +2343,34 @@ test('the address of this push decides over the configured ones, and a run that 
   assert.strictEqual(gate().code, 1);
 });
 
+test('a run that names no remote reads a new branch whole when an address was handed over, or when any remote was moved; with neither, every remote still counts', () => {
+  const dir = repo([{ 'k.txt': `${KEY}\n` }, { 'k.txt': null }, { 'b.txt': 'two\n' }]);
+  git(dir, 'remote', 'add', 'origin', 'https://example.invalid/p.git');
+  git(dir, 'update-ref', 'refs/remotes/origin/main', git(dir, 'rev-parse', 'HEAD~1'));
+  const line = `refs/heads/main ${git(dir, 'rev-parse', 'HEAD')} refs/heads/main ${ZERO}\n`;
+  const gate = (...flags) => run(dir, ['--pre-push', ...flags], line);
+  assert.strictEqual(gate().code, 0, 'by hand, nothing moved');
+  const there = gate('--url=https://example.invalid/p.git');
+  assert.strictEqual(there.code, 1, there.out);
+  assert.match(there.out, /because the push names a URL, not a configured remote: /);
+  git(dir, 'remote', 'set-url', 'origin', 'https://example.invalid/other.git');
+  const moved = gate();
+  assert.strictEqual(moved.code, 1, moved.out);
+  assert.match(moved.out, /because the address of "origin" was changed after its tracking refs were fetched, /);
+});
+
+test('a remote whose refs lie among those of the remote pushed to: the branch is read whole', () => {
+  const dir = repo([{ 'k.txt': `${KEY}\n` }, { 'k.txt': null }, { 'b.txt': 'two\n' }]);
+  git(dir, 'config', 'remote.team.url', 'https://example.invalid/p.git');
+  git(dir, 'update-ref', 'refs/remotes/team/fork/main', git(dir, 'rev-parse', 'HEAD~1'));
+  const line = `refs/heads/main ${git(dir, 'rev-parse', 'HEAD')} refs/heads/main ${ZERO}\n`;
+  assert.strictEqual(run(dir, ['--pre-push', '--remote=team'], line).code, 0, 'a branch named fork/main of the one remote');
+  git(dir, 'config', 'remote.team/fork.url', 'https://example.invalid/fork.git');
+  const r = run(dir, ['--pre-push', '--remote=team'], line);
+  assert.strictEqual(r.code, 1, r.out);
+  assert.match(r.out, /because another remote's tracking refs lie among those of "team", /);
+});
+
 test('a refusal over the whole history says that it read it, why, and how to have only the new commits read; it never names a way past the gate', () => {
   const dir = repo([{ 'k.txt': `${KEY}\n` }, { 'k.txt': null }, { 'b.txt': 'two\n' }]);
   const tip = git(dir, 'rev-parse', 'HEAD');

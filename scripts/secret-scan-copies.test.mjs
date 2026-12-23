@@ -158,32 +158,35 @@ const HOOKS = ['', 'templates/published-code/', 'templates/article/', 'templates
 test('every hook starts with the trap, ends with the line only a finished gate prints, and lets no check pass by its place', () => {
   for (const rel of HOOKS) {
     const code = read(rel).trimEnd().split('\n').filter((l) => !l.startsWith('#') || l.startsWith('#!'));
-    assert.deepEqual(code.slice(0, 2), ['#!/bin/sh', "trap 'exit 1' TERM HUP INT"], rel);
+    assert.deepEqual(code.slice(0, 2), ['#!/bin/sh', `trap 'echo "\$(basename "\$0"): stopped from outside before the gate finished; this is refused" >&2; exit 1' HUP INT PIPE ALRM TERM USR1 USR2`], rel);
     assert.equal(code.at(-1), 'echo "$(basename "$0"): the gate finished, every check passed"', rel);
     const joined = code.join('\n').replace(/\\\n/g, ' ').split('\n').filter((l) => /^\s*(?:[A-Z_]+=1 )?node /.test(l));
     assert.ok(joined.length > 0 && joined.every((l) => /\|\| (exit 1|\{)$/.test(l)), rel + ': a check that fails stops the hook before its last line');
+    assert.ok(!code.some((l) => /\bexec\b|\bexit 0\b/.test(l)), rel + ': the shell stays to the end, and no way out passes by the last line');
   }
 });
 
 // The hook is stopped while its first check runs: the first `node` it calls is a stand-in that sends the signal and then ends well.
-for (const [rel, signal] of [...HOOKS.map((r) => [r, 'TERM']), ['.githooks/pre-push', 'HUP']]) {
-  test(`a gate that is stopped from outside refuses: ${rel}${signal === 'TERM' ? '' : ', the other way'}`, (t) => {
+for (const [rel, signal] of [...HOOKS.map((r) => [r, 'TERM']), ...['HUP', 'PIPE', 'ALRM', 'USR1', 'USR2'].map((s) => ['.githooks/pre-push', s])]) {
+  test(`a gate that is stopped from outside refuses: ${rel}${signal === 'TERM' ? '' : `, ${signal}`}`, (t) => {
     const box = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-stopped-'));
     MADE.push(box);
     const env = { ...sandboxEnv(box), PATH: path.join(box, 'bin') + path.delimiter + process.env.PATH, BOX: box.replaceAll('\\', '/') };
     const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd: path.join(box, 'w'), encoding: 'utf8', timeout: 60000, env });
     for (const d of ['bin', 'hooks', 'w/scripts']) fs.mkdirSync(path.join(box, d), { recursive: true });
-    fs.writeFileSync(path.join(box, 'bin', 'node'), `#!/bin/sh\nkill -${signal} "$PPID" && : > "$BOX/sent"\nsleep 0.3\nexit 0\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(box, 'bin', 'node'), `#!/bin/sh\n: > "$BOX/ran"\nkill -${signal} "$PPID" && : > "$BOX/sent"\nsleep 0.3\nexit 0\n`, { mode: 0o755 });
     fs.writeFileSync(path.join(box, 'w', 'scripts', 'gate.mjs'), '');
     for (const a of [['init', '-q', '-b', 'main', '.'], ['init', '-q', '--bare', '../to.git'], ['add', '-A'], ['commit', '-q', '-m', 'one']]) assert.equal(git(...a).status, 0, a.join(' '));
     const hook = path.basename(rel);
     fs.writeFileSync(path.join(box, 'hooks', hook), read(rel), { mode: 0o755 });
     git('config', 'core.hooksPath', '../hooks');
     const r = hook === 'pre-push' ? git('push', '../to.git', 'main') : git('commit', '-q', '--allow-empty', '-m', 'two');
+    assert.ok(fs.existsSync(path.join(box, 'ran')), 'the hook called its first check: ' + r.stdout + r.stderr);
     if (!fs.existsSync(path.join(box, 'sent'))) { t.skip(`the signal could not be sent here: ${r.stderr.slice(0, 200)}`); return; }
     const landed = hook === 'pre-push' ? git('--git-dir=../to.git', 'for-each-ref').stdout : git('log', '--format=%s').stdout.replace('one', '').trim();
     assert.equal(landed, '', 'nothing landed: ' + r.stdout + r.stderr);
     assert.notEqual(r.status, 0, r.stdout + r.stderr);
-    assert.doesNotMatch(r.stdout + r.stderr, /the gate finished/);
+    assert.doesNotMatch(r.stdout + r.stderr, /the gate finished,/);
+    assert.match(r.stderr, new RegExp(`${hook}: stopped from outside before the gate finished; this is refused`));
   });
 }

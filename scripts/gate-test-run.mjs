@@ -172,7 +172,7 @@ async function runInWaves(files, stop, emit, log) {
         emit(process.stderr, e.text, e.over);
         const rest = log.whole() ? 'all of it is in the log a failing run keeps' : 'there is no log to hold the rest';
         for (const s of [o, e]) if (s.over) emit(process.stderr, `gate-test-run: ${file} printed ${s.printed} bytes; only the newest ${s.shown} are shown here (${rest})\n`);
-        if (code === 0 && c !== 0) code = c === null ? 1 : c;
+        if (c !== 0) code = 1; // one failing answer of our own, never a child's raw code
         ended++;
         wake();
         resolve();
@@ -252,7 +252,7 @@ async function main(args) {
     ? `gate-test-run: this failing run's whole output is kept at ${keptAt}`
     : 'gate-test-run: there is no git directory here, so the output was not kept');
   if (why && why.sig) return 128 + why.num;
-  return code === 0 ? 1 : code; // a killed run exits non-zero too
+  return 1; // a killed run too
 }
 
 try { process.exitCode = await main(process.argv.slice(2)); } catch (e) { console.error(`gate-test-run: ${e && e.message ? e.message : e}`); process.exitCode = 1; }
