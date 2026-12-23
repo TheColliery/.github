@@ -167,7 +167,8 @@ test('every hook starts with the trap, ends with the line only a finished gate p
 });
 
 // The hook is stopped while its first check runs: the first `node` it calls is a stand-in that sends the signal and then ends well.
-for (const [rel, signal] of [...HOOKS.map((r) => [r, 'TERM']), ...['HUP', 'PIPE', 'ALRM', 'USR1', 'USR2'].map((s) => ['.githooks/pre-push', s])]) {
+// PIPE is asked of the commit hook: git itself ignores that one while a push hook runs, and a shell started so ignores it too, trap or not.
+for (const [rel, signal] of [...HOOKS.map((r) => [r, 'TERM']), ...['HUP', 'PIPE', 'ALRM', 'USR1', 'USR2'].map((s) => [`.githooks/${s === 'PIPE' ? 'pre-commit' : 'pre-push'}`, s])]) {
   test(`a gate that is stopped from outside refuses: ${rel}${signal === 'TERM' ? '' : `, ${signal}`}`, (t) => {
     const box = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-stopped-'));
     MADE.push(box);

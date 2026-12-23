@@ -408,7 +408,7 @@ test('a WAIT that arrives after the last running file has ended starts the next 
 // 1.C: a `node --test` process that dies by a signal has no exit code, and no code is not a pass. A fixture that kills only ITSELF never gets there: it runs in a
 // child of that process, which reports its death as exit 1. So the second fixture kills its parent, the process the runner started, and the last assertion
 // runs the same fixture against the line turned to 0, so that a fixture which stops reaching the line fails here instead of passing for nothing.
-const NO_CODE_LINE = 'code = c === null ? 1 : c;';
+const NO_CODE_LINE = 'if (c !== 0) code = 1;';
 test('a test run that dies by a signal fails the gate: exit 1 -- venue-only: a death by signal is observable on POSIX, so it skips visibly where it is not', (t) => {
   const w = laidOut(0);
   const { dir } = w;
@@ -422,7 +422,7 @@ test('a test run that dies by a signal fails the gate: exit 1 -- venue-only: a d
   }
   const source = fs.readFileSync(w.runner, 'utf8');
   assert.equal(source.split(NO_CODE_LINE).length, 2, 'the line that reads a missing exit code as a failure');
-  fs.writeFileSync(w.runner, source.replace(NO_CODE_LINE, 'code = c === null ? 0 : c;'));
+  fs.writeFileSync(w.runner, source.replace(NO_CODE_LINE, 'if (c) code = 1;'));
   assert.equal(runLaid(w, ['runkill.test.mjs']).status, 0, 'the second fixture reaches that line');
 });
 
