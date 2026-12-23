@@ -2443,15 +2443,11 @@ function withSettings(dir) {
   return dir;
 }
 for (const name of ['HOME', 'USERPROFILE', 'HOMEPATH', 'XDG_CONFIG_HOME']) {
-  test(`the gate: a home that is not an absolute path is not handed to git, an absolute one is: ${name}`, (t) => {
+  test(`the gate: a home that is not an absolute path is not handed to git, an absolute one is: ${name}`, () => {
     const dir = repo([{ 'a.txt': 'one\n' }]);
     const answers = (value) => { const r = run(dir, [], '', homes(name, value)); return r.code === 0; };
     const own = withSettings(fs.mkdtempSync(path.join(SANDBOX, 'home-')));
-    if (answers(own)) { // an absolute home is handed on as it is, so this git does not look under this name here
-      assert.ok(name !== 'HOME' && name !== 'XDG_CONFIG_HOME', 'every git looks there');
-      t.skip('this git does not look there on this system');
-      return;
-    }
+    assert.equal(answers(own), !(['HOME', 'XDG_CONFIG_HOME'].includes(name) || process.platform === 'win32'), 'an absolute home counts as before: the other names on Windows alone');
     withSettings(path.join(dir, 'relhome'));
     for (const value of ['relhome', './relhome']) assert.equal(answers(value), true, value);
   });

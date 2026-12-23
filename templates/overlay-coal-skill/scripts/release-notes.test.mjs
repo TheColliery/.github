@@ -381,17 +381,14 @@ function withSettings(dir) {
   return dir;
 }
 for (const name of ['HOME', 'USERPROFILE', 'HOMEPATH']) {
-  test(`release-notes.mjs --check: a home that is not an absolute path is not handed to git, an absolute one is: ${name}`, (t) => {
+  test(`release-notes.mjs --check: a home that is not an absolute path is not handed to git, an absolute one is: ${name}`, () => {
     const dir = scratchWithLib();
     for (const a of [['init', '-q'], ['remote', 'add', 'origin', 'https://github.com/TheColliery/Realrepo.git']]) spawnSync('git', a, { cwd: dir, encoding: 'utf8', timeout: 30000, env: sandboxEnv(dir) });
     fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), checkEntry(60));
-    const answers = (value) => /announcement title "Realrepo /.test(run(dir, homes(name, value), ['--check'], Object.keys(homes())).stdout);
+    const answers = (value, more = {}) => /announcement title "Realrepo /.test(run(dir, { ...homes(name, value), ...more }, ['--check'], Object.keys(homes())).stdout);
     const own = withSettings(scratchWithLib());
-    if (answers(own)) { // an absolute home is handed on as it is, so this git does not look under this name here
-      assert.ok(name !== 'HOME' && name !== 'XDG_CONFIG_HOME', 'every git looks there');
-      t.skip('this git does not look there on this system');
-      return;
-    }
+    assert.equal(answers(own), !(['HOME', 'XDG_CONFIG_HOME'].includes(name) || process.platform === 'win32'), 'an absolute home counts as before: the other names on Windows alone');
+    if (name === 'HOMEPATH') assert.equal(answers(own, { HOMEDRIVE: own, HOMEPATH: '' }), true, 'a home drive with no home path is no home');
     withSettings(path.join(dir, 'relhome'));
     for (const value of ['relhome', './relhome']) assert.equal(answers(value), true, value);
   });
