@@ -86,7 +86,7 @@ export function proseLines(text) {
     }
     const open = !blank && at - (mark ? items[items.length - 1] : base) <= 3 ? FENCE_OPEN.exec(body) : null;
     if (open && !(open[1][0] === '`' && open[2].includes('`'))) { fence = { ch: open[1][0], len: open[1].length, base: mark ? items[items.length - 1] : base }; continue; }
-    out.push({ raw, line: maskCodeSpans(raw), n: i + 1 });
+    out.push({ raw, line: maskCodeSpans(raw), n: i + 1, deep: !blank && at - (items.length ? items[items.length - 1] : 0) > 3 });
   }
   return out;
 }
@@ -95,10 +95,14 @@ export function proseLines(text) {
  * `counter`, when given, receives `steps`: one per position the reader visits and one per character an autolink run reads (the work, not a clock). */
 export function extractLinks(text, counter) {
   const out = [];
-  for (const { raw, line, n } of proseLines(text)) {
+  const prose = proseLines(text), uses = new Map(); // a reference's name -> is every use of it a picture?
+  const nameOf = (s) => s.trim().replace(/\s+/g, ' ').toLowerCase();
+  for (const { line } of prose) for (const m of line.matchAll(/(!?)\[([^[\]]*)\](?:\[([^[\]]*)\])?(?![(:])/g)) { const k = nameOf(m[3] || m[2]); uses.set(k, m[1] === '!' && uses.get(k) !== false); }
+  for (const { raw, line, n } of prose) {
     // a markdown link or image destination, an autolink, an HTML href, and an address with no mark around it (a reference definition's among them)
     const images = [];
-    linkUrls(line, counter, images).forEach((url, k) => out.push({ url, line: n, lineText: raw, image: images[k] }));
+    const def = DEFINITION.exec(line);
+    linkUrls(line, counter, images).forEach((url, k) => out.push({ url, line: n, lineText: raw, image: images[k] || (k === 0 && def !== null && uses.get(nameOf(def[1])) === true) }));
   }
   return out;
 }
@@ -158,6 +162,8 @@ const bareAddress = (line, p, counter) => {
   }
   return e > from ? { url: line.slice(p, e), end } : null;
 };
+// `[name]: ` at the start of a line: what follows, up to a white space, is the address of a reference, as written
+const DEFINITION = /^(?: {0,4}>)* {0,4}\[(?!\^)((?:[^\]\\]|\\.)+)\]:[ \t]*/;
 const isStop = (c) => c === undefined || c === '>' || /\s/.test(c);
 // CommonMark reads a character after an ODD run of backslashes as text, so `\![x](u)` is a bang and a link, and
 // `\\![x](u)` is a backslash and an image. The backslash is built from its code point, so no tool on the way can halve it.
@@ -171,6 +177,7 @@ export function linkUrls(line, counter, images) {
   const urls = [];
   const brackets = []; // one entry per open [: does it open an image?
   let skipAutolinkUntil = -1, bareUntil = -1;
+  const address = DEFINITION.exec(line)?.[0].length ?? -1;
   let p = 0;
   while (p < line.length) {
     if (counter) counter.steps++;
@@ -180,6 +187,10 @@ export function linkUrls(line, counter, images) {
       const image = brackets.pop() === true;
       const d = markdownDest(line, p);
       if (d) hit = { url: d.url, end: d.end, image };
+    } else if (p === address && /^https?:\/\//.test(line.slice(p, p + 8))) {
+      let e = p;
+      while (e < line.length && !/\s/.test(line[e])) e++;
+      hit = { url: line.slice(p, e), end: e };
     } else if (line[p] === 'h') {
       HREF_DEST.lastIndex = p;
       const m = HREF_DEST.exec(line);

@@ -4,13 +4,14 @@
 // WHY: a markdown linter reads the format, not where a link goes. scripts/front-door-links.mjs asks the links that leave the repository; this one reads those that stay in it.
 //
 // WHAT IS A LINK HERE: a destination in `[text](x)` or `![alt](x)` (angle brackets, a title, balanced parentheses and backslashes read as CommonMark reads them), a reference
-// definition (`[name]: x`), and an HTML `href` or `src`. Code is an example, not a link: fenced blocks and inline spans are not read. An address with a scheme, or one that starts with //,
+// definition (`[name]: x`), and an HTML `href` or `src`. Code is an example, not a link: fenced and indented blocks and inline spans are not read. An address with a scheme, or one that starts with //,
 // leaves the repository and is not judged here. A path that starts with / starts at the repository's top.
 // A FINDING: a target that is not there, that lies outside the repository, or that git does not track (a clone does not have it; a name that differs in case only is one of these) · an anchor
 // that is no heading and no `id` or `name` of its markdown target · a file that cannot be read, or is not UTF-8 text. It is a finding by name, never a file with no links.
 // ANCHORS are compared as GitHub makes them: the heading's rendered text in lower case, every character but letters, marks, digits, connectors, spaces and hyphens dropped, each space a
 // hyphen, and a repeated one numbered.
-// NOT SEEN: a destination on another line than its `](`; a reference that has no definition; an anchor into a folder or into a file that is not markdown; a heading inside a list item, or an
+// NOT SEEN: a character written by a name other than amp, lt, gt, quot, apos and nbsp (`&eacute;`; its number is read); a destination on another line than its `](`, or one that nests more
+// than PARENS_MAX parentheses; a reference that has no definition; an anchor into a folder or into a file that is not markdown; a heading inside a list item, or an
 // underlined one of more than one line; an emoji name between colons in a heading. Headings are read to HEADING_MAX characters.
 // Where there is no git, or no repository, only the presence of the target is asked, and a line says so. A git that fails in another way ends the run.
 //
@@ -28,6 +29,7 @@ import { decodeText } from './read-text.cjs';
 const USAGE = 'usage: node scripts/lib/link-check.mjs [--skip=<folder>]... [<file.md> ...] | -h\n  checks that every link inside the repository leads to a tracked file or folder, and to the heading it names\n'
   + '  no file named: every tracked markdown file\n  example: node scripts/lib/link-check.mjs --skip=plugin\n  exit 0 every link leads somewhere · 1 a finding, or nothing to read · 64 usage error';
 const HEADING_MAX = 1000; // the patterns that render a heading read it more than once
+const PARENS_MAX = 32; // as in cmark; it also bounds what a line of open parentheses costs
 const LEAVES = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 const PUNCT = '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~';
 const NAMED = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u{a0}' };
@@ -53,28 +55,56 @@ function destination(line, i) {
   let depth = 0, e = i;
   for (; e < line.length && !/\s/.test(line[e]); e++) {
     if (line[e] === '\\' && e + 1 < line.length && !/\s/.test(line[e + 1])) e++;
-    else if (line[e] === '(') depth++;
-    else if (line[e] === ')' && depth-- === 0) break;
+    else if (line[e] === '(') { if (++depth > PARENS_MAX) return null; } else if (line[e] === ')' && depth-- === 0) break;
   }
   return { to: line.slice(i, e), end: e };
 }
-// the values of the named attributes of one line of HTML
+// the rest of a link whose ( is at i, or null: { to, end } with `end` past its ), or past the destination when the title ends on another line
+function linkAt(line, i) {
+  let e = i + 1;
+  while (isBlank(line[e])) e++;
+  const d = destination(line, e);
+  if (!d) return null;
+  e = d.end;
+  while (isBlank(line[e])) e++;
+  if (e > d.end && e < line.length && `"'(`.includes(line[e])) {
+    const title = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)/y;
+    title.lastIndex = e;
+    if (!title.test(line)) return d;
+    e = title.lastIndex;
+    while (isBlank(line[e])) e++;
+  }
+  return e >= line.length ? { to: d.to, end: e } : line[e] === ')' ? { to: d.to, end: e + 1 } : null;
+}
+// the lines that are not code: proseLines without its indented blocks, which begin after an empty line or another such block (inside a paragraph the same line is text)
+function textLines(text) {
+  let last = 0, code = true; // could an indented block begin on the next line?
+  return proseLines(text).filter((l) => {
+    const block = l.deep && (code || l.n !== last + 1);
+    last = l.n;
+    code = block || !l.raw.trim();
+    return !block;
+  });
+}
+// the values of the named attributes of one line of HTML: a quoted one wherever it stands, one with no quotes only inside a tag that opens on this line
 function attributes(line, names) {
   const out = [];
-  const at = new RegExp(`(?<![\\w-])(?:${names})\\s{0,9}=\\s{0,9}(["'])`, 'gi');
+  const at = new RegExp(`(?<![\\w-])(?:${names})\\s*=\\s*(["'])`, 'gi');
   for (let m; (m = at.exec(line));) {
     const end = line.indexOf(m[1], at.lastIndex);
     if (end < 0) break; // an open quote: nothing after it is an attribute either
     out.push(line.slice(at.lastIndex, end));
     at.lastIndex = end + 1;
   }
+  const bare = new RegExp(`\\s(?:${names})\\s*=\\s*([^\\s"'=<>\`]+)`, 'gi');
+  for (const [tag] of line.matchAll(/<[a-z][^>]*/gi)) for (const m of tag.replace(/"[^"]*"|'[^']*'/g, '""').matchAll(bare)) out.push(m[1]);
   return out;
 }
 
 /** The destinations of a markdown text, as written but for escapes and entities: [{ to, line }]. */
 export function links(text) {
   const out = [];
-  for (const { line, n } of proseLines(text)) {
+  for (const { line, n } of textLines(text)) {
     const add = (to) => out.push({ to: entities(unescape(to)), line: n });
     const def = /^(?: {0,4}>)* {0,4}\[(?!\^)(?:[^\]\\]|\\.)+\]:[ \t]*/.exec(line);
     if (def && def[0].length < line.length) { const d = destination(line, def[0].length); if (d) add(d.to); }
@@ -85,16 +115,10 @@ export function links(text) {
       else if (line[p] === ']' && open > 0) {
         open--;
         if (line[p + 1] !== '(') continue;
-        let i = p + 2;
-        while (isBlank(line[i])) i++;
-        const d = destination(line, i);
-        if (!d) continue;
-        let e = d.end;
-        while (isBlank(line[e])) e++;
-        // after the destination a link ends, or a title begins; at the end of the line it may begin on the next one
-        if (e < line.length && line[e] !== ')' && !(e > d.end && `"'(`.includes(line[e]))) continue;
-        add(d.to);
-        p = d.end - 1;
+        const l = linkAt(line, p + 1);
+        if (!l) continue;
+        add(l.to);
+        p = l.end - 1;
       }
     }
     for (const to of attributes(line, 'href|src')) add(to);
@@ -102,11 +126,27 @@ export function links(text) {
   return out;
 }
 
+// each link and picture as its text, the inner one first
+function unlinked(s) {
+  for (let was; was !== s;) {
+    was = s;
+    let out = '', last = 0;
+    for (const m of was.matchAll(/!?\[([^[\]]*)\]/g)) {
+      const i = m.index + m[0].length;
+      if (m.index < last) continue;
+      const end = was[i] === '(' ? linkAt(was, i)?.end : was[i] === '[' ? was.indexOf(']', i) + 1 : 0;
+      if (end) { out += was.slice(last, m.index) + m[1]; last = end; }
+    }
+    s = out + was.slice(last);
+  }
+  return s;
+}
+
 // a heading's source as the text GitHub shows for it; a code span keeps its text as it is
 function rendered(source) {
   const spans = /(`+)([^]*?[^`])\1(?!`)/g;
   const plain = (s) => {
-    let t = s.replace(/<(https?:[^>\s]+)>/gi, '$1').replace(/!?\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])/g, '$1');
+    let t = unlinked(s.replace(/<(https?:[^>\s]+)>/gi, '$1'));
     for (let was; was !== t;) { was = t; t = t.replace(/<\/?[a-z][^>]*>/gi, ''); }
     // an escaped _ or * is a character, not the mark of an emphasis: it steps aside while the marks are taken out
     t = t.replace(/\\_/g, '\u{1}').replace(/\\\*/g, '\u{2}');
@@ -123,7 +163,7 @@ const slug = (s) => [...rendered(s)].map((c) => c.toLowerCase()).join('').replac
 export function anchors(text) {
   const out = new Set(), count = new Map();
   let before = null; // the line above, when it can be the text of an underlined heading
-  for (const { raw, line, n } of proseLines(text)) {
+  for (const { raw, line, n } of textLines(text)) {
     const body = raw.replace(/^(?: {0,4}>)+ ?/, '').replace(/^ {1,3}(?! )/, '').trimEnd();
     const atx = /^#{1,6}(?=[ \t]|$)/.exec(body);
     const under = before && before.n === n - 1 && !before.follows && /^(?:=+|-+)$/.test(body);
@@ -134,7 +174,7 @@ export function anchors(text) {
       count.set(name, 0);
       out.add(name);
     }
-    for (const id of attributes(line, 'id|name')) out.add(id);
+    for (const id of attributes(line, 'id|name')) out.add(entities(id));
     before = body && !atx && !under ? { body, n, follows: before?.n === n - 1 } : null;
   }
   return out;
@@ -188,9 +228,18 @@ export function checkFiles(files, git) {
       if (!fs.existsSync(place(name)) && name.includes('?')) name = name.slice(0, name.indexOf('?')); // `x.png?raw=true`: the page's own question, not the name
       at = name ? place(name) : from;
       const rel = relative(root, at);
-      if (rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return 'leads outside the repository';
-      if (!fs.existsSync(at)) return `there is no ${rel || '.'}`;
+      const outside = (r) => r === '..' || r.startsWith('../') || path.isAbsolute(r);
+      if (outside(rel)) return 'leads outside the repository';
+      let real;
+      try { real = relative(fs.realpathSync.native(root), fs.realpathSync.native(at)); } catch (e) {
+        return ['ENOENT', 'ENOTDIR'].includes(e.code) ? `there is no ${rel || '.'}` : `${rel} cannot be followed (${e.code})`;
+      }
       if (git.files && !git.files.has(rel) && !git.folders.has(rel)) return `${rel} is here, but git does not track it under that name, so a clone does not have it`;
+      const same = (s) => s.normalize().toLowerCase(); // the disk may write the same name in another case
+      if (same(real) !== same(rel)) {
+        if (outside(real)) return `${rel} is a symlink that leads outside the repository`;
+        if (git.files && !git.files.has(real) && !git.folders.has(real)) return `${rel} is a symlink to ${real}, which git does not track, so a clone does not have it`;
+      }
     }
     if (!anchor || anchor.toLowerCase() === 'top' || !isMarkdown(at) || !fs.statSync(at).isFile()) return null;
     const { why } = textOf(at);

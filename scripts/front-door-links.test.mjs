@@ -69,6 +69,8 @@ test('extractLinks: an address with no mark around it is a link, cut where GitHu
   for (const [text, want] of [
     ['see https://a.example/c. And (https://b.example/d), **http://c.example**', ['https://a.example/c', 'https://b.example/d', 'http://c.example']],
     ['[r]: https://a.example/x "title"', ['https://a.example/x']],
+    ['> [r]: https://a.example/file.', ['https://a.example/file.']],
+    ['[r]: https://', ['https://']],
     ['https://a.example/x<br>', ['https://a.example/x']],
     ['https://a.example/c(d)). https://a.example/?x=1&amp;&quot; <b>https://a.example/e</b>', ['https://a.example/c(d)', 'https://a.example/?x=1']],
     ['[see https://a.example/1](https://b.example/2) [https://c.example](https://d.example)', ['https://a.example/1', 'https://b.example/2', 'https://d.example']],
@@ -198,7 +200,7 @@ const simplify = (links) => links.map((l) => [l.url, l.line]);
 const cutAsOld = (url) => { const close = url.indexOf(')'); return close === -1 ? null : url.slice(0, close); };
 const sameLinks = (mine, old) => mine.length === old.length && mine.every(([url, line], i) => line === old[i][1] && (url === old[i][0] || (old[i][0].includes('(') && old[i][0] === cutAsOld(url))));
 // The old alternation never read an address with no mark around it, nor one that is only http:// or https://, so such a link more on the one-pass side is left out before the two are compared, and only where the line does hold the address that way.
-const isBare = ({ url, lineText }) => { if (/^https?:\/\/$/.test(url)) return true; for (let at = lineText.indexOf(url); at >= 0; at = lineText.indexOf(url, at + 1)) if (at === 0 || /[\s*_~(]/.test(lineText[at - 1])) return true; return false; };
+const isBare = ({ url, lineText }) => { if (/^https?:\/\/$/.test(url)) return true; for (let at = lineText.indexOf(url); at >= 0; at = lineText.indexOf(url, at + 1)) if (at === 0 || (/[\s*_~(]/.test(lineText[at - 1]) && !lineText.startsWith('](', at - 2))) return true; return false; };
 const marked = (text, old) => {
   let i = 0;
   return simplify(extractLinks(text).filter((l) => {
@@ -206,6 +208,11 @@ const marked = (text, old) => {
     return !isBare(l);
   }));
 };
+test('the comparison lets no second marked link pass as one with no mark', () => {
+  const text = '[x](https://a.example) [y](https://a.example)', old = simplify(OLD_extractLinks(text)).slice(0, 1);
+  assert.equal(sameLinks(marked(text, old), old), false);
+  assert.equal(sameLinks(marked('[x](https://a.example) https://a.example', old), old), true);
+});
 const readersAgree = (text) => { const old = simplify(OLD_extractLinks(text)); return sameLinks(marked(text, old), old); };
 
 // The files the tree-wide comparison reads: what git tracks, so the verdict is the same on every box. A walk of the disk reads every ignored scratch file too (CoalWash: 2,018 markdown files on disk, 19 tracked), and a clone
@@ -648,6 +655,11 @@ test('checkFiles: a 429 is asked once and never retried, an image of that host a
   assert.equal(r.findings.length, 1);
   assert.match(r.findings[0].message, /rate limited/);
 });
+test('extractLinks: the address of a reference is an image when every use of it is a picture', () => {
+  const kind = (text) => extractLinks(`${text}\n\n[r A]: https://a.example/x.png`).map((l) => l.image);
+  assert.deepEqual(['![alt][r a]', '![R  a][]', '![r a]', '[![alt][r a]](#top)', '[text][r a]', '![alt][r a] and [r a]', '[r a] and ![alt][r a]', 'no use'].map(kind), [[true], [true], [true], [true], [false], [false], [false], [false]]);
+});
+
 test('extractLinks: an image destination is marked as one, a link is not, a badge wrapped in a link gives both', () => {
   const ls = extractLinks(`[![version](${BADGE})](https://github.com/TheColliery/CoalLedger/releases)\n![plain](https://img.example.test/a.png)\n[page](https://docs.example.test/p)\n`);
   assert.deepEqual(ls.map((l) => [l.url, l.image === true]), [

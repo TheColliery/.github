@@ -39,6 +39,11 @@ test('a destination is read as CommonMark reads it, in each shape a link has', (
     ['array[0](see below) \\[a](no.md) a](no.md)', []],
     ['`[a](no.md)` ``[b](`no.md)``\n```\n[c](no.md)\n```\n- 1\n\n  ~~~\n  [d](no.md)\n  ~~~', []],
     ['[a]()', ['']],
+    ['[a](x.md "[b](no.md)") [c](y.md (z) ) [d](z.md "t" no)', ['x.md', 'y.md']],
+    ['<a title="a href=no.md" href=x.md>x</a>', ['x.md']],
+    ['<a class="href=no.md" href=x.md id=y>x</a> <img src = y.png> src=no.png', ['x.md', 'y.png']],
+    ['    [a](no.md)\n\n\t[b](no.md)\n    [c](no.md)\n\ntext\n    [d](x.md)\n\n- item\n\n    [e](y.md)\n\n      [f](no.md)', ['x.md', 'y.md']],
+    [`[a](${'('.repeat(32)}${')'.repeat(32)}) [b](${'('.repeat(33)}${')'.repeat(33)})`, ['('.repeat(32) + ')'.repeat(32)]],
   ]) assert.deepEqual(to(text), want, text);
   assert.deepEqual(links('one\n\n[a](x)'), [{ to: 'x', line: 3 }]);
 });
@@ -53,6 +58,8 @@ test('an anchor is made as GitHub makes it', () => {
     ['Under\n===\n\nAlso *under*\n---\n\ntwo\nlines\n---', ['under', 'also-under']],
     ['> ## Quoted\n   # three spaces\n#not a heading\n####### seven', ['quoted', 'three-spaces']],
     ['```\n# code\n```\n<a id="Mine"></a> <a name=\'old\'></a>', ['Mine', 'old']],
+    ['# [API](docs/a(b).md "t") and [![alt](y.png)](z.md)', ['api-and-alt']],
+    ['<a id="p&#97;rt"></a> <a name=bare></a>\n\n    <a id="no"></a>', ['part', 'bare']],
     ['#', ['']],
   ]) assert.deepEqual([...anchors(text)], want, text);
 });
@@ -82,6 +89,13 @@ test('a link that leads nowhere is a finding with its file, line and reason', ()
     assert.equal(lines.filter((l) => want.test(l)).length, 1, `${want}\n${r.out}`);
   }
   assert.equal(lines.at(-1), '10 finding(s); 9 link(s) in 2 of 3 file(s)');
+});
+
+test('a tracked symlink is judged by the place it leads to', (t) => {
+  const { box, root, run } = repo({ 'README.md': '[a](in.txt) [b](out.txt) [c](loose.txt) [d](loop.txt)\n', 'real.txt': '', '.gitignore': 'hidden.txt\n' }, { 'hidden.txt': '', '../beside.txt': '' });
+  try { for (const [name, target] of [['in.txt', 'real.txt'], ['out.txt', '../beside.txt'], ['loose.txt', 'hidden.txt'], ['loop.txt', 'loop.txt']]) fs.symlinkSync(target, path.join(root, name)); } catch (e) { t.skip(`no file symlink here (${e.code})`); return; }
+  assert.equal(child(box, 'git', ['add', '-A'], root).status, 0);
+  assert.equal(run().out, 'FAIL README.md:1: out.txt: out.txt is a symlink that leads outside the repository\nFAIL README.md:1: loose.txt: loose.txt is a symlink to hidden.txt, which git does not track, so a clone does not have it\nFAIL README.md:1: loop.txt: loop.txt cannot be followed (ELOOP)\n3 finding(s); 4 link(s) in 1 of 1 file(s)\n');
 });
 
 test('a named file that cannot be read ends 1; a skipped folder is counted; nothing to read is no pass', () => {
@@ -128,6 +142,7 @@ test('a forged line cannot be printed from a link', () => {
 // A pattern that can match one run of characters in many ways does not end on some of these lines in any time worth waiting for; the runner's own clock on this file is the guard
 test('the reader comes to an end on lines made to hold it up', () => {
   const n = 20000;
+  assert.deepEqual(links(`${'[]('.repeat(100000)} x y`), []);
   for (const s of ['> '.repeat(n), '['.repeat(n), '[]('.repeat(n), '[](<'.repeat(n), `[${'a'.repeat(n)}`, 'href="'.repeat(n), `# a${' '.repeat(n)}b`, `# ${'<a'.repeat(n)}`, `# ${'`'.repeat(n)}`, '# a\n'.repeat(n)]) {
     assert.ok(Array.isArray(links(s)) && anchors(s).size >= 0, s.slice(0, 9));
   }
