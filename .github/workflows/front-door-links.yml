@@ -20,6 +20,7 @@ on:
       - '.github/SUPPORT.md'
       - 'scripts/front-door-links.mjs'
       - 'scripts/lib/front-door-links.mjs'
+      - 'scripts/lib/read-text.cjs'
       - '.github/workflows/front-door-links.yml'
   pull_request:
     branches: [main]
@@ -34,6 +35,7 @@ on:
       - '.github/SUPPORT.md'
       - 'scripts/front-door-links.mjs'
       - 'scripts/lib/front-door-links.mjs'
+      - 'scripts/lib/read-text.cjs'
       - '.github/workflows/front-door-links.yml'
   schedule:
     - cron: '17 6 * * 1' # weekly, Monday 06:17 UTC; an off-the-hour minute, as GitHub's own scheduling advice asks

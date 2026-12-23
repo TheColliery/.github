@@ -585,6 +585,18 @@ test('the command line: a file clock that never fires does not hold the process 
   assert.match(r.stdout, /GREEN$/m);
 });
 
+test('the command line: a clock a timer cannot hold is a usage error that names the flag and the range, before any file starts', () => {
+  for (const flag of ['--file-timeout-ms', '--deadline-ms', '--file-clock-ms']) {
+    for (const value of ['0', '2147483648', '99999999999999999999']) {
+      const clocks = { '--file-timeout-ms': '20000', '--deadline-ms': '60000', [flag]: value };
+      const r = cli(['--heap-mb', '512', ...Object.entries(clocks).flat(), '--serial', '--', ...fx('pass')]);
+      assert.equal(r.status, 64, `${flag} ${value}: ${r.stdout}${r.stderr}`);
+      assert.ok(r.stderr.includes(`${flag} must be a whole number of milliseconds from 1 to 2147483647 (got ${value})`), r.stderr);
+    }
+  }
+  assert.equal(cli(['--heap-mb', '512', '--file-timeout-ms', '2147483647', '--deadline-ms', '2147483647', '--file-clock-ms', '2147483647', '--serial', '--', ...fx('pass')]).status, 0, 'the largest a timer holds');
+});
+
 test('the command line: --file-clock-ms is accepted, shown in the usage, and kills a hang before the first test without stopping the run', () => {
   assert.match(cli(['--help']).stdout, /--file-clock-ms N {4}wall clock of ONE file/);
   const bad = cli(['--file-clock-ms', 'soon']);

@@ -977,10 +977,31 @@ test('CLI: FRONT_DOOR_LINKS_TIMEOUT_MS and FRONT_DOOR_LINKS_RETRY_MS must be who
       assert.ok(r.stderr.includes(name), `${name}=${value} is named in the usage line: ${r.stderr}`);
       assert.equal(r.stdout, '', `${name}=${value}: nothing was fetched or summarised`);
     }
-    for (const value of ['2147483647', '']) {
-      const r = await run([doc], { FRONT_DOOR_LINKS_TIMEOUT_MS: value });
-      assert.equal(r.status, 0, `FRONT_DOOR_LINKS_TIMEOUT_MS=${JSON.stringify(value)} is accepted (an empty value is unset): ${r.stdout}${r.stderr}`);
+    const largest = await run([doc], { FRONT_DOOR_LINKS_TIMEOUT_MS: '2147483647' });
+    assert.equal(largest.status, 0, largest.stdout + largest.stderr);
+    for (const name of ['FRONT_DOOR_LINKS_TIMEOUT_MS', 'FRONT_DOOR_LINKS_RETRY_MS']) { // set and empty is a value nobody can use, never the default
+      const r = await run([doc], { [name]: '' });
+      assert.equal(r.status, 64, r.stdout + r.stderr);
+      assert.ok(r.stderr.includes(`${name} must be a whole number of milliseconds from 1 to 2147483647 (got "")`), r.stderr);
     }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+// A file saved as UTF-16 was read as UTF-8, held no link that way and passed. It is a finding now, named with its reason; a mark in front of UTF-8 text is not.
+test('CLI: a file that is not UTF-8 text is a finding that names it and why, never a file with no links; the links of the others are still read', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
+  try {
+    const text = `[a](${base}/missing)\n`, good = path.join(dir, 'SECURITY.md'), doc = path.join(dir, 'README.md');
+    fs.writeFileSync(good, text);
+    for (const [bytes, why] of [[Buffer.from('\uFEFF' + text, 'utf16le'), 'utf-16'], [Buffer.from(text, 'utf16le'), 'utf-16'], [Buffer.from(text + '\0\0x', 'latin1'), 'nul-byte'], [Buffer.concat([Buffer.from(text), Buffer.from([0xff])]), 'not-utf-8']]) {
+      fs.writeFileSync(doc, bytes);
+      const r = await run([doc, good]);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.ok(r.stdout.split(/\r?\n/).includes(`FAIL ${doc}: cannot be read (it is not UTF-8 text (${why}), so its links would not be seen: save it as UTF-8)`), r.stdout);
+      assert.match(r.stdout, /^FAIL .*SECURITY\.md:1: .*HTTP 404$/m);
+      assert.match(r.stdout, /^2 finding\(s\); 1 link\(s\) in 1 file\(s\)/m);
+    }
+    fs.writeFileSync(doc, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(text)]));
+    assert.match((await run([doc])).stdout, /^FAIL .*README\.md:1: .*HTTP 404$/m, 'a UTF-8 mark is read past');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 // A fence is closed by a fence of the opener's own character, at least as long, with nothing after it, and an opener or a closer sits at most three spaces in (CommonMark); a four-space line is an indented code block, not a fence.
