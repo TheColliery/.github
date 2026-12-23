@@ -1608,7 +1608,10 @@ test('a script of a template that prints the name of RELEASE-PATTERN.md prints i
   for (const kind of ['overlay-coal-skill', 'article']) for (const f of ['release-notes.mjs', 'verify-release-shape.mjs', 'lib/release-shape.mjs']) {
     const code = lfRead(path.join(TEMPLATES, kind, 'scripts', f)).split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
     assert.ok(code.includes('github.com/TheColliery/.github/blob/main/RELEASE-PATTERN.md'), `${kind}/${f}`);
-    assert.doesNotMatch(code, /(?<!github\.com\/TheColliery\/\.github\/blob\/main\/)RELEASE-PATTERN\.md|--repo Coal[A-Z]/, `${kind}/${f}`);
+    assert.doesNotMatch(code, /(?<!github\.com\/TheColliery\/\.github\/blob\/main\/)RELEASE-PATTERN\.md/, `${kind}/${f}`);
+    const examples = code.match(/example: .*/gi) ?? [];
+    assert.equal(examples.length, f === 'release-notes.mjs' ? 1 : 0, `${kind}/${f}`);
+    assert.doesNotMatch(examples.join('\n'), /--repo/, `${kind}/${f}`);
   }
 });
 
