@@ -87,6 +87,24 @@ for (const [f, back] of [[GATE, [GATE]], ['scripts/secret-gate-2.test.mjs', [GAT
   });
 }
 
+test('a carried test that lies in two places with the same bytes runs in one of them; one other byte, and both run', () => {
+  const root = clone();
+  const twin = `tpl/${GATE}`, files = [OTHER, GATE, twin, WAVE];
+  for (const f of [GATE, ...CARRIED[GATE]]) if (fs.existsSync(path.join(root, f))) { fs.mkdirSync(path.dirname(path.join(root, 'tpl', f)), { recursive: true }); fs.copyFileSync(path.join(root, f), path.join(root, 'tpl', f)); }
+  assert.deepEqual(run(root, files), [OTHER], 'the bytes passed in the other place');
+  change(root, 'scripts/secret-gate.mjs');
+  assert.deepEqual(run(root, files), [OTHER, GATE], 'one side changed: that side runs');
+  change(root, 'tpl/scripts/secret-gate.mjs');
+  const owed = owedTests(root, files, HOOK);
+  assert.deepEqual([owed.run, owed.left], [[OTHER, GATE], [twin, WAVE]], 'both changed alike: one runs');
+  owed.passed();
+  assert.deepEqual(run(root, files), [OTHER], 'and answers for both');
+  change(root, `tpl/${GATE}`);
+  change(root, 'scripts/lib/secret-scan.mjs');
+  assert.deepEqual(run(root, files), [OTHER, GATE, twin], 'no longer the same: both run');
+  for (const env of [{}, { ...HOOK, CI: '1' }]) assert.deepEqual(run(root, files, env), files, 'by hand and in CI every place runs');
+});
+
 test('a hook that appears, another node and another of the two hooks are another run', (t) => {
   const root = clone();
   const hook = path.join(root, '.git', 'hooks', 'pre-commit');
@@ -125,7 +143,7 @@ test('a push is judged by the tree of each pushed ref: a receipt passes it, the 
   const three = commit(root, 'three'), both = v2 + line('refs/heads/three', three);
   git(root, 'checkout', '-q', '--detach', one);
   const { refused } = due(root, both);
-  for (const sha of [tag, three]) assert.ok(refused.includes(`push it alone from a checkout of it: git worktree add <new folder> ${sha}`), refused);
+  for (const sha of [tag, three]) assert.ok(refused.includes(`push it alone from a full checkout of it: git worktree add <new folder> ${sha}`), refused);
   assert.match(due(root, old, { CI: '1' }).due, /^[0-9a-f]{64}$/, 'CI takes no receipt');
   assert.match(due(root, line('refs/heads/none', '1'.repeat(40))).refused, /^refs\/heads\/none \(1{40}\) is no commit/);
   git(root, 'checkout', '-q', '--detach', two);
@@ -162,6 +180,33 @@ test('a push whose checkout changed while the gate ran is refused at the end; a 
   assert.equal(due(root).due, beside, 'and it earned no receipt');
   change(root, OTHER);
   assert.equal(gatePassed(root, 'pre-push', beside), false, 'a tracked file that changed beside it does');
+});
+
+test('the command a hook ends with refuses such a push itself: exit 1, the reason, and no receipt', () => {
+  const root = clone();
+  change(root, OTHER);
+  git(root, 'add', '-A');
+  const [, word] = cli(root, '', '--due', 'pre-push');
+  const kept = () => fs.readFileSync(path.join(root, '.git', 'tests-passed'), 'utf8'), before = kept();
+  change(root, OTHER);
+  assert.deepEqual(cli(root, '', '--passed', 'pre-push', word), [1, '', 'pre-push: REFUSED, the checkout changed while this gate ran, so it did not judge what is pushed; push again']);
+  assert.equal(kept(), before);
+  git(root, 'checkout', '-q', '--', OTHER); // what was staged, so the tree the gate began on
+  assert.deepEqual(cli(root, '', '--passed', 'pre-push', word), [0, '', '']);
+  assert.notEqual(kept(), before);
+});
+
+test('a sparse checkout is refused with the way out of it, and that way works', () => {
+  const root = clone();
+  change(root, OTHER);
+  const sha = commit(root, 'two'), refs = `refs/heads/two ${sha} refs/heads/two ${ZERO}\n`, beside = path.join(root, '.git', 'beside');
+  assert.match(due(root, refs).due, /^[0-9a-f]{64}$/);
+  git(root, 'sparse-checkout', 'set', 'tpl');
+  assert.match(due(root, refs).refused, /git worktree add <new folder> [0-9a-f]{40}, then push from that folder; if the new folder is sparse too, run git sparse-checkout disable in it first$/);
+  git(root, 'worktree', 'add', '-q', '--detach', beside, sha);
+  assert.ok(due(beside, refs).refused, 'a worktree made from a sparse checkout is sparse');
+  git(beside, 'sparse-checkout', 'disable');
+  assert.match(due(beside, refs).due, /^[0-9a-f]{64}$/);
 });
 
 test('a program beside the files is not taken for git', (t) => {
@@ -244,6 +289,42 @@ test('a receipt counts for a week, and one from a day that has not come does not
     at(days);
     assert.deepEqual([due(root).due !== 'nothing', run(root).length === ALL.length], [owed, owed], `${days} days`);
   }
+});
+
+test('a gate that left a test out counts no longer than that test\'s own receipt', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-15T12:00:00Z') });
+  const root = clone();
+  t.mock.timers.setTime(Date.parse('2026-01-20T12:00:00Z'));
+  change(root, OTHER);
+  git(root, 'add', '-A');
+  const owed = owedTests(root, ALL, HOOK);
+  assert.deepEqual(owed.left, [GATE, WAVE]);
+  assert.deepEqual(owedTests(root, ALL.map((f) => path.join(root, f)), HOOK).run, [path.join(root, OTHER)], 'a runner may name its files from the top of the disk');
+  owed.passed();
+  gatePassed(root, 'pre-push', due(root).due);
+  t.mock.timers.setTime(Date.parse('2026-01-22T11:00:00Z'));
+  assert.equal(due(root).due, 'nothing', 'the seventh day');
+  const held = fs.readFileSync(path.join(root, OTHER));
+  change(root, OTHER);
+  git(root, 'add', '-A');
+  assert.deepEqual(run(root), [OTHER]);
+  const word = due(root).due;
+  t.mock.timers.setTime(Date.parse('2026-01-22T13:00:00Z'));
+  gatePassed(root, 'pre-push', word);
+  assert.deepEqual([due(root).due, run(root).length], [word, ALL.length], 'their week ended while the gate ran');
+  fs.writeFileSync(path.join(root, OTHER), held);
+  git(root, 'add', '-A');
+  assert.notEqual(due(root).due, 'nothing', 'and so did that of the tree that passed before it');
+});
+
+test('a clone of many files is still one tree: the list git gives is read whole', () => {
+  const root = clone();
+  const deep = path.join(...['a', 'b', 'c'].map((c) => c.repeat(240)));
+  git(root, 'config', 'core.longpaths', 'true');
+  fs.mkdirSync(path.join(root, deep), { recursive: true });
+  for (let i = 0; i < 1500; i++) fs.writeFileSync(path.join(root, deep, `${i}`), '');
+  git(root, 'add', '-A');
+  assert.match(due(root).due, /^[0-9a-f]{64}$/, 'the word of a tree');
 });
 
 test('a run renews no receipt of a test it left out', () => {
