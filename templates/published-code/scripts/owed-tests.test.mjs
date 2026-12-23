@@ -1,0 +1,221 @@
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CARRIED, gateDue, gatePassed as gateEnded, owedTests } from './lib/owed-tests.mjs';
+
+const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
+const GATE = 'scripts/secret-gate.test.mjs', WAVE = 'tpl/scripts/lib/wave-run.test.mjs', OTHER = 'scripts/other.test.mjs';
+const ALL = [OTHER, GATE, WAVE];
+const HOOK = { OWED_TESTS_ONLY: '1' };
+const gatePassed = (root, hook, word, env = {}) => gateEnded(root, hook, word, env); // never this run's own environment: a runner in CI keeps no receipt
+const MADE = [];
+after(() => { for (const d of MADE) fs.rmSync(d, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 }); });
+
+// a clone whose whole gate passed once at its one commit
+function clone() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'owed-tests-'));
+  MADE.push(root);
+  for (const f of [...ALL, 'scripts/secret-gate.mjs', 'scripts/lib/secret-scan.mjs', ...['wave-run', 'machine-reading', 'stdout-sync'].map((n) => `tpl/scripts/lib/${n}.mjs`)]) {
+    fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+    fs.writeFileSync(path.join(root, f), `${f}\n`);
+  }
+  for (const a of [['init', '-q', '--template=', '.'], ['add', '-A']]) git(root, ...a);
+  fs.mkdirSync(path.join(root, '.git', 'hooks'));
+  fs.writeFileSync(path.join(root, '.git', 'hooks', 'pre-push'), 'x');
+  git(root, 'config', 'core.hooksPath', '.git/hooks'); // the library asks git in this process's environment, where a machine may name a folder of its own
+  const first = owedTests(root, ALL, HOOK);
+  assert.deepEqual([first.run, first.line], [ALL, ''], 'nothing passed here yet: every test is owed');
+  first.passed();
+  gatePassed(root, 'pre-push', gateDue(root, 'pre-push', '', {}).due);
+  return root;
+}
+function git(root, ...a) {
+  const r = spawnSync('git', a, { cwd: root, encoding: 'utf8', timeout: 60000, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root, TEMP: root, TMP: root, TMPDIR: root, GIT_CONFIG_NOSYSTEM: '1' } });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.trim();
+}
+const change = (root, f) => fs.appendFileSync(path.join(root, f), ' ');
+const run = (root, files = ALL, env = HOOK) => owedTests(root, files, env).run;
+const due = (root, refs = '', env = {}) => gateDue(root, 'pre-push', refs, env);
+const commit = (root, name) => { git(root, 'add', '-A'); git(root, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--no-verify', '-m', name); return git(root, 'rev-parse', 'HEAD'); };
+const ZERO = '0'.repeat(40);
+
+test('the same tree: nothing of the gate is owed, and one line says so and how to run it again', () => {
+  const root = clone();
+  const owed = due(root);
+  assert.equal(owed.due, 'nothing');
+  assert.match(owed.line, /^this very tree passed this gate at \d{4}-.*CI runs it all; delete .*tests-passed to run it here again$/);
+});
+
+test('another tree owes the repository\'s own tests again, and leaves out the carried ones alone', () => {
+  const root = clone();
+  change(root, OTHER);
+  git(root, 'add', '-A');
+  const owed = owedTests(root, ALL, HOOK);
+  assert.deepEqual([owed.run, owed.left], [[OTHER], [GATE, WAVE]]);
+  assert.match(owed.line, /^left out 2 of 3 test files: /);
+  const word = due(root).due;
+  assert.match(word, /^[0-9a-f]{64}$/, 'the gate is owed, and this is the word it gives back at its end');
+  gatePassed(root, 'pre-push', 'another word');
+  assert.equal(due(root).due, word);
+  gatePassed(root, 'pre-push', word);
+  assert.equal(due(root).due, 'nothing');
+});
+
+for (const [what, make] of [['an unstaged change', (r) => change(r, OTHER)], ['a file git does not track', (r) => fs.writeFileSync(path.join(r, 'new.txt'), '')]]) {
+  test(`a checkout that is not one tree has no receipt for the whole gate, and earns none: ${what}`, () => {
+    const root = clone();
+    make(root);
+    assert.equal(due(root).due, 'all');
+    gatePassed(root, 'pre-push', 'all');
+    assert.equal(due(root).due, 'all');
+    assert.deepEqual(run(root), [OTHER], 'the carried tests go by their own bytes');
+  });
+}
+
+for (const [f, back] of [[GATE, [GATE]], ['scripts/secret-gate-2.test.mjs', [GATE]], ['scripts/secret-gate.mjs', [GATE]], ['scripts/lib/secret-scan.mjs', [GATE]], [WAVE, [WAVE]], ['tpl/scripts/lib/machine-reading.mjs', [WAVE]], ['.git/hooks/pre-push', [GATE, WAVE]]]) {
+  test(`one changed byte brings back the tests that answer for it: ${f}`, () => {
+    const root = clone();
+    change(root, f);
+    assert.deepEqual(run(root), [OTHER, ...back]);
+    assert.notEqual(due(root).due, 'nothing');
+  });
+}
+
+test('a hook that appears, another node and another of the two hooks are another run', (t) => {
+  const root = clone();
+  const hook = path.join(root, '.git', 'hooks', 'pre-commit');
+  assert.notEqual(gateDue(root, 'pre-commit', '', {}).due, 'nothing', 'a commit hook of other bytes did not pass');
+  fs.writeFileSync(hook, 'x');
+  assert.deepEqual([run(root), due(root).due === 'nothing'], [ALL, false], 'a hook more');
+  fs.rmSync(hook);
+  assert.deepEqual([run(root), due(root).due], [[OTHER], 'nothing'], 'as it was');
+  const real = Object.getOwnPropertyDescriptor(process, 'version');
+  t.after(() => Object.defineProperty(process, 'version', real));
+  Object.defineProperty(process, 'version', { ...real, value: 'v0.0.0' });
+  assert.deepEqual([run(root), due(root).due === 'nothing'], [ALL, false], 'another node');
+});
+
+// what a push hands the hook: one line a ref, `<local ref> <local sha> <remote ref> <remote sha>`
+test('a push is judged by the tree of each pushed ref: a receipt passes it, the checkout may be it, and any other tree is refused by name', () => {
+  const root = clone();
+  const one = commit(root, 'one');
+  change(root, OTHER);
+  const two = commit(root, 'two');
+  git(root, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'tag.gpgsign=false', 'tag', '-a', 'v2', '-m', 'v2');
+  const tag = git(root, 'rev-parse', 'v2'), tree = git(root, 'rev-parse', 'v2^{tree}');
+  const line = (ref, sha) => `${ref} ${sha} ${ref} ${ZERO}\n`;
+  const old = line('refs/heads/old', one), v2 = line('refs/tags/v2', tag), gone = `(delete) ${ZERO} refs/heads/x ${one}\n`;
+  assert.equal(due(root, old).due, 'nothing', 'another tree than the checkout, and it passed here');
+  assert.match(due(root, v2).due, /^[0-9a-f]{64}$/, 'the checkout is the tree of the tag');
+  assert.match(due(root, gone).line, /only deletes/);
+  git(root, 'checkout', '-q', '--detach', one);
+  for (const refs of [v2, old + v2, gone + v2]) {
+    const r = due(root, refs);
+    assert.deepEqual([r.due, r.refused?.split('\n').length], [undefined, 2], refs);
+    assert.ok(r.refused.includes(`refs/tags/v2 is tree ${tree}, which has not passed this gate here`) && r.refused.includes(`git worktree add <new folder> ${tag}`), r.refused);
+  }
+  assert.ok(due(root, v2, { CI: '1' }).refused, 'and in CI');
+  change(root, GATE);
+  const three = commit(root, 'three'), both = v2 + line('refs/heads/three', three);
+  git(root, 'checkout', '-q', '--detach', one);
+  const { refused } = due(root, both);
+  for (const sha of [tag, three]) assert.ok(refused.includes(`push it alone from a checkout of it: git worktree add <new folder> ${sha}`), refused);
+  assert.match(due(root, old, { CI: '1' }).due, /^[0-9a-f]{64}$/, 'CI takes no receipt');
+  assert.match(due(root, line('refs/heads/none', '1'.repeat(40))).refused, /^refs\/heads\/none \(1{40}\) is no commit/);
+  git(root, 'checkout', '-q', '--detach', two);
+  fs.writeFileSync(path.join(root, 'new.txt'), '');
+  fs.rmSync(path.join(root, '.git', 'tests-passed'));
+  assert.equal(due(root, v2).due, 'all', 'a file git does not track: the gate runs, and earns no receipt');
+  change(root, GATE);
+  assert.match(due(root, v2).refused, /the checkout, which has changes that are not staged/);
+});
+
+test('the command a hook calls answers with a word on stdout, refuses with exit 1, and knows its own usage', () => {
+  const root = clone();
+  const cli = (input, ...a) => { const r = spawnSync(process.execPath, ['--max-old-space-size=256', path.join(SCRIPTS, 'lib', 'owed-tests.mjs'), ...a], { cwd: root, input, encoding: 'utf8', timeout: 60000, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root, TEMP: root, TMP: root, TMPDIR: root } }); return [r.status, r.stdout.trim(), r.stderr.trim()]; };
+  assert.deepEqual(cli('', '--due', 'pre-push').slice(0, 2), [0, 'nothing']);
+  const [code, word] = cli('', '--due', 'pre-commit');
+  assert.deepEqual([code, /^[0-9a-f]{64}$/.test(word)], [0, true]);
+  assert.deepEqual(cli('', '--passed', 'pre-commit', word), [0, '', '']);
+  assert.deepEqual(cli('', '--due', 'pre-commit').slice(0, 2), [0, 'nothing']);
+  const no = cli(`refs/heads/x ${'1'.repeat(40)} refs/heads/x ${ZERO}\n`, '--due', 'pre-push');
+  assert.deepEqual(no.slice(0, 2), [1, '']);
+  assert.match(no[2], /^pre-push: REFUSED, the gate cannot judge what is pushed:/);
+  for (const a of [[], ['--due'], ['--due', 'post-commit'], ['--due', 'pre-push', 'x'], ['--passed', 'pre-push'], ['--passed', 'pre-push', 'x', 'y']]) assert.equal(cli('', ...a)[0], 64, a.join(' '));
+  assert.equal(cli('', '--help')[0], 0);
+});
+
+test('CI leaves nothing out and keeps nothing; a run by hand leaves nothing out; a receipt that cannot be read leaves nothing out', () => {
+  const root = clone();
+  const kept = path.join(root, '.git', 'tests-passed');
+  const before = fs.readFileSync(kept, 'utf8');
+  for (const env of [{ ...HOOK, CI: 'true' }, { ...HOOK, GITHUB_ACTIONS: 'true' }]) {
+    const owed = owedTests(root, ALL, env);
+    assert.deepEqual(owed.run, ALL);
+    owed.passed();
+  }
+  change(root, OTHER);
+  git(root, 'add', '-A');
+  const { due: word } = due(root, '', { CI: '1' });
+  for (const env of [{ CI: 'true' }, { GITHUB_ACTIONS: 'true' }]) gatePassed(root, 'pre-push', word, env);
+  assert.equal(fs.readFileSync(kept, 'utf8'), before, 'CI wrote nothing');
+  assert.match(due(root, '', { CI: '1' }).due, /^[0-9a-f]{64}$/, 'CI owes the whole gate');
+  assert.deepEqual(run(root, ALL, {}), ALL, 'by hand');
+  fs.rmSync(kept);
+  fs.mkdirSync(kept);
+  assert.deepEqual(run(root), ALL);
+  assert.throws(() => due(root), 'a gate that cannot ask does not pass');
+});
+
+test('the receipts are replaced whole, never written over in place', () => {
+  const root = clone();
+  const kept = path.join(root, '.git', 'tests-passed');
+  const before = fs.readFileSync(kept, 'utf8');
+  fs.linkSync(kept, path.join(root, '.git', 'same-file')); // a second name of the file that is there now
+  change(root, GATE);
+  owedTests(root, ALL, HOOK).passed();
+  assert.notEqual(fs.readFileSync(kept, 'utf8'), before);
+  assert.equal(fs.readFileSync(path.join(root, '.git', 'same-file'), 'utf8'), before);
+  assert.deepEqual(fs.readdirSync(path.join(root, '.git')).filter((f) => f.startsWith('tests-passed')), ['tests-passed']);
+});
+
+test('a run that does not end green leaves no receipt, and neither does what changed while the tests ran', () => {
+  const root = clone();
+  change(root, 'scripts/secret-gate.mjs');
+  git(root, 'add', '-A');
+  assert.deepEqual(run(root), [OTHER, GATE]); // passed() is never called: the run was stopped
+  const owed = owedTests(root, ALL, HOOK);
+  assert.deepEqual(owed.run, [OTHER, GATE]);
+  const word = due(root).due;
+  const file = path.join(root, 'scripts/secret-gate.mjs'), held = fs.readFileSync(file);
+  change(root, 'scripts/secret-gate.mjs');
+  owed.passed();
+  gatePassed(root, 'pre-push', word);
+  fs.writeFileSync(file, held); // back as the run began: those bytes were not there all through it
+  fs.writeFileSync(path.join(root, 'new.txt'), '');
+  gatePassed(root, 'pre-push', word);
+  fs.rmSync(path.join(root, 'new.txt'));
+  assert.deepEqual([run(root), due(root).due], [[OTHER, GATE], word]);
+});
+
+test('the kept list names every file a carried test reaches by an import', () => {
+  let read = 0;
+  for (const [file, of] of Object.entries(CARRIED)) {
+    const seen = new Set(), queue = [file];
+    while (queue.length) {
+      const f = queue.pop();
+      const at = path.join(SCRIPTS, '..', f);
+      if (seen.has(f) || !fs.existsSync(at)) continue; // a repository carries some of them, not all
+      seen.add(f);
+      for (const m of fs.readFileSync(at, 'utf8').matchAll(/(?:\bfrom\s+|\bimport\s*\(?\s*)'(\.{1,2}\/[^'?]+)/g)) queue.push(path.posix.join(path.posix.dirname(f), m[1]));
+    }
+    read += seen.size;
+    assert.deepEqual([...seen].filter((f) => f !== file && !of.includes(f)), [], file);
+  }
+  assert.ok(read > 0, 'the list matches nothing here');
+});

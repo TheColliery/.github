@@ -4,7 +4,17 @@
 // only, no repository path or name, so a sibling repo copies it beside the gate unchanged.
 //
 // NO SECRET-SHAPED LITERAL APPEARS IN THIS FILE. The sample key is assembled at runtime from fragments.
-import test from 'node:test';
+import { test as register, after } from 'node:test';
+// 5 FILES RUN THIS ONE, and all of them belong in a runner's list: this file and secret-gate-2.test.mjs, secret-gate-3.test.mjs, secret-gate-4.test.mjs, secret-gate-5.test.mjs. Each test takes its turn, so every file runs one in 5 and
+// the runner can run them side by side. With --test-name-pattern this file alone looks at every test, and the others at none.
+const PARTS = 5;
+const PART = Number(new URL(import.meta.url).searchParams.get('part') ?? 1);
+const ONE_BY_NAME = process.execArgv.some((a) => a.startsWith('--test-name-pattern'));
+let nth = 0;
+const test = (...args) => { if (ONE_BY_NAME ? PART === 1 : nth++ % PARTS === PART - 1) register(...args); };
+if (PART === 1) register('every other part of this file is beside it', () => {
+  for (let i = 2; i <= PARTS; i++) assert.match(fs.readFileSync(new URL(`./secret-gate-${i}.test.mjs`, import.meta.url), 'utf8'), new RegExp(`^await import\\('\\./secret-gate\\.test\\.mjs\\?part=${i}'\\);$`, 'm'));
+});
 import assert from 'node:assert';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -47,7 +57,7 @@ const gitEnv = () => ({
 
 // The identity and the no-signing switch ride on every call, never into the fixture's config: three `git config` spawns per repository cost about
 // 0.5 s each fixture on Windows (measured 2026-11-16), a quarter of a fixture, and this file builds some 60.
-const GIT_IDENTITY = ['-c', 'user.email=test@example.invalid', '-c', 'user.name=test', '-c', 'commit.gpgsign=false'];
+const GIT_IDENTITY = ['-c', 'user.email=test@example.invalid', '-c', 'user.name=test', '-c', 'commit.gpgsign=false', '-c', 'maintenance.auto=false']; // no maintenance child after a commit: a spawn a fixture has no use for
 function git(dir, ...args) {
   return execFileSync('git', [...GIT_IDENTITY, '-C', dir, ...args], { encoding: 'utf8', timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'], env: gitEnv() }).trim();
 }
@@ -105,7 +115,7 @@ function removeTree(dir, budgetMs = 30000) {
   }
 }
 // Every removal is attempted and a failed one is thrown at the end, so one folder that cannot be removed does not leave the others behind.
-test.after(() => {
+after(() => {
   const errors = [];
   for (const d of [...made, SANDBOX]) {
     try { removeTree(d); } catch (e) { errors.push(e); }
@@ -2173,6 +2183,12 @@ test('the whole-history words stand only beside a hit from a ref that was read w
   const mixed = push(['main', other, clean], ['side', acked, unheld]);
   assert.match(mixed.out, /pushed [0-9a-f]{12} "n\.txt":1 aws-access-key-id/);
   assert.doesNotMatch(mixed.out, /WHOLE history|"k\.txt"/);
+});
+
+test('a remote whose name holds a no-break space is read like any other', () => {
+  const dir = repo([{ 'a.txt': 'one\n' }]);
+  git(dir, 'remote', 'add', 'team\u{a0}mirror', 'https://example.invalid/m.git');
+  assert.strictEqual(run(dir).code, 0);
 });
 
 test('a remote that pushes to another address than it fetches from measures nothing: a new branch is read whole, and the refusal says so', () => {

@@ -31,8 +31,10 @@
 // Report a problem: TheColliery/.github issues. Zero dependencies: node builtins and this repository's own canon.
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { defaultRead } from '../templates/overlay-coal-skill/scripts/lib/wave-run.mjs';
+import { owedTests } from './lib/owed-tests.mjs';
 
 // A harness child carries a heap cap and a kill-timeout (testing.md; AGENTS.md, the runaway test child): the heap cap goes to the runner and
 // to every test file it starts (the runner passes its own flags on), and a run past a time limit is killed with its whole process trees.
@@ -75,6 +77,15 @@ function takeSummary(text, total) {
   total.mark = last[1];
   COUNTS.forEach((_, i) => { total.sums[i] += Number(last[i + 2]); });
   return text.slice(0, last.index) + text.slice(last.index + last[0].length);
+}
+
+// A file that ends 0 with no test in it (emptied, or gone before its first test) is reported by the runner as one passed test under the file's own name.
+// Its answer is about nothing, so it is a failure here. A report with no count in it says as little.
+function noTestOfItsOwn(text, file) {
+  const last = [...text.matchAll(SUMMARY)].pop();
+  if (!last || last[2] === '0') return true;
+  const own = path.resolve(file);
+  return last[2] === '1' && text.split('\n').some((l) => { const m = /^(?:✔|ok \d+ -) (.+?)(?: \([\d.]+ms\))?$/.exec(l); return m !== null && [m[1], m[1].replaceAll('\\\\', '\\')].some((n) => path.resolve(n) === own); }); // TAP doubles a backslash
 }
 
 const totalBlock = (total, ms) => `${COUNTS.map((k, i) => `${total.mark} ${k} ${total.sums[i]}\n`).join('')}${total.mark} duration_ms ${ms}\n`;
@@ -149,7 +160,7 @@ async function runInWaves(files, stop, emit, log) {
   let wake = () => {};
   stop.kill = () => { for (const child of running) killTree(child); };
   // A hook of a commit made from a linked worktree gets GIT_DIR and GIT_INDEX_FILE: no test file gets a GIT_ name, or a fixture's git would work in the repository being committed to
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k) && k !== 'OWED_TESTS_ONLY' && k !== 'FORCE_COLOR')); // the counts are read from plain lines
   const start = (file) => {
     const child = spawn(process.execPath, [`--max-old-space-size=${HEAP_CAP_MB}`, '--test', `--test-timeout=${PER_TEST_TIMEOUT_MS}`, file], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
     running.add(child);
@@ -171,6 +182,7 @@ async function runInWaves(files, stop, emit, log) {
         emit(process.stderr, e.text, e.over);
         const rest = log.whole() ? 'all of it is in the log a failing run keeps' : 'there is no log to hold the rest';
         for (const s of [o, e]) if (s.over) emit(process.stderr, `gate-test-run: ${file} printed ${s.printed} bytes; only the newest ${s.shown} are shown here (${rest})\n`);
+        if (c === 0 && noTestOfItsOwn(o.text, file)) { code = 1; emit(process.stderr, `gate-test-run: ${file} ended with no test of its own, so nothing in it passed\n`); }
         if (c !== 0) code = 1; // one failing answer of our own, never a child's raw code
         ended++;
         wake();
@@ -203,6 +215,7 @@ async function main(args) {
   // `node --test` silently ignores a missing file argument (node/runtime.md section 2): a renamed test would drop out of the gate green.
   for (const f of args) if (!fs.existsSync(f)) { console.error(`gate-test-run: missing test file: ${f}`); return 1; }
 
+  const owed = owedTests('.', args); // asked by a hook: what passed here before, over the same bytes, is left out
   const log = logPath();
   // Each run writes its OWN temporary log, created exclusively and owner-only, and publishes it over the kept log only when it fails, so two hook runs
   // beside each other never share a file: a green run's cleanup cannot delete a failing run's log (UMB3-032, the rename is the node/runtime.md section 5 shape).
@@ -218,12 +231,13 @@ async function main(args) {
   for (const [sig, h] of handlers) process.on(sig, h);
   let ran;
   // a run that throws must still end: a live timer would hold the hook until the time limit
-  try { ran = await runInWaves(args, stop, emit, kept); } finally {
+  try { ran = await runInWaves(owed.run, stop, emit, kept); } finally {
     clearTimeout(timer);
     for (const [sig, h] of handlers) process.off(sig, h);
   }
   const { code, total, unstarted, broke } = ran;
   if (total.mark) emit(process.stdout, totalBlock(total, Date.now() - startedAt));
+  if (owed.line) emit(process.stdout, `gate-test-run: ${owed.line}\n`);
   const why = stop.why;
   if (broke) emit(process.stderr, `gate-test-run: ${broke.message || broke}\n`);
   if (why) {
@@ -231,10 +245,11 @@ async function main(args) {
       : why.hung ? `gate-test-run: ${why.hung} was killed after ${Math.round(FILE_TIMEOUT_MS / 1000)} seconds (the time limit of one file)\n`
         : `gate-test-run: interrupted by ${why.sig}; the test tree was killed\n`);
   }
-  if ((why || broke) && unstarted) emit(process.stderr, `gate-test-run: ${unstarted} of ${args.length} test files had not started\n`);
+  if ((why || broke) && unstarted) emit(process.stderr, `gate-test-run: ${unstarted} of ${owed.run.length} test files had not started\n`);
   const whole = kept.close();
 
   if (code === 0 && !why) {
+    owed.passed();
     if (tmpLog) fs.rmSync(tmpLog, { force: true });
     // an older kept log goes; a newer one belongs to a failing run that finished beside this one
     const older = log ? fs.statSync(log, { throwIfNoEntry: false }) : undefined;

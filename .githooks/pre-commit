@@ -16,11 +16,18 @@ trap 'echo "$(basename "$0"): stopped from outside before the gate finished; thi
 # UMB-282 (a): the house secret scan (scripts/secret-gate.mjs). git hands only pre-push the ref lines on stdin, so only
 # pre-push passes --pre-push (every pushed commit, message and tag); pre-commit scans the staged tree (the index). One file, two
 # hook names, identical bytes, so the branch is on the name git invoked.
+refs=
 if [ "$(basename "$0")" = "pre-push" ]; then
-  node scripts/secret-gate.mjs --pre-push "--remote=$1" "--url=$2" || exit 1
+  [ ! -t 0 ] || { echo "pre-push: git hands this hook the pushed refs on stdin, and a terminal is no such list" >&2; exit 1; }
+  refs=$(cat) || exit 1 # git's ref lines, read once: the secret scan asks them, and so does the question below
+  printf '%s\n' "$refs" | node scripts/secret-gate.mjs --pre-push "--remote=$1" "--url=$2" || exit 1
 else
   node scripts/secret-gate.mjs || exit 1
 fi
+# What of the rest is still owed (scripts/lib/owed-tests.mjs)? Nothing, when the tree that is pushed or committed passed this gate here before. A push of another tree than the
+# checkout, with no such receipt, is refused: the rest of this gate reads the checkout, so it would judge files that are not pushed. A deletion has nothing to judge.
+due=$(printf '%s\n' "$refs" | node scripts/lib/owed-tests.mjs --due "$(basename "$0")") || exit 1
+if [ "$due" != "nothing" ]; then
 
 # `node --test` silently ignores a missing path arg (on Node 24 it is reinterpreted
 # as a zero-match name filter), so a renamed test would drop out of the gate with a
@@ -35,7 +42,7 @@ for t in scripts/verify-landing.test.mjs scripts/update-readme.test.mjs \
          scripts/doc-refs.test.mjs scripts/ruleset-match.test.mjs \
          scripts/lcov-to-cobertura.test.mjs scripts/template-workflows.test.mjs scripts/coal-team.test.mjs \
          scripts/test-roster.test.mjs scripts/overlay-entry-guards.test.mjs templates/overlay-llm-deploy/scripts/post-deploy-check.test.mjs \
-         scripts/gitbook-config.test.mjs scripts/community-files.test.mjs scripts/org-health-watch.test.mjs scripts/paginate.test.mjs scripts/gate-check-source.test.mjs scripts/materialize-fixtures.test.mjs scripts/overlay-set.test.mjs scripts/front-door-links.test.mjs scripts/front-door-links-copies.test.mjs templates/published-code/scripts/front-door-links.test.mjs templates/overlay-coal-skill/scripts/lib/test-teardown.test.mjs scripts/announce-release.test.mjs scripts/pin-normalize.test.mjs scripts/gate-test-run.test.mjs scripts/workflow-duplicate-keys.test.mjs scripts/secret-scan.test.mjs scripts/secret-gate.test.mjs scripts/secret-scan-copies.test.mjs scripts/watcher/watcher.test.mjs scripts/watcher/cold-read.test.mjs scripts/watcher/deploy-payload.test.mjs scripts/inbox/inbox.test.mjs scripts/inbox/deploy-payload.test.mjs scripts/mirror/mirror.test.mjs scripts/mirror/deploy-payload.test.mjs templates/published-code/scripts/secret-scan.test.mjs templates/published-code/scripts/secret-gate.test.mjs templates/article/scripts/secret-scan.test.mjs templates/article/scripts/secret-gate.test.mjs \
+         scripts/gitbook-config.test.mjs scripts/community-files.test.mjs scripts/org-health-watch.test.mjs scripts/paginate.test.mjs scripts/gate-check-source.test.mjs scripts/materialize-fixtures.test.mjs scripts/overlay-set.test.mjs scripts/front-door-links.test.mjs scripts/front-door-links-copies.test.mjs templates/published-code/scripts/front-door-links.test.mjs templates/overlay-coal-skill/scripts/lib/test-teardown.test.mjs scripts/announce-release.test.mjs scripts/pin-normalize.test.mjs scripts/gate-test-run.test.mjs scripts/workflow-duplicate-keys.test.mjs scripts/secret-scan.test.mjs scripts/secret-scan-2.test.mjs scripts/secret-scan-3.test.mjs scripts/secret-gate.test.mjs scripts/secret-gate-2.test.mjs scripts/secret-gate-3.test.mjs scripts/secret-gate-4.test.mjs scripts/secret-gate-5.test.mjs scripts/owed-tests.test.mjs templates/published-code/scripts/owed-tests.test.mjs scripts/secret-scan-copies.test.mjs scripts/watcher/watcher.test.mjs scripts/watcher/cold-read.test.mjs scripts/watcher/deploy-payload.test.mjs scripts/inbox/inbox.test.mjs scripts/inbox/deploy-payload.test.mjs scripts/mirror/mirror.test.mjs scripts/mirror/deploy-payload.test.mjs templates/published-code/scripts/secret-scan.test.mjs templates/published-code/scripts/secret-scan-2.test.mjs templates/published-code/scripts/secret-scan-3.test.mjs templates/published-code/scripts/secret-gate.test.mjs templates/published-code/scripts/secret-gate-2.test.mjs templates/published-code/scripts/secret-gate-3.test.mjs templates/published-code/scripts/secret-gate-4.test.mjs templates/published-code/scripts/secret-gate-5.test.mjs templates/article/scripts/secret-scan.test.mjs templates/article/scripts/secret-scan-2.test.mjs templates/article/scripts/secret-scan-3.test.mjs templates/article/scripts/secret-gate.test.mjs templates/article/scripts/secret-gate-2.test.mjs templates/article/scripts/secret-gate-3.test.mjs templates/article/scripts/secret-gate-4.test.mjs templates/article/scripts/secret-gate-5.test.mjs \
          templates/overlay-coal-skill/scripts/lib/release-shape.test.mjs \
          templates/overlay-coal-skill/scripts/lib/release-prune.test.mjs \
          templates/overlay-coal-skill/scripts/lib/wave-run.test.mjs \
@@ -53,13 +60,13 @@ for t in scripts/verify-landing.test.mjs scripts/update-readme.test.mjs \
 done
 # The suite runs through scripts/gate-test-run.mjs: `node --test` on each file, in waves that read this machine first (UMB4-181 (1)), plus a log of a FAILING run under the git directory
 # (hook-test-last.log, never tracked; a green run deletes it), so a failure that scrolls away or is retried away still explains itself.
-node scripts/gate-test-run.mjs scripts/verify-landing.test.mjs scripts/update-readme.test.mjs \
+OWED_TESTS_ONLY=1 node scripts/gate-test-run.mjs scripts/verify-landing.test.mjs scripts/update-readme.test.mjs \
             scripts/release-conform.test.mjs scripts/skeleton-check.test.mjs \
             scripts/license-check.test.mjs scripts/new-repo.test.mjs \
             scripts/doc-refs.test.mjs scripts/ruleset-match.test.mjs \
             scripts/lcov-to-cobertura.test.mjs scripts/template-workflows.test.mjs scripts/coal-team.test.mjs \
             scripts/test-roster.test.mjs scripts/overlay-entry-guards.test.mjs templates/overlay-llm-deploy/scripts/post-deploy-check.test.mjs \
-            scripts/gitbook-config.test.mjs scripts/community-files.test.mjs scripts/org-health-watch.test.mjs scripts/paginate.test.mjs scripts/gate-check-source.test.mjs scripts/materialize-fixtures.test.mjs scripts/overlay-set.test.mjs scripts/front-door-links.test.mjs scripts/front-door-links-copies.test.mjs templates/published-code/scripts/front-door-links.test.mjs templates/overlay-coal-skill/scripts/lib/test-teardown.test.mjs scripts/announce-release.test.mjs scripts/pin-normalize.test.mjs scripts/gate-test-run.test.mjs scripts/workflow-duplicate-keys.test.mjs scripts/secret-scan.test.mjs scripts/secret-gate.test.mjs scripts/secret-scan-copies.test.mjs scripts/watcher/watcher.test.mjs scripts/watcher/cold-read.test.mjs scripts/watcher/deploy-payload.test.mjs scripts/inbox/inbox.test.mjs scripts/inbox/deploy-payload.test.mjs scripts/mirror/mirror.test.mjs scripts/mirror/deploy-payload.test.mjs templates/published-code/scripts/secret-scan.test.mjs templates/published-code/scripts/secret-gate.test.mjs templates/article/scripts/secret-scan.test.mjs templates/article/scripts/secret-gate.test.mjs \
+            scripts/gitbook-config.test.mjs scripts/community-files.test.mjs scripts/org-health-watch.test.mjs scripts/paginate.test.mjs scripts/gate-check-source.test.mjs scripts/materialize-fixtures.test.mjs scripts/overlay-set.test.mjs scripts/front-door-links.test.mjs scripts/front-door-links-copies.test.mjs templates/published-code/scripts/front-door-links.test.mjs templates/overlay-coal-skill/scripts/lib/test-teardown.test.mjs scripts/announce-release.test.mjs scripts/pin-normalize.test.mjs scripts/gate-test-run.test.mjs scripts/workflow-duplicate-keys.test.mjs scripts/secret-scan.test.mjs scripts/secret-scan-2.test.mjs scripts/secret-scan-3.test.mjs scripts/secret-gate.test.mjs scripts/secret-gate-2.test.mjs scripts/secret-gate-3.test.mjs scripts/secret-gate-4.test.mjs scripts/secret-gate-5.test.mjs scripts/owed-tests.test.mjs templates/published-code/scripts/owed-tests.test.mjs scripts/secret-scan-copies.test.mjs scripts/watcher/watcher.test.mjs scripts/watcher/cold-read.test.mjs scripts/watcher/deploy-payload.test.mjs scripts/inbox/inbox.test.mjs scripts/inbox/deploy-payload.test.mjs scripts/mirror/mirror.test.mjs scripts/mirror/deploy-payload.test.mjs templates/published-code/scripts/secret-scan.test.mjs templates/published-code/scripts/secret-scan-2.test.mjs templates/published-code/scripts/secret-scan-3.test.mjs templates/published-code/scripts/secret-gate.test.mjs templates/published-code/scripts/secret-gate-2.test.mjs templates/published-code/scripts/secret-gate-3.test.mjs templates/published-code/scripts/secret-gate-4.test.mjs templates/published-code/scripts/secret-gate-5.test.mjs templates/article/scripts/secret-scan.test.mjs templates/article/scripts/secret-scan-2.test.mjs templates/article/scripts/secret-scan-3.test.mjs templates/article/scripts/secret-gate.test.mjs templates/article/scripts/secret-gate-2.test.mjs templates/article/scripts/secret-gate-3.test.mjs templates/article/scripts/secret-gate-4.test.mjs templates/article/scripts/secret-gate-5.test.mjs \
             templates/overlay-coal-skill/scripts/lib/release-shape.test.mjs \
             templates/overlay-coal-skill/scripts/lib/release-prune.test.mjs \
             templates/overlay-coal-skill/scripts/lib/wave-run.test.mjs \
@@ -75,4 +82,6 @@ node scripts/gate-test-run.mjs scripts/verify-landing.test.mjs scripts/update-re
             templates/overlay-coal-skill/scripts/configure.test.mjs || exit 1
 node scripts/verify-landing.mjs || exit 1
 node scripts/doc-refs.mjs || exit 1
+node scripts/lib/owed-tests.mjs --passed "$(basename "$0")" "$due" || exit 1 # the receipt, written only here
+fi
 echo "$(basename "$0"): the gate finished, every check passed"
