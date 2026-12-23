@@ -13,6 +13,9 @@
 // project wins per key) that every Coal*-shaped tool ships per the umbrella's
 // 5 Standard Systems #1 (config). Port CoalMine's own config-paths.mjs
 // walk later if this tool ever needs multi-agent-dir config discovery.
+//
+// Known limit, left on purpose: when the backup cannot be written whole, the short file is taken away again after a look that it is still ours; another program that puts its
+// own file at that very path between the look and the removal would lose it. Closing that instant needs a lock or a folder of our own, and both cost a user more than it saves.
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -183,7 +186,7 @@ function main() {
   // never replaced. It narrows the window to the write itself; it is no lock.
   const sameBytes = (file, bytes) => {
     let now = null;
-    try { now = file === readPath ? readConfig() : readConfigBounded(file); } catch (e) { if (e.code !== 'ENOENT') return false; }
+    try { now = file === readPath ? readConfig() : readConfigBounded(file, { refuseLink: true }); } catch (e) { if (e.code !== 'ENOENT') return false; }
     return now === null || bytes === null ? now === bytes : now.equals(bytes);
   };
   const bak = readPath + '.bak';

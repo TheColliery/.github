@@ -290,6 +290,20 @@ test('a .bak that is a link to the malformed config is no backup: refused, both 
   assert.ok(fs.lstatSync(cfg + '.bak').isSymbolicLink(), 'and so is the link');
 });
 
+// The path of the .bak is asked before the read and again after it is open. A link needs a right Windows does not always give, so the second answer is a stand-in: from the
+// second read of the backup, the last one before the write, the path answers as a link, as it would when another program put one there between the two
+test('a .bak that turns into a link between the look at it and the read is no backup: the malformed config stays', () => {
+  const { dir, cfg } = project();
+  fs.writeFileSync(cfg, '{oops');
+  fs.writeFileSync(cfg + '.bak', '{oops');
+  const pre = path.join(tmp('late'), 'late.mjs');
+  fs.writeFileSync(pre, "import fs from 'node:fs';\nconst B = process.env.CFG_FILE + '.bak', o = fs.openSync, l = fs.lstatSync;\nlet reads = 0;\nfs.openSync = function (f, ...rest) { if (f === B) reads += 1; return o.call(this, f, ...rest); };\nfs.lstatSync = function (f, ...rest) { const st = l.call(this, f, ...rest); if (f === B && reads > 1) { st.isFile = () => false; st.isSymbolicLink = () => true; } return st; };\n");
+  const r = run(dir, ['--mode', 'auto'], pre, { CFG_FILE: cfg });
+  assert.deepStrictEqual([fs.readFileSync(cfg, 'utf8'), fs.readFileSync(cfg + '.bak', 'utf8')], ['{oops', '{oops'], r.out);
+  assert.strictEqual(r.code, 1, r.out);
+  assert.match(r.out, /FAIL .*\.bak: the backup changed while this ran/);
+});
+
 // A pipe has no end to read to and no writer to wait for: at the config's path or at the .bak it is refused at once, never opened and waited on
 for (const [at, words] of [['', /FAIL .*: /], ['.bak', /FAIL .*\.bak: something else is already there/]]) {
   test(`a pipe at the config's path${at && ' plus ' + at} is refused at once`, (t) => {
