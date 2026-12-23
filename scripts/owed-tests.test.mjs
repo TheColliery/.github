@@ -198,6 +198,7 @@ test('the command a hook ends with refuses such a push itself: exit 1, the reaso
 
 test('a sparse checkout is refused with the way out of it, and that way works', () => {
   const root = clone();
+  git(root, 'config', 'core.hooksPath', path.join(root, '.git', 'hooks')); // a linked worktree's own .git is a file
   change(root, OTHER);
   const sha = commit(root, 'two'), refs = `refs/heads/two ${sha} refs/heads/two ${ZERO}\n`, beside = path.join(root, '.git', 'beside');
   assert.match(due(root, refs).due, /^[0-9a-f]{64}$/);
