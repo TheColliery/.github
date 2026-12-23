@@ -84,11 +84,17 @@ function repoName(args) {
   // environment would aim this at ANOTHER repository's origin, and --local reads this repository's own config only, never the user's.
   // GIT_CEILING_DIRECTORIES is kept on purpose: it only NARROWS where git searches, and without it a plain folder inside a repository reads that repository's origin.
   const keep = ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'TEMP', 'TMP', 'TMPDIR', 'GIT_CEILING_DIRECTORIES'];
-  // A home that is not an absolute path is not handed to git; an absolute one is, in git's own order. A home drive and a home path count only together, as one absolute path.
-  // Node on Windows fills USERPROFILE, HOMEDRIVE and HOMEPATH in again when they are missing, so these three are handed on empty.
+  // A home that depends on the folder this runs in is not handed to git; any other one is, in git's own order. A home drive and a home path count only together, as one folder that is there,
+  // which is looked for only when HOME does not count.
+  // Node on Windows fills USERPROFILE, HOMEDRIVE and HOMEPATH in again when they are missing, so these three are handed on empty. With no home left there, git gets a file as its home (this
+  // node), which holds no settings.
   const { HOME, HOMEDRIVE, HOMEPATH, USERPROFILE } = process.env;
   const windows = process.platform === 'win32';
-  const home = [HOME, windows && HOMEDRIVE && HOMEPATH && HOMEDRIVE + HOMEPATH, windows && USERPROFILE].find((h) => h && path.isAbsolute(h));
+  const isFolder = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+  const pair = windows && HOMEDRIVE && HOMEPATH && HOMEDRIVE + HOMEPATH;
+  const noHome = windows && process.execPath;
+  const counts = (h) => h && path.isAbsolute(h);
+  const home = counts(HOME) ? HOME : [pair && isFolder(pair) && pair, windows && USERPROFILE, noHome].find(counts);
   const env = { ...Object.fromEntries(keep.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])), HOME: home, USERPROFILE: '', HOMEDRIVE: '', HOMEPATH: '', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
   const r = spawnSync('git', ['config', '--local', '--get', 'remote.origin.url'], { encoding: 'utf8', timeout: 30000, env });
   const m = r.status === 0 ? /([^/:]+?)(?:\.git)?\s*$/.exec(r.stdout.trim()) : null;

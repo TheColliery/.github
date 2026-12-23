@@ -72,14 +72,18 @@ const showBytes = (b) => asciiOf(b, (x) => PRINTABLE(x) && x !== 0x5c && x !== 0
 // GIT_INDEX_FILE, which names the index a commit is made from and is the thing commit mode must read, and GIT_CEILING_DIRECTORIES, which only NARROWS where git
 // searches for the repository (a folder under a ceiling is not part of a repository above it; the worst a wrong value does is make the gate fail closed).
 const KEPT = new Set(['GIT_INDEX_FILE', 'GIT_CEILING_DIRECTORIES']);
-// A home that is not an absolute path is not handed to git; an absolute one is, as it is. A home drive and a home path count only together, as one absolute path. Node on Windows fills
-// USERPROFILE, HOMEDRIVE and HOMEPATH in again when they are missing, so these three are handed on empty; the others are left out.
+// A home that depends on the folder this runs in is not handed to git; any other one is, as it is. A home drive and a home path count only together, as one folder that is there, and with
+// no HOME, which goes before them: that folder is not looked for then. Node on
+// Windows fills USERPROFILE, HOMEDRIVE and HOMEPATH in again when they are missing, so these three are handed on empty; the others are left out. With no home left there, git gets a file as its
+// home (this node), which holds no settings.
+const isFolder = (p) => { try { return path.isAbsolute(p) && fs.statSync(p).isDirectory(); } catch { return false; } };
 function settleHome(env) {
   const keysOf = (...names) => Object.keys(env).filter((k) => names.includes(k.toUpperCase()));
   for (const key of keysOf('HOME', 'XDG_CONFIG_HOME', 'APPDATA')) if (!path.isAbsolute(env[key])) delete env[key];
   for (const key of keysOf('USERPROFILE')) if (!path.isAbsolute(env[key])) env[key] = '';
   const pair = ['HOMEDRIVE', 'HOMEPATH'].map((name) => env[keysOf(name)[0]]);
-  if (!pair[0] || !path.isAbsolute(pair.join(''))) for (const key of keysOf('HOMEDRIVE', 'HOMEPATH')) env[key] = '';
+  if (keysOf('HOME').length || !pair[0] || !pair[1] || !isFolder(pair.join(''))) for (const key of keysOf('HOMEDRIVE', 'HOMEPATH')) env[key] = '';
+  if (process.platform === 'win32' && !keysOf('HOME', 'USERPROFILE', 'HOMEPATH').some((key) => env[key])) env.HOME = process.execPath;
   return env;
 }
 const gitEnv = () => settleHome({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k) || KEPT.has(k.toUpperCase()))), LC_ALL: 'C', LANGUAGE: 'C' });
