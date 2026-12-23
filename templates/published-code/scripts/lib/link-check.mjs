@@ -12,7 +12,7 @@
 // hyphen, and a repeated one numbered.
 // NOT SEEN: a character written by a name other than amp, lt, gt, quot, apos and nbsp (`&eacute;`; its number is read); a destination on another line than its `](`, or one that nests more
 // than PARENS_MAX parentheses; a reference that has no definition; an anchor into a folder or into a file that is not markdown; a heading inside a list item, or an
-// underlined one of more than one line; an emoji name between colons in a heading. Headings are read to HEADING_MAX characters.
+// underlined one of more than one line; that an attribute's value began on the line before (the rest of it is read as if it stood alone); an emoji name between colons in a heading. Headings are read to HEADING_MAX characters.
 // Where there is no git, or no repository, only the presence of the target is asked, and a line says so. A git that fails in another way ends the run.
 //
 // Usage:   node scripts/lib/link-check.mjs [--skip=<folder>]... [<file.md> ...]      no file named: every tracked markdown file (*.md in any case), but those under a skipped folder
@@ -86,7 +86,7 @@ function textLines(text) {
     return !block;
   });
 }
-// the values of the named attributes of one line of HTML. Inside a tag that opens on this line, quoted or not, and never from within another value; on the other lines of a tag, quoted ones only
+// the values of the named attributes of one line of HTML, never from within another value of that line. Inside a tag that opens on this line, quoted or not; on the other lines of a tag, quoted ones only
 function attributes(line, names) {
   const out = [];
   const inTag = new RegExp(`(?<=[\\s"'])(?:${names})\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\`]+))|"[^"]*"|'[^']*'`, 'gi');
@@ -94,11 +94,11 @@ function attributes(line, names) {
     for (const m of tag.matchAll(inTag)) { const v = m[1] ?? m[2] ?? m[3]; if (v !== undefined) out.push(v); }
     return ' ';
   });
-  const at = new RegExp(`(?<![\\w-])(?:${names})\\s*=\\s*(["'])`, 'gi');
+  const at = new RegExp(`((?<![\\w-])(?:${names})\\s*)?=\\s*(["'])`, 'gi'); // any other quoted value is stepped over
   for (let m; (m = at.exec(rest));) {
-    const end = rest.indexOf(m[1], at.lastIndex);
+    const end = rest.indexOf(m[2], at.lastIndex);
     if (end < 0) break; // an open quote: nothing after it is an attribute either
-    out.push(rest.slice(at.lastIndex, end));
+    if (m[1]) out.push(rest.slice(at.lastIndex, end));
     at.lastIndex = end + 1;
   }
   return out;

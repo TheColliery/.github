@@ -43,6 +43,8 @@ test('a destination is read as CommonMark reads it, in each shape a link has', (
     ['<a title="a href=no.md" href=x.md>x</a>', ['x.md']],
     ['<a title="x > y" href=x.md> <a title="href=\'no.md\'"> <a title=\'src="no.md"\' href="y.md">', ['x.md', 'y.md']],
     ['<a\n  href="x.md" title="t">x</a> don\'t <img alt=\'\' src=y.png>', ['y.png', 'x.md']],
+    ['<a\n  title="href=\'no.md\'"\n  data-to=\'src="no.md"\' href="x.md"\n  alt="href=\'no.md\'>\n', ['x.md']],
+    ['<a\n  title="t" href = "x.md" id="y" src=\'y.md\'>', ['x.md', 'y.md']],
     ['[a](x.md \'<img src="no.png">\') <img src="y.png"> [b](z.md)', ['x.md', 'z.md', 'y.png']],
     ['[a](x.md "unfinished) [b](y.md)', ['x.md', 'y.md']],
     ['[r]: x.md "[b](no.md) <img src=\'no.png\'>"\n[q]: y.md [b](z.md)', ['x.md', 'y.md', 'z.md']],
