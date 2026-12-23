@@ -195,7 +195,7 @@ for (const [rel, signal] of [...HOOKS.map((r) => [r, 'TERM']), ...['HUP', 'ALRM'
 test('a push hook judges what is pushed: a tree that passed is not judged again, the checkout is judged when it is that tree, and another tree is refused', { skip: !GIT_OK && 'no git on this machine' }, () => {
   const box = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-judges-'));
   MADE.push(box);
-  const env = { ...sandboxEnv(box), BOX: box.replaceAll('\\', '/') };
+  const env = { ...sandboxEnv(box), BOX: box.replaceAll('\\', '/'), CI: '', GITHUB_ACTIONS: '' }; // CI keeps no receipt, and this row is about a machine that does
   const at = (dir, ...a) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...a], { cwd: path.join(box, dir), encoding: 'utf8', timeout: 120000, env }); return { code: r.status, out: r.stdout + r.stderr }; };
   const git = (...a) => { const r = at('w', ...a); assert.equal(r.code, 0, `${a.join(' ')}: ${r.out}`); return r.out; };
   const ran = () => { const f = path.join(box, 'ran'); const n = fs.existsSync(f) ? fs.readFileSync(f, 'utf8').length : 0; fs.rmSync(f, { force: true }); return n; };
