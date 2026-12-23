@@ -2434,3 +2434,25 @@ test('a refusal over the whole history says that it read it, why, and how to hav
   assert.strictEqual(staged.code, 1, staged.out);
   assert.doesNotMatch(staged.out, /WHOLE history/);
 });
+
+// The settings file in each home is one git cannot read, so an answer says whether git was handed that home.
+const homes = (name, value) => ({ HOME: undefined, USERPROFILE: '', HOMEDRIVE: '', HOMEPATH: '', XDG_CONFIG_HOME: undefined, APPDATA: undefined, // no home but the one named
+  ...(name === 'HOMEPATH' && path.isAbsolute(value ?? '') ? { HOMEDRIVE: value.slice(0, 2), HOMEPATH: value.slice(2) } : { [name]: value }) });
+function withSettings(dir) {
+  for (const f of ['.gitconfig', 'git/config', 'Git/config']) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), '[no end of this line\n'); }
+  return dir;
+}
+for (const name of ['HOME', 'USERPROFILE', 'HOMEPATH', 'XDG_CONFIG_HOME']) {
+  test(`the gate: a home that is not an absolute path is not handed to git, an absolute one is: ${name}`, (t) => {
+    const dir = repo([{ 'a.txt': 'one\n' }]);
+    const answers = (value) => { const r = run(dir, [], '', homes(name, value)); return r.code === 0; };
+    const own = withSettings(fs.mkdtempSync(path.join(SANDBOX, 'home-')));
+    if (answers(own)) { // an absolute home is handed on as it is, so this git does not look under this name here
+      assert.ok(name !== 'HOME' && name !== 'XDG_CONFIG_HOME', 'every git looks there');
+      t.skip('this git does not look there on this system');
+      return;
+    }
+    withSettings(path.join(dir, 'relhome'));
+    for (const value of ['relhome', './relhome']) assert.equal(answers(value), true, value);
+  });
+}

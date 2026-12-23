@@ -38,6 +38,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 
 const USAGE = 'usage: node scripts/secret-gate.mjs [--pre-push [--remote=<name>] [--url=<address>]] | --rename-odd=<hex>:<blob> --to=<new name> | --drop-twin=<drop hex>:<keep hex>:<blob> | -h\n'
   + '  scans the staged files (the index); with --pre-push also every commit being pushed (git\'s ref lines on stdin)\n'
@@ -70,7 +71,17 @@ const showBytes = (b) => asciiOf(b, (x) => PRINTABLE(x) && x !== 0x5c && x !== 0
 // GIT_INDEX_FILE, which names the index a commit is made from and is the thing commit mode must read, and GIT_CEILING_DIRECTORIES, which only NARROWS where git
 // searches for the repository (a folder under a ceiling is not part of a repository above it; the worst a wrong value does is make the gate fail closed).
 const KEPT = new Set(['GIT_INDEX_FILE', 'GIT_CEILING_DIRECTORIES']);
-const gitEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k) || KEPT.has(k.toUpperCase()))), LC_ALL: 'C', LANGUAGE: 'C' });
+// A home that is not an absolute path is not handed to git; an absolute one is, as it is. A home drive and a home path count only together, as one absolute path. Node on Windows fills
+// USERPROFILE, HOMEDRIVE and HOMEPATH in again when they are missing, so these three are handed on empty; the others are left out.
+function settleHome(env) {
+  const keysOf = (...names) => Object.keys(env).filter((k) => names.includes(k.toUpperCase()));
+  for (const key of keysOf('HOME', 'XDG_CONFIG_HOME', 'APPDATA')) if (!path.isAbsolute(env[key])) delete env[key];
+  for (const key of keysOf('USERPROFILE')) if (!path.isAbsolute(env[key])) env[key] = '';
+  const pair = ['HOMEDRIVE', 'HOMEPATH'].map((name) => env[keysOf(name)[0]]);
+  if (!pair[0] || !path.isAbsolute(pair.join(''))) for (const key of keysOf('HOMEDRIVE', 'HOMEPATH')) env[key] = '';
+  return env;
+}
+const gitEnv = () => settleHome({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k) || KEPT.has(k.toUpperCase()))), LC_ALL: 'C', LANGUAGE: 'C' });
 // Windows looks for a program in the CURRENT folder before PATH, and the current folder is the checkout being scanned, so a git.exe planted in
 // it ran in git's place with the committer's rights (measured 2026-11-03; CWE-426). Windows' own switch turns that lookup off, and Node reads it
 // from THIS process's environment, never from a child's env option (measured), so the gate sets it for itself before its first spawn. Elsewhere

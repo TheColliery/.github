@@ -83,8 +83,12 @@ function repoName(args) {
   // An EXPLICIT environment: only what git needs to start. A GIT_DIR or GIT_WORK_TREE a hook or a patrol leaves in the
   // environment would aim this at ANOTHER repository's origin, and --local reads this repository's own config only, never the user's.
   // GIT_CEILING_DIRECTORIES is kept on purpose: it only NARROWS where git searches, and without it a plain folder inside a repository reads that repository's origin.
-  const keep = ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'GIT_CEILING_DIRECTORIES'];
-  const env = { ...Object.fromEntries(keep.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
+  const keep = ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'TEMP', 'TMP', 'TMPDIR', 'GIT_CEILING_DIRECTORIES'];
+  // A home that is not an absolute path is not handed to git; an absolute one is, in git's own order. A home drive and a home path count only together, as one absolute path.
+  // Node on Windows fills USERPROFILE, HOMEDRIVE and HOMEPATH in again when they are missing, so these three are handed on empty.
+  const { HOME, HOMEDRIVE, HOMEPATH, USERPROFILE } = process.env;
+  const home = [HOME, HOMEDRIVE && HOMEDRIVE + HOMEPATH, USERPROFILE].find((h) => h && path.isAbsolute(h));
+  const env = { ...Object.fromEntries(keep.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])), HOME: home, USERPROFILE: '', HOMEDRIVE: '', HOMEPATH: '', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
   const r = spawnSync('git', ['config', '--local', '--get', 'remote.origin.url'], { encoding: 'utf8', timeout: 30000, env });
   const m = r.status === 0 ? /([^/:]+?)(?:\.git)?\s*$/.exec(r.stdout.trim()) : null;
   return m ? m[1] : '';
