@@ -1,5 +1,5 @@
 // UMB3-035 row C9 (order 16i): the front-door link check has two carriers in this repository, the org repo itself and the published-code template, and a
-// room copies the template's three files by blob. Nothing here may drift from itself. The two workflows differ only in the front doors they name (the
+// room copies the template's four files by blob (the text decoder is the fourth). Nothing here may drift from itself. The two workflows differ only in the front doors they name (the
 // org repo's are README.md, the landing and the org-default community files under .github/), so they are compared by shape, not by byte.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const FILES = ['scripts/front-door-links.mjs', 'scripts/lib/front-door-links.mjs', 'scripts/front-door-links.test.mjs'];
+const FILES = ['scripts/front-door-links.mjs', 'scripts/lib/front-door-links.mjs', 'scripts/front-door-links.test.mjs', 'scripts/lib/read-text.cjs'];
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
 const WORKFLOW = '.github/workflows/front-door-links.yml';
 

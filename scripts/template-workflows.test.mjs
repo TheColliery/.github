@@ -2707,6 +2707,7 @@ test('the text decoder and its table of forms are the ruled blobs, and the canon
   assert.equal(lib('read-text.cjs'), 'cafaff451a1f6e92e7cca56ea6221c52c4ad774f');
   assert.equal(lib('project-root.js'), '4dadee89b4af21d5641769d3f355dc790b104814', 'the flock\'s one walk to the project root, as every room carries it');
   assert.equal(lib('read-text-forms.mjs'), 'b8403cf51da905d4f815ea1ec08e8b25955eb2f4');
+  for (const f of ['scripts/lib/read-text.cjs', 'templates/published-code/scripts/lib/read-text.cjs']) assert.equal(gitBlobId(fs.readFileSync(path.join(ROOT, f), 'utf8')), lib('read-text.cjs'), f);
   const row = PATTERN.split('\n').find((l) => l.startsWith('| `scripts/lib/read-text.cjs`'));
   for (const re of [/read-text-forms\.mjs/, /read-text\.test\.mjs/, /written back only when it decoded/, /a backup copies the bytes/]) assert.match(row ?? '', re);
 });

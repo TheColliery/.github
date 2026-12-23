@@ -314,6 +314,8 @@ const USAGE = `usage: wave-run.mjs --heap-mb N --file-timeout-ms N --deadline-ms
   Example: node scripts/lib/wave-run.mjs --heap-mb 2048 --file-timeout-ms 240000 --deadline-ms 600000 -- scripts/a.test.mjs scripts/b.test.mjs
 `;
 
+// A Node timer reads anything above this as 1 ms, so a clock set far out would stop the run at once
+const MAX_TIMER_MS = 2147483647;
 function parseArgs(argv) {
   const out = { files: [], serial: false, help: false };
   const num = { '--heap-mb': 'heapMb', '--file-timeout-ms': 'fileTimeoutMs', '--deadline-ms': 'deadlineMs', '--file-clock-ms': 'fileClockMs', '--cpu-max': 'cpuMax', '--mem-min': 'memMin' };
@@ -325,6 +327,7 @@ function parseArgs(argv) {
     else if (a in num) {
       const raw = argv[++i];
       if (!/^\d+$/.test(raw ?? '')) throw new UsageError(`${a} needs a whole number`);
+      if (a.endsWith('-ms') && !(Number(raw) >= 1 && Number(raw) <= MAX_TIMER_MS)) throw new UsageError(`${a} must be a whole number of milliseconds from 1 to ${MAX_TIMER_MS} (got ${raw})`);
       out[num[a]] = Number(raw);
     } else if (a.startsWith('-')) throw new UsageError(`unknown argument: ${a}`);
     else out.files.push(a);
