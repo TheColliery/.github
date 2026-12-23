@@ -2471,13 +2471,22 @@ function withSettings(dir) {
   for (const f of ['.gitconfig', 'git/config', 'Git/config']) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), '[no end of this line\n'); }
   return dir;
 }
-for (const name of ['HOME', 'USERPROFILE', 'HOMEPATH', 'XDG_CONFIG_HOME']) {
+for (const name of ['HOME', 'USERPROFILE', 'HOMEPATH', 'XDG_CONFIG_HOME', 'APPDATA']) {
   test(`the gate: a home that is not an absolute path is not handed to git, an absolute one is: ${name}`, () => {
     const dir = repo([{ 'a.txt': 'one\n' }]);
     const answers = (value) => { const r = run(dir, [], '', homes(name, value)); return r.code === 0; };
     const own = withSettings(fs.mkdtempSync(path.join(SANDBOX, 'home-')));
     assert.equal(answers(own), !(['HOME', 'XDG_CONFIG_HOME'].includes(name) || process.platform === 'win32'), 'an absolute home counts as before: the other names on Windows alone');
+    if (name === 'HOMEPATH') assert.equal(run(dir, [], '', { ...homes(), HOMEDRIVE: own, HOMEPATH: '' }).code, 0, 'a home drive with no home path is no home');
     withSettings(path.join(dir, 'relhome'));
     for (const value of ['relhome', './relhome']) assert.equal(answers(value), true, value);
   });
 }
+test('the gate: on Windows, with no home left, a path from the home names nothing', (t) => {
+  if (process.platform !== 'win32') { t.skip('elsewhere git refuses such a path when it has no home'); return; }
+  const dir = repo([{ 'a.txt': 'one\n' }]), answers = (env) => run(dir, [], '', env).code === 0;
+  const root = path.parse(dir).root, file = path.join(withSettings(fs.mkdtempSync(path.join(SANDBOX, 'home-'))), '.gitconfig').slice(root.length).replaceAll('\\', '/');
+  git(dir, 'config', 'include.path', `~/${file}`);
+  assert.equal(answers(homes('HOME', root)), false, 'the file is there: a home at the drive names it');
+  for (const none of [homes('HOME', undefined), homes('HOME', 'relhome'), homes('USERPROFILE', 'relhome'), homes('HOMEPATH', path.join(dir, 'no such folder'))]) assert.equal(answers(none), true, JSON.stringify(none));
+});

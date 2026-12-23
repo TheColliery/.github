@@ -380,19 +380,34 @@ function withSettings(dir) {
   for (const f of ['.gitconfig', 'git/config', 'Git/config']) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), '[no end of this line\n'); }
   return dir;
 }
+const inRepo = (dir, ...calls) => { for (const a of calls) spawnSync('git', a, { cwd: dir, encoding: 'utf8', timeout: 30000, env: sandboxEnv(dir) }); };
+function realrepo() {
+  const dir = scratchWithLib();
+  inRepo(dir, ['init', '-q'], ['remote', 'add', 'origin', 'https://github.com/TheColliery/Realrepo.git']);
+  fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), checkEntry(60));
+  return dir;
+}
 for (const name of ['HOME', 'USERPROFILE', 'HOMEPATH']) {
   test(`release-notes.mjs --check: a home that is not an absolute path is not handed to git, an absolute one is: ${name}`, () => {
-    const dir = scratchWithLib();
-    for (const a of [['init', '-q'], ['remote', 'add', 'origin', 'https://github.com/TheColliery/Realrepo.git']]) spawnSync('git', a, { cwd: dir, encoding: 'utf8', timeout: 30000, env: sandboxEnv(dir) });
-    fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), checkEntry(60));
+    const dir = realrepo();
     const answers = (value, more = {}) => /announcement title "Realrepo /.test(run(dir, { ...homes(name, value), ...more }, ['--check'], Object.keys(homes())).stdout);
     const own = withSettings(scratchWithLib());
     assert.equal(answers(own), !(['HOME', 'XDG_CONFIG_HOME'].includes(name) || process.platform === 'win32'), 'an absolute home counts as before: the other names on Windows alone');
     if (name === 'HOMEPATH') assert.equal(answers(own, { HOMEDRIVE: own, HOMEPATH: '' }), true, 'a home drive with no home path is no home');
+    if (name === 'HOMEPATH') assert.equal(answers(path.join(own, 'no such folder'), { USERPROFILE: own }), process.platform !== 'win32', 'a home that is not there leaves it to the profile, as git does');
     withSettings(path.join(dir, 'relhome'));
     for (const value of ['relhome', './relhome']) assert.equal(answers(value), true, value);
   });
 }
+
+test('release-notes.mjs --check: on Windows, with no home left, a path from the home names nothing', (t) => {
+  if (process.platform !== 'win32') { t.skip('elsewhere git refuses such a path when it has no home'); return; }
+  const dir = realrepo(), answers = (env) => /announcement title "Realrepo /.test(run(dir, env, ['--check'], Object.keys(homes())).stdout);
+  const root = path.parse(dir).root, file = path.join(withSettings(scratchWithLib()), '.gitconfig').slice(root.length).replaceAll('\\', '/');
+  inRepo(dir, ['config', 'include.path', `~/${file}`]);
+  assert.equal(answers(homes('HOME', root)), false, 'the file is there: a home at the drive names it');
+  for (const none of [homes('HOME', undefined), homes('HOME', 'relhome'), homes('USERPROFILE', 'relhome'), homes('HOMEPATH', path.join(dir, 'no such folder'))]) assert.equal(answers(none), true, JSON.stringify(none));
+});
 
 // --repo names the repository for --check only. In the derive step it was silently accepted and ignored.
 test('release-notes.mjs: --repo outside --check is an unknown argument (exit 64), and --check --repo still works', () => {
