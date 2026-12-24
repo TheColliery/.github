@@ -35,6 +35,9 @@ const ADDRESSES = 'GET /email/routing/addresses';
 const KEY_PUT = 'PUT /storage/kv/namespaces/' + 'a'.repeat(32) + '/values/' + encodeURIComponent(SECRET_KEY);
 const ok = (result) => ({ success: true, status: 200, errors: [], result });
 const no = (message, code = 9000) => ({ success: false, status: 400, errors: [{ code, message }], result: null });
+// What the Cloudflare API MCP server throws for a refused request: a line about the request, a blank line, the API's own answer (its published source, cloudflare/mcp src/tools/execute.ts,
+// apiError(), read 2026-12-24), then a hint for some.
+const thrown = (answer, method = 'GET', status = 404) => Object.assign(new Error(`Cloudflare API error: ${method} /accounts/acct/workers/scripts/${NAME}/settings returned HTTP ${status} (Ray ID 8f00aa11bb22cc33).\n\n${JSON.stringify(answer, null, 2)}\n\na hint`), { apiStatus: status });
 const boundTo = (address) => [{ type: 'kv_namespace', name: 'STATE' }, { type: 'secret_text', name: 'WEBHOOK_SECRET' }, { type: 'send_email', name: 'EMAIL', destination_address: address }];
 
 /** A stand-in client. `bindings` = those of the Worker that runs now (null = no such Worker), `on` = answers by "METHOD path": a value, a function of the request, or an Error to throw. */
@@ -117,9 +120,10 @@ each('without --to a redeploy keeps the running Worker\'s own destination, howev
 });
 
 each('a first deploy takes the account\'s one verified address and refuses to choose between two', async (build) => {
-  for (const settings of [undefined, no('no such Worker', 10007)]) {
+  for (const settings of [undefined, no('no such Worker', 10007), thrown(no('no such Worker', 10007))]) {
     const on = settings ? { [SETTINGS]: settings } : {};
     const one = world({ bindings: null, on }); await run(build(), one);
+    assert.ok(one.upload(), String(settings?.message));
     assert.strictEqual(await destOf(one), BOUND);
     const two = world({ bindings: null, on, verified: [BOUND, OTHER] }); const out = await run(build(), two);
     assert.strictEqual(out.stage, '2 verified destination addresses, name one with --to, nothing written');
@@ -136,6 +140,11 @@ const UNREAD = {
   'bindings that are no list': ok({ bindings: 'none' }),
   'an empty answer': null,
   'a thrown refusal of another code': new Error(`Cloudflare API error: 10000: refused for ${BOUND}`),
+  'a thrown answer of another code that quotes this one': thrown(no('Cloudflare API error: 10007', 10000)),
+  'a thrown answer with this code and another': thrown({ success: false, errors: [{ code: 10007 }, { code: 10000 }], result: null }),
+  'a thrown answer with this code that says success': thrown({ success: true, errors: [{ code: 10007 }], result: null }),
+  'a thrown answer that was cut': new Error(`Cloudflare API error: GET /x returned HTTP 404.\n\n${JSON.stringify(no('no such Worker', 10007)).slice(0, -9)}`),
+  'a thrown answer behind another line': new Error(`request not sent.\n\n${JSON.stringify(no('no such Worker', 10007))}`),
   'a thrown text that holds the code further on': new Error('request 7 failed: Cloudflare API error: 10007: not found'),
 };
 each('settings that were not read stop the deploy before any write: they are never "no such Worker"', async (build) => {
@@ -148,10 +157,10 @@ each('settings that were not read stop the deploy before any write: they are nev
 
 // Each way a provider could write the address back: as it is, in another case, percent-encoded once and twice, JSON-, JavaScript- and HTML-escaped, and with the wide @.
 const SPELLINGS = [BOUND, BOUND.toUpperCase(), encodeURIComponent(BOUND), encodeURIComponent(encodeURIComponent(BOUND)), BOUND.replace('@', '\\u0040').replace('+', '\\u002b'), BOUND.replace('@', '\\x40'),
-  BOUND.replace('@', '&#64;').replace('+', '&#x2B;'), BOUND.replace('@', '&commat;'), BOUND.replace('@', '&amp;#64;'), BOUND.replace('@', '&amp;amp;commat;'), BOUND.replace('@', '&#38;#64;'), BOUND.replace('+', '\\+').replace('@', '\\@'), BOUND.replace('@', '\uff20'), OTHER, `mailto:${OTHER}?x=1`];
+  BOUND.replace('@', '&#64;').replace('+', '&#x2B;'), BOUND.replace('@', '&commat;'), BOUND.replace('@', '&amp;#64;'), BOUND.replace('@', '&amp;#x40;'), BOUND.replace('@', '&amp;amp;commat;'), BOUND.replace('@', '&#38;#64;'), BOUND.replace('+', '\\+').replace('@', '\\@'), BOUND.replace('@', '\uff20'), OTHER, `mailto:${OTHER}?x=1`];
 each('a refused or cut upload answers with the provider\'s code and words, never with an address in any spelling', async (build) => {
   for (const s of SPELLINGS) {
-    for (const answer of [no(`binding EMAIL: "${s}" is not allowed`), new Error(`Cloudflare API error: 9000: binding EMAIL to ${s} is not allowed`)]) {
+    for (const answer of [no(`binding EMAIL: "${s}" is not allowed`), new Error(`Cloudflare API error: 9000: binding EMAIL to ${s} is not allowed`), thrown(no(`binding EMAIL to ${s} is not allowed`), 'PUT', 400)]) {
       const w = world({ on: { [UPLOAD]: answer } }); const out = await run(build(), w);
       assert.strictEqual(out.upload.ok, false, s);
       assert.strictEqual(out.upload.errors[0].code, 9000);
@@ -163,7 +172,7 @@ each('a refused or cut upload answers with the provider\'s code and words, never
 });
 
 each('an upload whose answer does not say it worked is not called done', async (build) => {
-  for (const answer of [null, {}, { result: {} }]) assert.strictEqual((await run(build(), world({ on: { [UPLOAD]: answer } }))).upload.ok, false, JSON.stringify(answer));
+  for (const answer of [null, {}, { result: {} }, thrown({ success: true, result: {} }, 'PUT', 500)]) assert.strictEqual((await run(build(), world({ on: { [UPLOAD]: answer } }))).upload.ok, false, JSON.stringify(answer));
 });
 
 each('an address list that fails, by an answer or by a throw, writes nothing and names no address', async (build) => {

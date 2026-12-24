@@ -22,7 +22,7 @@ export function workerKit({ cloudflare, acct, NAME, TO, SERVER }) {
   const script = acct + '/workers/scripts/' + NAME;
   const hidden = [];
   const hide = (value, label) => { hidden.push([new RegExp(String(value).replace(/[^\w@]/g, '\\$&'), 'gi'), label]); };
-  // What a provider wrote, made safe to return. It is decoded first (URL, JSON and HTML escapes, one inside another too), so that an address cannot leave in another spelling;
+  // What a provider wrote, made safe to return. It is decoded first (URL, JSON and HTML escapes, one inside another too), so that an address cannot leave in another spelling (an HTML escape counts however often its own & was escaped);
   // then the values the payload knows are taken out, and then every word that holds an @, whoever's address it is.
   const say = (text) => {
     let t = typeof text === 'string' ? text : JSON.stringify(text) ?? ''; let was = null;
@@ -30,21 +30,26 @@ export function workerKit({ cloudflare, acct, NAME, TO, SERVER }) {
     while (t !== was) {
       was = t;
       t = t.normalize('NFKC')
-        .replace(/%([2-7][0-9a-f])|\\u([0-9a-f]{4})|\\u\{([0-9a-f]{1,6})\}|\\x([0-9a-f]{2})|&#x([0-9a-f]{1,6});|&#([0-9]{1,7});/gi, (_, a, b, c, d, e, dec) => char(dec ? Number(dec) : parseInt(a ?? b ?? c ?? d ?? e, 16)))
-        .replace(/&amp;/gi, '&').replace(/&commat;/gi, '@').replace(/&plus;/gi, '+');
+        .replace(/%([2-7][0-9a-f])|\\u([0-9a-f]{4})|\\u\{([0-9a-f]{1,6})\}|\\x([0-9a-f]{2})|&(?:amp;)*#x([0-9a-f]{1,6});|&(?:amp;)*#([0-9]{1,7});/gi, (_, a, b, c, d, e, dec) => char(dec ? Number(dec) : parseInt(a ?? b ?? c ?? d ?? e, 16)))
+        .replace(/&(?:amp;)*commat;/gi, '@').replace(/&(?:amp;)*plus;/gi, '+');
     }
     for (const [value, label] of hidden) t = t.replace(value, label);
     return t.split(/([\s"<>,;]+)/).map((word) => (word.includes('@') ? '<address>' : word)).join('').slice(0, 300);
   };
   const fault = (code, message) => ({ ...(/^\d+$/.test(String(code)) ? { code: Number(code) } : {}), message: say(message) });
-  // A read is good unless it says it failed, a write only when it says it worked; so a read's codes come only from an answer that says `success: false`, or from a client that throws: in a
-  // field, or at the head of its text (the form the tests stand in for; no real one is on record).
+  // A read is good unless it says it failed, a write only when it says it worked; so a read's codes come only from an answer that says `success: false`, or from a client that throws. The
+  // Cloudflare API MCP server throws a line about the request, a blank line and the API's own answer (its published source, cloudflare/mcp src/tools/execute.ts, read 2026-12-24): that answer
+  // is read as if it had been returned. Any other thrown error gives a code in a field, or at the head of its text (the form the older rows stand in for; no real one is on record).
   const ask = async (o) => {
     let r;
     try { r = await cloudflare.request(o); } catch (e) {
       const text = String((e && e.message) || e);
-      const code = (e && e.code) ?? (/^Cloudflare API error: (\d+)\b/.exec(text) || [])[1];
-      return { ok: false, codes: [String(code)], errors: [fault(code, text)] };
+      const [head, body] = text.split('\n\n');
+      try { if (/^Cloudflare API error: [A-Z]+ \S+ returned HTTP \d+/.test(head)) r = { status: e.apiStatus, ...JSON.parse(body) }; } catch { /* cut or no JSON: the text is all there is */ }
+      if (!r || r.success !== false) {
+        const code = (e && e.code) ?? (/^Cloudflare API error: (\d+)\b/.exec(text) || [])[1];
+        return { ok: false, codes: [String(code)], errors: [fault(code, text)] };
+      }
     }
     const status = Number.isInteger(r && r.status) ? r.status : null;
     if (r && (o.method === 'GET' ? r.success !== false : r.success === true)) return { ok: true, status, result: r.result, info: r.result_info };
