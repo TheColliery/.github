@@ -3011,6 +3011,9 @@ const CONTAINERS = {
     // SEC1 (RFC 5915): the key, then [0] the curve OID (prime256v1) and [1] the public key; and the key alone
     derSeq([0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32), 0xa0, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0xa1, 0x44, 0x03, 0x42, 0x00, 0x04, ...filler(64)]),
     derSeq([0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32)]),
+    // the same as a tool writes it, the length in one byte: a key of the 256-bit NIST curve alone (39 bytes), and a secp160r1 key with its curve (a key of 21 bytes and of 20: 37 and 36 bytes)
+    Buffer.from([0x30, 0x25, 0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32)]),
+    ...[21, 20].map((n) => Buffer.from([0x30, n + 14, 0x02, 0x01, 0x01, 0x04, n, ...filler(n), 0xa0, 0x07, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x08])),
     // SEC1 with a specified curve ([0] holding a SEQUENCE) and with an implicit curve ([0] holding NULL)
     derSeq([0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32), 0xa0, 0x07, 0x30, 0x05, 0x02, 0x01, 0x01, 0x30, 0x00]),
     derSeq([0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32), 0xa0, 0x02, 0x05, 0x00]),
@@ -3026,6 +3029,20 @@ const CONTAINERS = {
     Buffer.concat([javaStore(0xfeedfeed, 2, [2]), Buffer.from([0])]), javaStore(0xfeedfeed, 2, [2]).subarray(0, -1)],
   'pgp-private-key': [Buffer.from([0x95, 0x01, 0x40, 0x04, 1, 2, 3, 4, 22, ...filler(0x13c)]), Buffer.from([0xc5, 0x40, 0x04, 1, 2, 3, 4, 22, ...filler(0x40)])],
 };
+test('two spelled keys under one header have two fingerprints, however long the blank gap above, inside or beside the marker\'s own line', () => {
+  const head = ['-----BEGIN', 'PRIVATE', 'KEY-----'].join(' '), a = 'A1b2'.repeat(16), b = 'C3d4'.repeat(16), shared = 'E5f6'.repeat(16) + '\n';
+  const plain = (text) => Buffer.from(text), wide = (text) => Buffer.from(text, 'utf16le');
+  for (const [how, spell] of [['plain', plain], ['wide', wide]]) {
+    const fp = (text) => { const hits = scanLib.spelledHits(Buffer.concat([Buffer.from([0, 1, 2, 10]), spell(text)]), 'k.bin', { plain: true }); assert.strictEqual(hits.length, 1, how); return hits[0].fp; };
+    const cut = [1 << 15, 1 << 16].map((edge) => '\n'.repeat(edge - head.length - 3)); // the first part ends three characters into the body, too few to read as one
+    for (const gap of ['\n'.repeat(3), '\n'.repeat(140000), '\n' + shared + '\n'.repeat(140000), '#'.repeat(140000) + '\n', '\n' + '  >\n'.repeat(140000), ...cut]) {
+      assert.notStrictEqual(fp(head + gap + a + '\n'), fp(head + gap + b + '\n'), `${how}, a gap of ${gap.length} characters`);
+    }
+    // what follows a body's end is no part of it, near or far
+    assert.strictEqual(fp(head + '\n' + a + '\n; the end\n'), fp(head + '\n' + a + '\n; the end\n' + '\n'.repeat(140000) + b + '\n'), how);
+  }
+});
+
 test('a private key kept in a binary container is found from the file\'s own structure, and a certificate or a public key is not', () => {
   for (const [name, list] of Object.entries(CONTAINERS)) {
     for (const bytes of list) {

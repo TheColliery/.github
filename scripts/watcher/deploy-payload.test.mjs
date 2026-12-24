@@ -32,14 +32,22 @@ const many = (n) => Array.from({ length: n }, (_, i) => ({ email: `filler-${i}@e
 const OTHER = 'second-fixture@example.invalid';
 const VERIFIED = '2026-01-01T00:00:00Z';
 const writes = (calls) => calls.filter((c) => c.method === 'PUT' || c.method === 'POST');
-const destOf = (calls) => {
-  const body = calls.find((c) => c.method === 'PUT' && /\/workers\/scripts\/[^/]+$/.test(c.path)).body;
-  const text = typeof body === 'string' ? body : String(body);
-  const lines = text.split('\r\n');
-  return JSON.parse(lines[lines.indexOf('Content-Type: application/json') + 2]).bindings.find((x) => x.name === 'EMAIL').destination_address;
+const uploadOf = (fake) => fake.calls.find((c) => c.method === 'PUT' && /\/workers\/scripts\/[^/]+$/.test(c.path));
+// the upload's parts by name, { type, filename, text }, read from a FormData or cut out of the string-built body
+const partsOf = async (fake) => {
+  const put = uploadOf(fake);
+  const byName = (parts) => { assert.strictEqual(new Set(parts.map(([name]) => name)).size, parts.length, 'two parts of one name'); return Object.fromEntries(parts); };
+  if (put.body instanceof FormData) return byName(await Promise.all([...put.body].map(async ([name, v]) => [name, { type: v.type, filename: v.name, text: await v.text() }])));
+  return byName(put.body.split('--' + /boundary=(.+)$/.exec(put.contentType)[1]).filter((p) => /name="/.test(p)).map((p) => {
+    const cut = p.indexOf('\r\n\r\n'); const head = p.slice(0, cut);
+    return [/name="([^"]+)"/.exec(head)[1], { type: /Content-Type: (.+)/.exec(head)[1].trim(), filename: /filename="([^"]+)"/.exec(head)?.[1], text: p.slice(cut + 4).replace(/\r\n$/, '') }];
+  }));
 };
+const metaOf = async (fake) => JSON.parse((await partsOf(fake)).metadata.text);
+const destOf = async (fake) => (await metaOf(fake)).bindings.find((x) => x.name === 'EMAIL').destination_address;
 
-function fakeCloudflare({ existing = [], addresses = [{ email: ADDRESS, verified: true }], uploadOk = true } = {}) {
+// `running` = the bindings of the Worker already deployed under the name (null = no such Worker yet, which the connector answers by throwing).
+function fakeCloudflare({ existing = [], addresses = [{ email: ADDRESS, verified: true }], uploadOk = true, running = null } = {}) {
   const calls = [];
   const cloudflare = {
     async request(o) {
@@ -48,10 +56,15 @@ function fakeCloudflare({ existing = [], addresses = [{ email: ADDRESS, verified
       if (key === 'GET /storage/kv/namespaces') return { success: true, status: 200, result: existing };
       if (key === 'POST /storage/kv/namespaces') return { success: true, status: 200, result: { id: 'a'.repeat(32), title: o.body.title } };
       if (key === 'GET /email/routing/addresses') return addressPage(addresses, o.query);
+      // the claude.ai connector refuses a string-built multipart body (2026-12-21 and 2026-12-24); the call that names its Content-Type in headers is the Cloudflare API server's
+      if (o.method === 'PUT' && /\/workers\/scripts\/[^/]+$/.test(o.path) && !(o.body instanceof FormData) && !o.headers) return { success: false, status: 400, errors: [{ code: 2, message: 'string-built body refused' }], result: null };
       if (o.method === 'PUT' && /\/workers\/scripts\/[^/]+$/.test(o.path)) return { success: uploadOk, status: uploadOk ? 200 : 400, errors: uploadOk ? [] : [{ code: 1, message: 'bad' }], result: {} };
       if (o.method === 'PUT' && o.path.endsWith('/schedules')) return { success: true, status: 200, result: { schedules: o.body.map((s) => ({ cron: s.cron })) } };
       if (o.method === 'POST' && o.path.endsWith('/subdomain')) return { success: true, status: 200, result: o.body };
-      if (o.method === 'GET' && o.path.endsWith('/settings')) return { success: true, status: 200, result: { bindings: [{ name: 'STATE', type: 'kv_namespace' }, { name: 'DIGEST_TO', type: 'secret_text' }] } };
+      if (o.method === 'GET' && o.path.endsWith('/settings')) {
+        if (running === null && !uploadOf({ calls })) throw new Error('Cloudflare API error: 10007: This Worker does not exist on your account.');
+        return { success: true, status: 200, result: { bindings: running ?? [{ name: 'STATE', type: 'kv_namespace' }, { name: 'DIGEST_TO', type: 'secret_text' }] } };
+      }
       if (o.method === 'GET' && o.path.endsWith('/schedules')) return { success: true, status: 200, result: { schedules: [{ cron: ARGS.cron }] } };
       return { success: false, status: 404, errors: [{ message: 'unexpected ' + key }], result: null };
     },
@@ -78,13 +91,13 @@ test('the payload is one async arrow function that finds-or-creates the KV names
   const out = await runPayload(code, fake);
   const seq = fake.calls.map((c) => `${c.method} ${c.path.replace(/^\/accounts\/acct/, '')}`);
   assert.deepStrictEqual(seq, [
-    'GET /email/routing/addresses', 'GET /storage/kv/namespaces', 'POST /storage/kv/namespaces',
+    'GET /workers/scripts/demo-change-watcher/settings', 'GET /email/routing/addresses', 'GET /storage/kv/namespaces', 'POST /storage/kv/namespaces',
     'PUT /workers/scripts/demo-change-watcher', 'PUT /workers/scripts/demo-change-watcher/schedules',
     'POST /workers/scripts/demo-change-watcher/subdomain', 'GET /workers/scripts/demo-change-watcher/settings', 'GET /workers/scripts/demo-change-watcher/schedules',
   ]);
-  assert.strictEqual(fake.calls[2].body.title, 'demo-change-watcher-state');
-  assert.deepStrictEqual(fake.calls[4].body, [{ cron: ARGS.cron }]);
-  assert.deepStrictEqual(fake.calls[5].body, { enabled: false, previews_enabled: false });
+  assert.strictEqual(fake.calls[3].body.title, 'demo-change-watcher-state');
+  assert.deepStrictEqual(fake.calls[5].body, [{ cron: ARGS.cron }]);
+  assert.deepStrictEqual(fake.calls[6].body, { enabled: false, previews_enabled: false });
   assert.deepStrictEqual([out.upload.ok, out.crons], [true, [ARGS.cron]]);
   assert.deepStrictEqual(out.blobs, { 'worker.mjs': gitBlobId(FILES['worker.mjs']), 'watcher.mjs': gitBlobId(FILES['watcher.mjs']), 'sources.mjs': gitBlobId(FILES['sources.mjs']) });
 });
@@ -92,13 +105,9 @@ test('the payload is one async arrow function that finds-or-creates the KV names
 test('the uploaded multipart carries each module byte for byte, and the metadata binds STATE, EMAIL, DIGEST_TO and DIGEST_FROM by name and type', async () => {
   const fake = fakeCloudflare();
   await runPayload(buildPayload({ files: FILES, ...ARGS, createKv: true }), fake);
-  const put = fake.calls.find((c) => c.method === 'PUT' && /scripts\/demo-change-watcher$/.test(c.path));
-  assert.strictEqual(put.rawBody, true);
-  const boundary = /boundary=(.+)$/.exec(put.contentType)[1];
-  const parts = put.body.split('--' + boundary).filter((p) => /name="/.test(p));
-  const body = (name) => { const p = parts.find((x) => x.includes(`name="${name}"`)); return p.slice(p.indexOf('\r\n\r\n') + 4).replace(/\r\n$/, ''); };
-  for (const [name, text] of Object.entries(FILES)) assert.strictEqual(body(name), text, name);
-  const meta = JSON.parse(body('metadata'));
+  const parts = await partsOf(fake);
+  for (const [name, text] of Object.entries(FILES)) assert.strictEqual(parts[name].text, text, name);
+  const meta = JSON.parse(parts.metadata.text);
   assert.strictEqual(meta.main_module, 'worker.mjs');
   assert.deepStrictEqual(meta.bindings.map((b) => `${b.name}:${b.type}`), ['STATE:kv_namespace', 'EMAIL:send_email', 'DIGEST_TO:secret_text', 'DIGEST_FROM:plain_text']);
   assert.strictEqual(meta.bindings.find((b) => b.name === 'DIGEST_FROM').text, ARGS.from);
@@ -111,10 +120,7 @@ test('the uploaded multipart carries each module byte for byte, and the metadata
 test('the metadata sets observability on, every run kept, and the platform invocation record OFF with the pair the API requires', async () => {
   const fake = fakeCloudflare();
   await runPayload(buildPayload({ files: FILES, ...ARGS, createKv: true }), fake);
-  const put = fake.calls.find((c) => c.method === 'PUT' && /scripts\/demo-change-watcher$/.test(c.path));
-  const boundary = /boundary=(.+)$/.exec(put.contentType)[1];
-  const part = put.body.split('--' + boundary).find((p) => p.includes('name="metadata"'));
-  const meta = JSON.parse(part.slice(part.indexOf('\r\n\r\n') + 4).replace(/\r\n$/, ''));
+  const meta = await metaOf(fake);
   assert.deepStrictEqual(meta.observability, { enabled: true, head_sampling_rate: 1, logs: { enabled: true, invocation_logs: false } });
 });
 
@@ -128,7 +134,7 @@ test('an existing KV namespace of the same title is reused, never created twice'
   const fake = fakeCloudflare({ existing: [{ id: 'b'.repeat(32), title: 'demo-change-watcher-state' }] });
   const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
   assert.ok(!fake.calls.some((c) => c.method === 'POST' && c.path.endsWith('/kv/namespaces')));
-  const meta = JSON.parse(fake.calls.find((c) => c.method === 'PUT' && /scripts\/demo-change-watcher$/.test(c.path)).body.split('Content-Type: application/json\r\n\r\n')[1].split('\r\n')[0]);
+  const meta = await metaOf(fake);
   assert.strictEqual(meta.bindings[0].namespace_id, 'b'.repeat(32));
   assert.strictEqual(out.kv.reused, true);
 });
@@ -249,23 +255,28 @@ test('deploy-payload.mjs imported with an argv path that does not exist does not
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-// 20a: two readings of the upload call to reconcile. The claude.ai Cloudflare connector took the call with contentType and rawBody (main's Coal redeploy, 2026-11-20); the Cloudflare
-// API MCP server needed a Content-Type in headers as well (the LLM chief's Kolwen redeploy). Whether one shape serves both servers is unmeasured, so the generator takes the server by name
+// 20a, 24l: the upload call has one shape for each server. The claude.ai Cloudflare connector refuses a string-built multipart body and takes a FormData (main's deploys of 2026-12-21 and
+// 2026-12-24, both after a hand change); the Cloudflare API MCP server took the string-built body with its Content-Type in headers as well (the LLM chief's Kolwen redeploy). Whether one shape
+// serves both servers is unmeasured, so the generator takes the server by name
 // (server: 'claude-ai', the default, or 'cloudflare-api'). And a namespace is created only when asked: a missing KV namespace answers "nothing written" by default, so a payload run on
 // the wrong account, or with a name that drifted, cannot mint an empty state store beside the real one.
-const uploadOf = (fake) => fake.calls.find((c) => c.method === 'PUT' && /\/workers\/scripts\/[^/]+$/.test(c.path));
-test('the upload call takes the server\'s shape: claude-ai sends contentType and rawBody and no headers, cloudflare-api adds the same Content-Type in headers -- RED before 20a', async () => {
+test('the upload call takes the server\'s shape: claude-ai sends a FormData with one typed part each and names no Content-Type of its own (RED before 24l), cloudflare-api the string-built body with its Content-Type in headers', async () => {
   const plain = fakeCloudflare({ existing: [{ id: 'b'.repeat(32), title: 'demo-change-watcher-state' }] });
   await runPayload(buildPayload({ files: FILES, ...ARGS }), plain);
   const a = uploadOf(plain);
-  assert.match(a.contentType, /^multipart\/form-data; boundary=/);
-  assert.strictEqual(a.rawBody, true);
-  assert.strictEqual(a.headers, undefined, 'the claude.ai shape carries no headers');
+  assert.ok(a.body instanceof FormData, 'the claude.ai connector refuses a string-built body');
+  assert.deepStrictEqual([a.contentType, a.rawBody, a.headers], [undefined, undefined, undefined], 'a FormData carries its own boundary, so the call names no Content-Type');
+  const shape = (parts) => Object.entries(parts).map(([name, p]) => [name, p.type, p.filename]);
+  const modules = Object.keys(FILES).map((f) => [f, 'application/javascript+module', f]);
+  assert.deepStrictEqual(shape(await partsOf(plain)), [['metadata', 'application/json', 'metadata.json'], ...modules]);
   const api = fakeCloudflare({ existing: [{ id: 'b'.repeat(32), title: 'demo-change-watcher-state' }] });
   await runPayload(buildPayload({ files: FILES, ...ARGS, server: 'cloudflare-api' }), api);
   const b = uploadOf(api);
   assert.deepStrictEqual(b.headers, { 'Content-Type': b.contentType }, 'the Cloudflare API MCP shape names the same Content-Type in headers');
+  assert.match(b.contentType, /^multipart\/form-data; boundary=/);
   assert.strictEqual(b.rawBody, true);
+  assert.deepStrictEqual(shape(await partsOf(api)), [['metadata', 'application/json', undefined], ...modules]);
+  for (const [name, text] of Object.entries(FILES)) assert.strictEqual((await partsOf(api))[name].text, text, name);
   assert.throws(() => buildPayload({ files: FILES, ...ARGS, server: 'other' }), /server must be claude-ai or cloudflare-api/);
 });
 
@@ -299,16 +310,113 @@ test('CLI: --server takes claude-ai or cloudflare-api and --create-kv asks for t
 test('--to picks the named verified destination, compared without case, even past the first page of the list', async () => {
   const fake = fakeCloudflare({ addresses: [{ email: OTHER, verified: VERIFIED }, ...many(57), { email: ADDRESS, verified: VERIFIED }] });
   const out = await runPayload(buildPayload({ files: FILES, ...ARGS, createKv: true, to: ADDRESS.toUpperCase() }), fake);
-  assert.strictEqual(destOf(fake.calls), ADDRESS, JSON.stringify(out.stage ?? ''));
+  assert.strictEqual(await destOf(fake), ADDRESS, JSON.stringify(out.stage ?? ''));
   assert.ok(!JSON.stringify(out).toLowerCase().includes(ADDRESS), 'the chosen destination is never returned');
 });
 
-test('two verified destinations and no --to writes nothing, even when the second sits on a later page', async () => {
+test('two verified destinations, no --to and no Worker running yet writes nothing, even when the second sits on a later page', async () => {
   const fake = fakeCloudflare({ addresses: [{ email: ADDRESS, verified: VERIFIED }, ...many(60), { email: OTHER, verified: VERIFIED }] });
   const out = await runPayload(buildPayload({ files: FILES, ...ARGS, createKv: true }), fake);
   assert.strictEqual(out.stage, '2 verified destination addresses, name one with --to, nothing written');
   assert.deepStrictEqual(writes(fake.calls), []);
   assert.ok(!JSON.stringify(out).includes(ADDRESS) && !JSON.stringify(out).includes(OTHER), 'neither address is returned');
+});
+
+// 24l: a redeploy without --to keeps the destination of the Worker it replaces. Before it the account's count of verified addresses decided, and an account with more than one refused every redeploy.
+const TWO = [{ email: ADDRESS, verified: VERIFIED }, ...many(57), { email: OTHER, verified: VERIFIED }];
+const boundTo = (address) => [{ name: 'STATE', type: 'kv_namespace' }, { name: 'EMAIL', type: 'send_email', destination_address: address }];
+const settingsReads = (fake) => fake.calls.filter((c) => c.method === 'GET' && c.path.endsWith('/settings')).map((c) => c.path);
+
+test('without --to the destination is the running Worker\'s own send_email binding, and it is never returned -- RED before 24l', async () => {
+  const fake = fakeCloudflare({ addresses: TWO, running: boundTo(OTHER) });
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS, createKv: true }), fake);
+  assert.strictEqual(out.stage, undefined);
+  assert.strictEqual(await destOf(fake), OTHER);
+  assert.strictEqual((await metaOf(fake)).bindings.find((x) => x.name === 'DIGEST_TO').text, OTHER);
+  assert.strictEqual(settingsReads(fake)[0], '/accounts/acct/workers/scripts/demo-change-watcher/settings');
+  assert.ok(!JSON.stringify(out).includes('example.invalid'), 'no address is returned');
+});
+
+test('--to wins over the running Worker\'s binding', async () => {
+  const fake = fakeCloudflare({ addresses: TWO, running: boundTo(OTHER) });
+  await runPayload(buildPayload({ files: FILES, ...ARGS, createKv: true, to: ADDRESS }), fake);
+  assert.strictEqual(await destOf(fake), ADDRESS);
+});
+
+test('a running Worker with no destination in a send_email binding, no --to and two verified addresses writes nothing', async () => {
+  for (const running of [[{ name: 'STATE', type: 'kv_namespace' }], [{ name: 'EMAIL', type: 'send_email' }], [{ name: 'OTHER', type: 'plain_text', destination_address: OTHER }]]) {
+    const fake = fakeCloudflare({ addresses: TWO, running });
+    const out = await runPayload(buildPayload({ files: FILES, ...ARGS, createKv: true }), fake);
+    assert.strictEqual(out.stage, '2 verified destination addresses, name one with --to, nothing written');
+    assert.deepStrictEqual(writes(fake.calls), []);
+  }
+});
+
+test('a running Worker whose destination is no longer verified writes nothing, and the refusal does not name the address', async () => {
+  const fake = fakeCloudflare({ addresses: [{ email: ADDRESS, verified: VERIFIED }, { email: OTHER, verified: null }], running: boundTo(OTHER) });
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS, createKv: true }), fake);
+  assert.strictEqual(out.stage, 'the destination of the running Worker is not a verified Email Routing address, name one with --to, nothing written');
+  assert.deepStrictEqual(writes(fake.calls), []);
+  assert.ok(!JSON.stringify(out).includes('example.invalid'), 'no address is returned');
+});
+
+test('a settings read that fails for any reason but "no such Worker" writes nothing and answers with the codes alone, never the provider\'s text', async () => {
+  const answers = (...errors) => () => ({ success: false, status: 400, errors, result: null }); const throws = (message, more = {}) => () => { throw Object.assign(new Error(message), more); };
+  const quoted = `the binding to ${OTHER} is unreadable`;
+  for (const [fail, codes] of [
+    [throws('Cloudflare API error: 10000: ' + quoted), ['10000']], [throws(quoted), []], [answers({ code: 7003, message: quoted }), ['7003']], [answers({ message: quoted }), []], [answers({ code: quoted }), []], [() => null, []], [() => ({ success: false, errors: [{ code: 7003 }], result: { bindings: boundTo(OTHER) } }), ['7003']],
+    // no failure and no list of bindings: nothing was read, so it is not a Worker without a destination
+    [() => ({}), []], [() => ({ success: true, result: null }), []], [() => ({ success: true, result: {} }), []],
+    // the number 10007 in a text is not the code: a wrong first deploy replaces the running destination by the account's one verified address
+    [answers({ code: 7003, message: 'request 10007 timed out' }), ['7003']], [throws('request 10007 timed out'), []], [throws('Cloudflare API error: 7003: request 10007 timed out'), ['7003']],
+    [throws('Cloudflare API error: 10007: no such Worker', { code: 7003 }), ['7003']], [answers({ code: 10007 }, { code: 10000 }), ['10007', '10000']],
+  ]) {
+    const fake = fakeCloudflare({ running: boundTo(OTHER) }); const real = fake.cloudflare.request;
+    fake.cloudflare.request = async (o) => (o.path.endsWith('/settings') ? fail() : real(o));
+    const out = await runPayload(buildPayload({ files: FILES, ...ARGS, createKv: true }), fake);
+    delete out.blobs;
+    assert.deepStrictEqual(out, { stage: 'the running Worker\'s settings could not be read, nothing written', codes });
+    assert.deepStrictEqual(writes(fake.calls), []);
+  }
+});
+
+test('with --to no settings are read before the upload, so a Worker whose settings cannot be read is deployed again by naming the destination', async () => {
+  const fake = fakeCloudflare({ addresses: TWO, running: boundTo(OTHER) }); const real = fake.cloudflare.request;
+  fake.cloudflare.request = async (o) => { if (o.path.endsWith('/settings') && !uploadOf(fake)) throw new Error('settings were read'); return real(o); };
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS, createKv: true, to: ADDRESS }), fake);
+  assert.strictEqual(out.upload?.ok, true, out.stage);
+  assert.strictEqual(await destOf(fake), ADDRESS);
+});
+
+test('of two send_email bindings the one named EMAIL is kept, whichever comes first', async () => {
+  const two = [{ name: 'ALERTS', type: 'send_email', destination_address: ADDRESS }, ...boundTo(OTHER)];
+  for (const running of [two, two.toReversed()]) {
+    const fake = fakeCloudflare({ addresses: TWO, running });
+    await runPayload(buildPayload({ files: FILES, ...ARGS, createKv: true }), fake);
+    assert.strictEqual(await destOf(fake), OTHER);
+  }
+});
+
+test('an upload that is refused or throws with the destination in its text answers without the address -- RED before 24l', async () => {
+  const lower = 'second+fixture@example.invalid', Spelt = 'Second+Fixture@Example.invalid'; const text = `binding EMAIL: ${lower} is not allowed`; // Spelt: the account's record has capitals, the refusal has none
+  const answers = async () => ({ success: false, status: 400, errors: [{ code: 3, message: text }] });
+  const throws = () => { throw new Error('Cloudflare API error: ' + text); }; // before there is a promise
+  for (const [refuse, email] of [[answers, lower], [answers, Spelt], [async () => throws(), lower], [throws, lower]]) {
+    const fake = fakeCloudflare({ addresses: [TWO[0], { email, verified: VERIFIED }], running: boundTo(lower) }); const real = fake.cloudflare.request;
+    fake.cloudflare.request = (o) => (o.method === 'PUT' && o.path.endsWith('/demo-change-watcher') ? refuse() : real(o));
+    const out = await runPayload(buildPayload({ files: FILES, ...ARGS, createKv: true }), fake);
+    assert.strictEqual(out.upload.ok, false);
+    assert.match(out.upload.errors[0].message, /binding EMAIL: <destination> is not allowed/);
+    assert.ok(!JSON.stringify(out).includes('example.invalid'));
+    assert.ok(!fake.calls.some((c) => c.path.endsWith('/schedules')), 'nothing follows a refused upload');
+  }
+});
+
+test('a first deploy is taken as one when the server answers "no such Worker" with success false', async () => {
+  const fake = fakeCloudflare(); const real = fake.cloudflare.request;
+  fake.cloudflare.request = async (o) => (o.path.endsWith('/settings') && !uploadOf(fake) ? { success: false, status: 404, errors: [{ code: 10007, message: 'This Worker does not exist on your account.' }], result: null } : real(o));
+  await runPayload(buildPayload({ files: FILES, ...ARGS, createKv: true }), fake);
+  assert.strictEqual(await destOf(fake), ADDRESS);
 });
 
 test('--to naming no verified address writes nothing and names only the address asked for', async () => {
