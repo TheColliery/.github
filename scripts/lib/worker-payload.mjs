@@ -23,18 +23,20 @@ export function workerKit({ cloudflare, acct, NAME, TO, SERVER }) {
   const hidden = [];
   const hide = (value, label) => { hidden.push([new RegExp(String(value).replace(/[^\w@]/g, '\\$&'), 'gi'), label]); };
   // What a provider wrote, made safe to return. It is decoded first (URL, JSON and HTML escapes, one inside another too), so that an address cannot leave in another spelling (an HTML escape counts however often its own & was escaped);
-  // then the values the payload knows are taken out, and then every word that holds an @, whoever's address it is.
+  // then the values the payload knows are taken out, and then every address, whoever's it is: the word or the quoted text (RFC 5321 section 4.1.2 allows a space in one) before an @, and the word
+  // after it, a space beside the @ included. Limits: a display name before an address, a comment with a space inside it, and an HTML name other than commat, plus and quot are not looked for;
+  // a text is read to its first 10,000 characters.
   const say = (text) => {
-    let t = typeof text === 'string' ? text : JSON.stringify(text) ?? ''; let was = null;
+    let t = (typeof text === 'string' ? text : JSON.stringify(text) ?? '').slice(0, 10000); let was = null;
     const char = (n) => (n > 31 && n <= 0x10ffff ? String.fromCodePoint(n) : ' ');
     while (t !== was) {
       was = t;
       t = t.normalize('NFKC')
-        .replace(/%([2-7][0-9a-f])|\\u([0-9a-f]{4})|\\u\{0*([0-9a-f]{1,6})\}|\\x([0-9a-f]{2})|&(?:amp;)*#x0*([0-9a-f]{1,6});|&(?:amp;)*#0*([0-9]{1,7});/gi, (_, a, b, c, d, e, dec) => char(dec ? Number(dec) : parseInt(a ?? b ?? c ?? d ?? e, 16)))
-        .replace(/&(?:amp;)*commat;/gi, '@').replace(/&(?:amp;)*plus;/gi, '+');
+        .replace(/%([2-7][0-9a-f])|\\u([0-9a-f]{4})|\\u\{0*([0-9a-f]{1,6})\}|\\x([0-9a-f]{2})|&(?:amp;)*#x0*([0-9a-f]{1,6});|&(?:amp;)*#0*([0-9]{1,7});?|&(?:amp;)*#x0*(40|22)/gi, (_, a, b, c, d, e, dec, bare) => char(dec ? Number(dec) : parseInt(a ?? b ?? c ?? d ?? e ?? bare, 16)))
+        .replace(/&(?:amp;)*commat;/gi, '@').replace(/&(?:amp;)*plus;/gi, '+').replace(/&(?:amp;)*quot;/gi, '"');
     }
     for (const [value, label] of hidden) t = t.replace(value, label);
-    return t.split(/([\s"<>,;]+)/).map((word) => (word.includes('@') ? '<address>' : word)).join('').slice(0, 300);
+    return t.replace(/\s+/g, ' ').replace(/(?:"(?:[^"]|\\")*?"|[^\s"<>,;]*) ?@ ?[^\s"<>,;]*/g, '<address>').slice(0, 300);
   };
   const fault = (code, message) => ({ ...(/^\d+$/.test(String(code)) ? { code: Number(code) } : {}), message: say(message) });
   // A read is good unless it says it failed, a write only when it says it worked; so a read's codes come only from an answer that says `success: false`, or from a client that throws. The

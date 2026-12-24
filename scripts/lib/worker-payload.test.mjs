@@ -12,6 +12,7 @@ import { sandboxEnv } from '../lib/sandbox-env.mjs';
 import { buildPayload as inbox, SECRET_KEY, SECRET_PENDING_KEY } from '../inbox/deploy-payload.mjs';
 import { buildPayload as mirror } from '../mirror/deploy-payload.mjs';
 import { buildPayload as watcher } from '../watcher/deploy-payload.mjs';
+import { workerKit } from './worker-payload.mjs';
 
 const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'payload-box-'));
 test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
@@ -34,8 +35,9 @@ const SETTINGS = 'GET /workers/scripts/' + NAME + '/settings';
 const ADDRESSES = 'GET /email/routing/addresses';
 const VALUES = '/storage/kv/namespaces/' + 'a'.repeat(32) + '/values/';
 const KEY_PUT = 'PUT ' + VALUES + encodeURIComponent(SECRET_KEY);
-const PENDING_PUT = 'PUT ' + VALUES + encodeURIComponent(SECRET_PENDING_KEY);
-const PENDING_GONE = 'DELETE ' + VALUES + encodeURIComponent(SECRET_PENDING_KEY);
+// a run's own pending key: its id is drawn in the run, so the stand-in client writes it as <id>
+const PENDING_PUT = 'PUT ' + VALUES + encodeURIComponent(SECRET_PENDING_KEY) + '-<id>';
+const PENDING_GONE = 'DELETE ' + VALUES + encodeURIComponent(SECRET_PENDING_KEY) + '-<id>';
 const ok = (result) => ({ success: true, status: 200, errors: [], result });
 const no = (message, code = 9000) => ({ success: false, status: 400, errors: [{ code, message }], result: null });
 // What the Cloudflare API MCP server throws for a refused request: a line about the request, a blank line, the API's own answer (its published source, cloudflare/mcp src/tools/execute.ts,
@@ -65,9 +67,9 @@ function world({ bindings = boundTo(BOUND), verified = [BOUND], on = {} } = {}) 
   };
   const cloudflare = {
     async request(o) {
-      const key = `${o.method} ${o.path.replace('/accounts/acct', '')}`;
+      const key = `${o.method} ${o.path.replace('/accounts/acct', '')}`.replace(/(-pending-)[0-9a-f]{16}$/, '$1<id>');
       calls.push({ ...o, key });
-      const a = Object.hasOwn(base, key) ? base[key] : no('unexpected ' + key); // a null here is an answer too
+      const a = on['*'] && o.path.includes('/values/') ? on['*'](o) : Object.hasOwn(base, key) ? base[key] : no('unexpected ' + key); // a null here is an answer too
       if (a instanceof Error) throw a;
       return typeof a === 'function' ? a(o) : a;
     },
@@ -160,7 +162,11 @@ each('settings that were not read stop the deploy before any write: they are nev
 
 // Each way a provider could write the address back: as it is, in another case, percent-encoded once and twice, JSON-, JavaScript- and HTML-escaped, and with the wide @.
 const SPELLINGS = [BOUND, BOUND.toUpperCase(), encodeURIComponent(BOUND), encodeURIComponent(encodeURIComponent(BOUND)), BOUND.replace('@', '\\u0040').replace('+', '\\u002b'), BOUND.replace('@', '\\x40'),
-  BOUND.replace('@', '&#64;').replace('+', '&#x2B;'), BOUND.replace('@', '&commat;'), BOUND.replace('@', '&amp;#64;'), BOUND.replace('@', '&amp;#x40;'), BOUND.replace('@', '&#00000064;'), BOUND.replace('@', '&#x000000040;'), BOUND.replace('@', '\\u{000000040}'), BOUND.replace('@', '&amp;amp;commat;'), BOUND.replace('@', '&#38;#64;'), BOUND.replace('+', '\\+').replace('@', '\\@'), BOUND.replace('@', '\uff20'), OTHER, `mailto:${OTHER}?x=1`];
+  BOUND.replace('@', '&#64;').replace('+', '&#x2B;'), BOUND.replace('@', '&commat;'), BOUND.replace('@', '&amp;#64;'), BOUND.replace('@', '&amp;#x40;'), BOUND.replace('@', '&#00000064;'), BOUND.replace('@', '&#x000000040;'), BOUND.replace('@', '\\u{000000040}'), BOUND.replace('@', '&amp;amp;commat;'), BOUND.replace('@', '&#38;#64;'), BOUND.replace('+', '\\+').replace('@', '\\@'), BOUND.replace('@', '\uff20'), OTHER, `mailto:${OTHER}?x=1`,
+  // a quoted local part (RFC 5321 section 4.1.2), with a space or a quote inside it, and the quotes themselves escaped
+  ...['"Planted.Owner+tag"', '"person of the planted"', '"person \\"planted\\" person"', '"person, planted; <planted> @ person"'].flatMap((local) => [local, local.replaceAll('"', '&quot;'), local.replaceAll('"', '&amp;quot;'), local.replaceAll('"', '&#34;'), local.replaceAll('"', '\\"'), local.replaceAll('"', '\\u0022'), encodeURIComponent(local)].map((l) => l + '@example.invalid')),
+  // a numeric reference with no semicolon, before a letter that is a hex digit too; a space at the @
+  ...['&#64', '&#x40', '&#0064', '&#x00040', '&amp;#64', '&amp;#x40', ' @', '@ ', ' @ ', '  @', '\t@'].map((at) => BOUND.replace('@', at)), '&#34person planted&#34@example.invalid', '&#x22person planted&#x22&#x40example.invalid'];
 each('a refused or cut upload answers with the provider\'s code and words, never with an address in any spelling', async (build) => {
   for (const s of SPELLINGS) {
     for (const answer of [no(`binding EMAIL: "${s}" is not allowed`), new Error(`Cloudflare API error: 9000: binding EMAIL to ${s} is not allowed`), thrown(no(`binding EMAIL to ${s} is not allowed`), 'PUT', 400)]) {
@@ -172,6 +178,11 @@ each('a refused or cut upload answers with the provider\'s code and words, never
       assert.strictEqual(w.keys().at(-1), UPLOAD, 'nothing runs after an upload that failed');
     }
   }
+});
+
+test('an error text is read to its first 10,000 characters, its runs of white space made one', () => {
+  const { say } = workerKit({ cloudflare: {}, acct: '/a', NAME, TO: null, SERVER: 'claude-ai' });
+  assert.deepStrictEqual([say(' '.repeat(9996) + 'tail'), say(' '.repeat(9998) + 'tail'), say('a \n\t b')], [' tail', ' ta', 'a b']);
 });
 
 each('an upload whose answer does not say it worked is not called done', async (build) => {
@@ -294,6 +305,33 @@ each('after a confirmed upload, a new value that cannot be moved stays under the
   assert.ok(out.secret.next.includes(SECRET_PENDING_KEY)); assert.ok(!JSON.stringify(out).includes(drawn(w)));
   const left = world({ on: { [PENDING_GONE]: no('busy') } }); const o2 = await run(build({ rotate: true }), left);
   assert.deepStrictEqual([o2.failed, o2.secret.kvWritten, o2.secret.next], [['secretPendingGone'], true, undefined]);
+}, ['inbox']);
+
+// One account over several runs: its KV store and the secret its Worker holds.
+const account = (build) => { const kv = new Map(); const me = { kv, holds: null, async deploy({ upload = true, move = true } = {}) {
+  const w = world({ on: { ...(upload ? {} : { [UPLOAD]: no('refused') }), '*': (o) => {
+    const k = decodeURIComponent(o.path.split('/values/')[1]);
+    if (o.method === 'DELETE') { kv.delete(k); return ok(null); }
+    if (k === SECRET_KEY && !move) return no('busy');
+    kv.set(k, o.body); return ok(null);
+  } } });
+  const out = await run(build({ rotate: true }), w); const text = (await bindingsOf(w)).find((b) => b.name === 'WEBHOOK_SECRET').text;
+  if (upload) me.holds = text;
+  return { out, text, wrote: w.calls.filter((c) => c.path.includes('/values/')).map((c) => [c.method, decodeURIComponent(c.path.split('/values/')[1])]) };
+} }; return me; };
+each('a pending key is the run\'s own: a later rotation that is refused takes nothing from the value the Worker holds, and a run deletes only its own key', async (build) => {
+  const a = account(build);
+  const one = await a.deploy({ move: false }); // the Worker holds the new value, the owner's key was not written
+  const k1 = [...a.kv.keys()].find((k) => a.kv.get(k) === a.holds); assert.ok(one.out.secret.next.endsWith('copy the value from ' + k1), one.out.secret.next);
+  const two = await a.deploy({ upload: false });
+  assert.strictEqual(a.kv.get(k1), a.holds, 'the value the Worker holds can still be read where the first run said');
+  const k2 = [...a.kv.keys()].find((k) => a.kv.get(k) === two.text); assert.ok(two.out.secret.next.includes(`the value under ${k2} `) && !two.out.secret.next.includes(k1), two.out.secret.next);
+  const three = await a.deploy(); const k3 = three.wrote[0][1];
+  assert.deepStrictEqual(three.wrote, [['PUT', k3], ['PUT', SECRET_KEY], ['DELETE', k3]]);
+  assert.deepStrictEqual([a.kv.get(SECRET_KEY), a.kv.has(k1), a.kv.has(k2), a.kv.has(k3)], [a.holds, true, true, false], 'the older ones leave by their three days');
+  const ids = [k1, k2, k3].map((k) => { assert.match(k, new RegExp('^' + SECRET_PENDING_KEY + '-[0-9a-f]{16}$')); return k.slice(-16); });
+  assert.strictEqual(new Set(ids).size, 3);
+  for (const id of ids) for (const s of [one.text, two.text, three.text]) assert.ok(!s.includes(id), 'a key\'s name tells nothing of a value');
 }, ['inbox']);
 
 each('a secret in use is kept: no settings answer that failed draws a new one, and a cut upload after a new one says --rotate', async (build) => {

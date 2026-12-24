@@ -66,7 +66,7 @@ test('a first deploy draws the secret in the sandbox, binds it, leaves the same 
   assert.strictEqual(bound.type, 'secret_text');
   assert.match(bound.text, /^[0-9a-f]{64}$/);
   const puts = fake.calls.filter((c) => c.method === 'PUT' && c.path.includes('/storage/kv/namespaces/'));
-  assert.deepStrictEqual(puts.map((c) => c.path.split('/values/')[1]), [SECRET_PENDING_KEY, SECRET_KEY].map(encodeURIComponent));
+  assert.deepStrictEqual(puts.map((c) => decodeURIComponent(c.path.split('/values/')[1]).replace(/-[0-9a-f]{16}$/, '-<id>')), [SECRET_PENDING_KEY + '-<id>', SECRET_KEY]);
   for (const put of puts) assert.deepStrictEqual([put.query, put.body, put.rawBody], [{ expiration_ttl: SECRET_TTL }, bound.text, true]);
   const returned = JSON.stringify(out);
   assert.ok(!returned.includes(bound.text)); assert.ok(!returned.includes(ADDRESS));

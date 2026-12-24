@@ -3,9 +3,11 @@
 // travel INSIDE the payload (the MCP sandbox cannot fetch from GitHub), a git blob guard refuses to write when any module differs from the id embedded here,
 // and the verified destination address is read inside the sandbox and never returned.
 //
-// The webhook secret never passes through chat. On a first deploy the SANDBOX draws it (32 random bytes), writes it to a pending key of the Worker's KV namespace
-// (setup:webhook-secret-pending), uploads the Worker that is bound to it, and once that upload is confirmed moves it to the key the owner reads (setup:webhook-secret). Both keys live
-// 3 days. So no Worker ever holds a secret that nobody can read, and a rotation that stops half way leaves the owner's key as it was.
+// The webhook secret never passes through chat. On a first deploy the SANDBOX draws it (32 random bytes), writes it to a pending key of this run's own in the Worker's KV namespace
+// (setup:webhook-secret-pending-<id>, the id drawn apart from the secret), uploads the Worker that is bound to it, and once that upload is confirmed moves it to the key the owner reads
+// (setup:webhook-secret) and deletes its own pending key, never another run's. Every key lives 3 days. So of runs one after another, a new value the Worker holds can be read for those 3 days, under
+// the owner's key or under the pending key of the run that uploaded it, and a rotation that stops half way leaves the owner's key as it was. Two runs at once are not held apart: the owner's key
+// can then hold one run's value and the Worker the other's (README, one rotation at a time).
 // A Worker's settings that could not be read stop the run: read as "no secret yet" they would replace the one GitHub holds. The owner copies it from the dashboard
 // (Storage & databases > KV > the namespace) into the GitHub webhook form; the key expires on its own. The payload returns the mode and the lifetime, never
 // the value. A redeploy keeps the existing secret (an `inherit` binding); --rotate draws a new one.
@@ -15,8 +17,8 @@ import { fileURLToPath } from 'node:url';
 import { ADDRESS_SHAPE, gitBlobId, payloadHead } from '../lib/worker-payload.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-export const SECRET_KEY = 'setup:webhook-secret'; // the key the owner reads: it only ever holds a value the running Worker was confirmed to hold
-export const SECRET_PENDING_KEY = SECRET_KEY + '-pending'; // where a new value waits for that
+export const SECRET_KEY = 'setup:webhook-secret'; // the key the owner reads: it only ever holds a value a Worker was confirmed to hold
+export const SECRET_PENDING_KEY = SECRET_KEY + '-pending'; // where a new value waits for that, with '-' and the run's own id behind it
 export const SECRET_TTL = 259200; // 3 days, in seconds
 
 const lf = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
@@ -31,7 +33,8 @@ export function buildPayload({ files, name, from, org, to = null, cron = '41 * *
   return `${payloadHead({ files, name, to, server })}
   const ROTATE = ${rotate ? 'true' : 'false'};
   const KEY = ${JSON.stringify(SECRET_KEY)};
-  const PENDING = ${JSON.stringify(SECRET_PENDING_KEY)};
+  const hex = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map(b => b.toString(16).padStart(2, '0')).join('');
+  const PENDING = ${JSON.stringify(SECRET_PENDING_KEY + '-')} + hex(8);
   const now = await kit.running();
   if (now.stage) return { ...now, blobs };
   const picked = await kit.destination(now.bindings);
@@ -44,7 +47,7 @@ export function buildPayload({ files, name, from, org, to = null, cron = '41 * *
   const valueAt = (k) => acct + '/storage/kv/namespaces/' + kv.id + '/values/' + encodeURIComponent(k);
   let putSecret = null;
   if (drawn) {
-    const secret = [...crypto.getRandomValues(new Uint8Array(32))].map(b => b.toString(16).padStart(2, '0')).join('');
+    const secret = hex(32);
     kit.hide(secret, '<secret>');
     secretBinding = { type: 'secret_text', name: 'WEBHOOK_SECRET', text: secret };
     putSecret = (k) => ({ method: 'PUT', path: valueAt(k), query: { expiration_ttl: ${SECRET_TTL} }, contentType: 'text/plain', body: secret, rawBody: true });
