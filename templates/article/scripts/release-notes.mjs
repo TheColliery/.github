@@ -20,11 +20,11 @@ const BARE = /^v\d+\.\d+\.\d+$/;
 
 const USAGE = 'usage: node scripts/release-notes.mjs            (derive mode: the workflow sets RELEASE_TAG or GITHUB_REF_NAME)\n'
   + '       node scripts/release-notes.mjs --check [--repo <name>] | -h\n'
-  + '  a multi-package repository tags each package line <pkg>-vX.Y.Z and heads its entries "## [<pkg> X.Y.Z] - YYYY-MM-DD" (RELEASE-PATTERN.md, "The multi-package form")\n'
+  + '  a multi-package repository tags each package line <pkg>-vX.Y.Z and heads its entries "## [<pkg> X.Y.Z] - YYYY-MM-DD" (github.com/TheColliery/.github/blob/main/RELEASE-PATTERN.md, "The multi-package form")\n'
   + '  --check reads the TOP CHANGELOG.md entry, writes nothing, and fails a summary whose announcement title ("<Repo> <Release title>")\n'
   + '  would overflow GitHub\'s 200-character title ceiling; run it BEFORE the tag. The repository name: --repo, else GITHUB_REPOSITORY,\n'
   + '  else the origin remote.\n'
-  + '  example: node scripts/release-notes.mjs --check --repo CoalBoard\n'
+  + '  example: node scripts/release-notes.mjs --check\n'
   + '  exit 0 done · 1 refused or a failed check · 64 usage error';
 
 // The CHANGELOG is the tag's own file, so it is read only as a regular file (a link or a device in its place is refused by name) and only under a byte
@@ -83,8 +83,19 @@ function repoName(args) {
   // An EXPLICIT environment: only what git needs to start. A GIT_DIR or GIT_WORK_TREE a hook or a patrol leaves in the
   // environment would aim this at ANOTHER repository's origin, and --local reads this repository's own config only, never the user's.
   // GIT_CEILING_DIRECTORIES is kept on purpose: it only NARROWS where git searches, and without it a plain folder inside a repository reads that repository's origin.
-  const keep = ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'GIT_CEILING_DIRECTORIES'];
-  const env = { ...Object.fromEntries(keep.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
+  const keep = ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'TEMP', 'TMP', 'TMPDIR', 'GIT_CEILING_DIRECTORIES'];
+  // A home that depends on the folder this runs in is not handed to git; any other one is, in git's own order. A home drive and a home path count only together, as one folder that is there,
+  // which is looked for only when HOME does not count.
+  // Node on Windows fills USERPROFILE, HOMEDRIVE and HOMEPATH in again when they are missing, so these three are handed on empty. With no home left there, git gets a file as its home (this
+  // node), which holds no settings.
+  const { HOME, HOMEDRIVE, HOMEPATH, USERPROFILE } = process.env;
+  const windows = process.platform === 'win32';
+  const isFolder = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+  const pair = windows && HOMEDRIVE && HOMEPATH && HOMEDRIVE + HOMEPATH;
+  const noHome = windows && process.execPath;
+  const counts = (h) => h && path.isAbsolute(h);
+  const home = counts(HOME) ? HOME : [pair && isFolder(pair) && pair, windows && USERPROFILE, noHome].find(counts);
+  const env = { ...Object.fromEntries(keep.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])), HOME: home, USERPROFILE: '', HOMEDRIVE: '', HOMEPATH: '', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
   const r = spawnSync('git', ['config', '--local', '--get', 'remote.origin.url'], { encoding: 'utf8', timeout: 30000, env });
   const m = r.status === 0 ? /([^/:]+?)(?:\.git)?\s*$/.exec(r.stdout.trim()) : null;
   return m ? m[1] : '';

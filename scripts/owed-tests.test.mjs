@@ -48,7 +48,7 @@ test('the same tree: nothing of the gate is owed, and one line says so and how t
   const root = clone();
   const owed = due(root);
   assert.equal(owed.due, 'nothing');
-  assert.match(owed.line, /^this very tree passed this gate at \d{4}-.*CI runs it all; delete .*tests-passed to run it here again$/);
+  assert.match(owed.line, /^this very tree passed this gate here before, on a receipt that counts from \d{4}-.*CI runs it all; delete .*tests-passed to run it here again$/);
 });
 
 test('another tree owes the repository\'s own tests again, and leaves out the carried ones alone', () => {
@@ -70,9 +70,10 @@ for (const [what, make] of [['an unstaged change', (r) => change(r, OTHER)], ['a
   test(`a checkout that is not one tree has no receipt for the whole gate, and earns none: ${what}`, () => {
     const root = clone();
     make(root);
-    assert.equal(due(root).due, 'all');
-    gatePassed(root, 'pre-push', 'all');
-    assert.equal(due(root).due, 'all');
+    const word = due(root).due;
+    assert.match(word, /^all/);
+    gatePassed(root, 'pre-push', word);
+    assert.equal(due(root).due, word);
     assert.deepEqual(run(root), [OTHER], 'the carried tests go by their own bytes');
   });
 }
@@ -85,6 +86,24 @@ for (const [f, back] of [[GATE, [GATE]], ['scripts/secret-gate-2.test.mjs', [GAT
     assert.notEqual(due(root).due, 'nothing');
   });
 }
+
+test('a carried test that lies in two places with the same bytes runs in one of them; one other byte, and both run', () => {
+  const root = clone();
+  const twin = `tpl/${GATE}`, files = [OTHER, GATE, twin, WAVE];
+  for (const f of [GATE, ...CARRIED[GATE]]) if (fs.existsSync(path.join(root, f))) { fs.mkdirSync(path.dirname(path.join(root, 'tpl', f)), { recursive: true }); fs.copyFileSync(path.join(root, f), path.join(root, 'tpl', f)); }
+  assert.deepEqual(run(root, files), [OTHER], 'the bytes passed in the other place');
+  change(root, 'scripts/secret-gate.mjs');
+  assert.deepEqual(run(root, files), [OTHER, GATE], 'one side changed: that side runs');
+  change(root, 'tpl/scripts/secret-gate.mjs');
+  const owed = owedTests(root, files, HOOK);
+  assert.deepEqual([owed.run, owed.left], [[OTHER, GATE], [twin, WAVE]], 'both changed alike: one runs');
+  owed.passed();
+  assert.deepEqual(run(root, files), [OTHER], 'and answers for both');
+  change(root, `tpl/${GATE}`);
+  change(root, 'scripts/lib/secret-scan.mjs');
+  assert.deepEqual(run(root, files), [OTHER, GATE, twin], 'no longer the same: both run');
+  for (const env of [{}, { ...HOOK, CI: '1' }]) assert.deepEqual(run(root, files, env), files, 'by hand and in CI every place runs');
+});
 
 test('a hook that appears, another node and another of the two hooks are another run', (t) => {
   const root = clone();
@@ -124,30 +143,108 @@ test('a push is judged by the tree of each pushed ref: a receipt passes it, the 
   const three = commit(root, 'three'), both = v2 + line('refs/heads/three', three);
   git(root, 'checkout', '-q', '--detach', one);
   const { refused } = due(root, both);
-  for (const sha of [tag, three]) assert.ok(refused.includes(`push it alone from a checkout of it: git worktree add <new folder> ${sha}`), refused);
+  for (const sha of [tag, three]) assert.ok(refused.includes(`push it alone from a full checkout of it: git worktree add <new folder> ${sha}`), refused);
   assert.match(due(root, old, { CI: '1' }).due, /^[0-9a-f]{64}$/, 'CI takes no receipt');
   assert.match(due(root, line('refs/heads/none', '1'.repeat(40))).refused, /^refs\/heads\/none \(1{40}\) is no commit/);
   git(root, 'checkout', '-q', '--detach', two);
   fs.writeFileSync(path.join(root, 'new.txt'), '');
   fs.rmSync(path.join(root, '.git', 'tests-passed'));
-  assert.equal(due(root, v2).due, 'all', 'a file git does not track: the gate runs, and earns no receipt');
+  assert.match(due(root, v2).due, /^all-[0-9a-f]{40}$/, 'a file git does not track: the gate runs, and earns no receipt');
   change(root, GATE);
   assert.match(due(root, v2).refused, /the checkout, which has changes that are not staged/);
 });
 
+for (const flag of ['--assume-unchanged', '--skip-worktree']) {
+  test(`a file git is told not to look at makes the checkout no known tree: ${flag}`, () => {
+    const root = clone();
+    git(root, 'update-index', flag, OTHER);
+    change(root, OTHER);
+    assert.equal(due(root).due, 'all', 'no receipt is taken');
+    gatePassed(root, 'pre-push', 'all');
+    assert.equal(due(root).due, 'all', 'and none is earned');
+  });
+}
+
+test('a push whose checkout changed while the gate ran is refused at the end; a commit is not, its push asks again', () => {
+  const root = clone();
+  change(root, OTHER);
+  git(root, 'add', '-A');
+  const word = due(root).due, commitWord = gateDue(root, 'pre-commit', '', {}).due;
+  change(root, OTHER);
+  assert.deepEqual([gatePassed(root, 'pre-push', word), gatePassed(root, 'pre-commit', commitWord), gatePassed(root, 'pre-push', word, { CI: '1' })], [false, true, false]);
+  git(root, 'add', '-A');
+  const again = due(root).due;
+  fs.writeFileSync(path.join(root, 'new.txt'), '');
+  const beside = due(root).due;
+  assert.deepEqual([gatePassed(root, 'pre-push', again), gatePassed(root, 'pre-push', beside)], [true, true], 'a file git does not track changes nothing that is pushed');
+  assert.equal(due(root).due, beside, 'and it earned no receipt');
+  change(root, OTHER);
+  assert.equal(gatePassed(root, 'pre-push', beside), false, 'a tracked file that changed beside it does');
+});
+
+test('the command a hook ends with refuses such a push itself: exit 1, the reason, and no receipt', () => {
+  const root = clone();
+  change(root, OTHER);
+  git(root, 'add', '-A');
+  const [, word] = cli(root, '', '--due', 'pre-push');
+  const kept = () => fs.readFileSync(path.join(root, '.git', 'tests-passed'), 'utf8'), before = kept();
+  change(root, OTHER);
+  assert.deepEqual(cli(root, '', '--passed', 'pre-push', word), [1, '', 'pre-push: REFUSED, the checkout changed while this gate ran, so it did not judge what is pushed; push again']);
+  assert.equal(kept(), before);
+  git(root, 'checkout', '-q', '--', OTHER); // what was staged, so the tree the gate began on
+  assert.deepEqual(cli(root, '', '--passed', 'pre-push', word), [0, '', '']);
+  assert.notEqual(kept(), before);
+});
+
+test('a sparse checkout is refused with the way out of it, and that way works', () => {
+  const root = clone();
+  git(root, 'config', 'core.hooksPath', path.join(root, '.git', 'hooks')); // a linked worktree's own .git is a file
+  change(root, OTHER);
+  const sha = commit(root, 'two'), refs = `refs/heads/two ${sha} refs/heads/two ${ZERO}\n`, beside = path.join(root, '.git', 'beside');
+  assert.match(due(root, refs).due, /^[0-9a-f]{64}$/);
+  git(root, 'sparse-checkout', 'set', 'tpl');
+  assert.match(due(root, refs).refused, /git worktree add <new folder> [0-9a-f]{40}, then push from that folder; if the new folder is sparse too, run git sparse-checkout disable in it first$/);
+  git(root, 'worktree', 'add', '-q', '--detach', beside, sha);
+  assert.ok(due(beside, refs).refused, 'a worktree made from a sparse checkout is sparse');
+  git(beside, 'sparse-checkout', 'disable');
+  assert.match(due(beside, refs).due, /^[0-9a-f]{64}$/);
+});
+
+test('a program beside the files is not taken for git', (t) => {
+  if (process.platform !== 'win32') { t.skip('Windows alone looks in the current folder first'); return; }
+  const root = clone();
+  fs.copyFileSync(path.join(process.env.SystemRoot, 'System32', 'whoami.exe'), path.join(root, 'git.exe'));
+  const [code, word] = cli(root, '', '--due', 'pre-push');
+  assert.deepEqual([code, /^all-[0-9a-f]{40}$/.test(word)], [0, true], word);
+});
+
+test('a receipt earned in one worktree counts in every other of the same clone', () => {
+  const root = clone();
+  git(root, 'config', 'core.hooksPath', path.join(root, '.git', 'hooks'));
+  const old = commit(root, 'one'), beside = path.join(root, '.git', 'beside');
+  git(root, 'worktree', 'add', '-q', '--detach', beside, old);
+  assert.equal(due(beside).due, 'nothing', 'earned in the first checkout');
+  change(beside, OTHER);
+  const sha = commit(beside, 'two');
+  gatePassed(beside, 'pre-push', due(beside).due);
+  assert.equal(due(root, `refs/heads/two ${sha} refs/heads/two ${ZERO}\n`).due, 'nothing', 'earned beside it');
+});
+
+// the command as a hook starts it
+const cli = (root, input, ...a) => { const r = spawnSync(process.execPath, ['--max-old-space-size=256', path.join(SCRIPTS, 'lib', 'owed-tests.mjs'), ...a], { cwd: root, input, encoding: 'utf8', timeout: 60000, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root, TEMP: root, TMP: root, TMPDIR: root } }); return [r.status, r.stdout.trim(), r.stderr.trim()]; };
+
 test('the command a hook calls answers with a word on stdout, refuses with exit 1, and knows its own usage', () => {
   const root = clone();
-  const cli = (input, ...a) => { const r = spawnSync(process.execPath, ['--max-old-space-size=256', path.join(SCRIPTS, 'lib', 'owed-tests.mjs'), ...a], { cwd: root, input, encoding: 'utf8', timeout: 60000, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root, TEMP: root, TMP: root, TMPDIR: root } }); return [r.status, r.stdout.trim(), r.stderr.trim()]; };
-  assert.deepEqual(cli('', '--due', 'pre-push').slice(0, 2), [0, 'nothing']);
-  const [code, word] = cli('', '--due', 'pre-commit');
+  assert.deepEqual(cli(root, '', '--due', 'pre-push').slice(0, 2), [0, 'nothing']);
+  const [code, word] = cli(root, '', '--due', 'pre-commit');
   assert.deepEqual([code, /^[0-9a-f]{64}$/.test(word)], [0, true]);
-  assert.deepEqual(cli('', '--passed', 'pre-commit', word), [0, '', '']);
-  assert.deepEqual(cli('', '--due', 'pre-commit').slice(0, 2), [0, 'nothing']);
-  const no = cli(`refs/heads/x ${'1'.repeat(40)} refs/heads/x ${ZERO}\n`, '--due', 'pre-push');
+  assert.deepEqual(cli(root, '', '--passed', 'pre-commit', word), [0, '', '']);
+  assert.deepEqual(cli(root, '', '--due', 'pre-commit').slice(0, 2), [0, 'nothing']);
+  const no = cli(root, `refs/heads/x ${'1'.repeat(40)} refs/heads/x ${ZERO}\n`, '--due', 'pre-push');
   assert.deepEqual(no.slice(0, 2), [1, '']);
   assert.match(no[2], /^pre-push: REFUSED, the gate cannot judge what is pushed:/);
-  for (const a of [[], ['--due'], ['--due', 'post-commit'], ['--due', 'pre-push', 'x'], ['--passed', 'pre-push'], ['--passed', 'pre-push', 'x', 'y']]) assert.equal(cli('', ...a)[0], 64, a.join(' '));
-  assert.equal(cli('', '--help')[0], 0);
+  for (const a of [[], ['--due'], ['--due', 'post-commit'], ['--due', 'pre-push', 'x'], ['--passed', 'pre-push'], ['--passed', 'pre-push', 'x', 'y']]) assert.equal(cli(root, '', ...a)[0], 64, a.join(' '));
+  assert.equal(cli(root, '', '--help')[0], 0);
 });
 
 test('CI leaves nothing out and keeps nothing; a run by hand leaves nothing out; a receipt that cannot be read leaves nothing out', () => {
@@ -182,6 +279,107 @@ test('the receipts are replaced whole, never written over in place', () => {
   assert.notEqual(fs.readFileSync(kept, 'utf8'), before);
   assert.equal(fs.readFileSync(path.join(root, '.git', 'same-file'), 'utf8'), before);
   assert.deepEqual(fs.readdirSync(path.join(root, '.git')).filter((f) => f.startsWith('tests-passed')), ['tests-passed']);
+});
+
+test('a receipt counts for a week, and one from a day that has not come does not count', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-15T12:00:00Z') });
+  const root = clone();
+  const kept = path.join(root, '.git', 'tests-passed');
+  const at = (days) => fs.writeFileSync(kept, fs.readFileSync(kept, 'utf8').replace(/ \S+$/gm, ` ${new Date(Date.now() + days * 86400000).toISOString()}`));
+  for (const [days, owed] of [[-6.9, false], [-7.1, true], [0.5, true]]) {
+    at(days);
+    assert.deepEqual([due(root).due !== 'nothing', run(root).length === ALL.length], [owed, owed], `${days} days`);
+  }
+});
+
+test('a gate that left a test out counts no longer than that test\'s own receipt', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-15T12:00:00Z') });
+  const root = clone();
+  t.mock.timers.setTime(Date.parse('2026-01-20T12:00:00Z'));
+  change(root, OTHER);
+  git(root, 'add', '-A');
+  const owed = owedTests(root, ALL, HOOK);
+  assert.deepEqual(owed.left, [GATE, WAVE]);
+  assert.deepEqual(owedTests(root, ALL.map((f) => path.join(root, f)), HOOK).run, [path.join(root, OTHER)], 'a runner may name its files from the top of the disk');
+  owed.passed();
+  gatePassed(root, 'pre-push', due(root).due);
+  t.mock.timers.setTime(Date.parse('2026-01-22T11:00:00Z'));
+  assert.equal(due(root).due, 'nothing', 'the seventh day');
+  const held = fs.readFileSync(path.join(root, OTHER));
+  change(root, OTHER);
+  git(root, 'add', '-A');
+  assert.deepEqual(run(root), [OTHER]);
+  const word = due(root).due;
+  t.mock.timers.setTime(Date.parse('2026-01-22T13:00:00Z'));
+  gatePassed(root, 'pre-push', word);
+  assert.deepEqual([due(root).due, run(root).length], [word, ALL.length], 'their week ended while the gate ran');
+  fs.writeFileSync(path.join(root, OTHER), held);
+  git(root, 'add', '-A');
+  assert.notEqual(due(root).due, 'nothing', 'and so did that of the tree that passed before it');
+});
+
+test('a gate that left out two tests with receipts of different days counts from the older one', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-15T12:00:00Z') });
+  const root = clone(); // GATE and WAVE passed on the 15th
+  t.mock.timers.setTime(Date.parse('2026-01-18T12:00:00Z'));
+  change(root, 'tpl/scripts/lib/wave-run.mjs'); // a file WAVE answers for, so WAVE runs again
+  git(root, 'add', '-A');
+  const second = owedTests(root, ALL, HOOK);
+  assert.deepEqual(second.left, [GATE]);
+  second.passed();
+  gatePassed(root, 'pre-push', due(root).due);
+  t.mock.timers.setTime(Date.parse('2026-01-20T12:00:00Z'));
+  change(root, OTHER);
+  git(root, 'add', '-A');
+  const third = owedTests(root, ALL, HOOK);
+  assert.deepEqual(third.left, [GATE, WAVE], 'receipts of the 15th and of the 18th');
+  third.passed();
+  gatePassed(root, 'pre-push', due(root).due);
+  const last = fs.readFileSync(path.join(root, '.git', 'tests-passed'), 'utf8').trim().split('\n').at(-1);
+  assert.equal(last.split(' ')[1].slice(0, 10), '2026-01-15');
+});
+
+test('the day of a gate is that of the tests it left out: neither a list that lost their receipts nor a test nobody asked for changes it', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-15T12:00:00Z') });
+  const list = (root) => path.join(root, '.git', 'tests-passed'), last = (root) => fs.readFileSync(list(root), 'utf8').trim().split('\n').at(-1);
+  const clones = [clone(), clone()];
+  t.mock.timers.setTime(Date.parse('2026-01-20T12:00:00Z'));
+  for (const root of clones) { change(root, OTHER); git(root, 'add', '-A'); }
+  const days = clones.map((root, i) => {
+    assert.deepEqual(run(root, [[OTHER, GATE], [OTHER]][i]), [OTHER]);
+    if (i === 0) fs.writeFileSync(list(root), `${last(root)}\n`);
+    gatePassed(root, 'pre-push', due(root).due);
+    return last(root).split(' ')[1].slice(0, 10);
+  });
+  assert.deepEqual(days, ['2026-01-15', '2026-01-20']);
+  t.mock.method(fs, 'renameSync', () => { throw new Error('no'); });
+  assert.deepEqual(run(clones[1]), ALL, 'the day cannot be kept, so every test runs');
+});
+
+test('a clone of many files is still one tree: the list git gives is read whole', () => {
+  const root = clone();
+  const deep = path.join(...['a', 'b', 'c'].map((c) => c.repeat(240)));
+  git(root, 'config', 'core.longpaths', 'true');
+  fs.mkdirSync(path.join(root, deep), { recursive: true });
+  for (let i = 0; i < 1500; i++) fs.writeFileSync(path.join(root, deep, `${i}`), '');
+  git(root, 'add', '-A');
+  assert.match(due(root).due, /^[0-9a-f]{64}$/, 'the word of a tree');
+});
+
+test('a run renews no receipt of a test it left out', () => {
+  const root = clone();
+  const kept = path.join(root, '.git', 'tests-passed');
+  const lines = () => fs.readFileSync(kept, 'utf8').split('\n').filter(Boolean);
+  fs.writeFileSync(kept, fs.readFileSync(kept, 'utf8').replace(/ \S+$/gm, ` ${new Date(Date.now() - 86400000).toISOString()}`));
+  const before = lines();
+  change(root, GATE);
+  git(root, 'add', '-A');
+  const owed = owedTests(root, ALL, HOOK);
+  assert.deepEqual([owed.run, owed.left], [[OTHER, GATE], [WAVE]]);
+  owed.passed();
+  assert.equal(lines().length, before.length + 2, 'two lines more: the carried test that ran, and the day of the receipt the other was left out on');
+  assert.deepEqual(lines().slice(0, -2), before, 'every other line keeps its day');
+  assert.equal(lines().at(-2).split(' ')[1], before[0].split(' ')[1]);
 });
 
 test('a run that does not end green leaves no receipt, and neither does what changed while the tests ran', () => {

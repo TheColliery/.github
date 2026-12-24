@@ -467,6 +467,41 @@ test('a staged text file with a binary-looking name is still scanned: the bytes 
   assert.doesNotMatch(r.out, /real\.png/, 'a blob whose first bytes hold a NUL is binary by its content and stays out of the text scan');
 });
 
+// The run a commit hook ends with. A preload stages one more file while the gate runs, right after git answered it the call named by STAGE_AFTER; with HOLD_INDEX it
+// takes git's lock on the index there instead, as another git at work does
+test('--commit scans the tree a commit would hold, and refuses when the staged files are not that tree any more', () => {
+  const dir = repo([{ 'README.md': 'hello\n' }]);
+  const preload = path.join(SANDBOX, `stage-meanwhile-${made.length}.mjs`);
+  fs.writeFileSync(preload, [
+    "import cp from 'node:child_process';",
+    "import fs from 'node:fs';",
+    "import { syncBuiltinESMExports } from 'node:module';",
+    'const orig = cp.execFileSync;',
+    "cp.execFileSync = function (file, args) { const r = orig.apply(this, arguments); if (process.env.STAGE_AFTER && args.includes(process.env.STAGE_AFTER)) { delete process.env.STAGE_AFTER; if (process.env.HOLD_INDEX) fs.writeFileSync('.git/index.lock', ''); else orig('git', ['add', 'late.txt'], { timeout: 60000 }); } return r; };",
+    'syncBuiltinESMExports();',
+  ].join('\n'));
+  const env = { NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`].filter(Boolean).join(' ') };
+  const go = (after, ...args) => run(dir, args, '', { ...env, STAGE_AFTER: after });
+  const good = go('', '--commit');
+  assert.deepEqual([good.code, /^PASS SECRETS: tree scan of \d+ tracked text file\(s\) clean; the tree to be committed\b/m.test(good.out)], [0, true], good.out + good.err);
+  fs.writeFileSync(path.join(dir, 'late.txt'), 'nothing in it\n');
+  for (const after of ['write-tree', 'ls-tree']) {
+    git(dir, 'rm', '-q', '--cached', '--ignore-unmatch', 'late.txt');
+    const r = go(after, '--commit');
+    assert.deepEqual([r.code, /^FAIL SECRETS: the staged files changed while they were scanned/m.test(r.out)], [1, true], `${after}: ${r.out}${r.err}`);
+  }
+  assert.strictEqual(go('', '--commit').code, 0, 'the same files, staged before the run, pass');
+  fs.writeFileSync(path.join(dir, 'late.txt'), `id ${KEY}\n`);
+  git(dir, 'add', 'late.txt');
+  const hit = go('', '--commit');
+  assert.deepEqual([hit.code, /tree "late\.txt":1 /.test(hit.out)], [1, true], hit.out + hit.err);
+  // git cannot answer the last question: what was found is still named, beside a line that says so
+  const held = run(dir, ['--commit'], '', { ...env, STAGE_AFTER: 'ls-tree', HOLD_INDEX: '1' });
+  fs.rmSync(path.join(dir, '.git', 'index.lock'));
+  assert.deepEqual([held.code, /tree "late\.txt":1 /.test(held.out), /^FAIL SECRETS: git could not say whether the staged files are still those that were scanned/m.test(held.out)], [1, true, true], held.out + held.err);
+  assert.strictEqual(run(dir, ['--commit', '--pre-push']).code, 64, 'one question at a time');
+});
+
 test('a blob id staged at several paths is handed to git cat-file once, and every path is still reported', () => {
   const dir = repo([{ 'a.txt': `id ${KEY}\n`, 'b.txt': `id ${KEY}\n`, 'c/d.txt': `id ${KEY}\n`, 'README.md': 'hello\n' }]);
   // A preload records what the gate hands to cat-file; the gate's own code is never changed for the test.
@@ -618,6 +653,17 @@ test('every node child this test file starts carries a heap cap and a kill-timeo
     assert.ok(call.includes('--max-old-space-size='), `line ${line}: no heap cap`);
     assert.ok(hasKillTimeout(call), `line ${line}: no kill-timeout`);
   }
+});
+
+test('an empty list of tracked files is a clean scan only before the first commit', () => {
+  const dir = repo([{ 'a.txt': 'x' }]);
+  git(dir, 'read-tree', '--empty');
+  for (const args of [[], ['--pre-push']]) {
+    const r = run(dir, args);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /^FAIL SECRETS: git lists no tracked file, and this repository has a commit; the scan did NOT run/m);
+  }
+  assert.equal(run(repo([])).code, 0, 'a repository with no commit yet has nothing to read');
 });
 
 // The stream parser's guards, each witnessed by a cat-file that answers wrongly: a preload swaps the gate's cat-file child for a node script that asks
@@ -2185,10 +2231,28 @@ test('the whole-history words stand only beside a hit from a ref that was read w
   assert.doesNotMatch(mixed.out, /WHOLE history|"k\.txt"/);
 });
 
+test('an address with a line break in it stops no scan, and the push is read whole', () => {
+  const dir = repo([{ 'k.txt': `${KEY}\n` }, { 'k.txt': null }, { 'b.txt': 'two\n' }]);
+  const old = git(dir, 'rev-parse', 'HEAD~1'), ref = `refs/heads/main ${git(dir, 'rev-parse', 'HEAD')} refs/heads/main ${ZERO}\n`;
+  git(dir, 'remote', 'add', 'origin', 'https://example.invalid/o.git');
+  git(dir, 'update-ref', 'refs/remotes/origin/main', old);
+  assert.strictEqual(run(dir, ['--pre-push', '--remote=origin'], ref).code, 0, 'only the new commit is read');
+  git(dir, 'config', 'remote.odd.url', 'a\nb');
+  const tree = run(dir);
+  assert.strictEqual(tree.code, 0, tree.out);
+  for (const args of [['--pre-push', '--remote=origin'], ['--pre-push']]) {
+    const r = run(dir, args, ref);
+    assert.strictEqual(r.code, 1, r.out);
+    assert.match(r.out, /because the list of remotes cannot be read \(an address with a line break in it\), so its tracking refs/);
+  }
+});
+
 test('a remote whose name holds a no-break space is read like any other', () => {
   const dir = repo([{ 'a.txt': 'one\n' }]);
   git(dir, 'remote', 'add', 'team\u{a0}mirror', 'https://example.invalid/m.git');
+  git(dir, 'update-ref', 'refs/remotes/team\u{a0}mirror/main', 'HEAD');
   assert.strictEqual(run(dir).code, 0);
+  assert.match(git(dir, 'config', '--get', 'remote.team\u{a0}mirror.secretgateaddress'), /^[0-9a-f]{64}$/, 'its address was read');
 });
 
 test('a remote that pushes to another address than it fetches from measures nothing: a new branch is read whole, and the refusal says so', () => {
@@ -2325,7 +2389,7 @@ test('a digest that cannot be kept fails the run and says what to do, never a pa
   fs.writeFileSync(path.join(dir, '.git', 'config.lock'), ''); // git's own lock: no other write to the config goes through
   const r = run(dir);
   assert.strictEqual(r.code, 1, r.out);
-  assert.match(r.out, /digest could not be kept in this clone's config .*make \.git\/config writable and run it again/);
+  assert.match(r.out, /digest could not be kept in this clone's config .*if \.git\/config\.lock is there and no git is running, remove it; else make \.git\/config writable; then run it again/);
   fs.rmSync(path.join(dir, '.git', 'config.lock'));
   assert.strictEqual(run(dir).code, 0);
 });
@@ -2433,4 +2497,38 @@ test('a refusal over the whole history says that it read it, why, and how to hav
   const staged = run(clean, ['--pre-push'], ref);
   assert.strictEqual(staged.code, 1, staged.out);
   assert.doesNotMatch(staged.out, /WHOLE history/);
+});
+
+// The settings file in each home is one git cannot read, so an answer says whether git was handed that home.
+const homes = (name, value) => ({ HOME: undefined, USERPROFILE: '', HOMEDRIVE: '', HOMEPATH: '', XDG_CONFIG_HOME: undefined, APPDATA: undefined, // no home but the one named
+  ...(name === 'HOMEPATH' && path.isAbsolute(value ?? '') ? { HOMEDRIVE: value.slice(0, 2), HOMEPATH: value.slice(2) } : { [name]: value }) });
+function withSettings(dir) {
+  for (const f of ['.gitconfig', 'git/config', 'Git/config']) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), '[no end of this line\n'); }
+  return dir;
+}
+for (const name of ['HOME', 'USERPROFILE', 'HOMEPATH', 'XDG_CONFIG_HOME', 'APPDATA']) {
+  test(`the gate: a home that is not an absolute path is not handed to git, an absolute one is: ${name}`, () => {
+    const dir = repo([{ 'a.txt': 'one\n' }]);
+    const answers = (value) => { const r = run(dir, [], '', homes(name, value)); return r.code === 0; };
+    const own = withSettings(fs.mkdtempSync(path.join(SANDBOX, 'home-')));
+    assert.equal(answers(own), !(['HOME', 'XDG_CONFIG_HOME'].includes(name) || process.platform === 'win32'), 'an absolute home counts as before: the other names on Windows alone');
+    if (name === 'HOMEPATH') assert.equal(run(dir, [], '', { ...homes(), HOMEDRIVE: own, HOMEPATH: '' }).code, 0, 'a home drive with no home path is no home');
+    withSettings(path.join(dir, 'relhome'));
+    for (const value of ['relhome', './relhome']) assert.equal(answers(value), true, value);
+  });
+}
+test('the gate: the folder of a home drive and a home path is not looked for when HOME counts', () => {
+  const dir = repo([{ 'a.txt': 'one\n' }]);
+  const probe = path.join(dir, 'probe.cjs'), seen = path.join(dir, 'seen'), far = path.join(dir, 'far');
+  fs.writeFileSync(probe, "const fs = require('node:fs'), path = require('node:path'), s = fs.statSync; fs.statSync = (p, ...a) => { if (path.basename(String(p)) === 'far') fs.writeFileSync(path.join(__dirname, 'seen'), ''); return s(p, ...a); };");
+  const looked = (home) => { fs.rmSync(seen, { force: true }); run(dir, [], '', { ...homes('HOMEPATH', far), HOME: home, NODE_OPTIONS: `--require "${probe.replaceAll('\\', '/')}"` }); return fs.existsSync(seen); };
+  assert.deepEqual([looked(dir), looked('relhome')], [false, true]);
+});
+test('the gate: on Windows, with no home left, a path from the home names nothing', (t) => {
+  if (process.platform !== 'win32') { t.skip('elsewhere git refuses such a path when it has no home'); return; }
+  const dir = repo([{ 'a.txt': 'one\n' }]), answers = (env) => run(dir, [], '', env).code === 0;
+  const root = path.parse(dir).root, file = path.join(withSettings(fs.mkdtempSync(path.join(SANDBOX, 'home-'))), '.gitconfig').slice(root.length).replaceAll('\\', '/');
+  git(dir, 'config', 'include.path', `~/${file}`);
+  assert.equal(answers(homes('HOME', root)), false, 'the file is there: a home at the drive names it');
+  for (const none of [homes('HOME', undefined), homes('HOME', 'relhome'), homes('USERPROFILE', 'relhome'), homes('HOMEPATH', path.join(dir, 'no such folder'))]) assert.equal(answers(none), true, JSON.stringify(none));
 });

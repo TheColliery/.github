@@ -12,14 +12,16 @@
 // TWO SCANS. (1) The STAGED tree, always: every blob in the index except a binary one (a blob whose every staged path has a binary-looking name AND whose bytes are binary is skipped, below, unless the scanner's wide-text rule reads it as UTF-16 or UTF-32: then it is decoded and scanned; or unless the scanner's search for a provider key, as plain ASCII or in a wide spelling, finds one: then it is read again and searched whole), which is what a commit records and what a CI checkout
 // holds (a staged edit is scanned even when the working file was changed back; an unstaged edit cannot be committed or
 // pushed and is not reported). A commit made with "git commit -a" or a partial commit reads the index that commit uses
-// (GIT_INDEX_FILE), one of the two GIT_* variables the gate keeps. (2) With --pre-push (the hook passes it,
+// (GIT_INDEX_FILE), one of the two GIT_* variables the gate keeps. With --commit, the last act of a commit hook, the files are those of the tree git would
+// commit now, and the run is refused when the staged files are not that tree any more at its end. (2) With --pre-push (the hook passes it,
 // with git's ref lines on stdin): the ADDED lines of every commit being pushed, so a key added and then deleted inside the
 // range is still found, plus every pushed commit message and annotated-tag message. --remote=<name> narrows a new branch
 // to the commits that remote does not already have, and --url=<address> (git's own address for this push, the hook's second word) says whether
 // that remote's refs speak for the place the push goes to. They speak only for the address they were fetched from: the gate keeps a digest of that address with the
 // remote (remote.<name>.secretgateaddress in this clone's own config, which git removes with the remote and carries along in a rename), written by the first run that sees
 // the remote with tracking refs, at a commit or a push. Once the address changes, that remote measures nothing until it is removed and added again, or its refs are gone.
-// NOT seen: a change made before the first run in a clone, refs filled by a fetch from an address given for that one fetch, and two remotes whose own fetch lines were written by hand into one folder of refs. The cure for the first two: remove the remote, add it, fetch.
+// NOT seen: a change made before the first run that saw the remote's tracking refs, refs filled by a fetch from an address given for that one fetch, and two remotes whose own fetch lines were written by hand into one folder of refs. The cure for the first two: remove the remote, add it, fetch.
+// Read whole more often than needed, never less: a remote whose address is an absolute path in the POSIX spelling (/c/...), under Git for Windows, whose shell hands this script another spelling of it.
 //
 // A SCAN THAT CANNOT RUN FAILS: a scanner that will not load, a tracked file that cannot be read, stdin that is a
 // terminal, a range git cannot list, a staged blob git cannot read. Never a pass, never a note (a git pre-* hook must be
@@ -29,7 +31,7 @@
 // secret-scan.acks, read from a COMMITTED tree only (HEAD's for the tree scan, the pushed ref's tip for a pushed hit), so an
 // ack only works if it travels in the push, where a reviewer sees it. A hit never prints its value.
 //
-// Usage:   node scripts/secret-gate.mjs [--pre-push [--remote=<name>] [--url=<address>]]
+// Usage:   node scripts/secret-gate.mjs [--commit | --pre-push [--remote=<name>] [--url=<address>]]
 //          node scripts/secret-gate.mjs --rename-odd=<path as hex>:<blob> --to=<new name>   (the rename a refusal prints)
 // Example: node scripts/secret-gate.mjs
 // Exit:    0 clean · 1 a hit, or a scan that could not run · 64 usage error
@@ -38,9 +40,11 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 
-const USAGE = 'usage: node scripts/secret-gate.mjs [--pre-push [--remote=<name>] [--url=<address>]] | --rename-odd=<hex>:<blob> --to=<new name> | --drop-twin=<drop hex>:<keep hex>:<blob> | -h\n'
+const USAGE = 'usage: node scripts/secret-gate.mjs [--commit | --pre-push [--remote=<name>] [--url=<address>]] | --rename-odd=<hex>:<blob> --to=<new name> | --drop-twin=<drop hex>:<keep hex>:<blob> | -h\n'
   + '  scans the staged files (the index); with --pre-push also every commit being pushed (git\'s ref lines on stdin)\n'
+  + '  --commit, for a commit hook: scans the tree git would commit now, and fails when the staged files change meanwhile\n'
   + '  --rename-odd renames, in the index only, the one staged path that is not valid UTF-8 named by its bytes as hex and its blob (a refusal prints it)\n'
   + '  a rename stopped after its add (a kill prints nothing) leaves both names staged on one blob: run it again, and its refusal prints\n'
   + '  the --drop-twin=<drop hex>:<keep hex>:<blob> commands that finish it or undo it (each names the entry it removes and the one that must remain)\n'
@@ -51,7 +55,7 @@ const BINARY = /\.(png|jpe?g|gif|webp|ico|pdf|zip|gz|tgz|7z|woff2?|ttf|otf|eot|m
 const BACKSLASH = String.fromCharCode(92);
 
 const args = process.argv.slice(2);
-const known = (a) => a === '--pre-push' || a.startsWith('--remote=') || a.startsWith('--url=') || a.startsWith('--rename-odd=') || a.startsWith('--to=') || a.startsWith('--drop-twin=');
+const known = (a) => a === '--commit' || a === '--pre-push' || a.startsWith('--remote=') || a.startsWith('--url=') || a.startsWith('--rename-odd=') || a.startsWith('--to=') || a.startsWith('--drop-twin=');
 
 // JSON.stringify neutralises CR, LF, controls, quotes and backslashes; every other character that can forge a line or hide
 // text in a terminal is escaped BY CATEGORY (Cc, Cf, Zl, Zp), never by a list (CWE-117, log injection).
@@ -70,7 +74,21 @@ const showBytes = (b) => asciiOf(b, (x) => PRINTABLE(x) && x !== 0x5c && x !== 0
 // GIT_INDEX_FILE, which names the index a commit is made from and is the thing commit mode must read, and GIT_CEILING_DIRECTORIES, which only NARROWS where git
 // searches for the repository (a folder under a ceiling is not part of a repository above it; the worst a wrong value does is make the gate fail closed).
 const KEPT = new Set(['GIT_INDEX_FILE', 'GIT_CEILING_DIRECTORIES']);
-const gitEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k) || KEPT.has(k.toUpperCase()))), LC_ALL: 'C', LANGUAGE: 'C' });
+// A home that depends on the folder this runs in is not handed to git; any other one is, as it is. A home drive and a home path count only together, as one folder that is there, and with
+// no HOME, which goes before them: that folder is not looked for then. Node on
+// Windows fills USERPROFILE, HOMEDRIVE and HOMEPATH in again when they are missing, so these three are handed on empty; the others are left out. With no home left there, git gets a file as its
+// home (this node), which holds no settings.
+const isFolder = (p) => { try { return path.isAbsolute(p) && fs.statSync(p).isDirectory(); } catch { return false; } };
+function settleHome(env) {
+  const keysOf = (...names) => Object.keys(env).filter((k) => names.includes(k.toUpperCase()));
+  for (const key of keysOf('HOME', 'XDG_CONFIG_HOME', 'APPDATA')) if (!path.isAbsolute(env[key])) delete env[key];
+  for (const key of keysOf('USERPROFILE')) if (!path.isAbsolute(env[key])) env[key] = '';
+  const pair = ['HOMEDRIVE', 'HOMEPATH'].map((name) => env[keysOf(name)[0]]);
+  if (keysOf('HOME').length || !pair[0] || !pair[1] || !isFolder(pair.join(''))) for (const key of keysOf('HOMEDRIVE', 'HOMEPATH')) env[key] = '';
+  if (process.platform === 'win32' && !keysOf('HOME', 'USERPROFILE', 'HOMEPATH').some((key) => env[key])) env.HOME = process.execPath;
+  return env;
+}
+const gitEnv = () => settleHome({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k) || KEPT.has(k.toUpperCase()))), LC_ALL: 'C', LANGUAGE: 'C' });
 // Windows looks for a program in the CURRENT folder before PATH, and the current folder is the checkout being scanned, so a git.exe planted in
 // it ran in git's place with the committer's rights (measured 2026-11-03; CWE-426). Windows' own switch turns that lookup off, and Node reads it
 // from THIS process's environment, never from a child's env option (measured), so the gate sets it for itself before its first spawn. Elsewhere
@@ -231,11 +249,13 @@ function wholeHistoryRefs(scan, stdin, remote, bareUrl) {
 // a run by hand) the remote's configured push addresses are compared, every one of them.
 const pushesWhereItFetches = ({ from, to }, url) => (url ? [url] : to).every((u) => u === from);
 // Every remote of this clone with its addresses, as git uses them (`insteadOf` applied): the hook is handed that text, never the raw value. One call for all of them.
-// A remote with no address lists none; git takes its name for one.
+// A remote with no address lists none; git takes its name for one. null: a row of another shape (an address may hold a line break), so nothing is known of any.
 function remoteAddresses() {
   const all = new Map();
   for (const line of gitIn(['remote', '-v']).split(/\r?\n/).filter(Boolean)) {
-    const [, name, address, , push] = /^([^\t]+)\t(?:(.*) \((fetch|(push))\).*)?$/.exec(line);
+    const row = /^([^\t]+)\t(?:(.*) \((fetch|(push))\).*)?$/.exec(line);
+    if (!row) return null;
+    const [, name, address, , push] = row;
     if (!all.has(name)) all.set(name, { from: name, to: [] });
     if (push) all.get(name).to.push(address); else if (address) all.get(name).from = address;
   }
@@ -269,12 +289,13 @@ async function main() {
   const valueOf = (flag) => (args.find((a) => a.startsWith(flag)) || '').slice(flag.length);
   const remoteArg = valueOf('--remote='), pushUrl = valueOf('--url=');
   const fails = [];
-  let tracked;
+  let tracked, tree = '';
   // The listing is split as BYTES, and a path that does not survive a round trip through UTF-8 is set aside and named, never
   // decoded to U+FFFD: two such paths would become one name, and their hits one fingerprint that one acknowledgment clears for both
   const oddPaths = [];
   try {
-    const listing = gitIn(['ls-files', '-s', '-z'], { buffer: true });
+    if (args.includes('--commit')) tree = gitIn(['write-tree']).trim();
+    const listing = gitIn(tree ? ['ls-tree', '-r', '-z', '--full-tree', tree] : ['ls-files', '-s', '-z'], { buffer: true });
     tracked = [];
     for (let s = 0; s < listing.length;) {
       let e = listing.indexOf(0, s);
@@ -283,10 +304,20 @@ async function main() {
       s = e + 1;
       if (!entry.length) continue;
       const text = entry.toString('utf8');
-      const m = /^(\d+) ([0-9a-f]{40,64}) (\d)\t([\s\S]*)$/.exec(text);
+      const m = /^(\d+) (?:(?:blob|commit) )?([0-9a-f]{40,64})(?: \d)?\t([\s\S]*)$/.exec(text); // an index entry ends in a stage, a tree entry names its kind
       if (!m) throw new Error('unreadable index entry');
       if (!Buffer.from(text, 'utf8').equals(entry)) { const raw = entry.subarray(entry.indexOf(9) + 1); oddPaths.push({ shown: showBytes(raw), hex: raw.toString('hex'), mode: m[1], sha: m[2] }); continue; }
-      tracked.push({ mode: m[1], sha: m[2], name: m[4] });
+      tracked.push({ mode: m[1], sha: m[2], name: m[3] });
+    }
+    // an empty list is an answer only before the first commit (HEAD names nothing: status 1); a git that fails here falls to the catch below
+    if (!listing.length) {
+      let head = '';
+      try { head = gitIn(['rev-parse', '--verify', '--quiet', 'HEAD']); } catch (e) { if (!e || e.status !== 1) throw e; }
+      if (head) {
+        console.log('FAIL SECRETS: git lists no tracked file, and this repository has a commit; the scan did NOT run');
+        process.exitCode = 1;
+        return;
+      }
     }
   } catch (e) {
     const err = String((e && e.stderr) || '');
@@ -420,13 +451,13 @@ async function main() {
   // name's staged change; the gate's own --rename-odd (renameOdd, below) removes exactly the entry it named, by its bytes and its blob, in one index update.
   if (oddPaths.length) fails.push(`${oddPaths.length} staged path(s) are not valid UTF-8, so the gate cannot give their hits a fingerprint of their own and did NOT scan them. This refusal is about the path, not about a key in it. Rename each in the index with the command printed for it (git mv cannot name such a path, and a wildcard can also match a valid name): it removes exactly that entry, found by its bytes and its blob, and stages the same blob under the new name; the working tree is not touched: ${oddPaths.slice(0, 3).map((o) => `${o.shown}: node scripts/secret-gate.mjs --rename-odd=${o.hex}:${o.sha} --to="<new name>"`).join(' | ')}${oddPaths.length > 3 ? ' ...' : ''}`);
 
-  let remotes = new Map(), moved = [];
+  let remotes = new Map(), moved = [], unlisted = false;
   try {
-    remotes = remoteAddresses();
-    moved = movedRemotes(remotes);
-  } catch (e) { fails.push(`the address of a remote could not be read, or its digest could not be kept in this clone's config (${e && e.code ? e.code : 'git error'}), so what a push has to read cannot be told; make .git/config writable and run it again`); }
+    const listed = remoteAddresses();
+    if (listed) moved = movedRemotes(remotes = listed); else unlisted = true;
+  } catch (e) { fails.push(`the address of a remote could not be read, or its digest could not be kept in this clone's config (${e && e.code ? e.code : 'git error'}), so what a push has to read cannot be told; if .git/config.lock is there and no git is running, remove it; else make .git/config writable; then run it again`); }
 
-  let rangeNote = 'no pushed range (tree mode)';
+  let rangeNote = tree ? 'the tree to be committed' : 'no pushed range (tree mode)';
   let wholeNote = '';
   if (prePush) {
     try {
@@ -437,7 +468,8 @@ async function main() {
       let remote = null;
       let bareUrl = false;
       let apart = ''; // why the named remote's tracking refs do not speak for the place this push goes to; never the address itself: it can hold a password
-      if (remoteArg) {
+      if (unlisted) { bareUrl = true; apart = 'the list of remotes cannot be read (an address with a line break in it)'; }
+      else if (remoteArg) {
         const known = remotes.has(remoteArg);
         if (known && !pushesWhereItFetches(remotes.get(remoteArg), pushUrl)) apart = pushUrl ? `this push goes to another address than ${esc(remoteArg)} fetches from` : `${esc(remoteArg)} pushes to another address than it fetches from`;
         else if (known && [...remotes.keys()].some((n) => n.startsWith(`${remoteArg}/`))) apart = `another remote's tracking refs lie among those of ${esc(remoteArg)}`; // git refuses such a name now, a config can still hold it
@@ -491,6 +523,10 @@ async function main() {
   if (cutRuns.size) fails.push(`${cutRuns.size} spelled run(s) go on past the scanner's re-read cap (${(scan.SPELL_REREAD_MAX || 0) >> 20} MiB), so the bytes past each stop were NOT read; an acknowledgement does not clear this. Remove the file or split the run: ${[...cutRuns].join('; ')}`);
   if (matches.length) fails.push(`${matches.length} secret-shaped match(es), values never printed. Remove each and rotate it if it was real, or acknowledge a known public value by fingerprint in ${ACKS}, committed where the gate reads it: for a "tree" hit in HEAD (the commit checked out), for a "pushed" hit in the tip of the ref you push: ${matches.join('; ')}`);
   if (wholeNote) fails.push(wholeNote);
+  if (tree) { // the last question of all; without an answer the commit is refused as well, and what was found above is still named
+    try { if (gitIn(['write-tree']).trim() !== tree) fails.push('the staged files changed while they were scanned, so what was scanned is not what would be committed; commit again'); }
+    catch (e) { fails.push(`git could not say whether the staged files are still those that were scanned (${e && e.code ? e.code : 'git error'}); another git may hold the index (.git/index.lock), so let it end, then commit again`); }
+  }
   if (fails.length) {
     for (const f of fails) console.log(`FAIL SECRETS: ${f}`);
     process.exitCode = 1;
@@ -633,6 +669,8 @@ const renameArg = args.find((a) => a.startsWith('--rename-odd='));
 const dropArg = args.find((a) => a.startsWith('--drop-twin='));
 const unknown = args.filter((a) => !known(a));
 if (args.includes('-h') || args.includes('--help')) console.log(USAGE);
+else if (args.includes('--commit') && args.length > 1) { console.error(`secret-gate: --commit goes alone
+${USAGE}`); process.exitCode = 64; }
 else if (unknown.length) { console.error(`secret-gate: unknown argument ${JSON.stringify(unknown[0])}
 ${USAGE}`); process.exitCode = 64; }
 else if (dropArg) { try { dropTwin(dropArg.slice('--drop-twin='.length)); } catch (e) { console.error(`secret-gate: the removal could not run (${e && e.code ? e.code : 'git error'}); the index is as git left it, check git ls-files -s`); process.exitCode = 1; } }

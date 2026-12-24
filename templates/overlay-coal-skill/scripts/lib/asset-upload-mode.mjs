@@ -22,7 +22,7 @@
 // with its own reason for each case. Without `release` (an older caller) the old answer stands.
 export function decideUpload(existingSums, freshSums, release = null) {
   if (existingSums === null && release && !release.draft) {
-    if (release.assets === 0) return { action: 'fail', reason: 'published without assets: this version ships without ZIPs. A published Release is immutable, so a re-run does not add them; nothing was overwritten (RELEASE-PATTERN.md, back-filling a missed Release)' };
+    if (release.assets === 0) return { action: 'fail', reason: 'published without assets: this version ships without ZIPs. A published Release is immutable, so a re-run does not add them; nothing was overwritten (github.com/TheColliery/.github/blob/main/RELEASE-PATTERN.md, back-filling a missed Release)' };
     if (release.zips > 0) return { action: 'fail', reason: 'the Release of this tag is published and holds ZIPs but no SHA256SUMS.txt beside them, so nothing could be compared and nothing was overwritten: a published version never silently becomes a different one' };
     return { action: 'fail', reason: 'the Release of this tag is published and holds assets but no ZIPs and no SHA256SUMS.txt: a published Release is not changed by a re-run, and nothing was overwritten' };
   }

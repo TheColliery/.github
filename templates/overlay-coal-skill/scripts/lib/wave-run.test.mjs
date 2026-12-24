@@ -3,7 +3,7 @@
 // finite clock.: ./wave-run.mjs did not exist.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -360,7 +360,7 @@ const sandboxEnv = (extra = {}) => ({
   HOME: SANDBOX, USERPROFILE: SANDBOX, TEMP: SANDBOX, TMP: SANDBOX, TMPDIR: SANDBOX,
 });
 const cli = (args, extra) => spawnSync(process.execPath, [WAVE_RUN, ...args], { cwd: SANDBOX, encoding: 'utf8', timeout: 90000, env: sandboxEnv(extra) });
-// Every runWaves child of this file gets the same sandbox: the runner hands `env` to each test child as it is, so a process.env there leaked the operator's own.
+// Every runWaves child of this file gets the same sandbox: the runner hands `env` to each test child as it is but for the temp folder, so a process.env there leaked the operator's own.
 const SANDBOX_ENV = sandboxEnv();
 
 // The cli() helper and the direct spawn of WAVE_RUN passed no `env`, so the runner and every test
@@ -374,11 +374,59 @@ test('a run started through the command line sees the sandbox, never the operato
     assert.equal(r.status, 0, r.stdout + r.stderr);
   } finally { delete process.env.OPERATOR_SECRET; }
   const seen = JSON.parse(fs.readFileSync(out, 'utf8'));
-  assert.deepEqual(seen, { home: SANDBOX, profile: SANDBOX, tmpdir: SANDBOX, secret: null });
+  assert.deepEqual([seen.home, seen.profile, seen.secret, path.dirname(seen.tmpdir)], [SANDBOX, SANDBOX, null, SANDBOX]);
+  assert.match(path.basename(seen.tmpdir), /^wave-run-\w{6}$/, 'the temp folder of the run, inside the one it was given');
+  assert.equal(fs.existsSync(seen.tmpdir), false, 'and gone with the run');
   const env = sandboxEnv({ A: '1' });
   assert.ok(!Object.keys(env).some((k) => /^GIT_/.test(k) && !['GIT_CEILING_DIRECTORIES', 'GIT_CONFIG_NOSYSTEM'].includes(k)), 'no GIT_ name beyond the two the flock allows');
   assert.equal(env.GIT_CONFIG_NOSYSTEM, '1');
   assert.equal(env.A, '1');
+});
+
+// A stopped run. Its first file hangs, holds a temp folder and has started two processes: one in its own tree, and one that left it.
+// Windows gives a parent no way to send a child a Ctrl-C, so there a preload of the runner raises the event Node raises for one; elsewhere the signal is a real one.
+test('a run that is told to stop ends its files and their children, removes its temp folder, and says so within seconds', async () => {
+  const out = path.join(SANDBOX, 'stopped.json');
+  fs.writeFileSync(path.join(SANDBOX, 'stopped.fixture.mjs'), [
+    "import { test } from 'node:test'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { spawn } from 'node:child_process';",
+    "const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'left-'));",
+    "const near = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', timeout: 40000, env: { PATH: process.env.PATH, HOME: dir, USERPROFILE: dir, TEMP: dir, TMP: dir, TMPDIR: dir } });",
+    "const far = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 40000)'], { stdio: 'inherit', detached: true, timeout: 40000, env: { PATH: process.env.PATH, HOME: dir, USERPROFILE: dir, TEMP: dir, TMP: dir, TMPDIR: dir } });",
+    "fs.writeFileSync(process.env.WAVE_PROBE_OUT + '.part', JSON.stringify({ dir, near: near.pid, own: process.pid, far: far.pid }));",
+    "fs.renameSync(process.env.WAVE_PROBE_OUT + '.part', process.env.WAVE_PROBE_OUT);",
+    "test('hangs', () => new Promise(() => {}));",
+  ].join('\n'));
+  const go = path.join(SANDBOX, 'stop-now');
+  const preload = path.join(SANDBOX, 'raise-stop.preload.mjs');
+  fs.writeFileSync(preload, `import fs from 'node:fs';\nconst t = setInterval(() => { if (fs.existsSync(${JSON.stringify(go)})) { clearInterval(t); process.emit('SIGINT', 'SIGINT', 2); } }, 50);\nt.unref();\n`);
+  const win = process.platform === 'win32';
+  const child = spawn(process.execPath, [...(win ? ['--import=' + pathToFileURL(preload).href] : []), WAVE_RUN, '--heap-mb', '512', '--file-timeout-ms', '30000', '--deadline-ms', '45000', '--serial', '--', ...fx('stopped', 'pass')],
+    { cwd: SANDBOX, timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'], env: { ...sandboxEnv({ WAVE_PROBE_OUT: out }), HOME: SANDBOX, USERPROFILE: SANDBOX, TEMP: SANDBOX, TMP: SANDBOX, TMPDIR: SANDBOX } });
+  let said = '';
+  child.stdout.on('data', (d) => { said += d; });
+  child.stderr.on('data', (d) => { said += d; });
+  const ended = new Promise((resolve) => { child.on('exit', (code, signal) => resolve([code, signal])); });
+  const until = async (is, ms) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 50))) if (is()) return true; return is(); };
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+  assert.ok(await until(() => fs.existsSync(out), 20000), 'the hanging file is up: ' + said);
+  const up = JSON.parse(fs.readFileSync(out, 'utf8'));
+  try {
+    assert.ok(alive(up.near) && alive(up.own) && fs.existsSync(up.dir));
+    const t0 = performance.now();
+    if (win) fs.writeFileSync(go, ''); else child.kill('SIGINT');
+    const how = await ended;
+    const took = performance.now() - t0;
+    assert.deepEqual(how, [130, null], said);
+    assert.ok(took < 20000, `it took ${Math.round(took)} ms`); // the runner waits 5 s at most; the rest is a slow machine's
+    assert.ok(await until(() => !alive(up.near) && !alive(up.own), 5000), 'the file and the child in its tree are gone');
+    assert.equal(fs.existsSync(path.dirname(up.dir)), false, 'the temp folder of the run is gone');
+    await until(() => /reconciled/.test(said), 5000);
+    assert.match(said, /^FAIL stopped\.fixture\.mjs: (stopped by SIGINT|did not stop after the kill)$/m);
+    assert.match(said, /^NOT-RUN pass\.fixture\.mjs: the run was stopped by SIGINT before this file started$/m);
+    assert.match(said, /^wave-run: 2 files · pass 0 · fail 1 .* · not-run 1 .* · reconciled 2 of 2 — RED$/m);
+  } finally {
+    for (const pid of [up.far, up.near, up.own, child.pid]) if (alive(pid)) { try { process.kill(pid, 'SIGKILL'); } catch { /* it ended meanwhile */ } }
+  }
 });
 
 test('the command line: --help prints usage and exits 0, a missing clock or an unknown flag exits 64 with the usage line on stderr', () => {
@@ -583,6 +631,12 @@ test('the command line: a file clock that never fires does not hold the process 
   const r = spawnSync(process.execPath, [WAVE_RUN, '--heap-mb', '512', '--file-timeout-ms', '20000', '--deadline-ms', '60000', '--file-clock-ms', '600000', '--serial', '--', ...fx('pass')], { cwd: SANDBOX, encoding: 'utf8', timeout: 45000, env: sandboxEnv() });
   assert.equal(r.status, 0, 'the process ended on its own, not at the spawn timeout: ' + (r.error ? r.error.code : r.stdout));
   assert.match(r.stdout, /GREEN$/m);
+});
+
+test('the example in the usage text names files that are there, in the folder it names', () => {
+  const names = /^ *Example, in the folder of this script: (.*)$/m.exec(cli(['--help']).stdout)[1].match(/\S+\.mjs/g);
+  assert.deepEqual(names, ['wave-run.mjs', 'wave-run.test.mjs']);
+  for (const n of names) assert.ok(fs.existsSync(path.join(path.dirname(WAVE_RUN), n)), n);
 });
 
 test('the command line: a clock a timer cannot hold is a usage error that names the flag and the range, before any file starts', () => {

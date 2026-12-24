@@ -1460,10 +1460,26 @@ test('a replace ref under a remote sha this clone does not hold cannot shrink th
     assert.deepStrictEqual(where(scanPushed(refLine(top, unheld), gitAt(d)).hits), ['diff:k.txt:aws-access-key-id']);
   });
 });
-// holdsCommit's pin, for a held remote commit that a replace ref turns into a blob. Pinned, cat-file -e finds the commit, so the push range is
+// A key added and deleted on another pushed branch, then merged: only the range from the remote's own commit reads it. A git that was killed or ran out of time has not said that the
+// commit is absent, so the scan ends with that error instead of reading the shorter range.
+test('a git that fails on the question whether a remote commit is here ends the scan; only its own no is a no', () => {
+  inTemp((root) => {
+    const d = repoIn(root, 'asked');
+    const base = commitIn(d, { 'a.txt': 'hello\n' }, 'base');
+    const top = commitIn(d, { 'k.txt': `aws = ${SAMPLES['aws-access-key-id']}\n` }, 'key');
+    const git = gitAt(d);
+    const failing = (how) => (args, ...o) => { if (args.some((a) => a === `${base}^{commit}`)) throw Object.assign(new Error('git did not answer'), how); return git(args, ...o); };
+    for (const how of [{ status: null, signal: 'SIGTERM' }, { status: null, code: 'ETIMEDOUT' }, { status: 128 }]) {
+      assert.throws(() => scanPushed(refLine(top, base), failing(how)), /git did not answer/, JSON.stringify(how));
+    }
+    assert.deepStrictEqual(where(scanPushed(refLine(top, base), failing({ status: 1 })).hits), ['diff:k.txt:aws-access-key-id'], 'absent: every commit no tracking ref holds is read');
+    assert.deepStrictEqual(where(scanPushed(refLine(top, '1'.repeat(40)), git).hits), ['diff:k.txt:aws-access-key-id'], 'the real git, asked for a commit it does not have');
+  });
+});
+// holdsCommit's pin, for a held remote commit that a replace ref turns into a blob. Pinned, git finds the commit, so the push range is
 // remote..local and the old key on the remote's own history is not reported. Unpinned, the sha reads as unheld, the range runs back to every
 // remote-tracking ref (none in this clone), and the key is reported.
-test('a replace ref that turns a held remote commit into a blob keeps the push range to its own commits, the pinned cat-file -e', () => {
+test('a replace ref that turns a held remote commit into a blob keeps the push range to its own commits, the pinned question', () => {
   inTemp((root) => {
     const d = repoIn(root, 'heldblob');
     commitIn(d, { 'k.txt': `aws = ${SAMPLES['aws-access-key-id']}\n` }, 'an old key, already on the remote');
@@ -1725,7 +1741,7 @@ function tagStub(tagText) {
     const args = given.slice(2);
     if (args[0] === 'cat-file' && args[1] === '-t' && args[2].endsWith('^{}')) return 'commit\n';
     if (args[0] === 'cat-file' && args[1] === '-t') return 'tag\n';
-    if (args[0] === 'cat-file' && args[1] === '-e') throw new Error('absent');
+    if (args[0] === 'rev-parse') throw Object.assign(new Error('absent'), { status: 1 });
     if (args[0] === 'rev-list') return '';
     if (args[0] === 'cat-file' && args[1] === 'tag') { stub.reads++; return tagText; }
     throw new Error(`unexpected git call: ${args.join(' ')}`);
@@ -1811,30 +1827,30 @@ test('push path guard: a pushed wide hunk reports the key on the decoded line (l
     'stripe-live-key': ['sk' + '_live_' + 'a'.repeat(24), 'rk' + '_live_' + 'a'.repeat(24)],
     'google-api-key': ['AI' + 'za' + 'a'.repeat(35)],
   };
-  // The body of the leading lookahead, read by balancing parentheses. Null when the source does not open with one.
-  const leadingLookaheadBody = (source) => {
-    if (!source.startsWith('(?=')) return null;
-    let depth = 1;
-    for (let i = 3; i < source.length; i++) {
-      const ch = source[i];
-      if (ch === '\\') { i++; continue; }
-      if (ch === '(') depth++;
-      else if (ch === ')' && --depth === 0) return source.slice(3, i);
+  // The places where a start guard stands: `<head>(?<=<guard><head>)`. A source that opens with a look-around has an empty head there.
+  const guardSites = (source) => {
+    const sites = [];
+    for (let i = source.indexOf('(?<'), end = 0; i !== -1; i = source.indexOf('(?<', end)) {
+      const before = source.slice(end, i);
+      const head = end ? before.slice(before.indexOf('|') + 1) : before.slice(before.split('(').length > before.split(')').length ? '(?:'.length : 0);
+      let depth = 1;
+      for (end = i + 1; depth; end++) { const ch = source[end]; if (ch === '\\') end++; else if (ch === '(') depth++; else if (ch === ')') depth--; }
+      sites.push({ head, body: source.slice(i + '(?<='.length, end - 1) });
     }
-    return null;
+    return sites;
   };
 
-  test('each glued key pattern opens with a lookahead that admits the head of each listed key and refuses a plain run of letters', () => {
-    for (const p of glued) {
-      const body = leadingLookaheadBody(p.re.source);
-      assert.ok(body !== null, `${p.name}: the source does not open with a lookahead, so every position reaches the glue`);
-      const head = new RegExp('^' + body);
-      for (const key of LISTED[p.name] || []) {
-        assert.ok(p.re.test(key), `${p.name}: a listed key is not a true positive of its pattern`);
-        assert.ok(head.test(key), `${p.name}: the lookahead refuses the head of a listed key`);
+  test('every pattern with a start guard reads its literal head first, and the guard behind that same head', () => {
+    const guarded = PATTERNS.filter((p) => p.re.source.includes('(?<'));
+    assert.ok(guarded.length > glued.length, 'the guarded patterns are more than the glued ones');
+    for (const p of guarded) {
+      assert.doesNotMatch(p.re.source, /^(?:\(\?:)*\(\?(?:=|!|<)/, `${p.name}: the source opens with a look-around, so every position is asked for it`);
+      for (const { head, body } of guardSites(p.re.source)) {
+        assert.ok(head !== '' && !new RegExp(`^(?:${head})`).test('x'.repeat(40)), `${p.name}: the guard is met before the head, so it is asked at every position`);
+        assert.ok(body.endsWith(head) && body !== head, `${p.name}: no guard, or one that does not name the head it stands behind`);
       }
-      assert.ok(!head.test('x'.repeat(40)), `${p.name}: the lookahead accepts a plain run of letters`);
     }
+    for (const p of glued) for (const key of LISTED[p.name] || []) assert.ok(p.re.test(key), `${p.name}: a listed key is not a true positive of its pattern`);
   });
 
   test('the listed keys cover exactly the glued patterns the scanner derives, so a glued pattern without a listed key cannot pass', () => {

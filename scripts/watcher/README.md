@@ -17,14 +17,14 @@ A new website joins as ONE data row in the instance's list, appended at the END 
 4. When anything changed, sends ONE digest email for the run through the `send_email` binding, and keeps the last digest in KV (`digest:last`).
    The digest ends with a machine-readable change list for the zone editors (one JSON line per reported source under a marker line, also in `digest:last.changes`): its shape, the registry, the sizing for hundreds of sources and the push-intake design are in [ANTENNA.md](./ANTENNA.md).
 
-A source that fails three runs in a row, or four times within its last eight runs (a source that answers every other hour), is reported once per trouble spell; the spell ends after three answered runs. A feed that mints a new entry id on every render but shows the same title at the same link is quiet. A feed whose newest entries are all ignored (`ignoreTitle`) is quiet, not an error.
+A source that fails three runs in a row, or four times within its last eight runs (a source that answers every other hour), is reported once per trouble spell; the spell ends after three answered runs. A feed that mints a new entry id on every render but shows the same title at the same link is quiet. A feed whose newest entries are all ignored (`ignoreTitle`) is quiet, not an error; an entry the reader cannot name is one. The first read after a page's `bodyCap` or `keyPattern` changes can report that page as changed once, although the page did not move: its key is made from another part of it.
 
 ## Source kinds
 
 | Kind | Source | Change key |
 | --- | --- | --- |
 | `atom`, `rss` | a feed | the newest entry that `ignoreTitle` does not match |
-| `raw` | a markdown or text file, or an npm `latest` manifest | a hash of the first 64 KB (the first `bodyCap` bytes when the source sets one), or, with a `keyPattern`, the first match of the pattern |
+| `raw` | a markdown or text file, or an npm `latest` manifest | a hash of the first 64 KB (the first `bodyCap` bytes when the source sets one), or, with a `keyPattern`, the first match of the pattern. With no `keyPattern`, a change past those bytes is not seen, and the digest says so wherever it names a page that is longer |
 | `headings` | an HTML changelog page | its first three headings |
 | `incidents` | a Statuspage v2 `incidents.json` (the history, not the unresolved list) | the ids of its five newest incidents by `created_at`: a new incident moves the key even when it opened and closed between two reads, an update to a known one moves nothing |
 
