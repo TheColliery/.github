@@ -94,9 +94,9 @@ function repo(commits, { withLib = true } = {}) {
 // TEMP, TMP and TMPDIR are written out (the values gitEnv() already gives), so the canon's child-env census reads the sandbox by name.
 const gateEnv = (dir, extraEnv = {}) => ({ ...gitEnv(), NODE_OPTIONS: process.env.NODE_OPTIONS, HOME: dir, USERPROFILE: dir, TEMP: SANDBOX, TMP: SANDBOX, TMPDIR: SANDBOX, ...extraEnv });
 
-function run(dir, args = [], input = '', extraEnv = {}, timeout = 60000) {
+function run(dir, args = [], input = '', extraEnv = {}, timeout = 60000, cwd = dir) {
   const r = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(dir, 'scripts', 'secret-gate.mjs'), ...args], {
-    cwd: dir, input, encoding: 'utf8', timeout,
+    cwd, input, encoding: 'utf8', timeout,
     env: gateEnv(dir, extraEnv),
   });
   return { code: r.status, out: r.stdout || '', err: r.stderr || '' };
@@ -657,14 +657,62 @@ test('every node child this test file starts carries a heap cap and a kill-timeo
   }
 });
 
+// The list git writes on stdin is as long as the push has refs, and past what the pipe holds at once it comes in parts. The old read refused such a push on Linux and macOS for its size alone;
+// Windows read it whole either way, so there only the assertions below are new and the diagnostic says so.
+const pushInParts = (dir, gate, parts) => new Promise((resolve, reject) => {
+  const p = spawn(process.execPath, ['--max-old-space-size=512', gate, '--pre-push'], { cwd: dir, env: gateEnv(dir), stdio: ['pipe', 'pipe', 'pipe'], timeout: 60000, windowsHide: true });
+  let out = '';
+  p.stdout.on('data', (d) => { out += d; });
+  p.stderr.on('data', (d) => { out += d; });
+  p.stdin.on('error', () => {}); // a gate that gave up early closes the pipe; its output says why
+  p.on('error', reject);
+  const late = setTimeout(() => p.stdin.end(parts[1]), 3000); // long after the gate began to read; on a slower machine the row can only pass too early, never fail
+  p.on('close', (code) => { clearTimeout(late); resolve({ code, out }); });
+  p.stdin.write(parts[0]);
+});
+test('a list of pushed refs longer than a pipe holds, handed over in two parts, is read whole', async (t) => {
+  const dir = repo([{ 'a.txt': 'hello\n' }, { 'b.txt': `id = ${KEY}\n` }, { 'b.txt': null }]);
+  const [tip, clean] = [git(dir, 'rev-parse', 'HEAD'), git(dir, 'rev-parse', 'HEAD~2')];
+  const line = (name, sha) => `refs/heads/${name} ${sha} refs/heads/${name} ${ZERO}\n`;
+  const many = Array.from({ length: 20 }, (_, i) => line(`branch-${i}-${'x'.repeat(2000)}`, clean)).join('');
+  const gate = path.join(dir, 'scripts', 'secret-gate.mjs');
+  const old = path.join(dir, 'scripts', 'old-read.mjs');
+  const src = fs.readFileSync(gate, 'utf8');
+  const was = src.replace("for await (const part of process.stdin.setEncoding('utf8')) stdin += part;", "stdin = fs.readFileSync(0, 'utf8');");
+  assert.notEqual(was, src, 'the control is the old read');
+  fs.writeFileSync(old, was);
+  const [ok, bad, before] = await Promise.all([pushInParts(dir, gate, [many, line('last', clean)]), pushInParts(dir, gate, [many, line('last', tip)]), pushInParts(dir, old, [many, line('last', clean)])]);
+  t.diagnostic(`the old read on this platform: exit ${before.code}, ${/could not be read \([^)]*\)/.exec(before.out)?.[0] ?? 'read whole'}`);
+  assert.match(ok.out, /pushed range: 21 ref\(s\)/, ok.out);
+  assert.equal(ok.code, 0, ok.out);
+  assert.match(bad.out, /1 secret-shaped match\(es\).*"b\.txt":1/s, bad.out); // a key that only the last ref of the second part reaches is found
+  assert.equal(bad.code, 1);
+});
+
+test('started in a subfolder the gate scans the whole repository, never that folder alone', () => {
+  const dir = repo([{ 'sub/deep/clean.txt': 'plain\n', 'leak.txt': `id = ${KEY}\n` }]);
+  const from = (folder, args, input) => run(dir, args, input, {}, 60000, path.join(dir, folder));
+  const top = run(dir);
+  assert.equal(top.code, 1, top.out);
+  assert.match(top.out, /"leak\.txt":1/);
+  for (const folder of ['sub', 'sub/deep']) assert.deepEqual(from(folder), top, folder);
+  const tip = git(dir, 'rev-parse', 'HEAD');
+  const push = from('sub', ['--pre-push'], `refs/heads/main ${tip} refs/heads/main ${ZERO}\n`);
+  assert.match(push.out, /pushed [0-9a-f]{12} "leak\.txt":1/, push.out);
+});
+
 test('an empty list of tracked files is a clean scan only before the first commit', () => {
   const dir = repo([{ 'a.txt': 'x' }]);
   git(dir, 'read-tree', '--empty');
   for (const args of [[], ['--pre-push']]) {
     const r = run(dir, args);
     assert.equal(r.code, 1, r.out);
-    assert.match(r.out, /^FAIL SECRETS: git lists no tracked file, and this repository has a commit; the scan did NOT run/m);
+    assert.match(r.out, /^FAIL SECRETS: the index is empty \(git lists no tracked file\), and this repository has a commit; the scan did NOT run\. .*"git reset" fills it again/m, 'says what the state is and what to do');
   }
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'edited');
+  git(dir, 'reset');
+  assert.equal(run(dir).code, 0, 'the way out it names works');
+  assert.equal(fs.readFileSync(path.join(dir, 'a.txt'), 'utf8'), 'edited', 'and leaves the files as they are');
   assert.equal(run(repo([])).code, 0, 'a repository with no commit yet has nothing to read');
 });
 
@@ -1877,11 +1925,11 @@ test('--rename-odd refuses every name git refuses, a file/folder clash and a let
   const clash = run(dir, [spec, '--to=scripts']);
   assert.match(clash.out, /git refused the new name: .*appears as both a file and as a directory/, 'git\'s own reason is printed: ' + clash.out);
 });
-test('--rename-odd adds the new entry first and reads the index back: after it, exactly the old entry is gone and the new one holds its blob and mode', () => {
+for (const folder of ['', 'scripts']) test(`--rename-odd adds the new entry first and reads the index back: after it, exactly the old entry is gone and the new one holds its blob and mode (started in ${folder || 'the top folder'})`, () => {
   const { dir, odd, index } = renameFixture();
   const rows = (buf) => buf.toString('latin1').split(String.fromCharCode(0)).filter(Boolean).sort();
   const before = rows(index());
-  const r = run(dir, ['--rename-odd=' + oddName.toString('hex') + ':' + odd, '--to=renamed.txt']);
+  const r = run(dir, ['--rename-odd=' + oddName.toString('hex') + ':' + odd, '--to=renamed.txt'], '', {}, 60000, path.join(dir, folder));
   assert.strictEqual(r.code, 0, r.out + r.err);
   const oldRow = before.find((x) => x.endsWith('\t' + oddName.toString('latin1')));
   assert.ok(oldRow, 'the odd entry was there before');
