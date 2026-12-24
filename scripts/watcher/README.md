@@ -38,7 +38,7 @@ One command prints the whole deploy as the body of a Cloudflare MCP `execute` ca
 node scripts/watcher/deploy-payload.mjs <instance> --from <sender address> [--to <destination address>] [--name <worker>] [--cron "<5 fields>"] [--kv-id <32 hex>] [--server claude-ai|cloudflare-api] [--create-kv] [--out <file>]
 ```
 
-The payload finds the KV namespace `<name>-state` (creates it only with `--create-kv`), uploads `worker.mjs`, `watcher.mjs` and `sources/<instance>.mjs` (as `sources.mjs`), sets the schedule (default hourly, `17 * * * *`), switches the workers.dev route off, and reads the bindings and the schedule back. It reads no credential: the MCP session holds the grant, and the destination address is read inside the sandbox and never returned.
+The payload finds the KV namespace `<name>-state` (creates it only with `--create-kv`), uploads `worker.mjs`, `watcher.mjs` and `sources/<instance>.mjs` (as `sources.mjs`), sets the schedule (default hourly, `17 * * * *`), switches the workers.dev route off, and reads the bindings and the schedule back. Every request after the upload has its own line in the answer: a step that fails is named in `failed` and the steps behind it still run. An error's text comes back without the addresses it quotes. It reads no credential: the MCP session holds the grant, and the destination address is read inside the sandbox and never returned.
 
 | Instance | Command | Account |
 | --- | --- | --- |
@@ -64,7 +64,7 @@ Free-plan budget, from Cloudflare's docs read 2026-10-04: 10 ms CPU per Cron run
 ## Tests
 
 ```text
-node --test scripts/watcher/watcher.test.mjs scripts/watcher/deploy-payload.test.mjs scripts/watcher/cold-read.test.mjs
+node --test scripts/watcher/watcher.test.mjs scripts/watcher/deploy-payload.test.mjs scripts/lib/worker-payload.test.mjs scripts/watcher/cold-read.test.mjs
 ```
 
 ## One source, one account; hot and cold (2026-11-16, the owner 2026-11-10)

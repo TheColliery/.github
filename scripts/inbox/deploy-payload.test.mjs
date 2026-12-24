@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-box-'));
 test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
 import { buildPayload, loadFiles, SECRET_KEY, SECRET_TTL } from './deploy-payload.mjs';
-import { gitBlobId } from '../watcher/deploy-payload.mjs';
+import { gitBlobId } from '../lib/worker-payload.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, 'deploy-payload.mjs');
@@ -57,15 +57,12 @@ function fakeCloudflare({ existing = null, addresses = [{ email: ADDRESS, verifi
 }
 const fakeFetch = async (url, init) => ({ status: init.method === 'POST' ? 401 : 405 });
 const runPayload = async (code, fake, f = fakeFetch) => new Function('cloudflare', 'accountId', 'crypto', 'TextEncoder', 'fetch', 'AbortSignal', `return (${code})();`)(fake.cloudflare, 'acct', crypto.webcrypto, TextEncoder, f, AbortSignal);
-const metadataOf = (calls) => {
-  const body = calls.find((c) => c.method === 'PUT' && /\/workers\/scripts\/[^/]+$/.test(c.path)).body.split('\r\n');
-  return JSON.parse(body[body.indexOf('Content-Type: application/json') + 2]);
-};
+const metadataOf = async (calls) => JSON.parse(await calls.find((c) => c.method === 'PUT' && /\/workers\/scripts\/[^/]+$/.test(c.path)).body.get('metadata').text());
 
 test('a first deploy draws the secret in the sandbox, binds it, leaves the same value in a short-lived KV key, and returns neither it nor the address', async () => {
   const fake = fakeCloudflare();
   const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
-  const bound = metadataOf(fake.calls).bindings.find((b) => b.name === 'WEBHOOK_SECRET');
+  const bound = (await metadataOf(fake.calls)).bindings.find((b) => b.name === 'WEBHOOK_SECRET');
   assert.strictEqual(bound.type, 'secret_text');
   assert.match(bound.text, /^[0-9a-f]{64}$/);
   const put = fake.calls.find((c) => c.method === 'PUT' && c.path.includes('/storage/kv/namespaces/'));
@@ -81,7 +78,7 @@ test('a first deploy draws the secret in the sandbox, binds it, leaves the same 
 test('a redeploy keeps the existing secret with an inherit binding and writes no new key', async () => {
   const fake = fakeCloudflare({ existing: ['STATE', 'WEBHOOK_SECRET'] });
   const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
-  assert.deepStrictEqual(metadataOf(fake.calls).bindings.find((b) => b.name === 'WEBHOOK_SECRET'), { type: 'inherit', name: 'WEBHOOK_SECRET' });
+  assert.deepStrictEqual((await metadataOf(fake.calls)).bindings.find((b) => b.name === 'WEBHOOK_SECRET'), { type: 'inherit', name: 'WEBHOOK_SECRET' });
   assert.ok(!fake.calls.some((c) => c.method === 'PUT' && c.path.includes('/storage/kv/namespaces/')));
   assert.strictEqual(out.secret.mode, 'kept');
 });
@@ -91,21 +88,21 @@ test('a settings read that fails for any reason but "no such Worker" writes noth
   const real = fake.cloudflare.request;
   fake.cloudflare.request = async (o) => { if (o.method === 'GET' && o.path.endsWith('/settings')) throw new Error('Cloudflare API error: 10000: temporarily unavailable'); return real(o); };
   const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
-  assert.match(out.stage, /settings read failed, nothing written/);
+  assert.match(out.stage, /settings could not be read, nothing written/);
   assert.ok(!fake.calls.some((c) => c.method === 'PUT' || c.method === 'POST'));
 });
 
 test('--rotate draws a new secret even when one exists', async () => {
   const fake = fakeCloudflare({ existing: ['STATE', 'WEBHOOK_SECRET'] });
   const out = await runPayload(buildPayload({ files: FILES, ...ARGS, rotate: true }), fake);
-  assert.strictEqual(metadataOf(fake.calls).bindings.find((b) => b.name === 'WEBHOOK_SECRET').type, 'secret_text');
+  assert.strictEqual((await metadataOf(fake.calls)).bindings.find((b) => b.name === 'WEBHOOK_SECRET').type, 'secret_text');
   assert.strictEqual(out.secret.mode, 'generated');
 });
 
 test('the Worker gets the five named bindings, a public workers.dev route, the schedule, and both probes are read back', async () => {
   const fake = fakeCloudflare();
   const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
-  const b = metadataOf(fake.calls).bindings;
+  const b = (await metadataOf(fake.calls)).bindings;
   assert.deepStrictEqual(b.map((x) => x.name + ':' + x.type), ['STATE:kv_namespace', 'EMAIL:send_email', 'DIGEST_TO:secret_text', 'DIGEST_FROM:plain_text', 'ORG:plain_text', 'WEBHOOK_SECRET:secret_text']);
   assert.strictEqual(b[1].destination_address, ADDRESS);
   assert.strictEqual(b[4].text, 'DemoOrg');
@@ -144,7 +141,7 @@ const writes = (calls) => calls.filter((c) => c.method === 'PUT' || c.method ===
 test('--to picks the verified destination whose email matches, compared without case, and the binding carries the account\'s own spelling', async () => {
   const fake = fakeCloudflare({ addresses: [{ email: OTHER, verified: true }, { email: ADDRESS, verified: true }] });
   const out = await runPayload(buildPayload({ files: FILES, ...ARGS, to: ADDRESS.toUpperCase() }), fake);
-  const b = metadataOf(fake.calls).bindings;
+  const b = (await metadataOf(fake.calls)).bindings;
   assert.strictEqual(b.find((x) => x.name === 'EMAIL').destination_address, ADDRESS);
   assert.strictEqual(b.find((x) => x.name === 'DIGEST_TO').text, ADDRESS);
   assert.ok(!JSON.stringify(out).toLowerCase().includes(ADDRESS), 'the chosen destination is never returned');
@@ -172,7 +169,7 @@ test('one verified destination and no --to keeps the old behaviour: that address
   const fake = fakeCloudflare({ addresses: [{ email: OTHER, verified: false }, { email: ADDRESS, verified: true }] });
   const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
   assert.strictEqual(out.upload.ok, true);
-  assert.strictEqual(metadataOf(fake.calls).bindings.find((x) => x.name === 'EMAIL').destination_address, ADDRESS);
+  assert.strictEqual((await metadataOf(fake.calls)).bindings.find((x) => x.name === 'EMAIL').destination_address, ADDRESS);
 });
 
 test('the CLI takes --to and refuses a malformed one', () => {
@@ -191,7 +188,7 @@ test('--to finds a verified destination past the first page of the addresses lis
   const fake = fakeCloudflare({ addresses: [...many(57, false), { email: ADDRESS, verified: '2026-01-01T00:00:00Z' }] });
   const out = await runPayload(buildPayload({ files: FILES, ...ARGS, to: ADDRESS }), fake);
   assert.strictEqual(out.upload.ok, true, JSON.stringify(out.stage ?? ''));
-  assert.strictEqual(metadataOf(fake.calls).bindings.find((x) => x.name === 'EMAIL').destination_address, ADDRESS);
+  assert.strictEqual((await metadataOf(fake.calls)).bindings.find((x) => x.name === 'EMAIL').destination_address, ADDRESS);
   assert.deepStrictEqual(fake.calls.filter((c) => c.path.endsWith('/email/routing/addresses')).map((c) => c.query?.page), [1, 2]);
 });
 
@@ -283,11 +280,12 @@ test('buildPayload refuses an empty label, a hyphen at either end of a label, a 
   }
 });
 
-test('a refused upload stops before the secret is written or the schedule set', async () => {
+// the secret is written before the upload now (its own row: ../lib/worker-payload.test.mjs), so a refused upload no longer comes before it
+test('a refused upload stops before the schedule is set', async () => {
   const fake = fakeCloudflare({ uploadOk: false });
   const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
   assert.strictEqual(out.upload.ok, false);
-  assert.ok(!fake.calls.some((c) => c.path.includes('/values/') || c.path.endsWith('/schedules')));
+  assert.ok(!fake.calls.some((c) => c.path.endsWith('/schedules')));
 });
 
 test('buildPayload refuses a bad name, cron, sender or org', () => {

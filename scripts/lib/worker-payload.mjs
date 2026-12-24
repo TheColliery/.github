@@ -1,0 +1,162 @@
+// worker-payload.mjs -- the half that the three Cloudflare deploy payloads share (scripts/inbox, scripts/watcher, scripts/mirror): the address shape, the git
+// blob guard, the running Worker's settings, the ONE verified Email Routing destination, the upload for either MCP server, what a provider's error text may
+// say, and one line in the answer for each step after the upload. Each generator keeps its own bindings and its own extra steps. Three callers, one copy.
+import crypto from 'node:crypto';
+
+// A sender or destination address: a local part with no space, @, quote or backslash, then a domain of two or more labels, each 1 to 63 letters, digits or
+// hyphens that neither starts nor ends with a hyphen. So an empty label, a dot at either end of the domain and two dots together are all refused.
+export const ADDRESS_SHAPE = /^[^\s@"'\\]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+
+// The Cloudflare MCP server that runs the payload, by name (20a). 'claude-ai', the claude.ai Cloudflare connector, refuses a string-built multipart body and takes a FormData (main's
+// deploys, 2026-12-21 and 2026-12-24); 'cloudflare-api', the Cloudflare API MCP server, took the string-built body with its Content-Type in headers too (the LLM chief's Kolwen redeploy).
+export const SERVERS = ['claude-ai', 'cloudflare-api'];
+
+export const gitBlobId = (text) => {
+  const bytes = Buffer.from(text, 'utf8');
+  return crypto.createHash('sha1').update(Buffer.concat([Buffer.from(`blob ${bytes.length}\0`), bytes])).digest('hex');
+};
+
+/** The toolbox a payload runs with in the MCP sandbox. Its SOURCE TEXT is embedded, so it may use its arguments and the sandbox's own globals and nothing else of this file. No request
+ * of it throws: `ask` answers { ok, result } or { ok: false, codes, errors }, and an error's text leaves only through `say`. */
+export function workerKit({ cloudflare, acct, NAME, TO, SERVER }) {
+  const script = acct + '/workers/scripts/' + NAME;
+  const hidden = [];
+  const hide = (value, label) => { hidden.push([new RegExp(String(value).replace(/[^\w@]/g, '\\$&'), 'gi'), label]); };
+  // What a provider wrote, made safe to return. It is decoded first (URL, JSON and HTML escapes, one inside another too), so that an address cannot leave in another spelling;
+  // then the values the payload knows are taken out, and then every word that holds an @, whoever's address it is.
+  const say = (text) => {
+    let t = typeof text === 'string' ? text : JSON.stringify(text) ?? ''; let was = null;
+    const char = (n) => (n > 31 && n <= 0x10ffff ? String.fromCodePoint(n) : ' ');
+    while (t !== was) {
+      was = t;
+      t = t.normalize('NFKC')
+        .replace(/%([2-7][0-9a-f])|\\u([0-9a-f]{4})|\\u\{([0-9a-f]{1,6})\}|\\x([0-9a-f]{2})|&#x([0-9a-f]{1,6});|&#([0-9]{1,7});/gi, (_, a, b, c, d, e, dec) => char(dec ? Number(dec) : parseInt(a ?? b ?? c ?? d ?? e, 16)))
+        .replace(/&commat;/gi, '@').replace(/&plus;/gi, '+');
+    }
+    for (const [value, label] of hidden) t = t.replace(value, label);
+    return t.split(/([\s"<>,;]+)/).map((word) => (word.includes('@') ? '<address>' : word)).join('').slice(0, 300);
+  };
+  const fault = (code, message) => ({ ...(/^\d+$/.test(String(code)) ? { code: Number(code) } : {}), message: say(message) });
+  // A read is good unless it says it failed, a write only when it says it worked; so a read's codes come only from an answer that says `success: false`, or from a client that throws: in a
+  // field, or at the head of its text (the form the tests stand in for; no real one is on record).
+  const ask = async (o) => {
+    let r;
+    try { r = await cloudflare.request(o); } catch (e) {
+      const text = String((e && e.message) || e);
+      const code = (e && e.code) ?? (/^Cloudflare API error: (\d+)\b/.exec(text) || [])[1];
+      return { ok: false, codes: [String(code)], errors: [fault(code, text)] };
+    }
+    const status = Number.isInteger(r && r.status) ? r.status : null;
+    if (r && (o.method === 'GET' ? r.success !== false : r.success === true)) return { ok: true, status, result: r.result, info: r.result_info };
+    const errors = Array.isArray(r && r.errors) ? r.errors : [];
+    return { ok: false, status, codes: errors.map((e) => String(e && e.code)), errors: errors.map((e) => fault(e && e.code, (e && e.message) ?? e)) };
+  };
+  // The git blob id of every embedded text, computed here, and the parts whose id is not the one the generator embedded.
+  const blobIds = async (texts, expected) => {
+    const blobs = {};
+    for (const [part, t] of Object.entries(texts)) {
+      const bytes = new TextEncoder().encode(t);
+      const head = new TextEncoder().encode('blob ' + bytes.length + '\0');
+      const all = new Uint8Array(head.length + bytes.length); all.set(head); all.set(bytes, head.length);
+      blobs[part] = [...new Uint8Array(await crypto.subtle.digest('SHA-1', all))].map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    return { blobs, mismatch: Object.keys(expected).filter((k) => blobs[k] !== expected[k]) };
+  };
+  // The bindings of the Worker that runs now: a list, or null where the API says by its own code that there is no such Worker. Any other answer is a stop: read as "none" it would
+  // move the destination, or draw a secret over the one in use.
+  const running = async () => {
+    const a = await ask({ method: 'GET', path: script + '/settings' });
+    if (a.ok && Array.isArray(a.result && a.result.bindings)) return { bindings: a.result.bindings };
+    if (!a.ok && a.codes.length && a.codes.every((c) => c === '10007')) return { bindings: null };
+    return { stage: "the running Worker's settings could not be read, nothing written", codes: (a.codes || []).filter((c) => /^\d+$/.test(c)) };
+  };
+  // The destination: --to, else the one the running Worker is bound to, else the account's one verified address. It reads EVERY page of the account's addresses before it matches or
+  // counts, and answers { dest } or { stage } (nothing written). A page ends the read when it is empty, or shorter than the page size the API's result_info says it used (never the size
+  // asked for: the server clamps it; measured 2026-12-20, a requested per_page 2 came back as 5). A full page at the limit is refused, so a long list is never half-read.
+  const destination = async (bindings) => {
+    const PER_PAGE = 50; // the endpoint's maximum per_page (Cloudflare API reference, List destination addresses: default 20, max 50; read 2026-12-20)
+    const MAX_PAGES = 20;
+    const bound = TO === null ? ((bindings || []).find((x) => x && x.name === 'EMAIL' && x.type === 'send_email' && x.destination_address) || {}).destination_address || null : null;
+    if (bound !== null) hide(bound, '<destination>');
+    const verified = [];
+    for (let page = 1; ; page++) {
+      // the server sets the page size, so the rows read by the limit are not a count of the list: the refusal names the limit only
+      if (page > MAX_PAGES) return { stage: 'the destination address list was still full at the page limit (' + MAX_PAGES + ' pages), so it could not be confirmed complete, nothing written' };
+      const a = await ask({ method: 'GET', path: acct + '/email/routing/addresses', query: { page, per_page: PER_PAGE } });
+      if (!a.ok) return { stage: 'destination addresses could not be read, nothing written', errors: a.errors };
+      const rows = Array.isArray(a.result) ? a.result : [];
+      for (const x of rows) if (x && x.verified) verified.push(x);
+      // with no result_info only an empty page ends the list
+      const size = Number(a.info && a.info.per_page) || 0;
+      if (rows.length === 0 || (size > 0 && rows.length < size)) break;
+    }
+    const want = TO ?? bound;
+    const dest = want === null ? verified[0] : verified.find((x) => String(x.email).toLowerCase() === want.toLowerCase());
+    // a refusal names an address only when the caller's own --to named it
+    if (want !== null && !dest) return { stage: TO !== null ? 'destination ' + TO + ' is not a verified Email Routing address, nothing written' : 'the destination of the running Worker is not a verified Email Routing address, name one with --to, nothing written' };
+    if (!dest) return { stage: 'no verified destination address, nothing written' };
+    if (want === null && verified.length > 1) return { stage: verified.length + ' verified destination addresses, name one with --to, nothing written' };
+    hide(dest.email, '<destination>');
+    return { dest };
+  };
+  // The KV namespace <name>-state, found or, when `create` says so, made.
+  const stateNamespace = async (create) => {
+    const list = await ask({ method: 'GET', path: acct + '/storage/kv/namespaces', query: { per_page: 100 } });
+    if (!list.ok || !Array.isArray(list.result)) return { stage: 'the KV namespaces could not be read, nothing written', errors: list.errors || [] };
+    const found = list.result.find((n) => n.title === NAME + '-state');
+    if (found) return { id: found.id, reused: true };
+    if (!create) return { stage: 'no KV namespace "' + NAME + '-state" on this account, and createKv was not given: nothing written' };
+    const made = await ask({ method: 'POST', path: acct + '/storage/kv/namespaces', body: { title: NAME + '-state' } });
+    return made.ok && made.result && made.result.id ? { id: made.result.id, reused: false } : { stage: 'kv namespace not created', errors: made.errors || [] };
+  };
+  const upload = async (metadata, texts) => {
+    const o = { method: 'PUT', path: script };
+    if (SERVER === 'claude-ai') {
+      o.body = new FormData(); // it carries its own boundary, so the call names no Content-Type
+      o.body.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }), 'metadata.json');
+      for (const [part, t] of Object.entries(texts)) o.body.append(part, new Blob([t], { type: 'application/javascript+module' }), part);
+    } else {
+      const b = '----payload' + Date.now();
+      const parts = ['--' + b, 'Content-Disposition: form-data; name="metadata"', 'Content-Type: application/json', '', JSON.stringify(metadata)];
+      for (const [part, t] of Object.entries(texts)) parts.push('--' + b, 'Content-Disposition: form-data; name="' + part + '"; filename="' + part + '"', 'Content-Type: application/javascript+module', '', t);
+      parts.push('--' + b + '--', '');
+      const contentType = 'multipart/form-data; boundary=' + b;
+      Object.assign(o, { contentType, headers: { 'Content-Type': contentType }, body: parts.join('\r\n'), rawBody: true });
+    }
+    const a = await ask(o);
+    return { ok: a.ok, status: a.status, errors: a.errors || [] };
+  };
+  // One step after the upload, and its line in the answer: what `read` takes from the result, or what failed. The Worker is up by then, so a step that fails is named in `failed` and
+  // the next one still runs.
+  const step = async (out, name, o, read) => {
+    const a = await ask(o); let got;
+    try { if (a.ok) got = read(a.result || {}); } catch { /* a result of another shape reads as nothing */ }
+    if (got === undefined) {
+      out[name] = { failed: a.ok ? 'the answer holds nothing to read' : a.errors };
+      out.failed = [...(out.failed || []), name];
+    } else out[name] = got;
+    return got;
+  };
+  const schedule = (out, cron) => step(out, 'scheduleSet', { method: 'PUT', path: script + '/schedules', body: [{ cron }] }, () => true);
+  const workersDev = (out, enabled) => step(out, 'subdomain', { method: 'POST', path: script + '/subdomain', body: { enabled, previews_enabled: false } }, (r) => ({ enabled: r.enabled, previews_enabled: r.previews_enabled }));
+  const readBack = async (out) => {
+    await step(out, 'bindings', { method: 'GET', path: script + '/settings' }, (r) => r.bindings.map((x) => x.name + ':' + x.type));
+    await step(out, 'crons', { method: 'GET', path: script + '/schedules' }, (r) => r.schedules.map((s) => s.cron));
+  };
+  return { say, hide, ask, blobIds, running, destination, stateNamespace, upload, step, schedule, workersDev, readBack };
+}
+
+/** The first lines of a payload: the texts, the names, the toolbox, and the guard that writes nothing when a text was damaged on its way. The generator's own lines follow, and "}". */
+export function payloadHead({ files, name, to, server }) {
+  if (!SERVERS.includes(server)) throw new Error('server must be claude-ai or cloudflare-api');
+  return `async () => {
+  const texts = ${JSON.stringify(files)};
+  const expected = ${JSON.stringify(Object.fromEntries(Object.entries(files).map(([k, t]) => [k, gitBlobId(t)])))};
+  const NAME = ${JSON.stringify(name)};
+  const TO = ${JSON.stringify(to)};
+  const SERVER = ${JSON.stringify(server)};
+  const acct = '/accounts/' + accountId;
+  const kit = (${workerKit.toString().replaceAll('\r\n', '\n')})({ cloudflare, acct, NAME, TO, SERVER });
+  const { blobs, mismatch } = await kit.blobIds(texts, expected);
+  if (mismatch.length) return { stage: 'blob mismatch, nothing written', mismatch, blobs };`;
+}
