@@ -3593,7 +3593,7 @@ test('no carried file holds a review-round label beyond its record, and a record
   }
   assert.deepEqual(off, [], 'a review-round label in a carried file (or a record that is now too high): reword the line, or lower the record');
   for (const [rel, rec] of Object.entries(RECORD)) assert.ok(typeof rec.why === 'string' && rec.why.length >= 40, `${rel} is recorded with a reason beside its count`);
-  for (const rel of ['scripts/secret-gate.mjs', 'scripts/secret-gate.test.mjs', 'scripts/front-door-links.mjs', 'scripts/front-door-links.test.mjs', 'scripts/lib/front-door-links.mjs']) {
+  for (const rel of ['scripts/secret-gate.mjs', 'scripts/secret-gate.test.mjs', 'scripts/front-door-links.mjs', 'scripts/front-door-links.test.mjs', 'scripts/lib/front-door-links.mjs', 'scripts/lib/link-hosts.mjs']) {
     assert.equal(roundLines(fs.readFileSync(path.join(ROOT, rel), 'utf8')), 0, `${rel} (the canon's own copy of a carried file) holds no label either`);
   }
 });

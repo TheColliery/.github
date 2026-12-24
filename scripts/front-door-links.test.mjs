@@ -8,9 +8,24 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { extractLinks, probe, judge, checkFiles, apiRouteOf, proseLines } from './lib/front-door-links.mjs';
+import { extractLinks, probe as probeListed, judge, checkFiles as checkListed, apiRouteOf, proseLines } from './lib/front-door-links.mjs';
+import { LINK_HOSTS, VERDICTS } from './lib/link-hosts.mjs';
 
-const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), 'front-door-links.mjs');
+// Most rows below are about what the engine does with an answer, so they run with every host open (github.com keeps its REST route); the rows on the list itself hand in their own, or the real one.
+const ANY_HOST = { get: (h) => ({ verdict: h === 'github.com' ? 'api' : 'open' }) };
+const probe = (fetchFn, url, o) => probeListed(fetchFn, url, { hosts: ANY_HOST, ...o });
+const checkFiles = (files, o) => checkListed(files, { hosts: ANY_HOST, ...o });
+// The command line file reads the list beside it and takes no other, so it runs from a copy whose list opens this file's own loopback server and nothing more.
+// The real path, because a temp folder can be spelled two ways (a Windows short name, macOS's /private) and some rows below switch the resolving off.
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const COPY_BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-cli-'));
+process.once('exit', () => fs.rmSync(COPY_BOX, { recursive: true, force: true }));
+const COPY = fs.realpathSync.native(COPY_BOX);
+fs.mkdirSync(path.join(COPY, 'lib'));
+for (const f of ['front-door-links.mjs', 'lib/front-door-links.mjs', 'lib/read-text.cjs']) fs.copyFileSync(path.join(HERE, f), path.join(COPY, f));
+const listFor = (hosts) => `export const LINK_HOSTS = new Map(${JSON.stringify(hosts.map(([h, verdict]) => [h, { verdict, read: '2026-01-01' }]))});\n`;
+fs.writeFileSync(path.join(COPY, 'lib', 'link-hosts.mjs'), listFor([]));
+const CLI = path.join(COPY, 'front-door-links.mjs');
 let server; let base; let flakyHits = 0;
 const routes = (req, res) => {
   const u = new URL(req.url, 'http://x');
@@ -37,6 +52,7 @@ before(async () => {
   server = http.createServer(routes);
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
+  fs.writeFileSync(path.join(COPY, 'lib', 'link-hosts.mjs'), listFor([[new URL(base).host, 'open'], ['closed.example', 'closed']]));
 });
 after(() => { server.closeAllConnections?.(); server.close(); });
 // No assertion in this file depends on how fast the loopback server answers: a loaded windows runner answered a probe late and the 300 ms clock then in use
@@ -454,61 +470,123 @@ test('CLI: a named file whose open lands on another file than its name holds is 
 // GitHub's incident of 2026-11-09 answered anonymous requests 504 for 4.7 minutes while "authenticated requests are unaffected"; the one retry after 2 s did not span it and 17 front-door links went red.
 const apiStub = (web, api) => { const calls = []; return { calls, fetchFn: async (url, init) => { const u = String(url); calls.push({ u, auth: init.headers.authorization }); const s = u.startsWith('https://api.github.com/') ? api(u) : web(u); return { status: s, headers: { get: () => null }, body: null }; } }; };
 const oneLink = (u) => [{ name: 'README.md', text: `[x](${u})\n` }];
-test('checkFiles: a github.com repository or account link that stays 5xx is read through the REST API with the token, sent to the API host only; a 504 that persists stays a finding', async () => {
-  let m = apiStub(() => 504, () => 200);
-  let r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.deepEqual(r.findings, [], 'the REST answer is the page answer');
-  assert.deepEqual(m.calls.map((c) => c.u), ['https://github.com/TheColliery/CoalMine', 'https://github.com/TheColliery/CoalMine', 'https://api.github.com/repos/TheColliery/CoalMine']);
-  assert.deepEqual(m.calls.map((c) => c.auth), [undefined, undefined, 'Bearer fake-token'], 'the token reaches the API host only');
-  m = apiStub(() => 504, () => 200);
-  r = await checkFiles(oneLink('https://github.com/TheColliery'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.deepEqual(r.findings, []);
-  assert.equal(m.calls[2].u, 'https://api.github.com/users/TheColliery', 'an account link asks /users/<name>, which answers for an organisation too');
-  m = apiStub(() => 504, () => 404);
-  r = await checkFiles(oneLink('https://github.com/TheColliery/Gone'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.match(r.findings[0].message, /HTTP 404/, 'a repository the API says is not there is a finding');
-  for (const api of [() => 504, () => 403, () => 401]) {
-    m = apiStub(() => 504, api);
-    r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-    assert.match(r.findings[0].message, /HTTP 504/, 'an API that does not answer 2xx or 404 leaves the 504 standing');
+const REPO = 'https://github.com/TheColliery/CoalMine';
+const apiAnswer = (status, { headers = {}, json = {} } = {}) => { const calls = []; return { calls, fetchFn: async (url, init) => { calls.push({ u: String(url), redirect: init.redirect, auth: init.headers.authorization }); return { status, headers: new Headers(headers), body: null, json: async () => json }; } }; };
+const ghCheck = (m, u, o) => checkFiles(oneLink(u), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token', ...o });
+
+test('a github.com link is answered by the REST API and its page is never fetched, with a token and without one', async () => {
+  for (const [u, route] of [[REPO, '/repos/TheColliery/CoalMine'], ['https://github.com/TheColliery', '/users/TheColliery'], [REPO + '/blob/main/README.md#top', '/repos/TheColliery/CoalMine/contents/README.md?ref=main']]) {
+    for (const token of ['fake-token', '']) {
+      const m = apiAnswer(200); const r = await ghCheck(m, u, { token });
+      assert.deepEqual([r.findings, r.notChecked, r.fetched], [[], [], 1]);
+      assert.deepEqual(m.calls.map((c) => [c.u, c.auth]), [['https://api.github.com' + route, token ? 'Bearer fake-token' : undefined]]);
+    }
   }
-  m = apiStub(() => 504, () => 200);
-  // A blob link now has a REST twin (the contents API, tested below), so the deep page without one is an issue
-  r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine/issues/1'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.match(r.findings[0].message, /HTTP 504/, 'a deep page has no REST twin here: its 504 stands');
-  assert.ok(!m.calls.some((c) => c.u.startsWith('https://api.github.com/')), 'and the API is not asked');
-  m = apiStub(() => 504, () => 200);
-  r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0 });
-  assert.match(r.findings[0].message, /HTTP 504/, 'with no token the behaviour is what it was');
-  assert.ok(!m.calls.some((c) => c.u.startsWith('https://api.github.com/')));
-  m = apiStub(() => 200, () => 500);
-  r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.deepEqual(r.findings, []);
-  assert.equal(m.calls.length, 1, 'a page that answers is never asked of the API');
 });
 
-// The two guards the review found untested (the host check, redirect:'manual') and the reserved routes -- each is killed by removing it
-test('apiRouteOf and viaApi: only github.com itself is asked, the call never follows a redirect with the token, and a github.com product page is not an account or a repository', async () => {
-  const { apiRouteOf } = await import('./lib/front-door-links.mjs');
-  for (const u of ['https://gist.github.com/a/b', 'https://github.com.evil.example/a/b', 'https://example.com/a/b', 'https://api.github.com/repos/a/b', 'https://raw.githubusercontent.com/a/b']) assert.strictEqual(apiRouteOf(u), null, u);
-  for (const u of ['https://github.com/pricing', 'https://github.com/sponsors/someone', 'https://github.com/orgs/TheColliery', 'https://github.com/topics/ai', 'https://github.com/Settings', 'https://github.com/features/actions']) assert.strictEqual(apiRouteOf(u), null, u);
-  assert.strictEqual(apiRouteOf('https://github.com/TheColliery/CoalMine/'), '/repos/TheColliery/CoalMine', 'a repository link keeps its route, a trailing slash included');
-  assert.strictEqual(apiRouteOf('https://github.com/TheColliery'), '/users/TheColliery');
-  // through checkFiles: a link on a look-alike host or a product page never reaches the API, and the call that does carries redirect:'manual'
-  const seen = [];
-  const fetchFn = async (url, init) => { seen.push({ u: String(url), redirect: init.redirect, auth: init.headers.authorization }); return { status: String(url).startsWith('https://api.github.com/') ? 200 : 504, headers: { get: () => null }, body: null }; };
-  for (const u of ['https://github.com.evil.example/a/b', 'https://github.com/pricing', 'https://github.com/sponsors/someone']) {
-    seen.length = 0;
-    const r = await checkFiles([{ name: 'R.md', text: `[x](${u})\n` }], { fetchFn, retryMs: 0, token: 'fake-token' });
-    assert.match(r.findings[0].message, /HTTP 504/, u);
-    assert.ok(!seen.some((c) => c.u.startsWith('https://api.github.com/')), u + ' is not asked of the API');
+test('the token goes to the one API host only, in a header and never in an address, and no redirect is followed with it', async () => {
+  const m = apiAnswer(301, { headers: { location: 'https://elsewhere.example/' } });
+  const r = await checkFiles([{ name: 'R.md', text: [REPO, 'https://github.com.evil.example/a/b', 'https://api.github.com/repos/a/b', 'https://github.com:8443/a/b', 'https://gist.github.com/a'].map((u) => `[x](${u})\n`).join('') }], { fetchFn: async (u, i) => (String(u).startsWith('https://api.github.com/repos/TheColliery') ? m.fetchFn(u, i) : (m.calls.push({ u: String(u), auth: i.headers.authorization }), new Response('x'))), retryMs: 0, token: 'fake-token' });
+  assert.deepEqual(r.findings, [], 'a repository that has moved still answers');
+  const held = m.calls.filter((c) => c.auth);
+  assert.deepEqual(held, [{ u: 'https://api.github.com/repos/TheColliery/CoalMine', redirect: 'manual', auth: 'Bearer fake-token' }]);
+  assert.ok(m.calls.length === 5 && m.calls.every((c) => !c.u.includes('fake-token')), JSON.stringify(m.calls));
+});
+
+test('what the REST API says is what the link gets: a 404, a refused token, a rate limit and a server error are findings, a 403 about the page alone is not checked', async () => {
+  for (const [status, o, message, asked] of [[404, {}, /^HTTP 404$/, 1], [401, {}, /^HTTP 401$/, 1], [429, {}, /^HTTP 429/, 1], [403, { headers: { 'x-ratelimit-remaining': '0' } }, /^HTTP 429/, 1], [403, { headers: { 'retry-after': '60' } }, /^HTTP 429/, 1], [503, {}, /^HTTP 503$/, 2], [408, {}, /^HTTP 408$/, 2]]) {
+    const m = apiAnswer(status, o); const r = await ghCheck(m, REPO);
+    assert.match(r.findings[0]?.message ?? '', message, String(status)); assert.equal(m.calls.length, asked, status + ': only no answer, a 5xx and a 408 are asked twice');
   }
-  seen.length = 0;
-  await checkFiles([{ name: 'R.md', text: '[x](https://github.com/TheColliery/CoalMine)\n' }], { fetchFn, retryMs: 0, token: 'fake-token' });
-  const api = seen.find((c) => c.u.startsWith('https://api.github.com/'));
-  assert.strictEqual(api.redirect, 'manual', 'the token is never sent along a redirect');
-  assert.strictEqual(api.auth, 'Bearer fake-token');
-  assert.ok(seen.filter((c) => c !== api).every((c) => c.auth === undefined), 'the token goes to the API host only');
+  const r = await ghCheck(apiAnswer(403, { headers: { 'x-ratelimit-remaining': '4999' } }), REPO + '/actions/workflows/ci.yml');
+  assert.deepEqual([r.findings, r.notChecked.map((x) => [x.what, x.why])], [[], [[REPO + '/actions/workflows/ci.yml', 'the REST API does not answer for this page (HTTP 403)']]]);
+  const dead = await checkFiles(oneLink(REPO), { retryMs: 0, fetchFn: async () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }); } });
+  assert.equal(dead.findings[0].message, 'no answer (ECONNREFUSED)');
+  const image = await checkFiles([{ name: 'R.md', text: `![ci](${REPO}/actions/workflows/ci.yml/badge.svg)` }], { retryMs: 0, fetchFn: apiAnswer(503).fetchFn });
+  assert.deepEqual([image.findings, image.warnings.length], [[], 1], 'an image keeps its own rule');
+});
+
+test('a page a repository can switch off is a finding when it is switched off, and stands when it is on or the API does not say', async () => {
+  for (const [page, field] of [['issues', 'has_issues'], ['discussions', 'has_discussions'], ['wiki', 'has_wiki']]) {
+    const off = await ghCheck(apiAnswer(200, { json: { [field]: false } }), `${REPO}/${page}`);
+    assert.match(off.findings[0]?.message ?? '', new RegExp(`the repository has its ${page} switched off`));
+    for (const json of [{ [field]: true }, {}, null]) assert.deepEqual((await ghCheck(apiAnswer(200, { json }), `${REPO}/${page}`)).findings, []);
+    assert.deepEqual((await ghCheck(apiAnswer(200, { json: { [field]: false } }), REPO)).findings, [], 'the repository itself is not that page');
+  }
+});
+
+test('apiRouteOf: each kind of github.com page has the route that answers for it, and a page with no twin has none and is not checked', async () => {
+  const R = '/repos/TheColliery/CoalMine';
+  for (const [page, route] of [['', R], ['/', R], ['/issues', R], ['/issues/new/choose', R], ['/discussions', R], ['/wiki', R], ['/pulls', R], ['/actions', R], ['/releases', R], ['/security', R], ['/security/policy', R], ['/security/advisories', R], ['/security/advisories/new', R],
+    ['/network/members', R], ['/stargazers', R], ['/graphs/contributors', R], ['/issues/42', R + '/issues/42'], ['/pull/42', R + '/issues/42'], ['/pull/42/files', R + '/issues/42'], ['/releases/latest', R + '/releases/latest'], ['/releases/tag/v1.0.0', R + '/git/ref/tags/v1.0.0'],
+    ['/tree/main', R + '/contents?ref=main'], ['/tree/main/docs/a', R + '/contents/docs/a?ref=main'], ['/blob/main/docs/My%20File.md?plain=1#L3', R + '/contents/docs/My%20File.md?ref=main'], ['/commit/0123abc', R + '/commits/0123abc'],
+    ['/actions/workflows/ci.yml', R + '/actions/workflows/ci.yml'], ['/actions/workflows/ci.yml/badge.svg?branch=main', R + '/actions/workflows/ci.yml'], ['/security/advisories/GHSA-abcd-1234-efgh', R + '/security-advisories/GHSA-abcd-1234-efgh']]) assert.strictEqual(apiRouteOf(REPO + page), route, page);
+  const none = [...['/discussions/7', '/wiki/Home', '/compare/a...b', '/releases/download/v1/x.zip', '/blob/main', '/blob', '/tree', '/commit/xyz', '/constructor', '/settings/x', '/security/dependabot'].map((p) => REPO + p),
+    'https://github.com/', 'https://github.com/pricing', 'https://github.com/sponsors/someone', 'https://github.com/orgs/TheColliery', 'https://github.com/topics/ai', 'https://github.com/Settings', 'https://github.com/a/...', 'https://github.com/a_b',
+    'https://gist.github.com/a/b', 'https://github.com.evil.example/a/b', 'https://example.com/a/b', 'https://api.github.com/repos/a/b', 'https://raw.githubusercontent.com/a/b'];
+  for (const u of none) assert.strictEqual(apiRouteOf(u), null, u);
+  const m = apiAnswer(200); const r = await ghCheck(m, REPO + '/discussions/7');
+  assert.deepEqual([m.calls, r.findings, r.fetched, r.notChecked], [[], [], 0, [{ file: 'README.md', line: 1, url: REPO + '/discussions/7', what: REPO + '/discussions/7', why: 'the REST API has no answer for this kind of page' }]]);
+});
+
+// ---- the list of hosts that were read ----
+const list = (o) => new Map(Object.entries(o).map(([h, verdict]) => [h, { verdict, read: '2026-01-01' }]));
+test('only a host on the list is asked: an unread and a closed one are named as not checked, never fail the run, and a broken link on an open host still does', async () => {
+  const asked = []; const text = ['https://open.example/gone', 'https://unread.example/a', 'https://unread.example/b', 'https://closed.example/x', 'https://sub.open.example/x', 'https://open.example:8443/x', 'https://own.example/ok'].map((u) => `[x](${u})`).join('\n');
+  const r = await checkListed([{ name: 'R.md', text }], { hosts: list({ 'open.example': 'open', 'own.example': 'own', 'closed.example': 'closed', 'odd.example': 'maybe' }), retryMs: 0, fetchFn: async (u) => { asked.push(String(u)); return new Response('x', { status: String(u).endsWith('/gone') ? 404 : 200 }); } });
+  assert.deepEqual(asked, ['https://open.example/gone', 'https://own.example/ok']);
+  assert.deepEqual(r.findings.map((f) => [f.url, f.message]), [['https://open.example/gone', 'HTTP 404']]);
+  assert.deepEqual(r.notChecked.map((x) => [x.line, x.what, x.why]), [[2, 'unread.example', 'this host has not been read'], [3, 'unread.example', 'this host has not been read'], [4, 'closed.example', 'this check does not ask this host'],
+    [5, 'sub.open.example', 'this host has not been read'], [6, 'open.example:8443', 'this host has not been read']]);
+  assert.equal(r.fetched, 2);
+  const odd = await checkListed(oneLink('https://odd.example/'), { hosts: list({ 'odd.example': 'maybe' }), fetchFn: () => assert.fail('a verdict nobody knows opens nothing') });
+  assert.equal(odd.notChecked.length, 1);
+});
+
+test('a redirect is a new host and meets the same list: into an unread or closed host it is not followed, into github.com the REST API answers it', async () => {
+  const hosts = list({ 'open.example': 'open', 'closed.example': 'closed', 'github.com': 'api' });
+  for (const to of ['https://unread.example/x', 'https://closed.example/x', 'http://169.254.169.254/x']) {
+    const asked = []; const r = await checkListed(oneLink('https://open.example/x'), { hosts, retryMs: 0, fetchFn: async (u) => { asked.push(String(u)); return new Response(null, { status: 302, headers: { location: to } }); } });
+    assert.deepEqual([asked, r.findings, r.notChecked[0]?.what, r.fetched], [['https://open.example/x'], [], new URL(to).host, 1], to);
+  }
+  for (const [status, message] of [[200, undefined], [404, 'HTTP 404 after a redirect to https://github.com/TheColliery']]) {
+    const asked = []; const r = await checkListed(oneLink('https://open.example/'), { hosts, retryMs: 0, token: 'fake-token', fetchFn: async (u, i) => { asked.push([String(u), i.headers.authorization]); return String(u).startsWith('https://api.') ? new Response('{}', { status }) : new Response(null, { status: 302, headers: { location: 'https://github.com/TheColliery' } }); } });
+    assert.deepEqual([asked, r.findings[0]?.message], [[['https://open.example/', undefined], ['https://api.github.com/users/TheColliery', 'Bearer fake-token']], message]);
+  }
+});
+
+test('a redirect into a github.com page the REST API has no answer for is one fetch, and the link is not checked', async () => {
+  const r = await checkListed(oneLink('https://open.example/'), { hosts: list({ 'open.example': 'open', 'github.com': 'api' }), fetchFn: async () => new Response(null, { status: 302, headers: { location: REPO + '/discussions/7' } }) });
+  assert.deepEqual([r.findings, r.fetched, r.notChecked.map((x) => x.what)], [[], 1, [REPO + '/discussions/7']]);
+});
+
+test('the list itself: every host is written as a URL parser writes it, with a known verdict and the day it was read; the REST API answers for github.com and for nothing else', () => {
+  for (const [host, v] of LINK_HOSTS) {
+    assert.equal(new URL(`https://${host}/`).host, host); assert.ok(VERDICTS.includes(v.verdict), host);
+    assert.match(v.read, /^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/); assert.equal(new Date(v.read + 'T00:00:00Z').toISOString().slice(0, 10), v.read, host);
+  }
+  assert.deepEqual([...LINK_HOSTS].filter(([, v]) => v.verdict === 'api').map(([h]) => h), ['github.com']);
+});
+
+test('the engine and the command line use the list beside them when they are handed no other', async () => {
+  const r = await checkListed(oneLink('https://not-a-listed-host.example/'), { fetchFn: () => assert.fail('asked') });
+  assert.equal(r.notChecked.length, 1);
+  const p = await probeListed(() => assert.fail('asked'), 'https://not-a-listed-host.example/');
+  assert.equal(p.notAsked, 'this host has not been read');
+});
+
+test('CLI: a link that is not checked is one NOTE line per host, counted in the summary, and leaves the exit 0; the count notice stays as it was', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
+  try {
+    const f = path.join(dir, 'README.md');
+    fs.writeFileSync(f, `[a](${base}/ok)\n![b](https://closed.example/b.svg) ![c](https://closed.example/c.svg)\n[d](https://unread.example/)\n`);
+    const r = await run([f], { GITHUB_ACTIONS: 'true' });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(r.stdout.trim().split(/\r?\n/), ['::notice title=front-door-links-count::0 finding(s), 0 warning(s)',
+      `NOTE not checked: closed.example: this check does not ask this host (2 link(s), the first at ${f}:2: https://closed.example/b.svg)`,
+      `NOTE not checked: unread.example: this host has not been read (1 link(s), the first at ${f}:3: https://unread.example/)`,
+      '0 finding(s); 4 link(s) in 1 file(s), 1 fetched, 3 not checked']);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 // 2026-11-17 (the m5 review): the list is ours and incomplete, a real organisation called community must keep its REST fallback, and the four routes the review named are reserved. Red-first: against the
@@ -520,35 +598,6 @@ test('apiRouteOf: github.com/community is an organisation (asked of the API), an
   for (const u of ['https://github.com/home', 'https://github.com/mcp', 'https://github.com/sitemap', 'https://github.com/status', 'https://github.com/status/incidents']) assert.strictEqual(apiRouteOf(u), null, u);
   assert.ok(!RESERVED_ROUTES.has('community'));
   assert.match(fs.readFileSync(new URL('./lib/front-door-links.mjs', import.meta.url), 'utf8'), /THE LIST IS OURS AND INCOMPLETE/, 'the code says whose list it is');
-});
-
-// Run 45182146410 went red on 24 github.com/<owner>/<repo>/blob/<ref>/<path> links that answered 503 to the runner while every file was there
-// (the re-run went green). A blob link that stays 5xx after the retry is now asked of the contents API, the same rails as the repository fallback.
-test('checkFiles: a github.com blob link that stays 5xx is read through the contents API at its ref, with the token on the API host only', async () => {
-  const { apiRouteOf } = await import('./lib/front-door-links.mjs');
-  let m = apiStub(() => 503, () => 200);
-  let r = await checkFiles(oneLink('https://github.com/TheColliery/.github/blob/main/benchmarks/CoalMine/RESULTS.md'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.deepEqual(r.findings, [], 'the contents answer is the page answer');
-  assert.deepEqual(m.calls.map((c) => c.u), ['https://github.com/TheColliery/.github/blob/main/benchmarks/CoalMine/RESULTS.md', 'https://github.com/TheColliery/.github/blob/main/benchmarks/CoalMine/RESULTS.md',
-    'https://api.github.com/repos/TheColliery/.github/contents/benchmarks/CoalMine/RESULTS.md?ref=main'], 'the ordinary check runs first, twice, then the API');
-  assert.deepEqual(m.calls.map((c) => c.auth), [undefined, undefined, 'Bearer fake-token'], 'the token reaches the API host only');
-  m = apiStub(() => 503, () => 200);
-  r = await checkFiles(oneLink('https://github.com/TheColliery/.github/blob/main/DOC-PATTERN.md#platform-tiers'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.deepEqual(r.findings, []);
-  assert.equal(m.calls[2].u, 'https://api.github.com/repos/TheColliery/.github/contents/DOC-PATTERN.md?ref=main', 'the fragment is the page, not the file');
-  assert.strictEqual(apiRouteOf('https://github.com/a/b/blob/main/docs/My%20File.md?plain=1'), '/repos/a/b/contents/docs/My%20File.md?ref=main', 'the path stays encoded, the page query is dropped');
-  for (const u of ['https://github.com/a/b/blob/main', 'https://github.com/a/b/blob', 'https://github.com/pricing/b/blob/main/x.md']) assert.strictEqual(apiRouteOf(u), null, u + ' names no file');
-});
-
-test('checkFiles: a blob link to a missing file stays a finding: the contents API 404 is the answer, and a page that answers 404 is never asked of the API', async () => {
-  let m = apiStub(() => 503, () => 404);
-  let r = await checkFiles(oneLink('https://github.com/TheColliery/.github/blob/main/NO-SUCH-FILE.md'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.equal(r.findings.length, 1);
-  assert.match(r.findings[0].message, /HTTP 404/, 'the file is not there');
-  m = apiStub(() => 404, () => 200);
-  r = await checkFiles(oneLink('https://github.com/TheColliery/.github/blob/main/NO-SUCH-FILE.md'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.match(r.findings[0].message, /HTTP 404/);
-  assert.ok(!m.calls.some((c) => c.u.startsWith('https://api.github.com/')), 'a 404 is not transient, so the API is not asked');
 });
 
 // A badge image says nothing about
@@ -635,17 +684,6 @@ test('checkFiles: a 408 on a LINK is a finding whichever host names it, a badge 
   assert.equal(r.findings.length, 1);
   assert.match(r.findings[0].message, /^HTTP 408/);
   assert.deepEqual(r.warnings, []);
-});
-test('checkFiles: a 408 from a github.com link does not open the REST fallback, which answers no answer and a 5xx only; a 504 on the same link still does', async () => {
-  let m = apiStub(() => 408, () => 200);
-  let r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.deepEqual(m.calls.filter((c) => c.u.startsWith('https://api.github.com/')), [], 'the API was not asked');
-  assert.equal(r.findings.length, 1);
-  assert.match(r.findings[0].message, /^HTTP 408/);
-  m = apiStub(() => 504, () => 200);
-  r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
-  assert.equal(m.calls.filter((c) => c.u.startsWith('https://api.github.com/')).length, 1, 'a 5xx is still answered through the API');
-  assert.deepEqual(r.findings, []);
 });
 test('checkFiles: a 429 is asked once and never retried, an image of that host a warning and a link a finding (the header says so; a retry would hammer a host that asked for room)', async () => {
   let m = sequenceFor(429, 200, 99);
@@ -1108,16 +1146,11 @@ test('apiRouteOf: the blob ref is sent percent-encoded after one decode, and a l
   assert.strictEqual(apiRouteOf('https://github.com/a/b/blob/main/docs/My%20File.md'), '/repos/a/b/contents/docs/My%20File.md?ref=main');
   assert.strictEqual(apiRouteOf('https://github.com/a/b/blob/%E0%A4%A/x.md'), null, 'a ref that is not valid percent-encoding has no route');
 });
-// The skip list names hosts this check must never ask; the REST fallback asks api.github.com, so a skipped api.github.com is never asked.
-test('checkFiles: with api.github.com on the skip list the REST fallback is not used, and the anonymous answer stands', async () => {
-  const m = apiStub(() => 503, () => 200);
-  const r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token', skipHosts: ['api.github.com'] });
-  assert.ok(!m.calls.some((c) => c.u.startsWith('https://api.github.com/')), 'the skipped host was never asked');
-  assert.equal(r.findings.length, 1);
-  assert.match(r.findings[0].message, /HTTP 503/);
-  const free = apiStub(() => 503, () => 200);
-  const ok = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: free.fetchFn, retryMs: 0, token: 'fake-token', skipHosts: ['example.org'] });
-  assert.deepEqual(ok.findings, [], 'a skip list that does not name the API host leaves the fallback on');
+// The skip list names hosts this check must never ask; a github.com link is a question to api.github.com, so a skipped api.github.com is never asked.
+test('checkFiles: with api.github.com on the skip list a github.com link counts as skipped and nothing is asked', async () => {
+  const m = apiAnswer(200); const r = await ghCheck(m, REPO, { skipHosts: ['api.github.com'] });
+  assert.deepEqual([m.calls, r.findings, r.skipped, r.fetched], [[], [], [REPO], 0]);
+  assert.equal((await ghCheck(apiAnswer(200), REPO, { skipHosts: ['example.org'] })).fetched, 1);
 });
 
 // A fence inside a list item (the fence rule above would have read it as prose, a false red): CommonMark reads a fence relative to the item it sits in, so a fenced sample under
