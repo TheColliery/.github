@@ -3,9 +3,12 @@
 // by the LLM chief with `node scripts/watcher/deploy-payload.mjs kolwen --from <sender>` (see README.md).
 // Order is the stagger: a source with everyHours=n is due when (hour + its index) % n === 0, so adding to the END keeps every earlier slot.
 // The busiest hour of the week asks for the number the test prints in its failure message, against maxPerRun and the Free plan's 50 subrequests. No source count is written here: a test refuses one.
-// NOT ASKED SINCE 2026-12-24, by `until: '2026-12-23'`: every row of a host under cloudflare.com, and the rows `openai-news`, `openai-status`, `openrouter-blog`, `xai-news`,
-// `openrouter-models`, `terms-openrouter`, `terms-openrouter-privacy`, `terms-openrouter-dpa`, `terms-openai-usage` and `terms-openai-services`.
+// NOT ASKED SINCE 2026-12-24, by `until: '2026-12-23'`: every row of a host under cloudflare.com, and the rows `openai-news`, `openai-status`, `openrouter-blog` and `xai-news`.
 // Each row stays, with its slot. It is asked again when its `until` is deleted, and that is the house's decision for each row. cloudflarestatus.com is another host.
+// ASKED BY CARD BB-915 (2026-12-24), the owner's named exception, not a passed check: `openrouter-models`, `terms-openrouter`, `terms-openrouter-privacy`, `terms-openrouter-dpa`,
+// `terms-openai-usage` and `terms-openai-services`. The five terms pages are asked once a week and the model list once a day, one request each and no redirect followed.
+// A row that is refused, challenged or redirected is asked no more until its `cleared` names the day it was held, which main writes after the owner has answered. watcher.mjs holds these bounds
+// (its note on a card row); a test holds the pace.
 export default {
   instance: 'kolwen',
   maxPerRun: 24,
@@ -29,7 +32,7 @@ export default {
     { id: 'groq-changelog', name: 'Groq · API changelog', url: 'https://console.groq.com/docs/changelog.md', kind: 'raw', everyHours: 6 },
     { id: 'nvidia-dev-blog', name: 'NVIDIA · developer technical blog', url: 'https://developer.nvidia.com/blog/feed/', kind: 'atom', everyHours: 12 },
     { id: 'openrouter-blog', name: 'OpenRouter · blog', url: 'https://openrouter.ai/blog/feed.xml', kind: 'rss', everyHours: 6, until: '2026-12-23' },
-    { id: 'openrouter-models', name: 'OpenRouter · public model list', url: 'https://openrouter.ai/api/v1/models', kind: 'raw', everyHours: 6, until: '2026-12-23' },
+    { id: 'openrouter-models', name: 'OpenRouter · public model list', url: 'https://openrouter.ai/api/v1/models', kind: 'raw', everyHours: 24, card: 'BB-915' },
     { id: 'hf-blog', name: 'Hugging Face · blog', url: 'https://huggingface.co/blog/feed.xml', kind: 'rss', everyHours: 6 },
     { id: 'hfapi-qwen', name: 'Alibaba Qwen · newest model on the Hub', url: 'https://huggingface.co/api/models?author=Qwen&sort=createdAt&direction=-1&limit=2&expand[]=createdAt', kind: 'raw', everyHours: 12 },
     { id: 'hfapi-deepseek', name: 'DeepSeek · newest model on the Hub', url: 'https://huggingface.co/api/models?author=deepseek-ai&sort=createdAt&direction=-1&limit=2&expand[]=createdAt', kind: 'raw', everyHours: 12 },
@@ -139,13 +142,13 @@ export default {
     { id: 'terms-cursor-aup', name: 'Cursor · Acceptable Use', url: 'https://cursor.com/acceptable-use-policy', kind: 'raw', keyPattern: '(?<=Last updated<!-- --> <time dateTime=")[^"]+', everyHours: 24 },
     { id: 'terms-groq', name: 'Groq · Services Agreement', url: 'https://console.groq.com/docs/legal/services-agreement', kind: 'raw', keyPattern: 'Last Modified: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 114688, everyHours: 24 },
     { id: 'terms-nvidia-api-trial', name: 'NVIDIA · API Trial Terms (PDF)', url: 'https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf', kind: 'raw', bodyCap: 262144, everyHours: 24 },
-    { id: 'terms-openrouter', name: 'OpenRouter · Terms', url: 'https://openrouter.ai/terms', kind: 'raw', keyPattern: 'Last Updated: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 81920, everyHours: 24, until: '2026-12-23' },
-    { id: 'terms-openrouter-privacy', name: 'OpenRouter · Privacy', url: 'https://openrouter.ai/privacy', kind: 'raw', keyPattern: 'Last Updated: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 81920, everyHours: 24, until: '2026-12-23' },
-    { id: 'terms-openrouter-dpa', name: 'OpenRouter · Data Processing Agreement', url: 'https://openrouter.ai/data-processing-agreement', kind: 'raw', keyPattern: 'Last Updated: [A-Z][a-z]+ \\d{1,2}, \\d{4}(?: \\(effective [A-Z][a-z]+ \\d{1,2}, \\d{4}\\))?', bodyCap: 81920, everyHours: 24, until: '2026-12-23' },
+    { id: 'terms-openrouter', name: 'OpenRouter · Terms', url: 'https://openrouter.ai/terms', kind: 'raw', keyPattern: 'Last Updated: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 81920, everyHours: 168, card: 'BB-915' },
+    { id: 'terms-openrouter-privacy', name: 'OpenRouter · Privacy', url: 'https://openrouter.ai/privacy', kind: 'raw', keyPattern: 'Last Updated: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 81920, everyHours: 168, card: 'BB-915' },
+    { id: 'terms-openrouter-dpa', name: 'OpenRouter · Data Processing Agreement', url: 'https://openrouter.ai/data-processing-agreement', kind: 'raw', keyPattern: 'Last Updated: [A-Z][a-z]+ \\d{1,2}, \\d{4}(?: \\(effective [A-Z][a-z]+ \\d{1,2}, \\d{4}\\))?', bodyCap: 81920, everyHours: 168, card: 'BB-915' },
     { id: 'terms-sealion', name: 'AI Singapore · SEA-LION Terms of Use', url: 'https://sea-lion.ai/terms-of-use/', kind: 'raw', keyPattern: 'Last updated on \\d{1,2}(?:st|nd|rd|th)? [A-Z][a-z]+ \\d{4}', bodyCap: 180224, everyHours: 24 },
     { id: 'terms-gemma', name: 'Google · Gemma Terms', url: 'https://gemma.ai/resources/terms/', kind: 'raw', keyPattern: 'Last modified: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 131072, everyHours: 24 },
-    { id: 'terms-openai-usage', name: 'OpenAI · Usage Policies', url: 'https://openai.com/policies/usage-policies/', kind: 'raw', keyPattern: 'Effective: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 131072, everyHours: 24, until: '2026-12-23' },
-    { id: 'terms-openai-services', name: 'OpenAI · Services Agreement (Business Terms redirect here)', url: 'https://openai.com/policies/services-agreement/', kind: 'raw', keyPattern: 'Effective: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 131072, everyHours: 24, until: '2026-12-23' },
+    { id: 'terms-openai-usage', name: 'OpenAI · Usage Policies', url: 'https://openai.com/policies/usage-policies/', kind: 'raw', keyPattern: 'Effective: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 131072, everyHours: 168, card: 'BB-915' },
+    { id: 'terms-openai-services', name: 'OpenAI · Services Agreement (Business Terms redirect here)', url: 'https://openai.com/policies/services-agreement/', kind: 'raw', keyPattern: 'Effective: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 131072, everyHours: 168, card: 'BB-915' },
     { id: 'terms-thaillm', name: 'ThaiLLM · Terms', url: 'https://playground.thaillm.or.th/terms/', kind: 'raw', keyPattern: '(?<=วันที่แก้ไขล่าสุด )\\d{1,2} \\S+ \\S+ \\d{4}', everyHours: 24 },
     { id: 'terms-github-site-policy', name: 'GitHub · Site policy (commits)', url: 'https://github.com/github/site-policy/commits/main.atom', kind: 'atom', everyHours: 24 },
   ],
