@@ -3,12 +3,14 @@
 // by the LLM chief with `node scripts/watcher/deploy-payload.mjs kolwen --from <sender>` (see README.md).
 // Order is the stagger: a source with everyHours=n is due when (hour + its index) % n === 0, so adding to the END keeps every earlier slot.
 // The busiest hour of the week asks for the number the test prints in its failure message, against maxPerRun and the Free plan's 50 subrequests. No source count is written here: a test refuses one.
+// SWITCHED OFF SINCE 2026-12-24, by `until: '2026-12-23'`: every row of a host under cloudflare.com. Cloudflare's Website Terms (section 8, read 2026-12-24) are taken here as closing those hosts to
+// automated reading. The rows stay, each with its slot; one comes back, by deleting its `until`, when its host or its feed is read as open. cloudflarestatus.com is another host.
 export default {
   instance: 'kolwen',
   maxPerRun: 24,
   sources: [
-    { id: 'cloudflare-changelog', name: 'Cloudflare changelog', url: 'https://developers.cloudflare.com/changelog/rss/index.xml', kind: 'rss', everyHours: 2 },
-    { id: 'cloudflare-blog', name: 'Cloudflare blog', url: 'https://blog.cloudflare.com/rss/', kind: 'rss', everyHours: 6 },
+    { id: 'cloudflare-changelog', name: 'Cloudflare changelog', url: 'https://developers.cloudflare.com/changelog/rss/index.xml', kind: 'rss', everyHours: 2, until: '2026-12-23' },
+    { id: 'cloudflare-blog', name: 'Cloudflare blog', url: 'https://blog.cloudflare.com/rss/', kind: 'rss', everyHours: 6, until: '2026-12-23' },
     // UMB-460 (1): the beat's rows, in the order of LLMWorks/warehouse/antenna-beat-2026-10.md section 2 (row 1 first), each read once on 2026-10-05.
     { id: 'anthropic-api-notes', name: 'Anthropic · Claude Platform release notes', url: 'https://platform.claude.com/docs/en/release-notes/feed.xml', kind: 'rss', everyHours: 2 },
     { id: 'anthropic-deprecations', name: 'Anthropic · model deprecations', url: 'https://platform.claude.com/docs/en/about-claude/model-deprecations.md', kind: 'raw', everyHours: 6 },
@@ -41,7 +43,7 @@ export default {
     { id: 'hfapi-openthaigpt', name: 'OpenThaiGPT · newest model on the Hub', url: 'https://huggingface.co/api/models?author=openthaigpt&sort=createdAt&direction=-1&limit=2&expand[]=createdAt', kind: 'raw', everyHours: 12 },
     { id: 'hfapi-sarvamai', name: 'Sarvam · newest model on the Hub', url: 'https://huggingface.co/api/models?author=sarvamai&sort=createdAt&direction=-1&limit=2&expand[]=createdAt', kind: 'raw', everyHours: 12 },
     { id: 'hfapi-minimax', name: 'MiniMax · newest model on the Hub', url: 'https://huggingface.co/api/models?author=MiniMaxAI&sort=createdAt&direction=-1&limit=2&expand[]=createdAt', kind: 'raw', everyHours: 12 },
-    { id: 'cloudflare-workers-ai', name: 'Cloudflare · Workers AI changelog', url: 'https://developers.cloudflare.com/changelog/rss/workers-ai.xml', kind: 'rss', everyHours: 2 },
+    { id: 'cloudflare-workers-ai', name: 'Cloudflare · Workers AI changelog', url: 'https://developers.cloudflare.com/changelog/rss/workers-ai.xml', kind: 'rss', everyHours: 2, until: '2026-12-23' },
     { id: 'sealion-blog', name: 'AI Singapore · SEA-LION blog', url: 'https://sea-lion.ai/feed/', kind: 'rss', everyHours: 12 },
     { id: 'deepseek-updates', name: 'DeepSeek · API change log', url: 'https://api-docs.deepseek.com/updates/', kind: 'headings', everyHours: 6 },
     { id: 'deepseek-status', name: 'DeepSeek · status', url: 'https://status.deepseek.com/history.atom', kind: 'atom', everyHours: 6 },
@@ -62,18 +64,18 @@ export default {
     // The One Client (WARP) release notes arrive only through the changelog's per-product feed; the four GitHub feeds carry the releases that never reach the
     // changelog (a monorepo's tags are filtered to the package the commercial hub runs: Wrangler, the Agents SDK); the seven pages are the Free-plan facts the
     // deployed Workers are sized on, hashed from their .md form (a change to a number, a date or a sentence moves the hash; the title is the page's first heading).
-    { id: 'cloudflare-one-client', name: 'Cloudflare · One Client (WARP) changelog', url: 'https://developers.cloudflare.com/changelog/rss/cloudflare-one-client.xml', kind: 'rss', everyHours: 6 },
+    { id: 'cloudflare-one-client', name: 'Cloudflare · One Client (WARP) changelog', url: 'https://developers.cloudflare.com/changelog/rss/cloudflare-one-client.xml', kind: 'rss', everyHours: 6, until: '2026-12-23' },
     { id: 'cloudflare-wrangler', name: 'Cloudflare · Wrangler releases (workers-sdk)', url: 'https://github.com/cloudflare/workers-sdk/releases.atom', kind: 'atom', everyHours: 6, ignoreTitle: '^(?!wrangler@)|-(?:alpha|beta|rc)' },
     { id: 'cloudflare-mcp-servers', name: 'Cloudflare · MCP servers releases', url: 'https://github.com/cloudflare/mcp-server-cloudflare/releases.atom', kind: 'atom', everyHours: 6 },
     { id: 'cloudflare-agents-sdk', name: 'Cloudflare · Agents SDK releases', url: 'https://github.com/cloudflare/agents/releases.atom', kind: 'atom', everyHours: 6, ignoreTitle: '^(?!agents@)|-(?:alpha|beta|rc)' },
     { id: 'cloudflare-sandbox-sdk', name: 'Cloudflare · Sandbox SDK releases', url: 'https://github.com/cloudflare/sandbox-sdk/releases.atom', kind: 'atom', everyHours: 6, ignoreTitle: '-(?:alpha|beta|rc)' },
-    { id: 'cloudflare-doc-workers-limits', name: 'Cloudflare docs · Workers limits', url: 'https://developers.cloudflare.com/workers/platform/limits/index.md', kind: 'raw', everyHours: 24 },
-    { id: 'cloudflare-doc-workers-pricing', name: 'Cloudflare docs · Workers pricing', url: 'https://developers.cloudflare.com/workers/platform/pricing/index.md', kind: 'raw', everyHours: 24 },
-    { id: 'cloudflare-doc-kv-limits', name: 'Cloudflare docs · KV limits', url: 'https://developers.cloudflare.com/kv/platform/limits/index.md', kind: 'raw', everyHours: 24 },
-    { id: 'cloudflare-doc-kv-pricing', name: 'Cloudflare docs · KV pricing', url: 'https://developers.cloudflare.com/kv/platform/pricing/index.md', kind: 'raw', everyHours: 24 },
-    { id: 'cloudflare-doc-observability-pricing', name: 'Cloudflare docs · Observability pricing', url: 'https://developers.cloudflare.com/observability/pricing/index.md', kind: 'raw', everyHours: 24 },
-    { id: 'cloudflare-doc-r2-pricing', name: 'Cloudflare docs · R2 pricing', url: 'https://developers.cloudflare.com/r2/pricing/index.md', kind: 'raw', everyHours: 24 },
-    { id: 'cloudflare-doc-email-service-limits', name: 'Cloudflare docs · Email Service limits', url: 'https://developers.cloudflare.com/email-service/platform/limits/index.md', kind: 'raw', everyHours: 24 },
+    { id: 'cloudflare-doc-workers-limits', name: 'Cloudflare docs · Workers limits', url: 'https://developers.cloudflare.com/workers/platform/limits/index.md', kind: 'raw', everyHours: 24, until: '2026-12-23' },
+    { id: 'cloudflare-doc-workers-pricing', name: 'Cloudflare docs · Workers pricing', url: 'https://developers.cloudflare.com/workers/platform/pricing/index.md', kind: 'raw', everyHours: 24, until: '2026-12-23' },
+    { id: 'cloudflare-doc-kv-limits', name: 'Cloudflare docs · KV limits', url: 'https://developers.cloudflare.com/kv/platform/limits/index.md', kind: 'raw', everyHours: 24, until: '2026-12-23' },
+    { id: 'cloudflare-doc-kv-pricing', name: 'Cloudflare docs · KV pricing', url: 'https://developers.cloudflare.com/kv/platform/pricing/index.md', kind: 'raw', everyHours: 24, until: '2026-12-23' },
+    { id: 'cloudflare-doc-observability-pricing', name: 'Cloudflare docs · Observability pricing', url: 'https://developers.cloudflare.com/observability/pricing/index.md', kind: 'raw', everyHours: 24, until: '2026-12-23' },
+    { id: 'cloudflare-doc-r2-pricing', name: 'Cloudflare docs · R2 pricing', url: 'https://developers.cloudflare.com/r2/pricing/index.md', kind: 'raw', everyHours: 24, until: '2026-12-23' },
+    { id: 'cloudflare-doc-email-service-limits', name: 'Cloudflare docs · Email Service limits', url: 'https://developers.cloudflare.com/email-service/platform/limits/index.md', kind: 'raw', everyHours: 24, until: '2026-12-23' },
     // UMB3-155, the Article 50 interop beat (the owner 2026-11-02: "เพิ่มเข้า watcher ได้เลย"): the EU Code of Practice on Transparency of AI-Generated Content asks its
     // signatories for interoperable detection by 2 February 2027, and Kolwen's detector (UMB3-156) must plug into what follows. Read at source 2026-11-02, each its most stable
     // signal, every 24 hours. The Commission's page has no feed: its HTML is hashed (the timeline and its "Last update" line sit inside the first 64 KB, two reads gave the same
@@ -118,8 +120,8 @@ export default {
     { id: 'terms-anthropic-directory-policy', name: 'Anthropic · Software Directory Policy', url: 'https://support.claude.com/en/articles/13145358-anthropic-software-directory-policy', kind: 'raw', keyPattern: '(?<=dateTime=")[^"]+(?=" title="Updated)', bodyCap: 81920, everyHours: 24 },
     { id: 'terms-claude-code-legal', name: 'Anthropic · Claude Code legal and compliance', url: 'https://code.claude.com/docs/en/legal-and-compliance', kind: 'raw', keyPattern: '(?<="dateModified":")[^"]+', everyHours: 24 },
     { id: 'terms-resend-aup', name: 'Resend · Acceptable Use', url: 'https://resend.com/legal/acceptable-use', kind: 'raw', keyPattern: '(?<=updated_at[^0-9]{1,12})\\d{4}-\\d{2}-\\d{2}', bodyCap: 163840, everyHours: 24 },
-    { id: 'terms-cloudflare', name: 'Cloudflare · Terms', url: 'https://www.cloudflare.com/terms/', kind: 'raw', bodyCap: 229376, everyHours: 24 },
-    { id: 'terms-cloudflare-devplatform', name: 'Cloudflare · Developer Platform service-specific terms', url: 'https://www.cloudflare.com/service-specific-terms-developer-platform/', kind: 'raw', keyPattern: 'Last updated: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 131072, everyHours: 24 },
+    { id: 'terms-cloudflare', name: 'Cloudflare · Terms', url: 'https://www.cloudflare.com/terms/', kind: 'raw', bodyCap: 229376, everyHours: 24, until: '2026-12-23' },
+    { id: 'terms-cloudflare-devplatform', name: 'Cloudflare · Developer Platform service-specific terms', url: 'https://www.cloudflare.com/service-specific-terms-developer-platform/', kind: 'raw', keyPattern: 'Last updated: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 131072, everyHours: 24, until: '2026-12-23' },
     { id: 'terms-mega', name: 'MEGA · Terms', url: 'https://mega.io/terms', kind: 'raw', keyPattern: 'come into force on \\d{1,2}(?:st|nd|rd|th)? [A-Z][a-z]+ \\d{4}', everyHours: 24 },
     { id: 'terms-coderabbit', name: 'CodeRabbit · Terms', url: 'https://tos.coderabbit.ai/', kind: 'raw', keyPattern: 'Effective Date: [A-Z][a-z]+ \\d{1,2}, \\d{4}', everyHours: 24 },
     { id: 'terms-paddle-seller', name: 'Paddle · Seller Terms', url: 'https://www.paddle.com/legal/terms', kind: 'raw', keyPattern: 'Last updated: \\d{1,2} [A-Z][a-z]+ \\d{4}', bodyCap: 131072, everyHours: 24 },
