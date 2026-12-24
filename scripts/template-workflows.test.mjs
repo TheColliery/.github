@@ -558,14 +558,14 @@ test('markdownlint.yml is a gate: the org copy and the template are byte-equal, 
 // schema accepts it (that is read back with "@coderabbitai configuration" on the first review).
 // The shape: profile assertive; path_instructions that each name the rule they restate; nothing that
 // is a preference (no tone_instructions -- keep-the-inspector-fresh); the .github repo's own copy is
-// the template's, byte for byte.
+// the template's, byte for byte, but for the scanner block: this repository writes those files, every other one copies them.
 const CR_TEMPLATE = path.join(TEMPLATES, 'published-code', '.coderabbit.yaml');
 const CR_OWN = path.join(ROOT, '.coderabbit.yaml');
 const crLines = (p) => fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n').split('\n');
 
-test('.coderabbit.yaml: the template and the .github repo own copy are byte-identical', () => {
-  const a = fs.readFileSync(CR_TEMPLATE, 'utf8').replace(/\r\n/g, '\n');
-  const b = fs.readFileSync(CR_OWN, 'utf8').replace(/\r\n/g, '\n');
+const CR_SCANNER = '    - path: "scripts/{lib/secret-scan.mjs,secret-scan.test.mjs,secret-scan-[2-9].test.mjs,secret-gate.mjs,secret-gate.test.mjs,secret-gate-[2-9].test.mjs}"';
+test('.coderabbit.yaml: the .github repo own copy is the template byte for byte, but for the scanner block', () => {
+  const [a, b] = [CR_TEMPLATE, CR_OWN].map((p) => { const text = crLines(p).join('\n'); const block = crBlock(crLines(p), CR_SCANNER); assert.equal(text.split(block).length, 2, p); return text.replace(block, () => ''); });
   assert.equal(a, b);
 });
 
@@ -686,11 +686,17 @@ test('.coderabbit.yaml article kind: derived from the canon -- no hooks block, t
 
 test('.coderabbit.yaml scanner block: it restates the parity contract (the fix lands at the canon\'s source) and never lowers a finding -- a contract, not a suppression -- RED before BB-82', () => {
   for (const p of [CR_TEMPLATE, CR_OWN, CR_ARTICLE]) {
-    const text = crBlock(crLines(p), '    - path: "scripts/{lib/secret-scan.mjs,secret-scan.test.mjs,secret-scan-[2-9].test.mjs,secret-gate.mjs,secret-gate.test.mjs,secret-gate-[2-9].test.mjs}"');
-    assert.match(text, /^ {4}# Restates the scanner canon's parity contract/m);
+    const text = crBlock(crLines(p), CR_SCANNER);
     assert.match(text, /report every finding at its severity/);
-    assert.match(text, /the fix is made at the canon's source and arrives here by blob id at the next sync/);
-    assert.match(text, /Never lower a severity, drop a finding or accept a local patch because the file is a copy/);
+    if (p === CR_OWN) { // here the files are the reference, and the text says so
+      assert.match(text, /they are written and changed in this repository/);
+      assert.match(text, /a pull request that moves one and not the others is a defect/);
+      assert.doesNotMatch(text, /arrives here/);
+    } else {
+      assert.match(text, /^ {4}# Restates the scanner canon's parity contract/m);
+      assert.match(text, /the fix is made at the canon's source and arrives here by blob id at the next sync/);
+      assert.match(text, /Never lower a severity, drop a finding or accept a local patch because the file is a copy/);
+    }
     assert.ok(!/\b(ignore|suppress|stay quiet|do not report|no finding)\b/i.test(text.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n')), 'no instruction to stay quiet');
   }
 });
@@ -2165,12 +2171,12 @@ test('the canon release-notes.mjs and its test (the list\'s P1 and P2) read clea
   }
 });
 
-test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob 8af90642; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
+test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob 9fba36e2; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
   for (const name of ['secret-scan.test.mjs', 'secret-gate.test.mjs', 'secret-gate.mjs', 'secret-gate-2.test.mjs', 'secret-gate-3.test.mjs', 'secret-gate-4.test.mjs', 'secret-gate-5.test.mjs', 'secret-scan-2.test.mjs', 'secret-scan-3.test.mjs']) {
     const blobs = CARRIER_DIRS.map((d) => gitBlobId(readText(`${d}/${name}`)));
     assert.equal(new Set(blobs).size, 1, `${name} differs between the three places: ${blobs.join(' ')}`);
   }
-  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('8af90642'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
+  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('9fba36e2'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
 });
 
 test('the public hooks say what the secret scan does NOT catch, including a token header with a scheme word: the answer to CoalMine LOW-1 -- the scan-limit sentence', () => {

@@ -1842,7 +1842,9 @@ test('push path guard: a pushed wide hunk reports the key on the decoded line (l
 
   test('every pattern with a start guard reads its literal head first, and the guard behind that same head', () => {
     const guarded = PATTERNS.filter((p) => p.re.source.includes('(?<'));
-    assert.ok(guarded.length > glued.length, 'the guarded patterns are more than the glued ones');
+    // By name, with the number of places: a pattern that lost its guard would otherwise leave this row unseen. NOT covered here: a guard that is kept but weakened.
+    const WANT = { 'aws-access-key-id': 1, 'github-token': 1, 'github-fine-grained-pat': 1, 'gitlab-pat': 1, 'sendgrid-api-key': 1, 'square-access-token': 1, 'square-oauth-secret': 1, 'anthropic-api-key': 1, 'cloudflare-api-token': 1, 'openai-style-api-key': 1, 'slack-token': 1, 'stripe-live-key': 1, 'google-api-key': 1, 'putty-private-key': 1, 'age-secret-key': 2, 'signify-secret-key': 2, 'bip32-private-key': 1, 'nostr-secret-key': 1, 'wireguard-private-key': 1, 'pkcs12-key-store-base64': 1 };
+    assert.deepStrictEqual(Object.fromEntries(guarded.map((p) => [p.name, guardSites(p.re.source).length])), WANT);
     for (const p of guarded) {
       assert.doesNotMatch(p.re.source, /^(?:\(\?:)*\(\?(?:=|!|<)/, `${p.name}: the source opens with a look-around, so every position is asked for it`);
       for (const { head, body } of guardSites(p.re.source)) {
