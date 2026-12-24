@@ -558,14 +558,14 @@ test('markdownlint.yml is a gate: the org copy and the template are byte-equal, 
 // schema accepts it (that is read back with "@coderabbitai configuration" on the first review).
 // The shape: profile assertive; path_instructions that each name the rule they restate; nothing that
 // is a preference (no tone_instructions -- keep-the-inspector-fresh); the .github repo's own copy is
-// the template's, byte for byte.
+// the template's, byte for byte, but for the scanner block: this repository writes those files, every other one copies them.
 const CR_TEMPLATE = path.join(TEMPLATES, 'published-code', '.coderabbit.yaml');
 const CR_OWN = path.join(ROOT, '.coderabbit.yaml');
 const crLines = (p) => fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n').split('\n');
 
-test('.coderabbit.yaml: the template and the .github repo own copy are byte-identical', () => {
-  const a = fs.readFileSync(CR_TEMPLATE, 'utf8').replace(/\r\n/g, '\n');
-  const b = fs.readFileSync(CR_OWN, 'utf8').replace(/\r\n/g, '\n');
+const CR_SCANNER = '    - path: "scripts/{lib/secret-scan.mjs,secret-scan.test.mjs,secret-scan-[2-9].test.mjs,secret-gate.mjs,secret-gate.test.mjs,secret-gate-[2-9].test.mjs}"';
+test('.coderabbit.yaml: the .github repo own copy is the template byte for byte, but for the scanner block', () => {
+  const [a, b] = [CR_TEMPLATE, CR_OWN].map((p) => { const text = crLines(p).join('\n'); const block = crBlock(crLines(p), CR_SCANNER); assert.equal(text.split(block).length, 2, p); return text.replace(block, () => ''); });
   assert.equal(a, b);
 });
 
@@ -686,11 +686,17 @@ test('.coderabbit.yaml article kind: derived from the canon -- no hooks block, t
 
 test('.coderabbit.yaml scanner block: it restates the parity contract (the fix lands at the canon\'s source) and never lowers a finding -- a contract, not a suppression -- RED before BB-82', () => {
   for (const p of [CR_TEMPLATE, CR_OWN, CR_ARTICLE]) {
-    const text = crBlock(crLines(p), '    - path: "scripts/{lib/secret-scan.mjs,secret-scan.test.mjs,secret-scan-[2-9].test.mjs,secret-gate.mjs,secret-gate.test.mjs,secret-gate-[2-9].test.mjs}"');
-    assert.match(text, /^ {4}# Restates the scanner canon's parity contract/m);
+    const text = crBlock(crLines(p), CR_SCANNER);
     assert.match(text, /report every finding at its severity/);
-    assert.match(text, /the fix is made at the canon's source and arrives here by blob id at the next sync/);
-    assert.match(text, /Never lower a severity, drop a finding or accept a local patch because the file is a copy/);
+    if (p === CR_OWN) { // here the files are the reference, and the text says so
+      assert.match(text, /they are written and changed in this repository/);
+      assert.match(text, /a pull request that moves one and not the others is a defect/);
+      assert.doesNotMatch(text, /arrives here/);
+    } else {
+      assert.match(text, /^ {4}# Restates the scanner canon's parity contract/m);
+      assert.match(text, /the fix is made at the canon's source and arrives here by blob id at the next sync/);
+      assert.match(text, /Never lower a severity, drop a finding or accept a local patch because the file is a copy/);
+    }
     assert.ok(!/\b(ignore|suppress|stay quiet|do not report|no finding)\b/i.test(text.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n')), 'no instruction to stay quiet');
   }
 });
@@ -2165,12 +2171,12 @@ test('the canon release-notes.mjs and its test (the list\'s P1 and P2) read clea
   }
 });
 
-test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob 8af90642; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
+test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob 9fba36e2; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
   for (const name of ['secret-scan.test.mjs', 'secret-gate.test.mjs', 'secret-gate.mjs', 'secret-gate-2.test.mjs', 'secret-gate-3.test.mjs', 'secret-gate-4.test.mjs', 'secret-gate-5.test.mjs', 'secret-scan-2.test.mjs', 'secret-scan-3.test.mjs']) {
     const blobs = CARRIER_DIRS.map((d) => gitBlobId(readText(`${d}/${name}`)));
     assert.equal(new Set(blobs).size, 1, `${name} differs between the three places: ${blobs.join(' ')}`);
   }
-  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('8af90642'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
+  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('9fba36e2'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
 });
 
 test('the public hooks say what the secret scan does NOT catch, including a token header with a scheme word: the answer to CoalMine LOW-1 -- the scan-limit sentence', () => {
@@ -2745,7 +2751,7 @@ const CHILD_ENV_PINS = [];
 // a count never falls because the census was made to read more as `ok`. 2026-12-04l (UMB4-192): the counts of four files moved UP, by 7 calls on the tree it was measured on (the map below is the tree's own reading, re-measured at each rebase): a key whose folder name the
 // file did not make (a parameter, a name destructured from an object, a name a helper returns) was read `ok` and is `unread`; the whole-question read above still finds nothing. 2026-12-06: `scripts/skeleton-check.test.mjs` moved UP by 1 (8 to 9), the one new call being the control that a workflow with no concurrency group is the whole reason a run over the shared room exits 1; its environment is `sandboxEnv`, as its neighbours' are. 2026-12-17: the overlay's `wave-run.test.mjs` moved UP by 1 (39 to 40), the one new call being the run whose slow test is read; its literal writes the five keys last, and it is `unread` because no `runWaves` call of that file is proved. 2026-12-23: the overlay's `configure.test.mjs` moved UP by 1 (5 to 6), the one new call being the `mkfifo` of the pipe rows, with the environment its neighbour `icacls` has. Why they stand, by file group:
 //   the scanner family (secret-gate and secret-scan tests, here and in the two templates): carried from the scanner canon and not changed here; their environments are built by
-//   gitEnv(), gateEnv() and childEnv(), and the last two write the caller's object after the keys. The gate test moved UP by 1 on 2026-12-23 (24 to 25, in all three copies): a real `git push` through the hook, under `gitEnv()`; and the copies test by 1 (1 to 2), its git calls through each stopped hook, under `sandboxEnv`; and by 2 in each of the two places the owed-tests test lives: its git call and its call of the command, each with an environment of named keys in the test's own folder;
+//   gitEnv(), gateEnv() and childEnv(), and the last two write the caller's object after the keys. The gate test moved UP by 1 on 2026-12-23 (24 to 25, in all three copies): a real `git push` through the hook, under `gitEnv()`; and the copies test by 1 (1 to 2), its git calls through each stopped hook, under `sandboxEnv`; and by 2 in each of the two places the owed-tests test lives: its git call and its call of the command, each with an environment of named keys in the test's own folder; and by 1, new, in the link checker's test: its one child, whose named keys in a folder of its own come after the caller's;
 //   decide-upload, prune-release-zips, release-notes and verify-release-shape: a childEnv that lets a case override a sandbox key it names in `allow`, refused at run time otherwise;
 //   every other file: an environment held in a name, built by a helper of the file, or spread, which is sandboxed by its own test and not by a shape the census proves.
 const CHILD_ENV_UNREAD = {
@@ -2771,6 +2777,7 @@ const CHILD_ENV_UNREAD = {
   'templates/overlay-coal-skill/scripts/verify-release-shape.test.mjs': 1,
   'templates/overlay-llm-deploy/scripts/post-deploy-check.test.mjs': 2,
   'templates/published-code/scripts/front-door-links.test.mjs': 9,
+  'templates/published-code/scripts/lib/link-check.test.mjs': 1,
   'templates/published-code/scripts/macos-legs.test.mjs': 1, // its one runner, for git and for the command: the five keys are its own folder
   'templates/published-code/scripts/owed-tests.test.mjs': 2,
   'templates/published-code/scripts/secret-gate.test.mjs': 25,

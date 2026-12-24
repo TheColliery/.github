@@ -82,6 +82,8 @@ export const SKELETON_FILES = {
     'scripts/lib/owed-tests.mjs', 'scripts/owed-tests.test.mjs', // which of its tests a hook still owes
     // UMB3-035 row C9 (16i): the outward links of the front doors, checked on change and weekly; the engine and its test are copied by blob.
     '.github/workflows/front-door-links.yml', 'scripts/front-door-links.mjs', 'scripts/lib/front-door-links.mjs', 'scripts/front-door-links.test.mjs', 'scripts/lib/read-text.cjs',
+    // the links that stay inside the repository; it reads with the outward checker's own reader and decoder, so it travels with them
+    '.github/workflows/link-check.yml', 'scripts/lib/link-check.mjs', 'scripts/lib/link-check.test.mjs',
   ],
   'private-working': [
     'LICENSE', 'NOTICE', '.gitignore', '.gitattributes',

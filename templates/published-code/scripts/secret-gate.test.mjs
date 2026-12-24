@@ -491,13 +491,15 @@ test('--commit scans the tree a commit would hold, and refuses when the staged f
     assert.deepEqual([r.code, /^FAIL SECRETS: the staged files changed while they were scanned/m.test(r.out)], [1, true], `${after}: ${r.out}${r.err}`);
   }
   assert.strictEqual(go('', '--commit').code, 0, 'the same files, staged before the run, pass');
+  // git cannot answer the last question: the commit is refused, by one line when nothing was found
+  const unanswered = () => { const r = run(dir, ['--commit'], '', { ...env, STAGE_AFTER: 'ls-tree', HOLD_INDEX: '1' }); fs.rmSync(path.join(dir, '.git', 'index.lock')); return r; };
+  const clean = unanswered();
+  assert.deepEqual([clean.code, clean.out.match(/^(?:FAIL|PASS) SECRETS: .{42}/gm)], [1, ['FAIL SECRETS: git could not say whether the staged files']], clean.out + clean.err);
   fs.writeFileSync(path.join(dir, 'late.txt'), `id ${KEY}\n`);
   git(dir, 'add', 'late.txt');
   const hit = go('', '--commit');
   assert.deepEqual([hit.code, /tree "late\.txt":1 /.test(hit.out)], [1, true], hit.out + hit.err);
-  // git cannot answer the last question: what was found is still named, beside a line that says so
-  const held = run(dir, ['--commit'], '', { ...env, STAGE_AFTER: 'ls-tree', HOLD_INDEX: '1' });
-  fs.rmSync(path.join(dir, '.git', 'index.lock'));
+  const held = unanswered(); // and what was found is still named, beside that line
   assert.deepEqual([held.code, /tree "late\.txt":1 /.test(held.out), /^FAIL SECRETS: git could not say whether the staged files are still those that were scanned/m.test(held.out)], [1, true, true], held.out + held.err);
   assert.strictEqual(run(dir, ['--commit', '--pre-push']).code, 64, 'one question at a time');
 });
