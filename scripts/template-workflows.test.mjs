@@ -2176,7 +2176,7 @@ test('the three places a secret-scan or secret-gate file lives hold the same byt
     const blobs = CARRIER_DIRS.map((d) => gitBlobId(readText(`${d}/${name}`)));
     assert.equal(new Set(blobs).size, 1, `${name} differs between the three places: ${blobs.join(' ')}`);
   }
-  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('55c613ba'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
+  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('4aad5b50'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
 });
 
 test('the public hooks say what the secret scan does NOT catch, including a token header with a scheme word: the answer to CoalMine LOW-1 -- the scan-limit sentence', () => {
