@@ -33,13 +33,14 @@ const STUB_CAP = "export const frontmatterField = (text, k) => { const m = new R
 const STUB_TRIM = "export const CLAUDE_AI_DESC_CAP = 200;\nexport const trimDescription = (d, cap) => d.slice(0, cap);\n";
 let n = 0;
 
-// a scratch repository: scripts/ with the script under test, plugin/skills/<name>/ with a SKILL.md and whatever `extra(dir)` adds
+// a scratch repository: scripts/ with the script under test, LICENSE and NOTICE at the root, plugin/skills/<name>/ with a SKILL.md and whatever `extra(dir)` adds
 function repo(skills, extra = () => {}) {
   const root = path.join(SANDBOX, 'r' + n++);
   fs.mkdirSync(path.join(root, 'scripts', 'lib'), { recursive: true });
   fs.copyFileSync(SCRIPT, path.join(root, 'scripts', 'build-claude-ai-zips.mjs'));
   fs.writeFileSync(path.join(root, 'scripts', 'lib', 'desc-cap.mjs'), STUB_CAP);
   fs.writeFileSync(path.join(root, 'scripts', 'lib', 'claude-ai-trim.mjs'), STUB_TRIM);
+  for (const f of ['LICENSE', 'NOTICE']) fs.writeFileSync(path.join(root, f), `the root's ${f}\n`);
   for (const name of skills) {
     const dir = path.join(root, 'plugin', 'skills', name);
     fs.mkdirSync(path.join(dir, 'references'), { recursive: true });
@@ -58,12 +59,30 @@ function stage(root, env = {}, nodeArgs = []) {
 const listAll = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? [path.join(dir, e.name), ...listAll(path.join(dir, e.name))] : [path.join(dir, e.name)]));
 const rel = (root, p) => path.relative(path.join(root, 'dist-claude-ai'), p).split(path.sep).join('/');
 
-test('control: a plain skill stages SKILL.md and its references, exit 0', () => {
+test('control: a plain skill stages SKILL.md, its references and the two licence files, exit 0', () => {
   const root = repo(['alpha']);
   const r = stage(root);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const files = listAll(path.join(root, 'dist-claude-ai')).filter((p) => fs.statSync(p).isFile()).map((p) => rel(root, p)).sort();
-  assert.deepEqual(files, ['alpha/SKILL.md', 'alpha/references/a.md']);
+  assert.deepEqual(files, ['alpha/LICENSE', 'alpha/NOTICE', 'alpha/SKILL.md', 'alpha/references/a.md']);
+});
+
+test('every staged skill holds the root\'s own LICENSE and NOTICE; where the root lacks one, or holds it empty or as no file, nothing is staged and the old stage stays, exit 1', () => {
+  const root = repo(['alpha', 'beta']);
+  assert.equal(stage(root).status, 0);
+  for (const s of ['alpha', 'beta']) for (const f of ['LICENSE', 'NOTICE']) assert.equal(fs.readFileSync(path.join(root, 'dist-claude-ai', s, f), 'utf8'), `the root's ${f}\n`, s + ' ' + f);
+  for (const f of ['LICENSE', 'NOTICE']) for (const [how, spoil] of Object.entries({ gone: () => {}, empty: (p) => fs.writeFileSync(p, ''), 'a folder': (p) => fs.mkdirSync(p) })) {
+    const bad = repo(['alpha']); fs.mkdirSync(path.join(bad, 'dist-claude-ai')); fs.rmSync(path.join(bad, f)); spoil(path.join(bad, f));
+    const r = stage(bad);
+    assert.deepEqual([r.status, r.stderr.trim(), fs.readdirSync(path.join(bad, 'dist-claude-ai'))], [1, `FAIL: the repository root has no ${f} (missing, empty or not a plain file); every skill ZIP carries the root's LICENSE and NOTICE, so nothing was staged.`, []], f + ' ' + how);
+  }
+});
+
+test('a skill with a LICENSE or a NOTICE of its own is staged when it is the root\'s, and refused by name when it says something else: neither text is dropped in silence', () => {
+  const root = repo(['alpha', 'beta'], (dir) => fs.writeFileSync(path.join(dir, 'NOTICE'), dir.endsWith('alpha') ? "the root's NOTICE\n" : 'another notice\n'));
+  const r = stage(root);
+  assert.deepEqual([r.status, r.stderr.trim()], [1, "FAIL beta: holds a NOTICE of its own that is not the repository root's: rename it (the root's goes into every ZIP under that name)"]);
+  assert.match(r.stdout, /^staged alpha /m);
 });
 
 // The staging copy read each file whole with no bound: a file of any size in a skill folder was read into memory by the build. The bound is a named number of ours (far above any file a skill ships),

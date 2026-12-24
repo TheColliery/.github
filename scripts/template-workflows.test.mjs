@@ -1280,10 +1280,30 @@ test('the Zip step builds <name>/SKILL.md at the top level of a real archive', {
   assert.ok(!r.stdout.includes('.hidden'), 'a top-level dotfile stays out, as before');
 });
 
+// the check step on one archive, for an event, beside the tag's own staging script (its text)
+const STAGER = fs.readFileSync(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'build-claude-ai-zips.mjs'), 'utf8');
+const zipCheck = (event, stager) => (entries) => inTemp('zip-check-', (dist) => {
+  fs.writeFileSync(path.join(dist, 'demo-skill.zip'), makeZip(entries));
+  fs.mkdirSync(path.join(dist, '..', 'scripts')); fs.writeFileSync(path.join(dist, '..', 'scripts', 'build-claude-ai-zips.mjs'), stager);
+}, `EVENT=${event}\n${stepRun('Check each ZIP holds its skill folder')}`);
+
+test('the ZIP check asks each archive for LICENSE and NOTICE by name; an older tag posted by hand, whose own script stages neither, keeps its bytes and is told; a pushed one is refused', { skip: !HAS_UNZIP && 'no unzip on this machine (CI has it)' }, () => {
+  const all = ['LICENSE', 'NOTICE', 'SKILL.md'].map((f) => ['demo-skill/' + f, 'x']); const OLD = 'export const older = true;\n';
+  for (const event of ['push', 'workflow_dispatch']) {
+    assert.equal(zipCheck(event, STAGER)(all).status, 0, event);
+    for (const [i, f] of ['LICENSE', 'NOTICE'].entries()) { const r = zipCheck(event, STAGER)(all.toSpliced(i, 1)); assert.equal(r.status, 1, event + ' ' + f); assert.match(r.stdout, new RegExp(`^::error::demo-skill\\.zip has no demo-skill/${f}$`, 'm')); }
+    // a name in another place is not the file
+    assert.equal(zipCheck(event, STAGER)([['demo-skill/references/LICENSE', 'x'], ...all.slice(1)]).status, 1, event);
+  }
+  let r = zipCheck('workflow_dispatch', OLD)(all.slice(2));
+  assert.deepEqual([r.status, /^::notice::this tag's own staging script puts no LICENSE and no NOTICE into its ZIPs/m.test(r.stdout)], [0, true], r.stdout + r.stderr);
+  r = zipCheck('push', OLD)(all.slice(2));
+  assert.deepEqual([r.status, /^::error::scripts\/build-claude-ai-zips\.mjs of this tag puts no LICENSE and no NOTICE into a ZIP/m.test(r.stdout)], [1, true], r.stdout + r.stderr);
+});
+
 test('the layout check passes a folder-rooted archive and fails one whose SKILL.md sits at the root or whose top level is another folder', { skip: !HAS_UNZIP && 'no unzip on this machine (CI has it)' }, () => {
-  const body = stepRun('Check each ZIP holds its skill folder');
-  const run = (entries, zipName = 'demo-skill.zip') => inTemp('zip-check-', (dist) => fs.writeFileSync(path.join(dist, zipName), makeZip(entries)), body);
-  let r = run([['demo-skill/', ''], ['demo-skill/SKILL.md', 'x'], ['demo-skill/references/', ''], ['demo-skill/references/a.md', 'a']]);
+  const run = zipCheck('push', STAGER); const licences = [['demo-skill/LICENSE', 'l'], ['demo-skill/NOTICE', 'n']];
+  let r = run([['demo-skill/', ''], ...licences, ['demo-skill/SKILL.md', 'x'], ['demo-skill/references/', ''], ['demo-skill/references/a.md', 'a']]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   r = run([['SKILL.md', 'x'], ['references/', ''], ['references/a.md', 'a']]);
   assert.equal(r.status, 1); assert.match(r.stdout + r.stderr, /demo-skill\.zip has an entry outside demo-skill\//);
