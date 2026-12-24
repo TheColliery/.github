@@ -2760,7 +2760,7 @@ const CHILD_ENV_UNREAD = {
   'scripts/gate-test-run.test.mjs': 9,
   'scripts/new-repo.test.mjs': 1,
   'scripts/overlay-entry-guards.test.mjs': 2,
-  'scripts/owed-tests.test.mjs': 2,
+  'scripts/owed-tests.test.mjs': 3, // the third starts the suite again with a home and a repository planted on purpose, both in its own folder
   'scripts/secret-gate.test.mjs': 26,
   'scripts/secret-scan-copies.test.mjs': 4,
   'scripts/secret-scan.test.mjs': 10,
@@ -2779,7 +2779,7 @@ const CHILD_ENV_UNREAD = {
   'templates/published-code/scripts/front-door-links.test.mjs': 9,
   'templates/published-code/scripts/lib/link-check.test.mjs': 1,
   'templates/published-code/scripts/macos-legs.test.mjs': 1, // its one runner, for git and for the command: the five keys are its own folder
-  'templates/published-code/scripts/owed-tests.test.mjs': 2,
+  'templates/published-code/scripts/owed-tests.test.mjs': 3, // the third starts the suite again with a home and a repository planted on purpose, both in its own folder
   'templates/published-code/scripts/secret-gate.test.mjs': 26,
   'templates/published-code/scripts/secret-scan.test.mjs': 10,
 };
