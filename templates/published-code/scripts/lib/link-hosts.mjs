@@ -9,6 +9,10 @@
 //   closed  this check does not ask it
 // A key is the host exactly as a URL parser writes it: lower case, and a port only where it is not the scheme's own. A subdomain is another host with a line of its own.
 // The check reads no robots file and changes no line here. A line is added or changed by whoever read the host, with the day of that reading.
+// WHAT A LINE DOES NOT SAY: a host is read for the paths linked on the day of its reading, and the check cannot tell a path nobody read. So a new link into a listed host, on a path that was not
+// read, goes to whoever keeps these readings first (in the house, its legal seat), before the link ships. The same reader reads each open line again when the host's robots file or terms are
+// known to have changed, and at the latest 90 days after its day; nothing here reminds anyone.
+// On a pull request the check uses the list of the branch the pull request goes into (the workflow), so a line added there opens its host only once it is merged.
 export const VERDICTS = ['open', 'own', 'api', 'closed'];
 export const LINK_HOSTS = new Map([
   ['agentskills.io', { verdict: 'open', read: '2026-12-24' }],

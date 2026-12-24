@@ -102,7 +102,7 @@ export function extractLinks(text, counter) {
   const out = [];
   const prose = proseLines(text), uses = new Map(); // a reference's name -> is every use of it a picture?
   const nameOf = (s) => s.trim().replace(/\s+/g, ' ').toLowerCase();
-  for (const { line } of prose) for (const m of line.matchAll(/(!?)\[([^[\]]*)\](?:\[([^[\]]*)\])?(?![(:])/g)) { const k = nameOf(m[3] || m[2]); uses.set(k, m[1] === '!' && uses.get(k) !== false); }
+  for (const { line } of prose) for (const m of line.matchAll(/(!?)\[([^[\]]*)\](?:\[([^[\]]*)\])?(?![(:])/g)) { const k = nameOf(m[3] || m[2]); uses.set(k, m[1] === '!' && !escaped(line, m.index) && uses.get(k) !== false); }
   for (const { raw, line, n } of prose) {
     // a markdown link or image destination, an autolink, an HTML href, and an address with no mark around it (a reference definition's among them)
     const images = [];
@@ -147,8 +147,11 @@ const markdownDest = (line, p) => {
     else if (line[e] === ')') { if (depth === 0) break; depth--; }
     e++;
   }
-  return { url: line.slice(s, e), end: e }; // an address that is only http:// or https:// is a link too, and a finding
+  return { url: line.slice(s, e), end: titleEnd(line, e, ')') }; // an address that is only http:// or https:// is a link too, and a finding
 };
+// The title behind an address, in its three forms (CommonMark, link titles), from the white space before it: its text is no place for a link. Read within one line; one that is not closed is no title.
+const TITLE = /[ \t]+(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\))[ \t]*/y;
+const titleEnd = (line, p, close) => { TITLE.lastIndex = p; const m = TITLE.exec(line); return m && (close ? line[TITLE.lastIndex] === close : TITLE.lastIndex === line.length) ? TITLE.lastIndex : p; };
 const HREF_DEST = /href=["'](https?:\/\/[^"']*)["']/y;
 // An address with no mark around it is a link too on GitHub: at the start of a line, or after a white space or one of `*_~(`, up to a white space or a `<`, without the punctuation that ends
 // the sentence, a closing parenthesis it did not open, or an entity at its end (GFM, extended autolinks). A reference definition's address is one of these.
@@ -195,7 +198,7 @@ export function linkUrls(line, counter, images) {
     } else if (p === address && /^https?:\/\//.test(line.slice(p, p + 8))) {
       let e = p;
       while (e < line.length && !/\s/.test(line[e])) e++;
-      hit = { url: line.slice(p, e), end: e };
+      hit = { url: line.slice(p, e), end: titleEnd(line, e) };
     } else if (line[p] === 'h') {
       HREF_DEST.lastIndex = p;
       const m = HREF_DEST.exec(line);
@@ -207,7 +210,7 @@ export function linkUrls(line, counter, images) {
         const from = p + 1 + prefix;
         let e = from;
         while (e < line.length && !isStop(line[e])) { e++; if (counter) counter.steps++; }
-        if (line[e] === '>') hit = { url: line.slice(p + 1, e), end: e + 1 };
+        if (line[e] === '>') hit = { url: line.slice(p + 1, e), end: p === address ? titleEnd(line, e + 1) : line.startsWith('](', p - 2) ? titleEnd(line, e + 1, ')') : e + 1 };
         else skipAutolinkUntil = e;
       }
     }
@@ -223,6 +226,9 @@ const NOT_ASKED = {
   closed: 'this check does not ask this host',
   route: 'the REST API has no answer for this kind of page',
   refused: 'the REST API does not answer for this page (HTTP 403)',
+  moved: 'the REST API names another address for this page (it has moved), and that one is not asked',
+  issue: 'the REST API says this number is an issue, not a pull request',
+  pull: 'the REST API says this number is a pull request, not an issue',
 };
 
 /** Follow the chain by hand: { status, finalUrl, hops } or { status: 0, error, finalUrl } when nothing answered. Never throws.
@@ -302,6 +308,7 @@ export const RESERVED_ROUTES = new Set(['about', 'account', 'advisories', 'apps'
 const REPO_PAGES = new Set(['actions', 'activity', 'branches', 'commits', 'forks', 'graphs', 'labels', 'milestones', 'network', 'pulls', 'pulse', 'releases', 'security', 'stargazers', 'tags', 'watchers']);
 const SWITCHED_PAGES = { discussions: 'has_discussions', issues: 'has_issues', wiki: 'has_wiki' };
 /** The REST route that answers for a github.com page, or null for a page the API has no twin for (a product page, one discussion, one wiki page, a compare view).
+ * A path with a tail its route does not cover (`/pull/5/files`, `/security/policy/x`) is another page, so it has no route: a page nobody was asked about is never a page that answers.
  * The page's query and fragment are not the page. A blob or a tree link asks the contents API at its ref: the ref is a query value, decoded once and then percent-encoded, so a plus sign in a
  * branch name reaches the API as %2B (a form decoder reads a bare + as a space) and a ref written with an encoded slash (release%2Fv1) stays one ref. A ref that holds a slash, written
  * plainly (feature/x), cannot be told from the start of the path: it is read as ref `feature` and path `x/...`, so the API answers 404 and the link is a finding: write such a ref encoded. */
@@ -324,38 +331,41 @@ export function apiRouteOf(url) {
     try { ref = encodeURIComponent(decodeURIComponent(a)); } catch { return null; }
     return `${repo}/contents${rest.map((s) => '/' + s).join('')}?ref=${ref}`;
   }
-  if ((page === 'issues' || page === 'pull') && /^[0-9]+$/.test(a ?? '')) return `${repo}/issues/${a}`;
+  if ((page === 'issues' || page === 'pull') && /^[0-9]+$/.test(a ?? '') && !rest.length) return `${repo}/issues/${a}`;
   if (page === 'commit' && /^[0-9a-f]{7,40}$/i.test(a ?? '') && !rest.length) return `${repo}/commits/${a}`;
   if (page === 'releases' && a === 'latest' && !rest.length) return `${repo}/releases/latest`;
   // a tag with no Release has a page there too, so the tag is what is asked
   if (page === 'releases' && a === 'tag' && rest.length) return `${repo}/git/ref/tags/${rest.join('/')}`;
   if (page === 'actions' && a === 'workflows' && rest.length) return rest.length === 1 || (rest.length === 2 && rest[1] === 'badge.svg') ? `${repo}/actions/workflows/${rest[0]}` : null;
-  if (page === 'security' && a === 'advisories' && /^GHSA(-[0-9a-z]{4}){3}$/i.test(rest[0] ?? '')) return `${repo}/security-advisories/${rest[0]}`;
+  if (page === 'security' && a === 'advisories' && rest.length === 1 && /^GHSA(-[0-9a-z]{4}){3}$/i.test(rest[0])) return `${repo}/security-advisories/${rest[0]}`;
   if (page === 'security' && a === 'advisories' && (!rest.length || rest.join() === 'new')) return repo;
-  if (page === 'issues' && a === 'new') return repo;
-  if ((page === 'network' && ['members', 'dependencies'].includes(a)) || (page === 'graphs' && a === 'contributors') || (page === 'security' && a === 'policy')) return repo;
+  if (page === 'issues' && a === 'new' && (!rest.length || rest.join() === 'choose')) return repo;
+  if (!rest.length && ((page === 'network' && ['members', 'dependencies'].includes(a)) || (page === 'graphs' && a === 'contributors') || (page === 'security' && a === 'policy'))) return repo;
   return !a && (REPO_PAGES.has(page) || Object.hasOwn(SWITCHED_PAGES, page)) ? repo : null;
 }
-/** Ask GitHub's REST API for a github.com page: the same result shape as probe. A 2xx, or a redirect the API gives for a repository that has moved (its page redirects too), is the page's answer;
- * a 404 is a page that is not there; a page its repository has switched off is an error; a rate limit is a 429; any other 403 says the API does not answer for this page to this caller, so the
- * page is not checked. Anything else keeps its status, a finding. THREE RAILS HOLD THE TOKEN: it goes to the one fixed API host, in a header and never in a URL, and no redirect is followed with
+/** Ask GitHub's REST API for a github.com page: the same result shape as probe. A 2xx is the page's answer;
+ * a 404 is a page that is not there; a page its repository has switched off is an error; a rate limit is a 429. Three answers are about something else than the page asked, so the page is not checked:
+ * any other 403 (the API does not answer for this page to this caller), a redirect (it has moved, and nothing is known of it where it went), and a number of the other kind (the API answers for an
+ * issue and for a pull request at one address, and says which it is; what the site does with such a link GitHub's documentation does not say, searched 2026-12-25). Anything else keeps its status, a finding. THREE RAILS HOLD THE TOKEN: it goes to the one fixed API host, in a header and never in a URL, and no redirect is followed with
  * it. With no token the same question is asked without one. A page only the token's owner can see answers here as it does for that owner: the workflow's own token sees its own repository only. */
 export async function viaApi(fetchFn, href, token, timeoutMs = DEFAULT_TIMEOUT_MS) {
   const route = apiRouteOf(href);
   if (!route) return { notAsked: NOT_ASKED.route, what: href, finalUrl: href, hops: 0 };
   const done = (o) => ({ finalUrl: href, hops: 0, ...o });
   const headers = { 'user-agent': USER_AGENT, accept: 'application/vnd.github+json', ...(token ? { authorization: `Bearer ${token}` } : {}) };
-  let r, repo = null;
+  let r, body = null;
   const [, , page] = new URL(href).pathname.split('/').filter(Boolean);
   const field = Object.hasOwn(SWITCHED_PAGES, page ?? '') && route.split('/').length === 4 ? SWITCHED_PAGES[page] : null;
+  const kind = route.includes('/issues/') ? page : null; // 'issues' or 'pull', as the link names it
   try {
     r = await fetchFn(API_HOST + route, { method: 'GET', redirect: 'manual', headers, signal: AbortSignal.timeout(timeoutMs) });
-    if (field && r.status === 200) repo = await r.json();
+    if ((field || kind) && r.status === 200) body = await r.json();
   } catch (e) { return done({ status: 0, error: errorName(e) }); }
   try { await r.body?.cancel(); } catch { /* the body is not the answer, or it was read */ }
-  if (repo && repo[field] === false) return done({ status: 404, error: `the repository has its ${page} switched off` });
-  if (r.status === 301 || r.status === 307 || r.status === 308) return done({ status: 200 });
-  if (r.status === 403) return r.headers.get('x-ratelimit-remaining') === '0' || r.headers.get('retry-after') ? done({ status: 429 }) : done({ notAsked: NOT_ASKED.refused, what: href });
+  if (field && body?.[field] === false) return done({ status: 404, error: `the repository has its ${page} switched off` });
+  if (kind && r.status === 200 && Boolean(body?.pull_request) !== (kind === 'pull')) return done({ notAsked: kind === 'pull' ? NOT_ASKED.issue : NOT_ASKED.pull, what: href, asked: true });
+  if (r.status === 301 || r.status === 307 || r.status === 308) return done({ notAsked: NOT_ASKED.moved, what: href, asked: true });
+  if (r.status === 403) return r.headers.get('x-ratelimit-remaining') === '0' || r.headers.get('retry-after') ? done({ status: 429 }) : done({ notAsked: NOT_ASKED.refused, what: href, asked: true });
   return done({ status: r.status });
 }
 
@@ -402,6 +412,6 @@ export async function checkFiles(files, { fetchFn = globalThis.fetch, timeoutMs 
       (link.image && hostTrouble ? warnings : findings).push({ file: name, line: link.line, url: link.url, message });
     }
   }
-  // a link nobody was asked about is not a fetch; one that was asked and led into a host that is not asked is
-  return { findings, warnings, notChecked, links, fetched: [...seen.values()].filter((r) => !r.hops ? !r.notAsked && !r.skippedHost : true).length, skipped };
+  // a link nobody was asked about is not a fetch; one that was asked and led into a host that is not asked is, and so is one whose answer was about something else
+  return { findings, warnings, notChecked, links, fetched: [...seen.values()].filter((r) => (!r.hops && !r.asked ? !r.notAsked && !r.skippedHost : true)).length, skipped };
 }
