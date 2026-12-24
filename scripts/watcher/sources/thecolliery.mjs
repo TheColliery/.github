@@ -4,6 +4,8 @@
 // Preferred sources, in order: a releases.atom feed or an RSS feed, a raw markdown changelog, an HTML changelog by its first headings; where a repository
 // buries its stable releases under alpha or nightly tags (Codex, Gemini CLI, Qwen Code), the npm registry's `latest` manifest, which only a stable publish moves. ignoreTitle drops
 // pre-release noise (nightly, alpha, SDK or desktop tags that share a repository with the platform itself).
+// SWITCHED OFF SINCE 2026-12-24, by `until: '2026-12-23'`: `github-changelog`, the one row of github.blog. No seat here has yet read that host's robots file whole, nor put its terms on record, and a host
+// is read by a machine only after both. The row stays, with its slot; it comes back, by deleting its `until`, when both are on record and leave the host open. github.com is another host.
 export default {
   instance: 'thecolliery',
   maxPerRun: 24,
@@ -38,7 +40,7 @@ export default {
     // BB-112 / Issues 39-42, main's ruling 2026-10-09: the Cloudflare surfaces THIS account runs (the watcher, the release mirror and the inbox Workers, KV, R2, Email Routing, Registrar, DNS), appended at the END so no earlier slot moves.
     // The status HISTORY by id (an incident that opened and closed between two hourly reads still shows), the per-product changelog feeds of the six products, and the four pages that size the Workers (Free plan limits and pricing, hashed from their .md form).
     // Not here, by the same ruling: the GitHub release feeds, the One Client feed and Workers AI belong to the commercial hub's list (kolwen.mjs).
-    { id: 'github-changelog', name: 'GitHub changelog', url: 'https://github.blog/changelog/feed/', kind: 'rss', everyHours: 2 },
+    { id: 'github-changelog', name: 'GitHub changelog', url: 'https://github.blog/changelog/feed/', kind: 'rss', everyHours: 2, until: '2026-12-23' },
     { id: 'coderabbit-changelog', name: 'CodeRabbit changelog', url: 'https://docs.coderabbit.ai/changelog.md', kind: 'raw', everyHours: 6 },
     { id: 'skillspector', name: 'NVIDIA SkillSpector releases', url: 'https://github.com/NVIDIA/SkillSpector/releases.atom', kind: 'atom', everyHours: 24, tier: 'cold' },
     { id: 'git-for-windows', name: 'Git for Windows releases', url: 'https://github.com/git-for-windows/git/releases.atom', kind: 'atom', everyHours: 24, tier: 'cold' },
