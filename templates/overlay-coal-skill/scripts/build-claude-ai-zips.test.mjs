@@ -248,7 +248,7 @@ test('M1 on a runner: two builds of the same tree at different times give byte-i
   const file = path.join(SANDBOX, 'built-alpha.zip');
   fs.writeFileSync(file, first);
   const entries = spawnSync('unzip', ['-Z1', file], { encoding: 'utf8', timeout: 15000, env: childEnv() }).stdout.split('\n').filter(Boolean);
-  assert.deepEqual(entries, ['alpha/SKILL.md', 'alpha/references/a.md'], 'sorted by byte value, no folder entries, no dotfile');
+  assert.deepEqual(entries, ['alpha/LICENSE', 'alpha/NOTICE', 'alpha/SKILL.md', 'alpha/references/a.md'], 'sorted by byte value, no folder entries, no dotfile');
 });
 
 // Two of that room's fixes hold for every room and join the canon (its third, a main-module guard, guards an
