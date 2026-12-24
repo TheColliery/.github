@@ -576,7 +576,7 @@ test('from 2026-12-24 on no instance reads cloudflare.com, github.blog, blog.git
   assert.strictEqual(off.length, 14, 'the rows are kept: ' + off.join(' '));
 });
 
-// Held by address, not by host: other rows of two of these hosts are read, so a host pattern would say too much. The number is the row's slot in the stagger.
+// Held by address, not by host: each is the house's decision for one row. The number is the row's slot in the stagger.
 test('from 2026-12-24 on four rows of the Kolwen list are not asked, by the cron or by cold-read, under any id, and each stays in its slot', async () => {
   const stopped = [[8, 'https://openai.com/news/rss.xml'], [9, 'https://status.openai.com/history.atom'], [17, 'https://openrouter.ai/blog/feed.xml'], [37, 'https://x.ai/news']];
   for (const file of INSTANCES) {
@@ -586,6 +586,164 @@ test('from 2026-12-24 on four rows of the Kolwen list are not asked, by the cron
       for (const s of sources.filter((x) => x.url === url)) assert.ok(!read.has(s) && s.tier !== 'cold', s.id + ' is still read');
     }
   }
+});
+
+// The owner's named exception for these six rows (card BB-915, 2026-12-24), held with its pace: a row that leaves the list, stops or is asked more often is red here.
+test('the six rows of card BB-915 are asked, each in its slot: the five terms pages once in seven days, the model list once a day -- by one request each', async () => {
+  const { sources } = await load('kolwen.mjs');
+  const asked = [[18, 'https://openrouter.ai/api/v1/models', 7], [101, 'https://openrouter.ai/terms', 1], [102, 'https://openrouter.ai/privacy', 1],
+    [103, 'https://openrouter.ai/data-processing-agreement', 1], [106, 'https://openai.com/policies/usage-policies/', 1], [107, 'https://openai.com/policies/services-agreement/', 1]];
+  assert.deepStrictEqual(sources.filter((s) => s.card).map((s) => [s.url, s.card]), asked.map(([, url]) => [url, 'BB-915']));
+  for (const [slot, url, perWeek] of asked) {
+    assert.strictEqual(sources[slot].url, url, 'slot ' + slot);
+    // two weeks, so the week's own seam is in it
+    const hours = Array.from({ length: 336 }, (_, h) => FROM_24 + h).filter((h) => pickRun(sources, h, 1e9).run.some((s) => s.url === url));
+    assert.strictEqual(hours.length, 2 * perWeek, url);
+    for (const h of hours) assert.strictEqual((h + slot) % (168 / perWeek), 0, url + ' keeps its slot');
+    assert.strictEqual(new Set(hours.map((h) => Math.floor(h / 24))).size, hours.length, url + ': never twice in a day');
+  }
+});
+
+// ---- a card row's bounds (the owner's named exception, never a passed check): the watcher holds them for such a row alone ----
+const CARD_U = 'https://example.invalid/terms'; const D0 = Date.UTC(2026, 11, 28); const HOURS = 3600000;
+const cardRow = (o = {}) => ({ id: 'tm', name: 'Terms', url: CARD_U, kind: 'raw', keyPattern: 'Updated: \\d+', everyHours: 24, card: 'BB-915', ...o });
+const PAGE = (date, text = 'words') => `<html><head><style>p{}</style><script>var a = "<p>no</p>";</script></head><body><h1>Terms</h1><p>Updated: ${date}</p><p>${text} &amp; <b>more</b></p></body></html>`;
+// every hour of `days` days from D0; `answer(day)` gives the page of that day. A plain row stands beside the card row.
+const cardWorld = (answer, o = {}, kv = fakeKv()) => {
+  const asked = []; const sent = []; const row = cardRow(o);
+  const config = { instance: 'kolwen', maxPerRun: 24, sources: [row, ...(o.beside ? [o.beside] : [])] }; delete row.beside;
+  const tick = async (n) => runOnce({ config, kv, now: D0 + n * HOURS, to: 't', from: 'f', send: async (m) => { sent.push(m); }, fetchFn: async (url, init) => { const day = Math.floor((D0 + n * HOURS) / 86400000) - Math.floor(D0 / 86400000); asked.push({ url, day, init }); const { status = 200, body = '', headers = {} } = answer(day, url); return new Response([304].includes(status) ? null : body, { status, headers }); } });
+  return { config, kv, asked, sent, tick, days: async (from, to) => { for (let n = from * 24; n < to * 24; n++) await tick(n); }, state: () => JSON.parse(kv.store.state).sources.tm, day: () => JSON.parse(kv.store['card-days']).tm };
+};
+
+test('a card row that is refused is named at the first refusal and asked no more, on that day or later, until `cleared` names the day it was held', async () => {
+  for (const status of [401, 402, 403, 429, 451, 400, 405, 406, 418]) {
+    const w = cardWorld(() => ({ status, body: 'no' })); await w.days(0, 4);
+    assert.deepStrictEqual(w.asked.map((a) => a.day), [0], 'HTTP ' + status);
+    assert.strictEqual(w.sent.length, 1);
+    assert.match(w.sent[0].subject, /1 held/); assert.ok(w.sent[0].text.includes(`Terms - HTTP ${status}, a refusal (${CARD_U})`), w.sent[0].text); assert.ok(w.sent[0].text.includes("cleared: '2026-12-28' on the row tm"));
+    const record = JSON.parse(w.sent[0].text.trim().split('\n').pop()); assert.deepStrictEqual([record.kind, record.id, record.error], ['failing', 'tm', `HTTP ${status}, a refusal`]);
+  }
+  const w = cardWorld((day) => (day === 0 ? { status: 403 } : { body: PAGE(1) })); await w.days(0, 2);
+  w.config.sources[0].cleared = '2026-12-27'; await w.days(2, 3); assert.strictEqual(w.asked.length, 1, 'another day clears nothing');
+  w.config.sources[0].cleared = '2026-12-28'; await w.days(3, 5);
+  assert.deepStrictEqual(w.asked.map((a) => a.day), [0, 3, 4], 'asked again after the named clearing, once a day'); assert.strictEqual(w.state().held, undefined);
+  const again = cardWorld(() => ({ status: 403 }), { cleared: '2026-12-28' }); await again.days(0, 4);
+  assert.deepStrictEqual(again.asked.map((a) => a.day), [0, 1], 'a clearing is for one hold: the next refusal holds again');
+});
+
+test('a card row that is challenged or redirected is held too: by the challenge header at any status, by a web page in place of a list, by a page without its line; no redirect is followed', async () => {
+  const C = { 'cf-mitigated': 'challenge' };
+  for (const [answer, o, why] of [[{ status: 403, headers: C }, {}, 'HTTP 403, a challenge'], [{ status: 503, headers: C }, {}, 'HTTP 503, a challenge'], [{ status: 200, headers: C, body: PAGE(1) }, {}, 'HTTP 200, a challenge'],
+    [{ body: '<html>prove you are human</html>' }, {}, 'HTTP 200, a page without the line this row looks for: read as a challenge'], [{ body: ' <!doctype html><p>wait</p>' }, { keyPattern: undefined }, 'HTTP 200, a web page where a list was expected: read as a challenge'],
+    [{ status: 301, headers: { location: 'https://example.invalid/new' } }, {}, 'HTTP 301, a redirect to https://example.invalid/new'], [{ status: 302 }, {}, 'HTTP 302, a redirect to no address'], [{ status: 308, headers: { location: '/n' } }, {}, 'HTTP 308, a redirect to /n']]) {
+    const w = cardWorld(() => answer, o); await w.days(0, 3);
+    assert.deepStrictEqual(w.asked.map((a) => [a.url, a.day, a.init.redirect]), [[CARD_U, 0, 'manual']], why);
+    assert.ok(w.sent[0]?.text.includes(`Terms - ${why} (`), why + ' / ' + w.sent[0]?.text);
+  }
+});
+
+test('an outage or a page that is gone holds no card row: it is asked at its next slot, one request a day, and is named in the digest at its first failure, once a spell', async () => {
+  for (const status of [404, 408, 410, 500, 503]) {
+    const w = cardWorld(() => ({ status })); await w.days(0, 4);
+    assert.deepStrictEqual(w.asked.map((a) => a.day), [0, 1, 2, 3], 'HTTP ' + status); assert.strictEqual(w.sent.length, 1);
+    assert.ok(w.sent[0].text.includes(`2026-12-28T`) && w.sent[0].text.includes(`Terms - HTTP ${status} at this read (${CARD_U})`), w.sent[0].text); assert.match(w.sent[0].subject, /1 failing/);
+  }
+  const back = cardWorld((day) => (day === 1 ? { body: PAGE(1) } : { status: 500 })); await back.days(0, 4);
+  assert.deepStrictEqual(back.sent.map((m) => /(\S+)T.*?\n[^]*at this read/.exec(m.text)?.[1]), ['2026-12-28', undefined, '2026-12-30'], 'an answer ends the spell: the next failure is named again, the one after it is not');
+  // an outage already counted by an older Worker, and never reported, is named at the next failure with its true count
+  const older = cardWorld(() => ({ status: 500 }), {}, fakeKv({ state: JSON.stringify({ v: 1, sources: { tm: { key: 'k', fails: 1, hist: 'f' } } }) })); await older.days(0, 2);
+  assert.strictEqual(older.sent.length, 1); assert.ok(older.sent[0].text.includes(`Terms - HTTP 500 for 2 runs in a row (${CARD_U})`), older.sent[0].text);
+});
+
+test('a weekly card row whose page is gone is named in the digest of the hour that first found it so, not two weeks later', async () => {
+  for (const status of [404, 410, 500]) {
+    const w = cardWorld((day) => (day < 7 ? { body: PAGE(1) } : { status }), { everyHours: 168 }); await w.days(0, 7); const base = w.sent.length; await w.days(7, 28);
+    const [first, ...later] = w.sent.slice(base);
+    assert.deepStrictEqual(w.asked.map((a) => a.day - w.asked[0].day), [0, 7, 14, 21]); assert.strictEqual(later.length, 0);
+    assert.ok(first.text.startsWith('kolwen change watcher, ' + new Date(D0 + w.asked[1].day * 24 * HOURS).toISOString().slice(0, 10)), first.text); assert.ok(first.text.includes(`Terms - HTTP ${status} at this read`));
+  }
+});
+
+test('a plain row keeps its own pace of reporting: three failures in a row, and never "at this read"', async () => {
+  const plain = { id: 'pl', name: 'Plain', url: 'https://example.invalid/plain', kind: 'raw', everyHours: 24 };
+  const w = cardWorld((day, url) => (url === CARD_U ? { body: PAGE(1) } : { status: 500 }), { beside: plain }); await w.days(0, 4);
+  const said = w.sent.map((m) => m.text).filter((t) => t.includes('Failing')); assert.strictEqual(said.length, 1); assert.match(said[0], /2026-12-30T[^]*Plain - HTTP 500 for 3 runs in a row/);
+});
+
+test('a card row is asked once a day whatever a second run, a dead run or a failing store does, and a day that cannot be written is a day not asked', async () => {
+  const w = cardWorld(() => ({ body: PAGE(1) }), { everyHours: 24 });
+  const slot = Array.from({ length: 24 }, (_, n) => n).find((n) => isDue({ everyHours: 24 }, 0, D0 / HOURS + n));
+  await w.tick(slot); await w.tick(slot); assert.strictEqual(w.asked.length, 1, 'the same hour twice');
+  const dead = cardWorld(() => { throw new Error('cut'); }); await dead.tick(slot); await dead.tick(slot); assert.strictEqual(dead.asked.length, 1);
+  const kv = fakeKv(); const seen = []; kv.put = async () => { throw new Error('KV down'); };
+  const down = cardWorld(() => { seen.push(1); return { body: PAGE(1) }; }, {}, kv); await assert.rejects(down.tick(slot)); assert.strictEqual(seen.length, 0);
+});
+
+test('two runs that overlap report one hold between them', async () => {
+  const kv = fakeKv(); const mails = []; let second;
+  const w = cardWorld(() => ({ status: 403 }), {}, kv); const config = w.config;
+  const slot = Array.from({ length: 24 }, (_, n) => n).find((n) => isDue({ everyHours: 24 }, 0, D0 / HOURS + n));
+  const go = (runId, fetchFn) => runOnce({ config, kv, now: D0 + slot * HOURS, to: 't', from: 'f', runId, send: async (m) => { mails.push(m); }, fetchFn });
+  const first = await go('one', async () => { if (!second) { second = true; delete kv.store['card-days']; await go('two', async () => new Response('', { status: 403 })); } return new Response('', { status: 403 }); });
+  assert.strictEqual(mails.length, 1); assert.strictEqual(w.state().held.day, '2026-12-28'); assert.deepStrictEqual([first.held, first.changed, first.errors], [1, 0, 0], 'the run line counts a hold');
+});
+
+test('of a card row the state keeps the hash and the day and nothing else, no validator is kept or sent, and a state of the older form reads as the same page', async () => {
+  const headers = { etag: '"e1"', 'last-modified': 'Mon, 28 Dec 2026 00:00:00 GMT' };
+  const w = cardWorld(() => ({ body: PAGE(1), headers })); await w.days(0, 2);
+  assert.deepStrictEqual(Object.keys(w.state()), ['key']); assert.match(w.state().key, /^[0-9a-f]{64}$/); assert.strictEqual(w.day(), '2026-12-29');
+  assert.deepStrictEqual(Object.keys(w.kv.store).sort(), ['card-days', 'digest:last', 'state']);
+  assert.strictEqual(w.kv.writes.filter((k) => k === 'state').length, 1, 'a day with no news writes the day alone');
+  assert.ok(w.asked.every((a) => Object.keys(a.init.headers).join() === 'user-agent'));
+  const older = fakeKv({ state: JSON.stringify({ v: 1, sources: { tm: { key: 'Updated: 1', title: 'Updated: 1', link: '', etag: '"e0"', lastModified: 'x', seen: ['Updated: 1'] } } }) });
+  const o = cardWorld(() => ({ body: PAGE(1), headers }), {}, older); await o.days(0, 1);
+  assert.deepStrictEqual([o.sent.length, Object.keys(o.state()), Object.keys(o.asked[0].init.headers)], [0, ['key'], ['user-agent']]);
+  const late = cardWorld(() => ({ body: PAGE(1) }), {}, fakeKv({ state: JSON.stringify({ v: 1, sources: { another: { key: 'k' } } }) })); await late.days(0, 1);
+  assert.deepStrictEqual([late.sent.length, Object.keys(late.state())], [0, ['key']], 'a card row that joins a list already running is baselined silently');
+  const broken = cardWorld(() => ({ status: 500 }), {}, fakeKv({ state: JSON.stringify({ v: 1, sources: { tm: { key: 'k', title: 't', etag: '"e0"' } } }) })); await broken.days(0, 1);
+  assert.deepStrictEqual(broken.state(), { key: 'k', fails: 1, hist: 'f', rep: true }, 'a failed read drops the older form too');
+});
+
+// a page that counts what is asked of it: each letter read, each search, each cut is one step
+const countedPage = (text) => { let steps = 0; const page = new Proxy(Object(text), { get: (t, k) => { const v = text[k]; if (typeof k === 'string' && k !== 'length') steps++; return typeof v === 'function' ? v.bind(text) : v; } }); return { page, steps: () => steps }; };
+test('the words of a page are taken out a run at a time: the work grows with its tags, never with its letters (a cron run has 10 ms of CPU)', async () => {
+  const { pageText, PAGE_TEXT_CAP } = await import('./watcher.mjs');
+  const page = (letters) => '<html><script>var a = 1;</script>' + ('<p>' + 'word '.repeat(letters / 5) + '</p>').repeat(20) + '</html>';
+  const [small, large] = [100, 3000].map((n) => { const c = countedPage(page(n)); const got = pageText(c.page); return { ...got, steps: c.steps(), tags: page(n).split('<').length - 1 }; });
+  assert.strictEqual(small.steps, large.steps, 'thirty times the letters, the same steps'); assert.ok(large.steps <= 6 * large.tags + 10, `${large.steps} steps for ${large.tags} tags`);
+  assert.deepStrictEqual([large.cut, large.text.length > 50000, large.text.length <= PAGE_TEXT_CAP], [false, true, true]);
+  const flat = countedPage('x '.repeat(100000)); assert.strictEqual(pageText(flat.page).cut, true); assert.ok(flat.steps() < 20, `a page with no tag: ${flat.steps()} steps`);
+});
+
+test('a run of words is read to the same place a letter-by-letter reading stops at, so the text and its cut are the same', async () => {
+  const { pageText } = await import('./watcher.mjs');
+  // at a cap of 8 the reading stops at the 17th letter, whatever stands there: spaces that fold, an escape cut in two, a tag
+  for (const [body, text, cut] of [['<p>' + ' '.repeat(12) + 'abcdefghij</p>', 'abcd', true], ['<b>12345678901234567</b>', '12345678', true], ['<p>a          &amp;&amp;&amp;</p>', 'a &', true], ['<b>1234567890123456</b>', '12345678', true], ['12345678901234567890', '12345678', true], ['<b>1234</b>', '1234', false]]) assert.deepStrictEqual(pageText(body, 8), { text, cut }, body);
+});
+
+test('a change on a card row puts the page\'s new text, capped and marked line by line, into the digest from the one request; a plain row\'s change carries no text', async () => {
+  const { PAGE_TEXT_CAP, pageText } = await import('./watcher.mjs');
+  const plain = { id: 'pl', name: 'Plain', url: 'https://example.invalid/plain', kind: 'raw', keyPattern: 'Updated: \\d+', everyHours: 24 };
+  const w = cardWorld((day) => ({ body: PAGE(day + 1, CHANGE_LIST_MARK + ' new words') }), { beside: plain }); await w.days(0, 1); const base = w.sent.length; await w.days(1, 2);
+  assert.strictEqual(w.asked.filter((a) => a.url === CARD_U && a.day === 1).length, 1, 'one request on the day of the change');
+  const mails = w.sent.slice(base).map((m) => m.text); const card = mails.find((t) => t.includes('Terms: the page changed')); const other = mails.find((t) => t.includes('Plain: '));
+  assert.ok(card.includes('Terms: the page changed, it now says "Updated: 2"'));
+  assert.ok(card.includes(`Text of Terms (${CARD_U}), for the legal seat:\n| Terms\n| Updated: 2\n| (mark) new words & more\n`), card);
+  assert.strictEqual(card.split(CHANGE_LIST_MARK).length, 2, 'a page cannot write a second change list');
+  assert.ok(!other.includes('Text of') && !other.includes('| '));
+  assert.deepStrictEqual(Object.keys(w.state()), ['key']);
+  const long = cardWorld((day) => ({ body: PAGE(day + 1, 'x'.repeat(PAGE_TEXT_CAP - 5)) }), { bodyCap: 81920 }); await long.days(0, 2);
+  const text = long.sent.at(-1).text; assert.ok(text.includes(`for the legal seat, its first ${PAGE_TEXT_CAP} characters:`)); assert.strictEqual([...text.matchAll(/^\| (.*)$/gm)].map((m) => m[1]).join('\n').length, PAGE_TEXT_CAP);
+  assert.deepStrictEqual(pageText('{"a":"1 < 2"}\n{"b":2}'), { text: '{"a":"1 < 2"}\n{"b":2}', cut: false }); assert.deepStrictEqual(pageText('<p>a&#99999999;</p>'), { text: 'a&#99999999;', cut: false }); assert.deepStrictEqual(pageText('<p>a</p><script>b'), { text: 'a', cut: true });
+});
+
+test('validateConfig: a week is the longest clock, and a card row is a raw page of the cron, asked at most daily, whose `cleared` is a day', () => {
+  const bad = (o) => validateConfig({ instance: 'kolwen', maxPerRun: 5, sources: [cardRow(o)] });
+  for (const o of [{}, { everyHours: 168 }, { cleared: '2026-12-28' }]) assert.strictEqual(bad(o), null);
+  assert.match(bad({ everyHours: 169 }), /1-168/); assert.match(bad({ everyHours: 23 }), /at most once a day/); assert.match(bad({ everyHours: undefined }), /at most once a day/);
+  assert.match(bad({ card: 'yes' }), /BB-<number>/); assert.match(bad({ kind: 'headings', keyPattern: undefined }), /raw page/); assert.match(bad({ tier: 'cold' }), /cron alone/);
+  assert.match(bad({ cleared: 'today' }), /cleared/); assert.match(bad({ card: undefined, cleared: '2026-12-28' }), /cleared/);
 });
 
 // UMB2-014 added GitHub's six label feeds; UMB4-230 cut them (the owner's rule, ANTENNA.md section 5): each answered 301 to the unfiltered feed at blog.github.com/changelog/feed/ on 2026-12-06, and the big row's own URL answers the same 301 (a body byte for byte the one `github-changelog` reads, 10 entries over 26.8 hours, the busiest 2-hour burst 3), so seven rows read one body.
@@ -1583,9 +1741,9 @@ test('the bound those words state is the code\'s: a slug stays recalled through 
   }
 });
 // UMB4-383 (the owner 2026-12-20): the provider legal pages sit at the slots they were appended at (76 on), so a later append moves none of them and re-pins
-// nothing here; read once a day. A row keys on the page's own date (or, where the page has none and
+// nothing here; read once a day, a card row once a week. A row keys on the page's own date (or, where the page has none and
 // two reads were byte-equal, a hash of the page; the GitHub site policy on its commit feed), so a new date is ONE change and a page that only re-renders is quiet.
-test('kolwen.mjs, UMB4-383: the provider legal pages sit at slots 76 on, daily; a moved date is one change, a re-render around the same date is quiet, a date past 64 KB is read -- RED before UMB4-383', async () => {
+test('kolwen.mjs, UMB4-383: the provider legal pages sit at slots 76 on, daily or, on a card, weekly; a moved date is one change, a re-render around the same date is quiet, a date past 64 KB is read -- RED before UMB4-383', async () => {
   const c = await load('kolwen.mjs');
   const want = ['terms-anthropic-consumer', 'terms-anthropic-commercial', 'terms-anthropic-aup', 'terms-anthropic-credit', 'terms-anthropic-directory-terms', 'terms-anthropic-directory-policy', 'terms-claude-code-legal', 'terms-resend-aup', 'terms-cloudflare', 'terms-cloudflare-devplatform', 'terms-mega', 'terms-coderabbit', 'terms-paddle-seller', 'terms-paddle-refund', 'terms-paddle-buyer', 'terms-paddle-prohibited', 'terms-runpod', 'terms-fourcorners', 'terms-google-apis', 'terms-google-antigravity', 'terms-gemini-api', 'terms-google-one', 'terms-cursor-aup', 'terms-groq', 'terms-nvidia-api-trial', 'terms-openrouter', 'terms-openrouter-privacy', 'terms-openrouter-dpa', 'terms-sealion', 'terms-gemma', 'terms-openai-usage', 'terms-openai-services', 'terms-thaillm', 'terms-github-site-policy'];
   assert.deepStrictEqual(idsOf(c).slice(76, 76 + want.length), want);
@@ -1594,26 +1752,26 @@ test('kolwen.mjs, UMB4-383: the provider legal pages sit at slots 76 on, daily; 
   const { BODY_CAP_MAX } = await import('./watcher.mjs');
   for (const id of want) {
     const s = byId[id];
-    assert.strictEqual(s.everyHours, 24, id);
+    assert.strictEqual(s.everyHours, s.card ? 168 : 24, id);
     assert.ok(id === 'terms-github-site-policy' ? s.kind === 'atom' : s.kind === 'raw', id + ' kind');
     if (s.bodyCap !== undefined) assert.ok(s.bodyCap > BODY_CAP && s.bodyCap <= BODY_CAP_MAX, id + ' bodyCap inside the ceiling');
   }
   for (const gone of ['policies.google.com/terms', 'dev.meta.ai/', 'openai.com/policies/business-terms']) assert.ok(!c.sources.some((s) => s.url.includes(gone)), gone + ' is left out (no date in reach, or a redirect to another row)');
   assert.strictEqual(validateConfig(c), null);
 
-  // end to end through a real row: baseline, a re-render with the same date, then a new date
+  // end to end through a real row (a card row, so a read a day): baseline, a re-render with the same date, then a new date
   const row = byId['terms-openrouter'];
   const page = (noise, date) => '<html><head>' + 'x'.repeat(47000) + noise + '</head><body><h1>Terms of Service</h1><p><em>Last Updated: ' + date + '</em></p><p>Welcome.</p></body></html>';
   const kv = fakeKv(); const { sent, send } = counted();
   const config = { instance: 'kolwen', maxPerRun: 5, sources: [{ ...row, everyHours: 1 }] };
-  const run = (n, noise, date) => runWith({ kv, routes: { [row.url]: { body: page(noise, date) } }, send, now: DT0 + n * HOUR, config });
+  const run = (n, noise, date) => runWith({ kv, routes: { [row.url]: { body: page(noise, date) } }, send, now: DT0 + n * 24 * HOUR, config });
   await run(0, 'build-a', 'August 31, 2026');
   const base = sent.length;
   await run(1, 'build-b', 'August 31, 2026');
   assert.strictEqual(sent.length, base, 'a re-render around the same date is quiet');
   await run(2, 'build-c', 'September 9, 2026');
   assert.strictEqual(sent.length, base + 1, 'a new date is one change');
-  assert.ok(sent.at(-1).text.includes('Last Updated: August 31, 2026 -> Last Updated: September 9, 2026'), sent.at(-1).text);
+  assert.ok(sent.at(-1).text.includes('the page changed, it now says "Last Updated: September 9, 2026"'), sent.at(-1).text);
 
   // a date that stands past the default 64 KB is read through the row's own bodyCap
   const one = byId['terms-google-one'];

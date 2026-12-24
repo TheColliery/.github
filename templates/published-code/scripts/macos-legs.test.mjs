@@ -56,17 +56,29 @@ test('a version moves with a manifest in any folder or a CHANGELOG heading, and 
   const file = (name, before, after) => ({ name, before, after });
   const v = (version, more = {}) => JSON.stringify({ name: 'x', version, ...more });
   const list = (version) => JSON.stringify({ metadata: { version: '1.0.0' }, plugins: [{ name: 'x', version }] });
+  const plugins = (...all) => JSON.stringify({ plugins: all.map(([name, version]) => ({ name, version })) });
+  const BOM = String.fromCharCode(0xfeff);
   const moves = (f) => movedIn([f]).length;
   for (const f of [file('package.json', v('1.0.0'), v('1.0.1')), file('plugin/.claude-plugin/plugin.json', v('1.0.0'), v('1.1.0')), file('.claude-plugin/marketplace.json', list('1.0.0'), list('1.0.1')),
     file('package.json', null, v('0.1.0')), file('package.json', v('1.0.0'), null), file('package.json', v('1.0.0'), '{ broken'), file('CHANGELOG.md', '## [1.0.0] - 2026-01-01\n', '## [1.1.0] - 2026-02-01\n\n## [1.0.0] - 2026-01-01\n'),
     file('package.json', '{"version":"1.0.0","metadata":{"version":"2.0.0"}}', '{"version":"2.0.0","metadata":{"version":"1.0.0"}}'),
     // a repository of two packages: the name stands before the version, and the same number under another name is another version
     file('CHANGELOG.md', '## [py 1.0.0]\n', '## [py 1.0.1]\n'), file('CHANGELOG.md', '## [py 0.0.1]\n', '## [npm 0.0.2]\n\n## [py 0.0.1]\n'), file('CHANGELOG.md', '## [py 1.0.0]\n', '## [npm 1.0.0]\n'),
+    file('CHANGELOG.md', '## [my-pkg 1.0.0]\n', '## [my-pkg 1.1.0]\n'), file('CHANGELOG.md', '## my_pkg v1.0.0\n', '## my_pkg v1.1.0\n'), file('CHANGELOG.md', '## [Py 1.0.0]\n', '## [Py 1.1.0]\n'), // a hyphen, an underscore, a capital
+    file('CHANGELOG.md', '## [my-pkg 1.0.0]\n', '## [my_pkg 1.0.0]\n'), file('CHANGELOG.md', '## V1.0.0\n', '## V1.1.0\n'),
     file('CHANGELOG.md', ' ## [1.0.0]\n', ' ## [1.0.1]\n'), file('CHANGELOG.md', '', '   ## [py 1.0.0]\n'), // up to three spaces before it, and it is a heading still
-    file('package.json', '{"a/b":{"version":"1.0.0"},"a":{"b":{"version":"2.0.0"}}}', '{"a/b":{"version":"2.0.0"},"a":{"b":{"version":"1.0.0"}}}')]) assert.equal(moves(f), 1, JSON.stringify(f));
+    file('package.json', '{"a/b":{"version":"1.0.0"},"a":{"b":{"version":"2.0.0"}}}', '{"a/b":{"version":"2.0.0"},"a":{"b":{"version":"1.0.0"}}}'),
+    // a heading as Markdown reads it: more spaces or a tab after the marks, and a byte order mark before the first line
+    file('CHANGELOG.md', '##  [1.0.0]\n', '##  [1.1.0]\n'), file('CHANGELOG.md', '##\t[1.0.0]\n', '##\t[1.1.0]\n'), file('CHANGELOG.md', BOM + '## [1.0.0]\n', BOM + '## [1.1.0]\n'),
+    // two plugins of one marketplace that exchange their places and their versions: each has another version
+    file('.claude-plugin/marketplace.json', plugins(['a', '1.0.0'], ['b', '2.0.0']), plugins(['b', '1.0.0'], ['a', '2.0.0']))]) assert.equal(moves(f), 1, JSON.stringify(f));
   for (const f of [file('package.json', v('1.0.0'), v('1.0.0', { description: 'new' })), file('package.json', null, '{"private":true}'), file('CHANGELOG.md', '## [Unreleased]\n\n## [1.0.0]\n', '## [Unreleased]\n\n- a line\n\n## [1.0.0]\n'),
     file('package.json', '{"version":"1.0.0","metadata":{"version":"2.0.0"}}', '{"metadata":{"version":"2.0.0"},"version":"1.0.0"}'), file('CHANGELOG.md', '## [1.1.0]\n\n## [1.0.0]\n', '## [1.0.0]\n\n## [1.1.0]\n'),
-    file('CHANGELOG.md', '## [py 1.0.0]\n', '## [py 1.0.0]\n\n- a line\n'), file('CHANGELOG.md', '', '    ## [1.0.0]\n')]) assert.equal(moves(f), 0, JSON.stringify(f));
+    file('CHANGELOG.md', '## [py 1.0.0]\n', '## [py 1.0.0]\n\n- a line\n'), file('CHANGELOG.md', '', '    ## [1.0.0]\n'),
+    // a name with a mark no package here has (a dot, a scope) is not read, two words are no name, and a byte order mark alone moves nothing
+    file('CHANGELOG.md', '## [@a/b 1.0.0]\n', '## [@a/b 1.1.0]\n'), file('CHANGELOG.md', '## [a.b 1.0.0]\n', '## [a.b 1.1.0]\n'), file('CHANGELOG.md', '## since the 1.0.0\n', '## since the 1.1.0\n'), file('CHANGELOG.md', '## [1.0.0]\n', BOM + '## [1.0.0]\n'),
+    // no heading: nothing between the marks and the number, or a line break
+    file('CHANGELOG.md', '##1.0.0\n', '##1.1.0\n'), file('CHANGELOG.md', '##\n1.0.0\n', '##\n1.1.0\n')]) assert.equal(moves(f), 0, JSON.stringify(f));
 });
 
 test('a change to a file of the gate itself is a reason to wait, with no version in it', () => {

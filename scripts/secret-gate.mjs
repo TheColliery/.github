@@ -284,6 +284,7 @@ function movedRemotes(remotes) {
   return moved;
 }
 
+const LIST_INDEX = ['ls-files', '-s', '-z', '--full-name', '--', ':/']; // the whole index with its names from the top: started in a subfolder, git lists that folder alone without ":/"
 async function main() {
   const prePush = args.includes('--pre-push');
   const valueOf = (flag) => (args.find((a) => a.startsWith(flag)) || '').slice(flag.length);
@@ -295,7 +296,7 @@ async function main() {
   const oddPaths = [];
   try {
     if (args.includes('--commit')) tree = gitIn(['write-tree']).trim();
-    const listing = gitIn(tree ? ['ls-tree', '-r', '-z', '--full-tree', tree] : ['ls-files', '-s', '-z'], { buffer: true });
+    const listing = gitIn(tree ? ['ls-tree', '-r', '-z', '--full-tree', tree] : LIST_INDEX, { buffer: true });
     tracked = [];
     for (let s = 0; s < listing.length;) {
       let e = listing.indexOf(0, s);
@@ -314,7 +315,7 @@ async function main() {
       let head = '';
       try { head = gitIn(['rev-parse', '--verify', '--quiet', 'HEAD']); } catch (e) { if (!e || e.status !== 1) throw e; }
       if (head) {
-        console.log('FAIL SECRETS: git lists no tracked file, and this repository has a commit; the scan did NOT run');
+        console.log('FAIL SECRETS: the index is empty (git lists no tracked file), and this repository has a commit; the scan did NOT run. If something emptied the index, "git reset" fills it again from the last commit and leaves your files as they are: run it, stage your change again, then run this again');
         process.exitCode = 1;
         return;
       }
@@ -461,7 +462,6 @@ async function main() {
   let wholeNote = '';
   if (prePush) {
     try {
-      if (process.stdin.isTTY) throw new Error('stdin is a terminal');
       // The hook passes --remote=<git's first hook argument>: the remote NAME, or the URL when the push target has no name. Only a configured remote name narrows the range (see rangeArgs); any other
       // value is a bare URL, which has no tracking refs of its own, so a new branch or an unheld remote sha is read whole (the scanner's bareUrl option). So is a push to a
       // remote whose tracking refs were fetched from another address than this push goes to. An empty value is no value.
@@ -478,7 +478,10 @@ async function main() {
         else bareUrl = true;
       } else if (pushUrl) bareUrl = true; // a place no name was given for
       else if (moved.length) { bareUrl = true; apart = `the address of ${esc(moved[0])} was changed after its tracking refs were fetched`; } // by hand every remote counts, so each must speak for its place
-      const stdin = fs.readFileSync(0, 'utf8');
+      if (process.stdin.isTTY) throw new Error('stdin is a terminal');
+      // read as a stream: to look at process.stdin makes the pipe non-blocking, and a read of descriptor 0 then fails on a list longer than the pipe holds at once
+      let stdin = '';
+      for await (const part of process.stdin.setEncoding('utf8')) stdin += part;
       const r = scan.scanPushed(stdin, gitIn, { remote, bareUrl });
       const whole = wholeHistoryRefs(scan, stdin, remote, bareUrl);
       let refusedWhole = false; // a hit under a ref read whole refuses the push
@@ -543,7 +546,7 @@ async function main() {
 // is the old entry removed, by its exact bytes (mode 0 in --index-info), and the index read back again; the success line follows. A name already staged, or one that
 // differs from a staged name or folder only by letter case (one file on Windows and macOS), is refused before git is asked. Every refusal before (3) changes nothing.
 function readIndexEntries() {
-  const listing = gitIn(['ls-files', '-s', '-z'], { buffer: true });
+  const listing = gitIn(LIST_INDEX, { buffer: true });
   const out = [];
   for (let s = 0; s < listing.length;) {
     let e = listing.indexOf(0, s);

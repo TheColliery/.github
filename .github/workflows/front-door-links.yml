@@ -4,6 +4,7 @@ name: front-door-links
 # This is the org repository's own copy of templates/published-code/.github/workflows/front-door-links.yml: the same engine, run on the org's
 # front doors, which are the org README, the landing (profile/README.md) and the org-default community files under .github/. The engine fails
 # loud on a 404, a page that no longer answers, a redirect that drops the page a deep link names, and a "publishing soon" note beside a live page.
+# It asks only the hosts scripts/lib/link-hosts.mjs lists as read; a link into any other is a NOTE line, not checked, and never fails the run.
 # An image whose host times out, answers a server error, answers 408 (its own request timeout) or rate limits is a WARN line and a ::warning annotation that does not fail the run (27d, 27e).
 # Before any warning the engine prints one ::notice titled front-door-links-count with both counts, which the weekly org-health-watch reads (28a).
 on:
@@ -20,6 +21,7 @@ on:
       - '.github/SUPPORT.md'
       - 'scripts/front-door-links.mjs'
       - 'scripts/lib/front-door-links.mjs'
+      - 'scripts/lib/link-hosts.mjs'
       - 'scripts/lib/read-text.cjs'
       - '.github/workflows/front-door-links.yml'
   pull_request:
@@ -35,6 +37,7 @@ on:
       - '.github/SUPPORT.md'
       - 'scripts/front-door-links.mjs'
       - 'scripts/lib/front-door-links.mjs'
+      - 'scripts/lib/link-hosts.mjs'
       - 'scripts/lib/read-text.cjs'
       - '.github/workflows/front-door-links.yml'
   schedule:
@@ -70,8 +73,8 @@ jobs:
           node-version: 22
       # The front doors that exist here, the same list the paths: filters above name. An empty list is a failure, never a green run that read nothing.
       - name: Front-door links answer at the page they name
-        # The workflow's own token, read-only, for ONE use: a github.com repository link whose anonymous answer stays 5xx (GitHub's incident of 2026-11-09 left anonymous requests at 504 and
-        # authenticated ones unaffected) is asked of the REST API instead. A 504 that persists there too stays a finding.
+        # The workflow's own token, read-only, for ONE use: a github.com link is answered by GitHub's REST API and never by its page, and the API allows a caller with no token only a few
+        # requests an hour. The checker sends it to that one API host, in a header, and follows no redirect with it.
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |

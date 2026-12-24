@@ -5,19 +5,19 @@ One Cloudflare Cron Worker per Cloudflare account (owner ruling BB-28, UMB-445).
 | Instance | List | Watches |
 | --- | --- | --- |
 | TheColliery | `sources/thecolliery.mjs` | every AI agent platform the Coal* skills support, GitHub's own changelog, CodeRabbit's changelog and Claude's product-wide changelog, and the open-source forge's toolchain (Node.js security, Git for Windows, the MCP specification, GitBook, SkillSpector); the sources a machine updates itself carry `tier: 'cold'` and are read by hand |
-| Kolwen | `sources/kolwen.mjs` (the LLM chief deploys it) | the commercial hub's beat: the whole Cloudflare family (status, changelog, limits and pricing pages), the model vendors and the open-weight organisations (rows from `LLMWorks/warehouse/antenna-beat-2026-10.md`), the Paddle and Supabase changelogs, the Claude builder blog, the Groq status watch, and the providers' legal pages (each keyed on the page's own "Last updated" or "Effective" date, once a day, so a change to a provider's terms is an event) |
+| Kolwen | `sources/kolwen.mjs` (the LLM chief deploys it) | the commercial hub's beat: the whole Cloudflare family (status, changelog, limits and pricing pages), the model vendors and the open-weight organisations (rows from `LLMWorks/warehouse/antenna-beat-2026-10.md`), the Paddle and Supabase changelogs, the Claude builder blog, the Groq status watch, and the providers' legal pages, so a change to a provider's terms is an event: most are keyed on the page's own "Last updated" or "Effective" date; `terms-google-antigravity` and `terms-nvidia-api-trial` have no `keyPattern` and are keyed on a hash of the page, as `terms-cloudflare` was (it is not asked since 2026-12-24); GitHub's site policy is read from its commit feed. They are asked once a day, but for the five terms rows of a card, asked once a week (Card rows, below) |
 
 A new website joins as ONE data row in the instance's list, appended at the END (the order is the stagger). The busiest hour of the week stays under `maxPerRun` and the Free plan's 50 subrequests: a test prints the worst hour and holds it near the mean. A feed URL appears once across both lists. A source count is never written here: `watcher.test.mjs` fails on a number of sources in this file or in a registry's header, so it cannot drift again (16m's README said 41 and 63 against a live 37 and 64).
 
 ## What one run does
 
 1. Picks the sources due this hour: a source with `everyHours: n` is due when `(hour + its index in the list) % n === 0`, so a list spreads over the hours by construction.
-2. Fetches each with a User-Agent that names TheColliery and `https://thecolliery.org`, sending the stored `ETag` / `Last-Modified`; reads at most 64 KB of a body.
-3. Compares the newest entry's key with the stored state. State is one KV key, written only when something changed.
+2. Fetches each with a User-Agent that names TheColliery and `https://thecolliery.org`, sending the stored `ETag` / `Last-Modified` (a card row sends none); reads at most 64 KB of a body.
+3. Compares the newest entry's key with the stored state. State is one KV key (`state`), written only when something changed; the last day of each card row is a second (`card-days`).
 4. When anything changed, sends ONE digest email for the run through the `send_email` binding, and keeps the last digest in KV (`digest:last`).
    The digest ends with a machine-readable change list for the zone editors (one JSON line per reported source under a marker line, also in `digest:last.changes`): its shape, the registry, the sizing for hundreds of sources and the push-intake design are in [ANTENNA.md](./ANTENNA.md).
 
-A source that fails three runs in a row, or four times within its last eight runs (a source that answers every other hour), is reported once per trouble spell; the spell ends after three answered runs. A feed that mints a new entry id on every render but shows the same title at the same link is quiet. A feed whose newest entries are all ignored (`ignoreTitle`) is quiet, not an error; an entry the reader cannot name is one. The first read after a page's `bodyCap` or `keyPattern` changes can report that page as changed once, although the page did not move: its key is made from another part of it.
+A source that fails three runs in a row, or four times within its last eight runs (a source that answers every other hour), is reported once per trouble spell; the spell ends after three answered runs. A card row is reported at its first failure (Card rows, below). A feed that mints a new entry id on every render but shows the same title at the same link is quiet. A feed whose newest entries are all ignored (`ignoreTitle`) is quiet, not an error; an entry the reader cannot name is one. The first read after a page's `bodyCap` or `keyPattern` changes can report that page as changed once, although the page did not move: its key is made from another part of it.
 
 ## Source kinds
 
@@ -27,6 +27,17 @@ A source that fails three runs in a row, or four times within its last eight run
 | `raw` | a markdown or text file, or an npm `latest` manifest | a hash of the first 64 KB (the first `bodyCap` bytes when the source sets one), or, with a `keyPattern`, the first match of the pattern. With no `keyPattern`, a change past those bytes is not seen, and the digest says so wherever it names a page that is longer |
 | `headings` | an HTML changelog page | its first three headings |
 | `incidents` | a Statuspage v2 `incidents.json` (the history, not the unresolved list) | the ids of its five newest incidents by `created_at`: a new incident moves the key even when it opened and closed between two reads, an update to a known one moves nothing |
+
+### Card rows
+
+A row with `card: 'BB-<number>'` is a page read under the owner's named exception, which is not a passed check. Today: five terms pages, once a week each, and one public model list, once a day. The watcher holds these bounds for such a row alone:
+
+- **One request a read, and one a UTC day,** whatever the answer. The day is written to KV (`card-days`) before the request, so a run that dies or runs twice asks no second time; two runs that overlap to the second could. No redirect is followed.
+- **What is kept.** A hash and the day, and no `ETag` or `Last-Modified`. A terms row's hash is made of the date line the page shows, so a page that changes its words and not its date is not seen; the model list's is made of its first 64 KB.
+- **A change** puts the page's new text into the digest, up to 60,000 characters, from the request that found the change. That mail, and the copy of the last digest in `digest:last`, are the text's only homes.
+- **A refusal, a challenge or a redirect holds the row.** The digest names it at the first one, and the row is asked no more. Any 4xx but 404, 408 and 410 is a refusal. A challenge is an answer with `cf-mitigated: challenge`, a web page in place of the list, or a page without its date line.
+- **Trouble is no refusal.** A 404, a 408, a 410, any 5xx or no answer at all holds nothing: the digest names the row at its first failure, once until the page answers again, and the row is asked at its next slot. So a challenge that answers 5xx without the `cf-mitigated` header is read as an outage, and is asked again, one request a slot.
+- **To ask a held row again,** once the owner has been told and has answered, put `cleared: '<the day it was held>'` on the row and deploy. The digest prints that line. It clears that one hold: a later refusal holds the row again.
 
 No credential rides this Worker. A source that needs one is a gap to report, never an entry.
 
@@ -44,6 +55,8 @@ The payload finds the KV namespace `<name>-state` (creates it only with `--creat
 | --- | --- | --- |
 | `thecolliery` | `node scripts/watcher/deploy-payload.mjs thecolliery --from antenna-coal@thecolliery.org` | TheColliery |
 | `kolwen` | `node scripts/watcher/deploy-payload.mjs kolwen --from antenna-llm@kolwen.com` | Kolwen |
+
+**The day a card row is first deployed.** `card-days` starts empty, so a page that the running Worker already asked that UTC day can be asked once more. To avoid it, read the running Worker's list first. If it asks none of the card pages, any hour is right. If it asks one, deploy after 00:00 UTC and before that page's slot, or remove the row from the running list one UTC day earlier.
 
 `--server` names the MCP server that runs the payload: `claude-ai` (the default, the claude.ai Cloudflare connector) or `cloudflare-api` (the Cloudflare API MCP server). The connector refuses a multipart body built as a string, so the payload hands it a `FormData`: one part for the metadata and one for each module, each with its content type (the shape of the deploys of 2026-12-21 and 2026-12-24). The other server gets the string-built body with its Content-Type in `headers`, as before; that shape is held by a test and was not run again on the server since. A missing `<name>-state` KV namespace is created only with `--create-kv`; without it the payload answers "nothing written", so a run on the wrong account or under a drifted name cannot mint a second, empty state store.
 
