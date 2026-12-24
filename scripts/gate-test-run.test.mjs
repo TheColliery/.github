@@ -163,10 +163,10 @@ test('a file that fails for a skip with no reason leaves no count: the count of 
   assert.equal(counts()['skips.test.mjs'][1], 2);
 });
 
-test('both git hooks run the suite through the runner, and still name every test file twice (the roster)', () => {
+test('both git hooks run the suite through the runner', () => {
   for (const h of ['pre-commit', 'pre-push']) {
     const t = fs.readFileSync(path.join(ROOT, '.githooks', h), 'utf8');
-    assert.match(t, /^OWED_TESTS_ONLY=1 node scripts\/gate-test-run\.mjs scripts\/verify-landing\.test\.mjs/m, h);
+    assert.match(t, /^OWED_TESTS_ONLY=1 node scripts\/gate-test-run\.mjs \$tests \|\| exit 1$/m, h);
     assert.doesNotMatch(t, /^node --test /m, h + ': no bare node --test left');
   }
 });

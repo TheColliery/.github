@@ -71,6 +71,7 @@ export const SKELETON_FILES = {
     '.github/workflows/dependabot-auto-merge.yml', '.github/workflows/markdownlint.yml',
     '.github/workflows/scorecard.yml',
     '.github/workflows/coverage.yml', '.github/scripts/lcov-to-cobertura.mjs',
+    'scripts/macos-legs.mjs', 'scripts/lib/macos-legs.mjs', 'scripts/macos-legs.test.mjs', // ci.yml asks it which pull requests wait for the macOS leg
     '.github/ISSUE_TEMPLATE/bug-report.yml', '.github/ISSUE_TEMPLATE/config.yml',
     '.github/PULL_REQUEST_TEMPLATE.md',
     'ACCESSIBILITY.md', // GitHub's Accessibility tab; an org default (ORG_DEFAULT_FILES), so a live room without one inherits it
