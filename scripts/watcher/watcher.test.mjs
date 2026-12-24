@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { sandboxEnv } from '../lib/sandbox-env.mjs';
 import {
-  USER_AGENT, BODY_CAP, CHANGE_LIST_MARK, parseFeed, headingsKey, rawKey, incidentsKey, keyFor, isDue, pickRun, fetchSource, buildDigest, runOnce, validateConfig,
+  USER_AGENT, BODY_CAP, CHANGE_LIST_MARK, parseFeed, headingsKey, rawKey, incidentsKey, keyFor, isDue, datedOut, pickRun, fetchSource, buildDigest, runOnce, validateConfig,
 } from './watcher.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -564,7 +564,7 @@ test('no instance list names one URL twice (a second row for a feed is a second 
 });
 
 const FROM_24 = Date.parse('2026-12-24T00:00:00Z') / 3600000;
-const readInAWeek = (sources) => new Set(Array.from({ length: 24 * 7 }, (_, h) => pickRun(sources, FROM_24 + h, 1e9).run).flat());
+const readInAWeek = (sources, from = FROM_24) => new Set(Array.from({ length: 24 * 7 }, (_, h) => pickRun(sources, from + h, 1e9).run).flat());
 test('from 2026-12-24 on no instance reads cloudflare.com, github.blog, blog.github.com (that feed answers there) or a host under one of the three, by the cron or by cold-read, and each such row stays in its list', async () => {
   const off = [];
   for (const file of INSTANCES) {
@@ -586,6 +586,27 @@ test('from 2026-12-24 on four rows of the Kolwen list are not asked, by the cron
       for (const s of sources.filter((x) => x.url === url)) assert.ok(!read.has(s) && s.tier !== 'cold', s.id + ' is still read');
     }
   }
+});
+
+// The rule behind the rows above, read from the house's own list of hosts, so a host the list closes later turns the rows that still ask it red. A row on a host with no line is not judged here yet.
+const FROM_25 = FROM_24 + 24;
+const heldRows = (sources, hosts) => { const read = readInAWeek(sources, FROM_25); return sources.filter((s) => (read.has(s) || (s.tier === 'cold' && !datedOut(s, FROM_25 * 3600000))) && !s.card && ['api', 'closed'].includes(hosts.get(new URL(s.url).host)?.verdict)).map((s) => s.id); };
+test('no instance asks a host that scripts/lib/link-hosts.mjs calls api or closed: no row the cron or cold-read can still reach names one, unless it carries the owner\'s card', async () => {
+  const { LINK_HOSTS } = await import('../lib/link-hosts.mjs');
+  for (const file of INSTANCES) assert.deepStrictEqual(heldRows((await load(file)).sources, LINK_HOSTS), [], file);
+  // the rule itself, on planted rows
+  const row = (more) => [{ id: 'x', name: 'X', url: 'https://github.com/a/b/releases.atom', kind: 'atom', everyHours: 24, ...more }];
+  for (const more of [{}, { tier: 'cold' }, { until: '2026-12-31' }, { tier: 'cold', until: '2026-12-31' }, { url: 'https://docs.github.com/en' }]) assert.deepStrictEqual(heldRows(row(more), LINK_HOSTS), ['x'], JSON.stringify(more));
+  for (const more of [{ until: '2026-12-24' }, { tier: 'cold', until: '2026-12-24' }, { card: 'BB-915' }, { url: 'https://curl.se/x' }, { url: 'https://no-line.example.invalid/x' }]) assert.deepStrictEqual(heldRows(row(more), LINK_HOSTS), [], JSON.stringify(more));
+});
+test('from 2026-12-25 on every row of github.com and the row terms-thaillm are not asked, by the cron or by cold-read, and each stays in its list', async () => {
+  const off = {};
+  for (const file of INSTANCES) {
+    const { sources } = await load(file); const rows = sources.filter((s) => new URL(s.url).host === 'github.com' || s.id === 'terms-thaillm');
+    for (const s of rows) assert.strictEqual(s.until, '2026-12-24', s.id);
+    off[file] = rows.length;
+  }
+  assert.deepStrictEqual(off, { 'kolwen.mjs': 10, 'thecolliery.mjs': 19 }, 'the rows are kept');
 });
 
 // The owner's named exception for these six rows (card BB-915, 2026-12-24), held with its pace: a row that leaves the list, stops or is asked more often is red here.
