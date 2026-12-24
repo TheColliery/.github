@@ -576,9 +576,11 @@ test('from 2026-12-24 on no instance reads cloudflare.com, github.blog, blog.git
   assert.strictEqual(off.length, 14, 'the rows are kept: ' + off.join(' '));
 });
 
-// Held by address, not by host: other rows of two of these hosts are read, so a host pattern would say too much. The number is the row's slot in the stagger.
-test('from 2026-12-24 on four rows of the Kolwen list are not asked, by the cron or by cold-read, under any id, and each stays in its slot', async () => {
-  const stopped = [[8, 'https://openai.com/news/rss.xml'], [9, 'https://status.openai.com/history.atom'], [17, 'https://openrouter.ai/blog/feed.xml'], [37, 'https://x.ai/news']];
+// Held by address, not by host: each is the house's decision for one row. The number is the row's slot in the stagger.
+test('from 2026-12-24 on ten rows of the Kolwen list are not asked, by the cron or by cold-read, under any id, and each stays in its slot', async () => {
+  const stopped = [[8, 'https://openai.com/news/rss.xml'], [9, 'https://status.openai.com/history.atom'], [17, 'https://openrouter.ai/blog/feed.xml'], [37, 'https://x.ai/news'],
+    [18, 'https://openrouter.ai/api/v1/models'], [101, 'https://openrouter.ai/terms'], [102, 'https://openrouter.ai/privacy'],
+    [103, 'https://openrouter.ai/data-processing-agreement'], [106, 'https://openai.com/policies/usage-policies/'], [107, 'https://openai.com/policies/services-agreement/']];
   for (const file of INSTANCES) {
     const { sources } = await load(file); const read = readInAWeek(sources);
     for (const [slot, url] of stopped) {
