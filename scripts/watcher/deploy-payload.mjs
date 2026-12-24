@@ -63,7 +63,8 @@ export function buildPayload({ files, name, from, to = null, cron = '17 * * * *'
     let codes = null; // of a failed read
     try {
       const cur = await cloudflare.request({ method: 'GET', path: acct + '/workers/scripts/' + NAME + '/settings' });
-      if (cur && cur.success !== false) bound = (((cur.result || {}).bindings || []).find(x => x.name === 'EMAIL' && x.type === 'send_email' && x.destination_address) || {}).destination_address || null;
+      const list = ((cur || {}).result || {}).bindings;
+      if (Array.isArray(list) && cur.success !== false) bound = (list.find(x => x.name === 'EMAIL' && x.type === 'send_email' && x.destination_address) || {}).destination_address || null;
       else codes = ((cur || {}).errors || []).map(e => e && e.code);
       // a client that throws names the code in a field, or at the head of its text (the form the tests stand in for; no real one is on record). Any other form writes nothing, and --to is the way on
     } catch (e) { codes = [(e && e.code) ?? (/^Cloudflare API error: (\\d+)\\b/.exec(String(e && e.message || e)) || [])[1]]; }

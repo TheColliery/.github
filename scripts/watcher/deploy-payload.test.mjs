@@ -364,7 +364,9 @@ test('a settings read that fails for any reason but "no such Worker" writes noth
   const answers = (...errors) => () => ({ success: false, status: 400, errors, result: null }); const throws = (message, more = {}) => () => { throw Object.assign(new Error(message), more); };
   const quoted = `the binding to ${OTHER} is unreadable`;
   for (const [fail, codes] of [
-    [throws('Cloudflare API error: 10000: ' + quoted), ['10000']], [throws(quoted), []], [answers({ code: 7003, message: quoted }), ['7003']], [answers({ message: quoted }), []], [answers({ code: quoted }), []], [() => null, []],
+    [throws('Cloudflare API error: 10000: ' + quoted), ['10000']], [throws(quoted), []], [answers({ code: 7003, message: quoted }), ['7003']], [answers({ message: quoted }), []], [answers({ code: quoted }), []], [() => null, []], [() => ({ success: false, errors: [{ code: 7003 }], result: { bindings: boundTo(OTHER) } }), ['7003']],
+    // no failure and no list of bindings: nothing was read, so it is not a Worker without a destination
+    [() => ({}), []], [() => ({ success: true, result: null }), []], [() => ({ success: true, result: {} }), []],
     // the number 10007 in a text is not the code: a wrong first deploy replaces the running destination by the account's one verified address
     [answers({ code: 7003, message: 'request 10007 timed out' }), ['7003']], [throws('request 10007 timed out'), []], [throws('Cloudflare API error: 7003: request 10007 timed out'), ['7003']],
     [throws('Cloudflare API error: 10007: no such Worker', { code: 7003 }), ['7003']], [answers({ code: 10007 }, { code: 10000 }), ['10007', '10000']],
