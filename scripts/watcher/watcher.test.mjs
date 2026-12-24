@@ -577,15 +577,27 @@ test('from 2026-12-24 on no instance reads cloudflare.com, github.blog, blog.git
 });
 
 // Held by address, not by host: each is the house's decision for one row. The number is the row's slot in the stagger.
-test('from 2026-12-24 on ten rows of the Kolwen list are not asked, by the cron or by cold-read, under any id, and each stays in its slot', async () => {
-  const stopped = [[8, 'https://openai.com/news/rss.xml'], [9, 'https://status.openai.com/history.atom'], [17, 'https://openrouter.ai/blog/feed.xml'], [37, 'https://x.ai/news'],
-    [18, 'https://openrouter.ai/api/v1/models'], [101, 'https://openrouter.ai/terms'], [102, 'https://openrouter.ai/privacy'],
-    [103, 'https://openrouter.ai/data-processing-agreement'], [106, 'https://openai.com/policies/usage-policies/'], [107, 'https://openai.com/policies/services-agreement/']];
+test('from 2026-12-24 on four rows of the Kolwen list are not asked, by the cron or by cold-read, under any id, and each stays in its slot', async () => {
+  const stopped = [[8, 'https://openai.com/news/rss.xml'], [9, 'https://status.openai.com/history.atom'], [17, 'https://openrouter.ai/blog/feed.xml'], [37, 'https://x.ai/news']];
   for (const file of INSTANCES) {
     const { sources } = await load(file); const read = readInAWeek(sources);
     for (const [slot, url] of stopped) {
       if (file === 'kolwen.mjs') assert.strictEqual(sources[slot].url, url, 'slot ' + slot);
       for (const s of sources.filter((x) => x.url === url)) assert.ok(!read.has(s) && s.tier !== 'cold', s.id + ' is still read');
+    }
+  }
+});
+
+// The owner's named exception for these six rows (card BB-915, 2026-12-24), held with its pace: a row that leaves the list, stops or is asked more often is red here.
+test('the six rows of card BB-915 are asked: the five terms pages once a day, the model list four times, each in its slot', async () => {
+  const { sources } = await load('kolwen.mjs');
+  const asked = [[18, 'https://openrouter.ai/api/v1/models', 4], [101, 'https://openrouter.ai/terms', 1], [102, 'https://openrouter.ai/privacy', 1],
+    [103, 'https://openrouter.ai/data-processing-agreement', 1], [106, 'https://openai.com/policies/usage-policies/', 1], [107, 'https://openai.com/policies/services-agreement/', 1]];
+  for (const [slot, url, perDay] of asked) {
+    assert.strictEqual(sources[slot].url, url, 'slot ' + slot);
+    for (let day = 0; day < 7; day++) {
+      const hours = Array.from({ length: 24 }, (_, h) => FROM_24 + day * 24 + h).filter((h) => pickRun(sources, h, 1e9).run.some((s) => s.url === url));
+      assert.strictEqual(hours.length, perDay, url + ', day ' + day);
     }
   }
 });
