@@ -36,8 +36,9 @@ const uploadOf = (fake) => fake.calls.find((c) => c.method === 'PUT' && /\/worke
 // the upload's parts by name, { type, filename, text }, read from a FormData or cut out of the string-built body
 const partsOf = async (fake) => {
   const put = uploadOf(fake);
-  if (put.body instanceof FormData) return Object.fromEntries(await Promise.all([...put.body].map(async ([name, v]) => [name, { type: v.type, filename: v.name, text: await v.text() }])));
-  return Object.fromEntries(put.body.split('--' + /boundary=(.+)$/.exec(put.contentType)[1]).filter((p) => /name="/.test(p)).map((p) => {
+  const byName = (parts) => { assert.strictEqual(new Set(parts.map(([name]) => name)).size, parts.length, 'two parts of one name'); return Object.fromEntries(parts); };
+  if (put.body instanceof FormData) return byName(await Promise.all([...put.body].map(async ([name, v]) => [name, { type: v.type, filename: v.name, text: await v.text() }])));
+  return byName(put.body.split('--' + /boundary=(.+)$/.exec(put.contentType)[1]).filter((p) => /name="/.test(p)).map((p) => {
     const cut = p.indexOf('\r\n\r\n'); const head = p.slice(0, cut);
     return [/name="([^"]+)"/.exec(head)[1], { type: /Content-Type: (.+)/.exec(head)[1].trim(), filename: /filename="([^"]+)"/.exec(head)?.[1], text: p.slice(cut + 4).replace(/\r\n$/, '') }];
   }));
@@ -359,25 +360,48 @@ test('a running Worker whose destination is no longer verified writes nothing, a
   assert.ok(!JSON.stringify(out).includes('example.invalid'), 'no address is returned');
 });
 
-test('a settings read that fails for any reason but "no such Worker" writes nothing, whether the server throws or answers success false', async () => {
-  const throws = () => { throw new Error('Cloudflare API error: 10000: temporarily unavailable'); };
-  // a page that says "not found" is not the API's answer that no such Worker exists (code 10007)
-  const gateway = () => { throw new Error('404 page not found, request 1000712'); };
-  for (const fail of [throws, gateway, () => ({ success: false, status: 403, errors: [{ code: 10000, message: 'Authentication error' }], result: null })]) {
-    const fake = fakeCloudflare({ running: boundTo(ADDRESS) }); const real = fake.cloudflare.request;
+test('a settings read that fails for any reason but "no such Worker" writes nothing and answers with the codes alone, never the provider\'s text', async () => {
+  const answers = (...errors) => () => ({ success: false, status: 400, errors, result: null }); const throws = (message, more = {}) => () => { throw Object.assign(new Error(message), more); };
+  const quoted = `the binding to ${OTHER} is unreadable`;
+  for (const [fail, codes] of [
+    [throws('Cloudflare API error: 10000: ' + quoted), ['10000']], [throws(quoted), []], [answers({ code: 7003, message: quoted }), ['7003']], [answers({ message: quoted }), []], [answers({ code: quoted }), []], [() => null, []],
+    // the number 10007 in a text is not the code: a wrong first deploy replaces the running destination by the account's one verified address
+    [answers({ code: 7003, message: 'request 10007 timed out' }), ['7003']], [throws('request 10007 timed out'), []], [throws('Cloudflare API error: 7003: request 10007 timed out'), ['7003']],
+    [throws('Cloudflare API error: 10007: no such Worker', { code: 7003 }), ['7003']], [answers({ code: 10007 }, { code: 10000 }), ['10007', '10000']],
+  ]) {
+    const fake = fakeCloudflare({ running: boundTo(OTHER) }); const real = fake.cloudflare.request;
     fake.cloudflare.request = async (o) => (o.path.endsWith('/settings') ? fail() : real(o));
     const out = await runPayload(buildPayload({ files: FILES, ...ARGS, createKv: true }), fake);
-    assert.strictEqual(out.stage, 'the running Worker\'s settings could not be read, nothing written');
-    assert.match(out.error, /10000|page not found/);
+    delete out.blobs;
+    assert.deepStrictEqual(out, { stage: 'the running Worker\'s settings could not be read, nothing written', codes });
     assert.deepStrictEqual(writes(fake.calls), []);
   }
 });
 
+test('with --to no settings are read before the upload, so a Worker whose settings cannot be read is deployed again by naming the destination', async () => {
+  const fake = fakeCloudflare({ addresses: TWO, running: boundTo(OTHER) }); const real = fake.cloudflare.request;
+  fake.cloudflare.request = async (o) => { if (o.path.endsWith('/settings') && !uploadOf(fake)) throw new Error('settings were read'); return real(o); };
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS, createKv: true, to: ADDRESS }), fake);
+  assert.strictEqual(out.upload?.ok, true, out.stage);
+  assert.strictEqual(await destOf(fake), ADDRESS);
+});
+
+test('of two send_email bindings the one named EMAIL is kept, whichever comes first', async () => {
+  const two = [{ name: 'ALERTS', type: 'send_email', destination_address: ADDRESS }, ...boundTo(OTHER)];
+  for (const running of [two, two.toReversed()]) {
+    const fake = fakeCloudflare({ addresses: TWO, running });
+    await runPayload(buildPayload({ files: FILES, ...ARGS, createKv: true }), fake);
+    assert.strictEqual(await destOf(fake), OTHER);
+  }
+});
+
 test('an upload that is refused or throws with the destination in its text answers without the address -- RED before 24l', async () => {
-  const text = `binding EMAIL: ${OTHER} is not allowed`;
-  for (const refuse of [() => ({ success: false, status: 400, errors: [{ code: 3, message: text }] }), () => { throw new Error('Cloudflare API error: ' + text); }]) {
-    const fake = fakeCloudflare({ addresses: TWO, running: boundTo(OTHER) }); const real = fake.cloudflare.request;
-    fake.cloudflare.request = async (o) => (o.method === 'PUT' && o.path.endsWith('/demo-change-watcher') ? refuse() : real(o));
+  const lower = 'second+fixture@example.invalid', Spelt = 'Second+Fixture@Example.invalid'; const text = `binding EMAIL: ${lower} is not allowed`; // Spelt: the account's record has capitals, the refusal has none
+  const answers = async () => ({ success: false, status: 400, errors: [{ code: 3, message: text }] });
+  const throws = () => { throw new Error('Cloudflare API error: ' + text); }; // before there is a promise
+  for (const [refuse, email] of [[answers, lower], [answers, Spelt], [async () => throws(), lower], [throws, lower]]) {
+    const fake = fakeCloudflare({ addresses: [TWO[0], { email, verified: VERIFIED }], running: boundTo(lower) }); const real = fake.cloudflare.request;
+    fake.cloudflare.request = (o) => (o.method === 'PUT' && o.path.endsWith('/demo-change-watcher') ? refuse() : real(o));
     const out = await runPayload(buildPayload({ files: FILES, ...ARGS, createKv: true }), fake);
     assert.strictEqual(out.upload.ok, false);
     assert.match(out.upload.errors[0].message, /binding EMAIL: <destination> is not allowed/);

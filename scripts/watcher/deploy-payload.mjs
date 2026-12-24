@@ -57,17 +57,18 @@ export function buildPayload({ files, name, from, to = null, cron = '17 * * * *'
   const mismatch = Object.keys(expected).filter(k => blobs[k] !== expected[k]);
   if (mismatch.length) return { stage: 'blob mismatch, nothing written', mismatch, blobs };
   const acct = '/accounts/' + accountId;
-  // no --to: a redeploy keeps the destination of the Worker it replaces, read from that Worker's own send_email binding; a first deploy has none
+  // no --to: a redeploy keeps the destination of the Worker it replaces, read from that Worker's own EMAIL binding; a first deploy has none
   let bound = null;
   if (TO === null) {
-    let failed = null;
+    let codes = null; // of a failed read
     try {
       const cur = await cloudflare.request({ method: 'GET', path: acct + '/workers/scripts/' + NAME + '/settings' });
-      if (!cur || cur.success === false) failed = JSON.stringify((cur || {}).errors || 'no answer');
-      else bound = (((cur.result || {}).bindings || []).find(x => x.type === 'send_email' && x.destination_address) || {}).destination_address || null;
-    } catch (e) { failed = String(e && e.message || e); }
-    // only the API's own code for "no such Worker" means a first deploy
-    if (failed !== null && !/\\b10007\\b/.test(failed)) return { stage: "the running Worker's settings could not be read, nothing written", error: failed.slice(0, 160), blobs };
+      if (cur && cur.success !== false) bound = (((cur.result || {}).bindings || []).find(x => x.name === 'EMAIL' && x.type === 'send_email' && x.destination_address) || {}).destination_address || null;
+      else codes = ((cur || {}).errors || []).map(e => e && e.code);
+      // a client that throws names the code in a field, or at the head of its text (the form the tests stand in for; no real one is on record). Any other form writes nothing, and --to is the way on
+    } catch (e) { codes = [(e && e.code) ?? (/^Cloudflare API error: (\\d+)\\b/.exec(String(e && e.message || e)) || [])[1]]; }
+    // only the API's own code for "no such Worker" means a first deploy; the provider's text may quote the binding, so none of it is returned
+    if (codes && !(codes.length && codes.every(c => String(c) === '10007'))) return { stage: "the running Worker's settings could not be read, nothing written", codes: codes.map(String).filter(c => /^\\d+$/.test(c)), blobs };
   }
   // every page of the account's destination addresses is read before the address is matched or the verified ones counted; the chosen one is never returned
   ${PICK_DESTINATION}
@@ -113,9 +114,10 @@ export function buildPayload({ files, name, from, to = null, cron = '17 * * * *'
     const ctype = 'multipart/form-data; boundary=' + b;
     Object.assign(upload, { contentType: ctype, headers: { 'Content-Type': ctype }, body: parts.join('\\r\\n'), rawBody: true });
   }
-  const up = await cloudflare.request(upload).catch(e => ({ success: false, errors: [{ message: String(e && e.message || e) }] }));
-  // a refusal may quote the binding it refuses, so the destination is taken out of its text
-  const errors = JSON.parse(JSON.stringify(up.errors || []).replaceAll(dest.email, '<destination>'));
+  let up;
+  try { up = await cloudflare.request(upload); } catch (e) { up = { success: false, errors: [{ message: String(e && e.message || e) }] }; }
+  // a refusal may quote the binding it refuses, so the destination is taken out of its text, in upper or lower case
+  const errors = JSON.parse(JSON.stringify(up.errors || []).replace(new RegExp(dest.email.replace(/[^\\w@]/g, '\\\\$&'), 'gi'), '<destination>'));
   const out = { blobs, kv: { reused }, upload: { ok: up.success, status: up.status, errors } };
   if (!up.success) return out;
   const sch = await cloudflare.request({ method: 'PUT', path: acct + '/workers/scripts/' + NAME + '/schedules', body: [{ cron: ${JSON.stringify(cron)} }] });
