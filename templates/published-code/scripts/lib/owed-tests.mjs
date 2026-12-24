@@ -30,7 +30,7 @@ const parts = (name, last) => { // the first part reads the others
 export const CARRIED = { // only a test that reads nothing else of the repository: the front-door links test reads every markdown file, so it is not here
   ...parts('secret-gate', 5),
   ...parts('secret-scan', 3),
-  'scripts/lib/link-check.test.mjs': ['scripts/lib/link-check.mjs', 'scripts/front-door-links.mjs', 'scripts/lib/front-door-links.mjs', 'scripts/lib/read-text.cjs'],
+  'scripts/lib/link-check.test.mjs': ['scripts/lib/link-check.mjs', 'scripts/front-door-links.mjs', 'scripts/lib/front-door-links.mjs', 'scripts/lib/link-hosts.mjs', 'scripts/lib/read-text.cjs'],
   'scripts/lib/wave-run.test.mjs': ['scripts/lib/wave-run.mjs', 'scripts/lib/machine-reading.mjs', 'scripts/lib/stdout-sync.mjs'],
 };
 

@@ -1,15 +1,16 @@
 #!/usr/bin/env node
-// front-door-links: every outward http(s) link of the named markdown files answers, at the page it names.
+// front-door-links: every outward http(s) link of the named markdown files answers, at the page it names, where its host is one this check may ask.
+// The hosts it may ask are listed, each with the day it was read, in scripts/lib/link-hosts.mjs; a link into any other host is printed as not checked.
 // The engine and its reasons: scripts/lib/front-door-links.mjs. Run by .github/workflows/front-door-links.yml on every change to a front door and
 // on a weekly clock, and by hand before a README ships a new link.
 //
 // Usage:   node scripts/front-door-links.mjs [--skip-host=<host>]... <file.md> [<file.md> ...]
 // Example: node scripts/front-door-links.mjs README.md SECURITY.md
-// Exit:    0 every link answers, or only images warn · 1 a finding, or a file that cannot be read as UTF-8 text (lib/read-text.cjs) · 64 usage error
+// Exit:    0 every link that was asked answers, or only images warn (a link that was not checked never fails the run) · 1 a finding, or a file that cannot be read as UTF-8 text (lib/read-text.cjs) · 64 usage error
 // Env:     FRONT_DOOR_LINKS_TIMEOUT_MS (per request, default 10000) · FRONT_DOOR_LINKS_RETRY_MS (the pause before the one retry, default 2000); each a whole number of milliseconds from 1 to 2147483647, anything else, an empty value included, is exit 64
-//          GITHUB_TOKEN (read by name, optional): a github.com repository, account or file (blob) link that still answers 5xx after the retry is asked once of the REST API with it
+//          GITHUB_TOKEN (read by name, optional): a github.com link is answered by GitHub's REST API, never by its page, and that question carries the token (without one the API allows few requests an hour)
 // Output:  one `FAIL <file>:<line>: <url>: <why>` line per finding, one `WARN ...` line per image whose host timed out, answered a 5xx, a 408 or a 429 (a warning
-//          never fails the run: an image says nothing about the repository), then the summary line. Under GitHub Actions
+//          never fails the run: an image says nothing about the repository), one `NOTE not checked: ...` line per host that was not asked, then the summary line. Under GitHub Actions
 //          (GITHUB_ACTIONS=true) each WARN line is also printed as a `::warning file=<file>,line=<line>::` workflow command, so a warning shows on the
 //          run page and the pull request of a green run; before the warnings it prints ONE `::notice title=front-door-links-count::N finding(s),
 //          M warning(s)` with both numbers always, the count the weekly watcher reads. Report a problem: the repository's issues.
@@ -19,9 +20,9 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const USAGE = 'usage: node scripts/front-door-links.mjs [--skip-host=<host>]... <file.md> [<file.md> ...] | -h\n'
-  + '  fetches every http(s) link of the files (fenced and inline code excluded) and fails on one that does not answer at the page it names\n'
+  + '  checks every http(s) link of the files (fenced and inline code excluded) whose host is listed as one to ask, and fails on one that does not answer at the page it names\n'
   + '  example: node scripts/front-door-links.mjs README.md SECURITY.md\n'
-  + '  exit 0 every link answers, or only images warn · 1 a finding or an unreadable file · 64 usage error';
+  + '  exit 0 every link that was asked answers, or only images warn · 1 a finding or an unreadable file · 64 usage error';
 
 const env = (k, d) => (process.env[k] === undefined ? d : Number(process.env[k])); // judged in main before it is used
 
@@ -123,8 +124,12 @@ async function main(argv) {
       // The annotation passes the same printable rule as the plain lines first, then the toolkit's escaping
       if (process.env.GITHUB_ACTIONS === 'true') console.log(`::warning file=${annotationFile(x.file)},line=${x.line},title=front-door-links::${annotationData(`${x.url}: ${x.message}${why}`)}`);
     }
+    // One line per host, so a front door full of badges is one line; a page the REST API has no answer for is a line of its own
+    const groups = new Map();
+    for (const x of r.notChecked) { const k = `${x.what}: ${x.why}`; groups.set(k, [...(groups.get(k) || []), x]); }
+    for (const [what, list] of groups) console.log(`NOTE not checked: ${printable(what)} (${list.length} link(s), the first at ${printable(list[0].file)}:${list[0].line}: ${printable(list[0].url)})`);
     warned = r.warnings.length;
-    summary = `${r.links} link(s) in ${texts.length} file(s), ${r.fetched} fetched${r.skipped.length ? `, ${r.skipped.length} skipped by host` : ''}`;
+    summary = `${r.links} link(s) in ${texts.length} file(s), ${r.fetched} fetched${r.skipped.length ? `, ${r.skipped.length} skipped by host` : ''}${r.notChecked.length ? `, ${r.notChecked.length} not checked` : ''}`;
   } catch (e) {
     console.log(`FAIL front-door-links: the engine could not run (${printable(e && e.message ? e.message : e)})`);
     fails++;

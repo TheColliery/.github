@@ -19,7 +19,7 @@
 // Usage:   node scripts/lib/link-check.mjs [--skip=<folder>]... [<file.md> ...]      no file named: every tracked markdown file (*.md in any case), but those under a skipped folder
 // Example: node scripts/lib/link-check.mjs --skip=plugin --skip=scripts/fixtures
 // Exit:    0 every link leads somewhere · 1 a finding, or nothing to read · 64 usage error
-// Needs scripts/front-door-links.mjs, scripts/lib/front-door-links.mjs and scripts/lib/read-text.cjs beside it. Zero dependencies.
+// Needs scripts/front-door-links.mjs, scripts/lib/front-door-links.mjs, scripts/lib/link-hosts.mjs and scripts/lib/read-text.cjs beside it. Zero dependencies.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';

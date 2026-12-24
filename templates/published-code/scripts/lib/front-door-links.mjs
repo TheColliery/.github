@@ -5,6 +5,9 @@
 // and one redirected to the docs root with the tool's own page dropped. A visitor reads the README before anything else, so its outward links are
 // claims the repository makes. They are checked on every change to a front door and on a weekly clock: a page rots while the README stands still.
 //
+// WHOM IT ASKS: only a host on scripts/lib/link-hosts.mjs, at every hop of a redirect. A host that is not there, or is closed there, is NOT ASKED: its links are
+// returned as `notChecked`, by name, and never fail the run. A github.com page is never fetched either: the link is answered by GitHub's REST API (apiRouteOf below).
+//
 // A FINDING: a final status outside 2xx after at most MAX_HOPS redirects · no answer (a network error, a timeout) · HTTP 429 (reported, never retried),
 // each except an image's host trouble (the WARNING below)
 // · a redirect chain whose final path lost the last segment of a link TWO OR MORE segments deep (docs.example/tools/x -> docs.example/, the deep link
@@ -21,6 +24,8 @@
 // names the asked page (GitHub's /login?return_to=<the page>: a wall in front of the page, not a page that is gone).
 // Zero dependencies (Phoenix #2): global fetch. Requests run one at a time with a timeout each, and ONE retry after a pause when the answer was
 // no answer, a 5xx or a 408, so a weekly run never hammers a docs host. Every link is fetched once per run, however many lines name it.
+import { LINK_HOSTS } from './link-hosts.mjs';
+
 export const MAX_HOPS = 5;
 export const DEFAULT_TIMEOUT_MS = 10000;
 export const DEFAULT_RETRY_MS = 2000;
@@ -211,17 +216,31 @@ export function linkUrls(line, counter, images) {
   return urls;
 }
 
+const errorName = (e) => (e && (e.name === 'TimeoutError' ? 'timeout' : e.cause?.code || e.code || e.name)) || 'error';
+// Why a link was not checked, in the words the run prints
+const NOT_ASKED = {
+  unread: 'this host has not been read',
+  closed: 'this check does not ask this host',
+  route: 'the REST API has no answer for this kind of page',
+  refused: 'the REST API does not answer for this page (HTTP 403)',
+};
+
 /** Follow the chain by hand: { status, finalUrl, hops } or { status: 0, error, finalUrl } when nothing answered. Never throws.
  * A hop into a host on `skipHosts` (lower-case) is not fetched: the chain stops there with { skippedHost, finalUrl }, because the caller's skip list
- * names hosts this check must never ask, and a redirect is the asked server's choice, not the caller's. */
-export async function probe(fetchFn, url, { timeoutMs = DEFAULT_TIMEOUT_MS, maxHops = MAX_HOPS, skipHosts = [] } = {}) {
+ * names hosts this check must never ask, and a redirect is the asked server's choice, not the caller's. The same holds, at the first address and at every hop,
+ * for `hosts`, the list of the hosts that were read: only an `open` or an `own` one is fetched, an `api` one ends the chain with { api: true, finalUrl }
+ * for the caller to ask its REST API, and any other with { notAsked, finalUrl }, the reason in words. */
+export async function probe(fetchFn, url, { timeoutMs = DEFAULT_TIMEOUT_MS, maxHops = MAX_HOPS, skipHosts = [], hosts = LINK_HOSTS } = {}) {
   let u = url;
   for (let hops = 0; ; hops++) {
+    const verdict = hosts.get(new URL(u).host)?.verdict;
+    if (verdict === 'api') return { api: true, finalUrl: u, hops };
+    if (verdict !== 'open' && verdict !== 'own') return { notAsked: verdict === 'closed' ? NOT_ASKED.closed : NOT_ASKED.unread, finalUrl: u, hops };
     let r;
     try {
       r = await fetchFn(u, { method: 'GET', redirect: 'manual', headers: { 'user-agent': USER_AGENT, accept: 'text/html,*/*;q=0.8' }, signal: AbortSignal.timeout(timeoutMs) });
     } catch (e) {
-      return { status: 0, error: (e && (e.name === 'TimeoutError' ? 'timeout' : e.cause?.code || e.code || e.name)) || 'error', finalUrl: u, hops };
+      return { status: 0, error: errorName(e), finalUrl: u, hops };
     }
     try { await r.body?.cancel(); } catch { /* the body is not the answer */ }
     const location = r.status >= 300 && r.status < 400 ? r.headers.get('location') : null;
@@ -266,76 +285,98 @@ export function judge(link, result) {
 // (v22.x and v24.x) destroys the socket with ERR_SOCKET_CONNECTION_TIMEOUT. The pattern is anchored: a code that only contains a name is no timeout.
 const TIMEOUT_NAMES = /^(timeout|UND_ERR_(CONNECT|HEADERS|BODY)_TIMEOUT|ETIMEDOUT|ERR_SOCKET_CONNECTION_TIMEOUT)$/;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// No answer or a 5xx: the answers the REST fallback below answers for. A 408 is retried too (`retryable`) but is never sent to the API.
-const transient = (r) => r.status === 0 || (r.status >= 500 && r.status < 600);
-const retryable = (r) => transient(r) || r.status === 408;
+const retryable = (r) => r.status === 0 || (r.status >= 500 && r.status < 600) || r.status === 408;
 
 export const API_HOST = 'https://api.github.com';
 const API_HOSTNAME = new URL(API_HOST).hostname;
-/** The REST route that answers for a github.com page that is a bare repository (/owner/repo), a bare account (/owner) or a file (/owner/repo/blob/<ref>/<path>, asked of
- * the contents API at that ref; the page's query and fragment are not the file), or null for any other page: an issue, a release or a tree has no REST twin here, so its
- * anonymous answer stands. A ref with a slash in it reads as ref plus path, so the API answers 404 and the link stays a finding, as its 5xx would have. */
 // github.com's own top-level routes: a one- or two-segment path that starts with one of these is a product page (/pricing, /sponsors/<user>, /orgs/<org>, /topics/<topic>), never an account or a
-// repository, so the REST API has no twin for it and its anonymous answer stands. THE LIST IS OURS AND INCOMPLETE: GitHub publishes no list of its reserved names (searched 2026-11-17; the lists on the
+// repository, so it has no route here and is not checked. THE LIST IS OURS AND INCOMPLETE: GitHub publishes no list of its reserved names (searched 2026-11-17; the lists on the
 // web are third-party), so these are the product routes the house has seen. The two ways it can be wrong are not alike. A name that is here and is a real account or organisation (a second route
-// called community was removed for that reason: github.com/community is an organisation) only loses the REST fallback for that link, whose anonymous answer stands, so a 504 stays a finding.
-// A name that is missing from it costs a REST answer for a path that is not a repository: a false 404 is then a finding for a link that may be fine, and a false 2xx hides a dead page. So the list
-// errs toward length, and a link to a missing name is added here with a test.
+// called community was removed for that reason: github.com/community is an organisation) only leaves that link not checked. A name that is missing from it is asked as an account: a false 404 is
+// then a finding for a link that may be fine, and a false 2xx hides a dead page. So the list errs toward length, and a link to a missing name is added here with a test.
 export const RESERVED_ROUTES = new Set(['about', 'account', 'advisories', 'apps', 'assets', 'codespaces', 'collections', 'contact', 'copilot', 'customer-stories', 'dashboard', 'discussions',
   'education', 'enterprise', 'events', 'explore', 'features', 'git-guides', 'github-copilot', 'home', 'issues', 'join', 'login', 'logout', 'marketplace', 'mcp', 'mobile', 'models', 'new', 'notifications', 'orgs',
   'organizations', 'partners', 'premium-support', 'pricing', 'pulls', 'readme', 'resources', 'search', 'security', 'sessions', 'settings', 'signup', 'site', 'sitemap', 'solutions', 'sponsors', 'stars', 'status', 'team',
   'topics', 'trending', 'users', 'watching', 'why-github']);
+// A page of a repository that stands whenever the repository does, and the three a repository can switch off (the page then answers 404), each with the field that says so
+const REPO_PAGES = new Set(['actions', 'activity', 'branches', 'commits', 'forks', 'graphs', 'labels', 'milestones', 'network', 'pulls', 'pulse', 'releases', 'security', 'stargazers', 'tags', 'watchers']);
+const SWITCHED_PAGES = { discussions: 'has_discussions', issues: 'has_issues', wiki: 'has_wiki' };
+/** The REST route that answers for a github.com page, or null for a page the API has no twin for (a product page, one discussion, one wiki page, a compare view).
+ * The page's query and fragment are not the page. A blob or a tree link asks the contents API at its ref: the ref is a query value, decoded once and then percent-encoded, so a plus sign in a
+ * branch name reaches the API as %2B (a form decoder reads a bare + as a space) and a ref written with an encoded slash (release%2Fv1) stays one ref. A ref that holds a slash, written
+ * plainly (feature/x), cannot be told from the start of the path: it is read as ref `feature` and path `x/...`, so the API answers 404 and the link is a finding: write such a ref encoded. */
 export function apiRouteOf(url) {
   let u;
   try { u = new URL(url); } catch { return null; }
-  if (u.hostname.toLowerCase() !== 'github.com') return null;
-  // T-29sw-1: an explicit non-default port has no REST twin and its page can never be fetched; the URL parser drops a default port, so port is '' for it
-  // (:443 on https, :80 on http; :80 on https and any port on http but 80 are not). A link with userinfo (https://user@github.com/...) is NOT refused here, and need not
-  // be: the real fetch refuses it before any connection, so with a token the API clears it, which is right for a reader (a browser opens that page); without a token
-  // the same link stays a finding. An inconsistency named, not a dead page hidden.
-  if (u.port !== '') return null;
+  // an explicit port other than the scheme's own is another server, and so is a look-alike host; the URL parser drops a default port
+  if (u.host !== 'github.com') return null;
   const segs = u.pathname.split('/').filter(Boolean);
-  if (segs.length && RESERVED_ROUTES.has(segs[0].toLowerCase())) return null;
-  if (segs.length === 1 && /^[A-Za-z0-9-]+$/.test(segs[0])) return `/users/${segs[0]}`;
-  const repo = segs.length >= 2 && /^[A-Za-z0-9._-]+$/.test(segs[0]) && /^[A-Za-z0-9._-]+$/.test(segs[1]);
-  if (repo && segs.length === 2) return `/repos/${segs[0]}/${segs[1]}`;
-  if (repo && segs.length >= 5 && segs[2] === 'blob') {
-    // the ref is a query value: decoded once, then percent-encoded, so a plus sign in a branch name reaches the API as %2B (a form decoder reads a bare + as a space) and a ref written with an
-    // encoded slash (release%2Fv1) stays one ref. A ref that holds a slash, written plainly (feature/x), cannot be told from the start of the path: it is read as ref `feature` and path `x/...`,
-    // the API answers 404, and that 404 is taken as the page's answer, a named limit of this fallback (it runs only when the anonymous answer stayed 5xx and a token is set).
+  if (!segs.length || RESERVED_ROUTES.has(segs[0].toLowerCase())) return null;
+  if (segs.length === 1) return /^[A-Za-z0-9-]+$/.test(segs[0]) ? `/users/${segs[0]}` : null;
+  // a name of dots only would climb out of /repos in the API's own URL (the parser has already resolved a written one)
+  if (![segs[0], segs[1]].every((s) => /^[A-Za-z0-9._-]+$/.test(s) && !/^[.]+$/.test(s))) return null;
+  const repo = `/repos/${segs[0]}/${segs[1]}`;
+  const [, , page, a, ...rest] = segs;
+  if (!page) return repo;
+  if (page === 'blob' || page === 'tree') {
+    if (!a || (page === 'blob' && !rest.length)) return null;
     let ref;
-    try { ref = encodeURIComponent(decodeURIComponent(segs[3])); } catch { return null; }
-    return `/repos/${segs[0]}/${segs[1]}/contents/${segs.slice(4).join('/')}?ref=${ref}`;
+    try { ref = encodeURIComponent(decodeURIComponent(a)); } catch { return null; }
+    return `${repo}/contents${rest.map((s) => '/' + s).join('')}?ref=${ref}`;
   }
-  return null;
+  if ((page === 'issues' || page === 'pull') && /^[0-9]+$/.test(a ?? '')) return `${repo}/issues/${a}`;
+  if (page === 'commit' && /^[0-9a-f]{7,40}$/i.test(a ?? '') && !rest.length) return `${repo}/commits/${a}`;
+  if (page === 'releases' && a === 'latest' && !rest.length) return `${repo}/releases/latest`;
+  // a tag with no Release has a page there too, so the tag is what is asked
+  if (page === 'releases' && a === 'tag' && rest.length) return `${repo}/git/ref/tags/${rest.join('/')}`;
+  if (page === 'actions' && a === 'workflows' && rest.length) return rest.length === 1 || (rest.length === 2 && rest[1] === 'badge.svg') ? `${repo}/actions/workflows/${rest[0]}` : null;
+  if (page === 'security' && a === 'advisories' && /^GHSA(-[0-9a-z]{4}){3}$/i.test(rest[0] ?? '')) return `${repo}/security-advisories/${rest[0]}`;
+  if (page === 'security' && a === 'advisories' && (!rest.length || rest.join() === 'new')) return repo;
+  if (page === 'issues' && a === 'new') return repo;
+  if ((page === 'network' && ['members', 'dependencies'].includes(a)) || (page === 'graphs' && a === 'contributors') || (page === 'security' && a === 'policy')) return repo;
+  return !a && (REPO_PAGES.has(page) || Object.hasOwn(SWITCHED_PAGES, page)) ? repo : null;
 }
-/** GitHub's own word in the incident of 2026-11-09 (05:59Z, "Increased timeouts due to surge in anonymous users"; update 08:16Z): "Logged-in users and authenticated requests are
- * unaffected." So a github.com repository, account or file link whose anonymous answer stayed 5xx after the retry is asked once of the REST API with the caller's token: a 2xx or a 404 there
- * is the page's real answer. Anything else (the API's own 5xx, a 401 or 403, no answer, a redirect) returns null and the anonymous answer stands: a 504 that persists stays a finding.
- * The token goes to the one fixed API host, in a header, never into a URL, and a redirect is not followed with it. */
-export async function viaApi(fetchFn, target, token, timeoutMs = DEFAULT_TIMEOUT_MS) {
-  const route = apiRouteOf(target.href);
-  if (!route || !token) return null;
-  let r;
+/** Ask GitHub's REST API for a github.com page: the same result shape as probe. A 2xx, or a redirect the API gives for a repository that has moved (its page redirects too), is the page's answer;
+ * a 404 is a page that is not there; a page its repository has switched off is an error; a rate limit is a 429; any other 403 says the API does not answer for this page to this caller, so the
+ * page is not checked. Anything else keeps its status, a finding. THREE RAILS HOLD THE TOKEN: it goes to the one fixed API host, in a header and never in a URL, and no redirect is followed with
+ * it. With no token the same question is asked without one. A page only the token's owner can see answers here as it does for that owner: the workflow's own token sees its own repository only. */
+export async function viaApi(fetchFn, href, token, timeoutMs = DEFAULT_TIMEOUT_MS) {
+  const route = apiRouteOf(href);
+  if (!route) return { notAsked: NOT_ASKED.route, what: href, finalUrl: href, hops: 0 };
+  const done = (o) => ({ finalUrl: href, hops: 0, ...o });
+  const headers = { 'user-agent': USER_AGENT, accept: 'application/vnd.github+json', ...(token ? { authorization: `Bearer ${token}` } : {}) };
+  let r, repo = null;
+  const [, , page] = new URL(href).pathname.split('/').filter(Boolean);
+  const field = Object.hasOwn(SWITCHED_PAGES, page ?? '') && route.split('/').length === 4 ? SWITCHED_PAGES[page] : null;
   try {
-    r = await fetchFn(API_HOST + route, { method: 'GET', redirect: 'manual', headers: { 'user-agent': USER_AGENT, accept: 'application/vnd.github+json', authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs) });
-  } catch { return null; }
-  try { await r.body?.cancel(); } catch { /* the body is not the answer */ }
-  if ((r.status >= 200 && r.status < 300) || r.status === 404) return { status: r.status, finalUrl: target.href, hops: 0, viaApi: true };
-  return null;
+    r = await fetchFn(API_HOST + route, { method: 'GET', redirect: 'manual', headers, signal: AbortSignal.timeout(timeoutMs) });
+    if (field && r.status === 200) repo = await r.json();
+  } catch (e) { return done({ status: 0, error: errorName(e) }); }
+  try { await r.body?.cancel(); } catch { /* the body is not the answer, or it was read */ }
+  if (repo && repo[field] === false) return done({ status: 404, error: `the repository has its ${page} switched off` });
+  if (r.status === 301 || r.status === 307 || r.status === 308) return done({ status: 200 });
+  if (r.status === 403) return r.headers.get('x-ratelimit-remaining') === '0' || r.headers.get('retry-after') ? done({ status: 429 }) : done({ notAsked: NOT_ASKED.refused, what: href });
+  return done({ status: r.status });
 }
 
 /**
- * Check the outward links of named texts. `files` = [{ name, text }]. Returns { findings: [{ file, line, url, message }], warnings: [same shape], links: n }
- * with one fetch per distinct URL per run. `skipHosts` is an array of host names (lower-case) to leave alone, reported as skipped.
+ * Check the outward links of named texts. `files` = [{ name, text }]. Returns { findings: [{ file, line, url, message }], warnings: [same shape],
+ * notChecked: [{ file, line, url, what, why }] (`what` is the host, or the one page the API has no answer for), links: n, fetched: n }, with one fetch per distinct URL per run. `hosts` is the list of the hosts that were read (link-hosts.mjs). `skipHosts` is an array of host names (lower-case) to leave alone, reported as skipped.
  * An IMAGE destination whose host timed out (any name in TIMEOUT_NAMES), answered a 5xx or a 408, each after the retry, or a 429, which is never retried, is a WARNING, never a finding (main's
  * ruling); any other no-answer (a name that does not resolve, a refused connection, a bad certificate) is a finding: a badge image says
  * nothing about the repository (shields.io answers 200 for a repository that does not exist, measured 2026-11-27), so only its transport can fail, and a
  * slow badge host turned rooms red with nothing broken in them. An image that answers any other 4xx, and every link, still fail the run.
  */
-export async function checkFiles(files, { fetchFn = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS, retryMs = DEFAULT_RETRY_MS, maxHops = MAX_HOPS, skipHosts = [], token = '', sleepFn = sleep } = {}) {
+export async function checkFiles(files, { fetchFn = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS, retryMs = DEFAULT_RETRY_MS, maxHops = MAX_HOPS, skipHosts = [], hosts = LINK_HOSTS, token = '', sleepFn = sleep } = {}) {
   const findings = [];
   const warnings = [];
+  const notChecked = [];
+  const ask = async (href) => {
+    const r = await probe(fetchFn, href, { timeoutMs, maxHops, skipHosts, hosts });
+    if (!r.api) return r;
+    if (skipHosts.includes(API_HOSTNAME)) return { skippedHost: API_HOSTNAME, finalUrl: r.finalUrl, hops: r.hops };
+    return { ...await viaApi(fetchFn, r.finalUrl, token, timeoutMs), hops: r.hops };
+  };
   const seen = new Map();
   const skipped = [];
   let links = 0;
@@ -347,13 +388,12 @@ export async function checkFiles(files, { fetchFn = globalThis.fetch, timeoutMs 
       if (skipHosts.includes(target.hostname.toLowerCase())) { skipped.push(link.url); continue; }
       let result = seen.get(target.href);
       if (!result) {
-        result = await probe(fetchFn, target.href, { timeoutMs, maxHops, skipHosts });
-        if (retryable(result)) { await sleepFn(retryMs); result = await probe(fetchFn, target.href, { timeoutMs, maxHops, skipHosts }); }
-        // the REST fallback asks api.github.com: a caller who put that host on the skip list has said this check must never ask it
-        if (transient(result) && token && !skipHosts.includes(API_HOSTNAME)) result = (await viaApi(fetchFn, target, token, timeoutMs)) || result;
+        result = await ask(target.href);
+        if (retryable(result)) { await sleepFn(retryMs); result = await ask(target.href); }
         seen.set(target.href, result);
       }
       if (result.skippedHost) { skipped.push(link.url); continue; }
+      if (result.notAsked) { notChecked.push({ file: name, line: link.line, url: link.url, what: result.what ?? new URL(result.finalUrl).host, why: result.notAsked }); continue; }
       const message = judge(link, result);
       if (!message) continue;
       // Only a host that times out, answers a 5xx, answers 408 or answers 429 is trouble an image may ride out. A name that does
@@ -362,5 +402,6 @@ export async function checkFiles(files, { fetchFn = globalThis.fetch, timeoutMs 
       (link.image && hostTrouble ? warnings : findings).push({ file: name, line: link.line, url: link.url, message });
     }
   }
-  return { findings, warnings, links, fetched: seen.size, skipped };
+  // a link nobody was asked about is not a fetch; one that was asked and led into a host that is not asked is
+  return { findings, warnings, notChecked, links, fetched: [...seen.values()].filter((r) => !r.hops ? !r.notAsked && !r.skippedHost : true).length, skipped };
 }

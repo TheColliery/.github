@@ -164,10 +164,10 @@ test('no front door points at the deleted old TheColliery GitBook site (hetcreep
   assert.deepEqual(hits, [], 'these files still name the deleted site');
   // UMB-178 step 4: the link we PUBLISH is the stable https://thecolliery.org/docs (a Cloudflare redirect we own).
   // docs.thecolliery.org is a GitBook custom domain on a TRIAL and thecolliery.gitbook.io redirects to it, so no
-  // front door may depend on either host. The only files that may name them are this test and the gate that bans
-  // them from a repo's website field.
+  // front door may depend on either host. The only files that may name them are this test, the gate that bans
+  // them from a repo's website field, and the link check's list of the hosts it may ask (the stable link redirects there).
   const gitbookHosts = /thecolliery\.gitbook\.io|docs\.thecolliery\.org/;
-  const MAY_NAME = ['scripts/gitbook-config.test.mjs', 'scripts/lib/skeleton-check-lib.mjs', 'scripts/skeleton-check.test.mjs'];
+  const MAY_NAME = ['scripts/gitbook-config.test.mjs', 'scripts/lib/skeleton-check-lib.mjs', 'scripts/skeleton-check.test.mjs', 'scripts/lib/link-hosts.mjs', 'templates/published-code/scripts/lib/link-hosts.mjs'];
   const named = files.filter((f) => !MAY_NAME.includes(f) && gitbookHosts.test(read(f)));
   assert.deepEqual(named, [], 'these files publish a GitBook host; the stable link is https://thecolliery.org/docs');
   assert.ok(linksToStableDocs(read('README.md')), 'README.md links the stable docs address https://thecolliery.org/docs');
