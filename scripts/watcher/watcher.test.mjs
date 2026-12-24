@@ -608,6 +608,26 @@ test('from 2026-12-25 on every row of github.com and the row terms-thaillm are n
   }
   assert.deepStrictEqual(off, { 'kolwen.mjs': 10, 'thecolliery.mjs': 19 }, 'the rows are kept');
 });
+// The whole set, by id: a row that gets an `until` (or loses one) makes the watcher ask less (or more), so it is written here in the same change.
+test('the rows with an `until` are these and no others, in each instance', async () => {
+  const dated = {
+    'kolwen.mjs': {
+      '2026-12-23': ['cloudflare-changelog', 'cloudflare-blog', 'openai-news', 'openai-status', 'openrouter-blog', 'cloudflare-workers-ai', 'xai-news', 'cloudflare-one-client', 'cloudflare-doc-workers-limits', 'cloudflare-doc-workers-pricing', 'cloudflare-doc-kv-limits', 'cloudflare-doc-kv-pricing', 'cloudflare-doc-observability-pricing', 'cloudflare-doc-r2-pricing', 'cloudflare-doc-email-service-limits', 'terms-cloudflare', 'terms-cloudflare-devplatform'],
+      '2026-12-24': ['cloudflare-wrangler', 'cloudflare-mcp-servers', 'cloudflare-agents-sdk', 'cloudflare-sandbox-sdk', 'c2pa-specification', 'c2pa-rs', 'synthid-text', 'marin-releases', 'terms-thaillm', 'terms-github-site-policy'],
+    },
+    'thecolliery.mjs': {
+      '2026-12-23': ['github-changelog'],
+      '2026-12-24': ['claude-code', 'copilot-cli', 'cline', 'goose', 'opencode', 'roo-code', 'kilo-code', 'continue', 'aider', 'openhands', 'mistral-vibe', 'crush', 'zed', 'skillspector', 'git-for-windows', 'mcp-spec', 'skillevaluator', 'iana-tz', 'scubagear'],
+      '2026-12-31': ['jules'],
+    },
+  };
+  assert.deepStrictEqual(INSTANCES.toSorted(), Object.keys(dated).toSorted());
+  for (const file of INSTANCES) {
+    const found = {};
+    for (const s of (await load(file)).sources) if (s.until !== undefined) (found[s.until] ??= []).push(s.id);
+    assert.deepStrictEqual(found, dated[file], file);
+  }
+});
 
 // The owner's named exception for these six rows (card BB-915, 2026-12-24), held with its pace: a row that leaves the list, stops or is asked more often is red here.
 test('the six rows of card BB-915 are asked, each in its slot: the five terms pages once in seven days, the model list once a day -- by one request each', async () => {
