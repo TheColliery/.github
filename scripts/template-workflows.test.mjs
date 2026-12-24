@@ -2635,9 +2635,12 @@ test('gate behaviour (UMB3-193 round 4): a kind that cannot be read stops the ru
 // Only the value `true` turns it on. On, a tag whose signature GitHub does not report as verified is refused by name. Off, nothing about the tag's signature is read.
 test('gate behaviour (UMB3-193 round 4): with the switch on, a tag GitHub does not report as verified is refused naming the reason; a verified one posts; off (unset, false, any other value) reads nothing and posts as today -- RED before the round', { skip: !HAS_BASH && 'no bash on this machine' }, () => {
   let r = runGate({ EVENT: 'push', REF_TYPE: 'tag', REF_NAME: 'py-v0.0.1', FAKE_TAGS: 'py-v0.0.1', REQUIRE_SIGNED: 'true', FAKE_SIG: 'false unsigned' });
-  assert.equal(r.code, 1, r.err); assert.match(r.err, /::error::py-v0\.0\.1 is not signed: GitHub reports its signature as 'unsigned'.*RELEASE_REQUIRE_SIGNED_TAG/); assert.ok(!r.out.includes('post=true'));
+  assert.equal(r.code, 1, r.err); assert.match(r.err, /::error::GitHub reports no verified signature for py-v0\.0\.1 \(its reason: 'unsigned'\).*RELEASE_REQUIRE_SIGNED_TAG/); assert.ok(!r.out.includes('post=true'));
+  // GitHub's own service was down: refused as well, and no word says that the tag is not signed
+  r = runGate({ EVENT: 'push', REF_TYPE: 'tag', REF_NAME: 'py-v0.0.1', FAKE_TAGS: 'py-v0.0.1', REQUIRE_SIGNED: 'true', FAKE_SIG: 'false gpgverify_unavailable' });
+  assert.equal(r.code, 1, r.err); assert.match(r.err, /\(its reason: 'gpgverify_unavailable'\).*run it again/); assert.ok(!/not signed/.test(r.err) && !r.out.includes('post=true'), r.err);
   r = runGate({ INPUT_TAG: 'v2.6.0', REQUIRE_SIGNED: 'true', FAKE_SIG: 'false unknown_key' });
-  assert.equal(r.code, 1, r.err); assert.match(r.err, /as 'unknown_key'/);
+  assert.equal(r.code, 1, r.err); assert.match(r.err, /reason: 'unknown_key'/);
   r = runGate({ INPUT_TAG: 'v2.6.0', REQUIRE_SIGNED: 'true', FAKE_SIG: 'true valid' });
   assert.equal(r.code, 0, r.err); assert.match(r.out, /post=true\ntag=v2\.6\.0\n/);
   for (const off of ['', 'false', 'yes', 'TRUE', '1']) {

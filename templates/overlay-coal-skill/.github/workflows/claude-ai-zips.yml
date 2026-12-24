@@ -180,7 +180,7 @@ jobs:
                 echo "::error::could not read the signature verification of ${tag} from the GitHub API; nothing was posted -- run it again"; exit 1
               fi
               if [[ "${verdict%% *}" != "true" ]]; then
-                echo "::error::${tag} is not signed: GitHub reports its signature as '${verdict#* }'; the repository variable RELEASE_REQUIRE_SIGNED_TAG is true, so a Release is posted only for a tag whose signature GitHub verifies"; exit 1
+                echo "::error::GitHub reports no verified signature for ${tag} (its reason: '${verdict#* }'); the repository variable RELEASE_REQUIRE_SIGNED_TAG is true, so a Release is posted only for a tag whose signature GitHub verifies; where the reason names a fault of GitHub's own check (gpgverify_error, gpgverify_unavailable), run it again"; exit 1
               fi
             fi
           fi

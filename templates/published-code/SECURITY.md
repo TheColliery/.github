@@ -22,6 +22,8 @@ git config gpg.ssh.allowedSignersFile ./{{REPO_NAME}}_signers
 git tag -v "$(git describe --tags --abbrev=0)"
 ```
 
+When the signing key changes, the older key stays listed here beside the new one: a tag signed before the change verifies only against the key that signed it.
+
 ## Dist Integrity
 
 `plugin/` is generated, never hand-edited. `node scripts/build-plugin.mjs` reproduces it from source; `node scripts/verify.mjs` byte-checks dist-sync in BOTH directions (stale file and source-less orphan both fail) plus manifests, factory-config-vs-schema, and version pins; `node scripts/test.mjs` runs the zero-dependency suite with an explicit file list. Zero dependencies — no lockfile, nothing to `npm audit`.
