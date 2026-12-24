@@ -125,15 +125,19 @@ const L = b`(?:(?<![A-Za-z0-9_])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))`;
 // by `_` reads one hit, a glued RUN of three or more back to back or by `_` reads ZERO (its body cap ends inside the run, never on a word
 // boundary), and joined by `-` it reads one hit per key. No provider finds a glued pair at zero; github fine-grained finds none for a run of three or more.
 const GLUE_START = (prev) => b`(?:${L}|(?<=${prev}))`;
-// Each glued pattern below opens with a zero-width lookahead that names its key's literal head, ahead of GLUE_START. A position that cannot
-// open the head is refused at once, so the glue's lookbehind is reached only where a key can begin.
+// EVERY pattern below that has a start guard reads its key's head first and the guard after it, as a lookbehind that names the guard and the same head. A position
+// that cannot open the head is refused at once, so a guard is reached only where a key can begin. No head may end in a second head of another length: the
+// lookbehind would then judge the shorter one's start. With the guard first, Node 22 (V8 12.4) stops at every character: 86 ms a pattern for six million of them, and 1 this way.
+const AT = (head, guard = L) => b`${head}(?<=${guard}${head})`;
+const NOT_B64 = b`(?<![A-Za-z0-9+/])`;
 const AWS_PREFIX = b`(?:AK` + b`IA|AS` + b`IA)`;
 const AWS_KEY = AWS_PREFIX + b`[0-9A-Z]{16}`;
 const GH_KEY = b`gh[pousr]_[A-Za-z0-9]{36,255}`;
 const GOOGLE_PREFIX = b`AI` + b`za`;
 const GOOGLE_KEY = GOOGLE_PREFIX + b`[0-9A-Za-z_-]{35}[_-]?`;
 // Each prefix is split in the source, as the other provider prefixes are, so the file holds no contiguous key-shaped text.
-const SENDGRID_KEY = b`S` + b`G\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`;
+const SENDGRID_BODY = b`[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`;
+const SENDGRID_KEY = b`S` + b`G\.` + SENDGRID_BODY;
 // The stripe head is split out so the lookbehind that names the previous key has a BOUNDED body (24 to 256): a lookbehind is tried at
 // every position of the line, and an unbounded one would cost the length of a long alphanumeric run at each of them.
 const STRIPE_HEAD = b`(?:sk|rk)` + b`_live_`;
@@ -182,7 +186,8 @@ const GNUPG_OPEN = b`\((?:21:protected-|11:|protected-)?` + GNUPG_HEAD;
 // lengths may take one byte, two to five, or be left open (BER), so the object id stands in any of base64's three alignments, 7 to 15 bytes in; the
 // pattern finds it there and opensPfx reads the bytes before it. A certificate, a public key or a PKCS #7 bundle opens otherwise.
 const B64_PFX_OID = [b`BgkqhkiG9` + b`w0BBw[E-L]`, b`[AEIMQUYcgkosw048]GCSq` + b`GSIb3DQEHA[Q-v]`, b`[AQgw]YJ` + b`KoZIhvcNAQc[BC]`];
-const B64_PFX = b`M[A-P][A-Za-z0-9+/]{7,18}?(?:` + B64_PFX_OID.join('|') + b`)`;
+const B64_PFX_HEAD = b`M[A-P]`;
+const B64_PFX_BODY = b`[A-Za-z0-9+/]{7,18}?(?:` + B64_PFX_OID.join('|') + b`)`;
 function opensPfx(text) {
   const x = Buffer.from(text, 'base64');
   const past = (i) => i + 1 + (x[i] > 0x80 ? x[i] & 0x7f : 0); // the first byte after a length
@@ -196,7 +201,7 @@ const B64_PEM_HEAD = b`LS0t` + b`LS1CRUdJTi`;
 const B64_PRIVATE_KEY = [b`IFBSSVZB` + b`VEUgS0VZ`, b`BQUklWQV` + b`RFIEtF`, b`UFJJVkFU` + b`RSBLRV`];
 
 export const PATTERNS = Object.freeze([
-  { name: 'aws-access-key-id', re: new RegExp(b`(?=${AWS_PREFIX})` + GLUE_START(b`${AWS_KEY}_?`) + AWS_PREFIX + b`[0-9A-Z]{16}(?:\b|(?=_?${AWS_KEY}))`) },
+  { name: 'aws-access-key-id', re: new RegExp(AT(AWS_PREFIX, GLUE_START(b`${AWS_KEY}_?`)) + b`[0-9A-Z]{16}(?:\b|(?=_?${AWS_KEY}))`) },
   // Two shapes. The classic token: a prefix and 36-255 base62 characters. The stateless App installation token: `ghs_APPID_JWT`,
   // about 520 characters (GitHub's changelogs of 2026-10-02 and 2026-05-15, its 2026-04-24 notice and its installation-token docs,
   // read 2026-10-04). None of those pages says what APPID is, and the vendor's own recommended pattern, `ghs_[A-Za-z0-9\.\-_]{36,}`,
@@ -204,38 +209,38 @@ export const PATTERNS = Object.freeze([
   // `-`) with a floor of 100, far above the 40-character legacy form; it never asks for an APPID alphabet. The cost: a snake_case
   // identifier of 100 or more characters right after `ghs_` also fires. The run is open-ended on purpose (no `\b`, no upper bound): a
   // bound would let a longer token through, and a match starts only at the prefix, so the cost stays linear.
-  { name: 'github-token', re: new RegExp(b`(?=gh)` + GLUE_START(b`${GH_KEY}_?`) + b`gh` + b`(?:[pousr]_[A-Za-z0-9]{36,255}(?:\b|(?=_?${GH_KEY}))|s_[A-Za-z0-9_.-]{100,})`) },
-  { name: 'github-fine-grained-pat', re: new RegExp(L + b`github` + b`_pat_[A-Za-z0-9_]{50,255}\b`) },
-  { name: 'gitlab-pat', re: new RegExp(L + b`gl` + b`pat-[A-Za-z0-9_-]{20,}`) },
-  { name: 'sendgrid-api-key', re: new RegExp(b`(?=S` + b`G\.)` + GLUE_START(b`${SENDGRID_KEY}_?`) + SENDGRID_KEY + b`(?:\b|(?=_?${SENDGRID_KEY}))`) },
-  { name: 'square-access-token', re: new RegExp(L + b`sq0` + b`atp-[A-Za-z0-9_-]{22,}`) },
-  { name: 'square-oauth-secret', re: new RegExp(L + b`sq0` + b`csp-[A-Za-z0-9_-]{43,}`) },
-  { name: 'anthropic-api-key', re: new RegExp(L + b`sk` + b`-ant-[A-Za-z0-9_-]{32,}`) },
+  { name: 'github-token', re: new RegExp(AT('gh', GLUE_START(b`${GH_KEY}_?`)) + b`(?:[pousr]_[A-Za-z0-9]{36,255}(?:\b|(?=_?${GH_KEY}))|s_[A-Za-z0-9_.-]{100,})`) },
+  { name: 'github-fine-grained-pat', re: new RegExp(AT(b`github` + b`_pat_`) + b`[A-Za-z0-9_]{50,255}\b`) },
+  { name: 'gitlab-pat', re: new RegExp(AT(b`gl` + b`pat-`) + b`[A-Za-z0-9_-]{20,}`) },
+  { name: 'sendgrid-api-key', re: new RegExp(AT(b`S` + b`G\.`, GLUE_START(b`${SENDGRID_KEY}_?`)) + SENDGRID_BODY + b`(?:\b|(?=_?${SENDGRID_KEY}))`) },
+  { name: 'square-access-token', re: new RegExp(AT(b`sq0` + b`atp-`) + b`[A-Za-z0-9_-]{22,}`) },
+  { name: 'square-oauth-secret', re: new RegExp(AT(b`sq0` + b`csp-`) + b`[A-Za-z0-9_-]{43,}`) },
+  { name: 'anthropic-api-key', re: new RegExp(AT(b`sk` + b`-ant-`) + b`[A-Za-z0-9_-]{32,}`) },
   // Cloudflare's prefixed credentials (developers.cloudflare.com/fundamentals/api/get-started/token-formats, updated 2026-10-23, read 2026-12-21):
   // `cfk_` a global API key, `cfut_` a user API token, `cfat_` an account API token, each "followed by 40 characters and a checksum". The page
   // states no character set and no checksum length, so the body is any run of 41 or more characters up to a value's end (whitespace, a quote,
   // `,` `;` `)` `&` `<` `>`), never a set of ours. A token made before the format has no prefix and is not found here; Wrangler's OAuth token
   // (`cfoat_`) has no stated length and is not read.
-  { name: 'cloudflare-api-token', re: new RegExp(L + b`cf` + b`(?:k|ut|at)_[^\s"'\x60,;)&<>]{41,}`) },
+  { name: 'cloudflare-api-token', re: new RegExp(AT(b`cf` + b`(?:k|ut|at)_`) + b`[^\s"'\x60,;)&<>]{41,}`) },
   // `sk-` opens ordinary hyphenated words, so the body must look issued: long, and mixing
   // digits with both letter cases. A 32-char random base62 body lacks one class ~5% of the time;
   // that miss is the price of not flagging every long hyphenated identifier.
-  { name: 'openai-style-api-key', re: new RegExp(L + b`sk` + b`-(?!ant-)(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{32,}`), check: hasMix },
-  { name: 'slack-token', re: new RegExp(L + b`xo` + b`x[abprs]-[A-Za-z0-9-]{10,}`) },
-  { name: 'stripe-live-key', re: new RegExp(b`(?=${STRIPE_HEAD})` + GLUE_START(b`${STRIPE_HEAD}[A-Za-z0-9]{24,256}_?`) + STRIPE_KEY + b`(?:\b|(?=_?${STRIPE_KEY}))`) },
-  { name: 'google-api-key', re: new RegExp(b`(?=${GOOGLE_PREFIX})` + GLUE_START(GOOGLE_KEY) + GOOGLE_PREFIX + b`[0-9A-Za-z_-]{35}(?:(?![0-9A-Za-z_-])|(?=[_-]?${GOOGLE_PREFIX}[0-9A-Za-z_-]{35}))`) },
+  { name: 'openai-style-api-key', re: new RegExp(AT(b`sk` + b`-`) + b`(?!ant-)(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{32,}`), check: hasMix },
+  { name: 'slack-token', re: new RegExp(AT(b`xo` + b`x[abprs]-`) + b`[A-Za-z0-9-]{10,}`) },
+  { name: 'stripe-live-key', re: new RegExp(AT(STRIPE_HEAD, GLUE_START(b`${STRIPE_HEAD}[A-Za-z0-9]{24,256}_?`)) + b`[A-Za-z0-9]{24,}` + b`(?:\b|(?=_?${STRIPE_KEY}))`) },
+  { name: 'google-api-key', re: new RegExp(AT(GOOGLE_PREFIX, GLUE_START(GOOGLE_KEY)) + b`[0-9A-Za-z_-]{35}(?:(?![0-9A-Za-z_-])|(?=[_-]?${GOOGLE_PREFIX}[0-9A-Za-z_-]{35}))`) },
   { name: 'private-key-pem', re: new RegExp(DASH5 + b`BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?` + DASH5) },
-  { name: 'putty-private-key', re: new RegExp(L + PUTTY_HEAD + b`[0-9]+:[ \t]*[A-Za-z0-9]`) },
+  { name: 'putty-private-key', re: new RegExp(AT(PUTTY_HEAD) + b`[0-9]+:[ \t]*[A-Za-z0-9]`) },
   { name: 'ssh2-private-key', re: new RegExp(SSH2_HEAD + b`(?:[A-Z0-9]+ )*PRIVATE KEY ` + DASH4) },
-  { name: 'age-secret-key', re: new RegExp(L + b`(?:` + AGE_HEAD + BECH32_UPPER + b`{50,}|` + AGE_HEAD_LOWER + BECH32_LOWER + b`{50,})`) },
+  { name: 'age-secret-key', re: new RegExp(b`(?:` + AT(AGE_HEAD) + BECH32_UPPER + b`{50,}|` + AT(AGE_HEAD_LOWER) + BECH32_LOWER + b`{50,})`) },
   { name: 'jwk-private-key', re: new RegExp(JWK_HEAD + b`[ \t]*:[ \t]*"[A-Za-z0-9_-]{40,}"`) },
-  { name: 'signify-secret-key', re: new RegExp(b`(?<![A-Za-z0-9+/])(?:` + SIGNIFY_HEAD + b`[A-Za-z0-9+/]{134}|` + MINISIGN_HEAD + b`[A-Za-z0-9+/]{203})=(?![A-Za-z0-9+/=])`) },
-  { name: 'bip32-private-key', re: new RegExp(L + BIP32_HEAD + BASE58 + b`{100,}`) },
-  { name: 'nostr-secret-key', re: new RegExp(L + NSEC_HEAD + BECH32_LOWER + b`{58,}`) },
-  { name: 'wireguard-private-key', re: new RegExp(b`(?<![A-Za-z0-9_])` + WIREGUARD_HEAD + b`[ \t]*=[ \t]*[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=(?![A-Za-z0-9+/=])`) },
+  { name: 'signify-secret-key', re: new RegExp(b`(?:` + AT(SIGNIFY_HEAD, NOT_B64) + b`[A-Za-z0-9+/]{134}|` + AT(MINISIGN_HEAD, NOT_B64) + b`[A-Za-z0-9+/]{203})=(?![A-Za-z0-9+/=])`) },
+  { name: 'bip32-private-key', re: new RegExp(AT(BIP32_HEAD) + BASE58 + b`{100,}`) },
+  { name: 'nostr-secret-key', re: new RegExp(AT(NSEC_HEAD) + BECH32_LOWER + b`{58,}`) },
+  { name: 'wireguard-private-key', re: new RegExp(AT(WIREGUARD_HEAD, b`(?<![A-Za-z0-9_])`) + b`[ \t]*=[ \t]*[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=(?![A-Za-z0-9+/=])`) },
   { name: 'gnupg-private-key', re: new RegExp(GNUPG_OPEN + b`[ \t]*\(`) },
   { name: 'private-key-pem-base64', re: new RegExp(B64_PEM_HEAD + b`[A-Za-z0-9+/]{0,80}?(?:` + B64_PRIVATE_KEY.join('|') + ')') },
-  { name: 'pkcs12-key-store-base64', re: new RegExp(b`(?<![A-Za-z0-9+/])` + B64_PFX), check: opensPfx },
+  { name: 'pkcs12-key-store-base64', re: new RegExp(AT(B64_PFX_HEAD, NOT_B64) + B64_PFX_BODY), check: opensPfx },
 ]);
 
 // ------------------------------------------------------------ GENERIC ENTROPY
@@ -903,7 +908,7 @@ const SPELL_LITERAL = {
   'putty-private-key': PUTTY_HEAD, 'ssh2-private-key': SSH2_HEAD, 'age-secret-key': b`(?:` + AGE_HEAD + '|' + AGE_HEAD_LOWER + ')', 'jwk-private-key': JWK_HEAD,
   'signify-secret-key': b`(?:` + SIGNIFY_HEAD + '|' + MINISIGN_HEAD + ')',
   'bip32-private-key': BIP32_HEAD, 'nostr-secret-key': NSEC_HEAD, 'wireguard-private-key': WIREGUARD_HEAD, 'gnupg-private-key': GNUPG_HEAD,
-  'private-key-pem-base64': B64_PEM_HEAD, 'pkcs12-key-store-base64': B64_PFX,
+  'private-key-pem-base64': B64_PEM_HEAD, 'pkcs12-key-store-base64': B64_PFX_HEAD + B64_PFX_BODY,
 };
 const SPELL_GATE = PATTERNS.every((p) => SPELL_LITERAL[p.name]) ? new RegExp(PATTERNS.map((p) => `(?:${SPELL_LITERAL[p.name]})`).join('|')) : null;
 // The keys in the spellings (the wide ones, and the plain one when the list has it) in a latin1 view of bytes: onMatch(pattern, value, offset of the key's first character in the view). Native regex passes, no loop a byte.

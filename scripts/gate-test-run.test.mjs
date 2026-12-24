@@ -125,16 +125,42 @@ test('a runner child that ends on a code of its own is answered as 1, never hand
   assert.equal(r.status, 1, r.stdout + r.stderr);
 });
 
-test('a test file with no test in it fails the run by name; a file whose tests are all skipped does not', () => {
+test('a test file with no test in it fails the run by name; so does one whose tests are all skipped', () => {
   const dir = scratchRepo();
   const files = { 'empty.test.mjs': '', 'quits.test.mjs': "import test from 'node:test';\nprocess.exit(0);\ntest('never', () => {});\n", 'hollow.test.mjs': "import { describe } from 'node:test';\ndescribe('nothing in it', () => {});\n",
-    'skipped.test.mjs': "import test from 'node:test';\ntest('not here', { skip: true }, () => {});\n" };
+    'skipped.test.mjs': "import test from 'node:test';\ntest('not here', { skip: 'no such thing here' }, () => {});\n" };
   for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, f), text);
   const r = run(dir, ['good.test.mjs', ...Object.keys(files)]);
   assert.equal(r.status, 1, r.stdout);
-  assert.deepEqual([...r.stderr.matchAll(/^gate-test-run: (\S+) ended with no test of its own/gm)].map((m) => m[1]).sort(), ['empty.test.mjs', 'hollow.test.mjs', 'quits.test.mjs']);
-  assert.deepEqual([/^. pass (\d+)$/m.exec(r.stdout)[1], /^gate-test-run: 3 of 5 test files failed$/m.test(r.stderr)], ['1', true], 'a refused file adds nothing to what passed');
-  assert.equal(run(dir, ['good.test.mjs', 'skipped.test.mjs'], { FORCE_COLOR: '1' }).status, 0, 'colour asked for by the caller hides no count');
+  assert.deepEqual([...r.stderr.matchAll(/^gate-test-run: (\S+) ended with no test of its own/gm)].map((m) => m[1]).sort(), ['empty.test.mjs', 'hollow.test.mjs', 'quits.test.mjs', 'skipped.test.mjs']);
+  assert.deepEqual([/^. pass (\d+)$/m.exec(r.stdout)[1], /^gate-test-run: 4 of 5 test files failed$/m.test(r.stderr)], ['1', true], 'a refused file adds nothing to what passed');
+  assert.equal(run(dir, ['good.test.mjs'], { FORCE_COLOR: '1' }).status, 0, 'colour asked for by the caller hides no count');
+});
+
+test('a skipped test with no reason fails the run by name, in either report; one with a reason does not', () => {
+  const dir = scratchRepo();
+  const head = "import test from 'node:test';\ntest('runs', () => {});\n";
+  fs.writeFileSync(path.join(dir, 'why.test.mjs'), `${head}test('ends in # SKIP', () => {});\ntest('a', { skip: 'no zip here' }, () => {});\ntest('b', (t) => t.skip('no link here'));\n`);
+  fs.writeFileSync(path.join(dir, 'bare.test.mjs'), `${head}test('one # SKIP', { skip: true }, () => {});\ntest('two', async (t) => { await t.test('inner', (u) => u.skip()); });\n`);
+  for (const env of [{}, { NODE_OPTIONS: '--test-reporter=tap' }]) {
+    assert.equal(run(dir, ['why.test.mjs'], env).status, 0);
+    const r = run(dir, ['why.test.mjs', 'bare.test.mjs'], env);
+    assert.equal(r.status, 1, r.stdout);
+    assert.deepEqual([...r.stderr.matchAll(/^gate-test-run: (\S+) skips a test and gives no reason: (.*)$/gm)].map((m) => [m[1], m[2].replaceAll('\\', '')]), [['bare.test.mjs', 'one # SKIP'], ['bare.test.mjs', 'inner']]);
+    assert.match(r.stderr, /^gate-test-run: 1 of 2 test files failed$/m);
+  }
+});
+
+test('a file that fails for a skip with no reason leaves no count: the count of before stays, or none is kept', () => {
+  const dir = scratchRepo();
+  const counts = () => { try { return JSON.parse(fs.readFileSync(path.join(dir, '.git', 'tests-counted'), 'utf8')); } catch { return {}; } };
+  const write = (skip) => fs.writeFileSync(path.join(dir, 'skips.test.mjs'), `import test from 'node:test';\ntest('runs', () => {});\ntest('left out', { skip: ${skip} }, () => {});\n`);
+  write('true');
+  assert.equal(run(dir, ['skips.test.mjs', 'good.test.mjs']).status, 1);
+  assert.deepEqual(Object.keys(counts()), ['good.test.mjs'], 'the green file of the run is counted, the failed one is not');
+  write("'not on this system'");
+  assert.equal(run(dir, ['skips.test.mjs']).status, 0);
+  assert.equal(counts()['skips.test.mjs'][1], 2);
 });
 
 test('both git hooks run the suite through the runner, and still name every test file twice (the roster)', () => {
@@ -570,4 +596,44 @@ test('the first stop reason is the one reported: a later one does not replace it
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stderr, /hang\.test\.mjs was killed after 15 seconds \(the time limit of one file\)/);
   assert.doesNotMatch(r.stderr, /\(the time limit\)/, 'the second reason is not printed in its place');
+});
+
+test('a file that ran fewer tests than at its last green run, with the same bytes, fails the run by name', () => {
+  const dir = scratchRepo();
+  fs.writeFileSync(path.join(dir, 'list.txt'), 'a b c');
+  const text = "import test from 'node:test';\nimport fs from 'node:fs';\nfor (const n of fs.readFileSync('list.txt', 'utf8').split(' ')) test(n, () => {});\n";
+  fs.writeFileSync(path.join(dir, 'list.test.mjs'), text);
+  const kept = path.join(dir, '.git', 'tests-counted');
+  const go = (list, files = ['list.test.mjs', 'good.test.mjs']) => { fs.writeFileSync(path.join(dir, 'list.txt'), list); return run(dir, files); };
+  assert.equal(go('a b c').status, 0, 'nothing is known of it yet');
+  for (let i = 0; i < 2; i++) {
+    const r = go('a b');
+    assert.deepEqual([r.status, /^gate-test-run: list\.test\.mjs ran 2 tests, and 3 at its last green run with the same bytes; when that is meant, write 2 in place of 3 beside its name in .*tests-counted$/m.test(r.stderr)], [1, true], `and it is said again until the count is back: ${r.stderr}`);
+  }
+  assert.match(fs.readFileSync(LOG(dir), 'utf8'), /ran 2 tests, and 3 at/);
+  assert.equal(go('a b', ['good.test.mjs']).status, 0, 'a run that leaves it out says nothing of it');
+  assert.equal(go('a b').status, 1, 'and does not forget it');
+  assert.equal(go('a b c d', ['list.test.mjs', 'bad.test.mjs']).status, 1);
+  assert.match(go('a b c').stderr, /ran 3 tests, and 4 at/, 'a green file of a failing run counts');
+  fs.writeFileSync(path.join(dir, 'list.test.mjs'), `${text}// changed\n`);
+  assert.equal(go('a').status, 0, 'other bytes, another count');
+  // a part of a test file that is shared out imports its tests: another branch changes them, and never a byte of the part
+  fs.writeFileSync(path.join(dir, 'list-2.test.mjs'), "await import('./list.test.mjs?part=2');\n");
+  assert.equal(go('a b', ['list-2.test.mjs']).status, 0);
+  assert.match(go('a', ['list-2.test.mjs']).stderr, /list-2\.test\.mjs ran 1 tests, and 2 at/);
+  fs.writeFileSync(path.join(dir, 'list.test.mjs'), `${text}// changed again\n`);
+  assert.equal(go('a', ['list-2.test.mjs']).status, 0, 'the tests it imports have other bytes, so another count');
+  fs.writeFileSync(kept, '{"list.test.mjs":');
+  assert.equal(go('a').status, 0, 'a list that cannot be read is no list');
+  fs.writeFileSync(kept, 'null');
+  assert.equal(go('a b').status, 0);
+  assert.equal(go('a').status, 1);
+  const others = () => JSON.parse(fs.readFileSync(kept, 'utf8'))['good.test.mjs'];
+  const good = others();
+  fs.writeFileSync(kept, fs.readFileSync(kept, 'utf8').replace(/("list\.test\.mjs":\["[0-9a-f]{64}",)2\]/, '$11]'));
+  assert.equal(go('a').status, 0, 'the way out the line names');
+  assert.deepEqual(others(), good, 'and the count of every other file stays');
+  fs.rmSync(kept);
+  assert.equal(go('a').status, 0, 'no list, no count of before');
+  assert.deepEqual(fs.readdirSync(path.join(dir, '.git')).filter((n) => /tests-counted./.test(n)), []);
 });

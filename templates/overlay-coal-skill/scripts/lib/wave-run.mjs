@@ -16,6 +16,11 @@
 // taken yet is discarded, so the reader counts fewer tests than ran and the file reads VACUOUS or, worse, a lost `not ok` reads green. Windows pipes are blocking, so the defect was
 // invisible on the machine that wrote this. Every child gets stdout-sync.mjs as a preload (withStdoutSync), which makes the pipes blocking.
 //
+// A RUN THAT IS TOLD TO STOP (Ctrl-C, Ctrl-Break, SIGTERM, SIGHUP) starts no new file, kills the tree of every running one at once, waits STOP_WAIT_MS at most for them, removes its temp folder and
+// answers with 128 plus the signal's number. Every file gets that one folder as TMPDIR, TMP and TEMP, so what a killed test could not remove goes with it, at the end of any run. runWaves() does all of it,
+// so a room that calls it from a script of its own has it too, and only has to exit with the code it is given.
+// NOT ENDED: a process a test started in a group of its own (detached), and on Windows a process whose parent has already ended. A test keeps its temporary files under os.tmpdir() and detaches nothing.
+//
 // NO NUMBER OF OURS: the heap cap, the clock per test and the whole-run deadline are flags the room passes (a run with no finite clock is refused, not defaulted),
 // and the CPU and memory thresholds are passed to the core only when the room gives them, so the core's own defaults apply otherwise.
 //
@@ -32,15 +37,18 @@
 // NAMED OPEN (canon TODO, not built): the TAP of a PASS file is kept nowhere, so no room can compare test NAMES after the run.
 // A `not ok ... # TODO` is a known gap, not a failure: Node counts it under `# todo`, reads `# fail 0` and exits 0, and classifyFile agrees.
 //
-// Pure functions (parseTap, classifyFile, summarize, nodeOptionsWithHeap) plus runWaves(); node builtins only (Phoenix #2). Exit: 0 green, 1 red, 64 usage.
+// Pure functions (parseTap, classifyFile, summarize, nodeOptionsWithHeap) plus runWaves(); node builtins only (Phoenix #2). Exit: 0 green, 1 red, 64 usage, 128 plus the signal's number when stopped.
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const STATUS = Object.freeze({ PASS: 'PASS', FAIL: 'FAIL', VACUOUS: 'VACUOUS', SKIP: 'SKIP', NOT_RUN: 'NOT-RUN' });
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const EXIT_USAGE = 64;
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'];
+const STOP_WAIT_MS = 5000; // GitHub's runner gives a cancelled step 7.5 s before its next signal
 
 class UsageError extends Error {}
 
@@ -188,6 +196,12 @@ export async function runWaves(opts) {
   const syncEnv = withStdoutSync(env);
   const childEnv = { ...syncEnv, NODE_OPTIONS: nodeOptionsWithHeap(syncEnv.NODE_OPTIONS, heapMb) };
   delete childEnv.NODE_TEST_CONTEXT;
+  // The run's own temp folder, inside the one `env` names. Windows reads these names in any case, and of two spellings a child gets only one, so every spelling goes first.
+  const tempName = (name) => Object.keys(childEnv).find((k) => (process.platform === 'win32' ? k.toUpperCase() : k) === name && childEnv[k]);
+  const given = (process.platform === 'win32' ? ['TEMP', 'TMP'] : ['TMPDIR', 'TMP', 'TEMP']).map(tempName).find(Boolean);
+  const temp = fs.mkdtempSync(path.join(given ? childEnv[given] : os.tmpdir(), 'wave-run-'));
+  for (const k of Object.keys(childEnv)) if (/^(TMPDIR|TMP|TEMP)$/i.test(k)) delete childEnv[k];
+  Object.assign(childEnv, { TMPDIR: temp, TMP: temp, TEMP: temp });
   // A hook of a commit made from a linked worktree gets GIT_DIR and GIT_INDEX_FILE, both absolute: a fixture's git that inherits them works in the repository being committed to, whatever
   // folder it is started in. So no test file gets a GIT_ name; a test that needs one hands it to its own child.
   for (const k of Object.keys(childEnv)) if (/^GIT_/i.test(k)) delete childEnv[k];
@@ -216,7 +230,18 @@ export async function runWaves(opts) {
   let tick = 0;
   let waiter = null;
   const bump = () => { tick++; if (waiter) { const w = waiter; waiter = null; w(); } };
-  let deadlineHit = false;
+  let ended = null; // [why a running file was killed, why a waiting one never started], once the run ends before its roster does
+  let stopped = null; // the signal that ended it
+  let release;
+  const over = new Promise((resolve) => { release = resolve; });
+  const endRun = (killed, unstarted) => {
+    if (ended) return;
+    ended = [killed, unstarted];
+    for (const entry of running.values()) { entry.killed = killed; killTree(entry.child); }
+    release(false);
+    bump();
+  };
+  const onStop = (signal) => { stopped ??= signal; endRun(`stopped by ${signal}`, `the run was stopped by ${signal}`); };
 
   const start = (file) => {
     const t0 = (timers.now ?? (() => performance.now()))();
@@ -268,36 +293,35 @@ export async function runWaves(opts) {
     } finally { readings.n++; readings.ms.push(Math.round(performance.now() - t0)); }
   };
 
-  const timer = setTimeout(() => {
-    deadlineHit = true;
-    for (const entry of running.values()) { entry.killed = 'killed at the whole-run deadline'; killTree(entry.child); }
-    bump();
-  }, deadlineMs);
+  const timer = setTimeout(() => endRun('killed at the whole-run deadline', 'the whole-run deadline was reached'), deadlineMs);
+  for (const s of STOP_SIGNALS) process.on(s, onStop);
   try {
     for (;;) {
       const seen = tick;
-      while (queue.length && !deadlineHit) {
+      while (queue.length && !ended) {
         let admit = running.size === 0; // the first file always runs, whatever the reading says
-        if (!admit && !serial) admit = await admission();
-        if (deadlineHit) break;
+        if (!admit && !serial) admit = await Promise.race([admission(), over]);
+        if (ended) break;
         if (!admit) { if (!serial) onEvent({ type: 'hold', file: queue[0], running: running.size }); break; }
         start(queue.shift());
       }
-      if (deadlineHit || (queue.length === 0 && running.size === 0)) break;
+      if (ended || (queue.length === 0 && running.size === 0)) break;
       if (tick !== seen) continue; // a file exited while this pass was deciding
       await new Promise((resolve) => { waiter = resolve; });
     }
-    // after a kill the closes arrive at once; wait for them for as long as one file may take, never longer
-    await Promise.race([Promise.all(closes), new Promise((resolve) => setTimeout(resolve, fileTimeoutMs).unref())]);
+    // after a kill the closes arrive at once; wait for them for as long as one file may take, never longer, and after a stop no longer than its own wait
+    await Promise.race([Promise.all(closes), new Promise((resolve) => setTimeout(resolve, stopped ? Math.min(STOP_WAIT_MS, fileTimeoutMs) : fileTimeoutMs).unref())]);
   } finally {
     clearTimeout(timer);
     for (const entry of running.values()) killTree(entry.child);
+    try { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { process.stderr.write(`wave-run: its temp folder ${temp} could not be removed (${e.code ?? e.message})\n`); }
+    for (const s of STOP_SIGNALS) process.off(s, onStop); // last: until here a second Ctrl-C would leave the folder
   }
   for (const [file] of running) results.set(file, { file, name: display(file), status: STATUS.FAIL, reason: 'did not stop after the kill', counts: null, failing: [] });
-  for (const file of queue) results.set(file, { file, name: display(file), status: STATUS.NOT_RUN, reason: 'the whole-run deadline was reached before this file started', counts: null, failing: [] });
+  for (const file of queue) results.set(file, { file, name: display(file), status: STATUS.NOT_RUN, reason: `${ended[1]} before this file started`, counts: null, failing: [] });
   const ordered = files.map((f) => results.get(f));
   const summary = summarize(ordered, files.length);
-  return { results: ordered, summary, exitCode: summary.red ? 1 : 0, readings };
+  return { results: ordered, summary, exitCode: stopped ? 128 + os.constants.signals[stopped] : summary.red ? 1 : 0, stopped, readings };
 }
 
 // ---- the command line ------------------------------------------------------------------------------------------------------------------
@@ -310,7 +334,7 @@ const USAGE = `usage: wave-run.mjs --heap-mb N --file-timeout-ms N --deadline-ms
   --cpu-max N          WAIT when CPU busy is at or above N percent (passed to the core only when given)
   --mem-min N          WAIT when free memory is below N percent (passed to the core only when given)
   --serial             one file at a time, no reading
-  Prints FAIL/VACUOUS/NOT-RUN lines, one SKIPPED line per skipped test (its name as a JSON string) and ONE summary line, last, on stdout; the diagnostics of a red file go to stderr. Exit 0 green, 1 red, 64 usage.
+  Prints FAIL/VACUOUS/NOT-RUN lines, one SKIPPED line per skipped test (its name as a JSON string) and ONE summary line, last, on stdout; the diagnostics of a red file go to stderr. Exit 0 green, 1 red, 64 usage, 128 plus the signal's number when stopped (Ctrl-C: 130).
   Example, in the folder of this script: node wave-run.mjs --heap-mb 2048 --file-timeout-ms 240000 --deadline-ms 600000 -- wave-run.test.mjs
 `;
 
@@ -356,8 +380,8 @@ async function main() {
   }
   for (const line of skippedLines(run.results)) process.stdout.write(`${line}\n`);
   for (const line of timeLines(run.results)) process.stdout.write(`${line}\n`);
-  process.stdout.write(`${run.summary.line}\n`);
   process.exitCode = run.exitCode;
+  process.stdout.write(`${run.summary.line}\n`, () => { if (run.stopped) process.exit(); }); // a stopped run waits for nothing that is still open
 }
 
 // dev:ino of what a path names, or null where the volume gives none (stat fails, or answers ino 0: a zero id would make any two files one)
