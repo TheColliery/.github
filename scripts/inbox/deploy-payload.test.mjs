@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 // the folder a child of these tests takes for its home and temp folder when a test has none of its own
 const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-box-'));
 test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
-import { buildPayload, loadFiles, SECRET_KEY, SECRET_TTL } from './deploy-payload.mjs';
+import { buildPayload, loadFiles, SECRET_KEY, SECRET_PENDING_KEY, SECRET_TTL } from './deploy-payload.mjs';
 import { gitBlobId } from '../lib/worker-payload.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -45,7 +45,7 @@ function fakeCloudflare({ existing = null, addresses = [{ email: ADDRESS, verifi
         return { success: true, status: 200, result: { bindings: (existing ?? ['STATE', 'EMAIL', 'DIGEST_TO', 'DIGEST_FROM', 'ORG', 'WEBHOOK_SECRET']).map((n) => ({ name: n, type: 'x' })) } };
       }
       if (o.method === 'PUT' && /\/workers\/scripts\/[^/]+$/.test(o.path)) return { success: uploadOk, status: uploadOk ? 200 : 400, errors: uploadOk ? [] : [{ code: 1, message: 'bad' }], result: {} };
-      if (o.method === 'PUT' && o.path.includes('/storage/kv/namespaces/')) return { success: true, status: 200, result: null };
+      if (['PUT', 'DELETE'].includes(o.method) && o.path.includes('/storage/kv/namespaces/')) return { success: true, status: 200, result: null };
       if (o.method === 'PUT' && o.path.endsWith('/schedules')) return { success: true, status: 200, result: { schedules: o.body } };
       if (o.method === 'POST' && o.path.endsWith('/subdomain')) return { success: true, status: 200, result: o.body };
       if (key === 'GET /workers/subdomain') return { success: true, status: 200, result: { subdomain: 'acme' } };
@@ -65,11 +65,9 @@ test('a first deploy draws the secret in the sandbox, binds it, leaves the same 
   const bound = (await metadataOf(fake.calls)).bindings.find((b) => b.name === 'WEBHOOK_SECRET');
   assert.strictEqual(bound.type, 'secret_text');
   assert.match(bound.text, /^[0-9a-f]{64}$/);
-  const put = fake.calls.find((c) => c.method === 'PUT' && c.path.includes('/storage/kv/namespaces/'));
-  assert.ok(put.path.endsWith('/values/' + encodeURIComponent(SECRET_KEY)));
-  assert.deepStrictEqual(put.query, { expiration_ttl: SECRET_TTL });
-  assert.strictEqual(put.body, bound.text);
-  assert.strictEqual(put.rawBody, true);
+  const puts = fake.calls.filter((c) => c.method === 'PUT' && c.path.includes('/storage/kv/namespaces/'));
+  assert.deepStrictEqual(puts.map((c) => c.path.split('/values/')[1]), [SECRET_PENDING_KEY, SECRET_KEY].map(encodeURIComponent));
+  for (const put of puts) assert.deepStrictEqual([put.query, put.body, put.rawBody], [{ expiration_ttl: SECRET_TTL }, bound.text, true]);
   const returned = JSON.stringify(out);
   assert.ok(!returned.includes(bound.text)); assert.ok(!returned.includes(ADDRESS));
   assert.deepStrictEqual(out.secret, { mode: 'generated', kvKey: SECRET_KEY, ttlSeconds: SECRET_TTL, kvWritten: true });
@@ -116,6 +114,7 @@ test('the Worker gets the five named bindings, a public workers.dev route, the s
 test('an unreachable probe is recorded, not thrown', async () => {
   const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fakeCloudflare(), async () => { throw new Error('blocked'); });
   assert.match(out.probe.getStatus, /^unreachable: blocked/);
+  assert.deepStrictEqual(out.failed, ['probe getStatus', 'probe unsignedPostStatus']);
 });
 
 test('a module that differs from the embedded blob id writes nothing', async () => {

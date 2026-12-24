@@ -9,7 +9,7 @@ import { webcrypto } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { sandboxEnv } from '../lib/sandbox-env.mjs';
-import { buildPayload as inbox, SECRET_KEY } from '../inbox/deploy-payload.mjs';
+import { buildPayload as inbox, SECRET_KEY, SECRET_PENDING_KEY } from '../inbox/deploy-payload.mjs';
 import { buildPayload as mirror } from '../mirror/deploy-payload.mjs';
 import { buildPayload as watcher } from '../watcher/deploy-payload.mjs';
 
@@ -32,7 +32,10 @@ const SERVERS = ['claude-ai', 'cloudflare-api'];
 const UPLOAD = 'PUT /workers/scripts/' + NAME;
 const SETTINGS = 'GET /workers/scripts/' + NAME + '/settings';
 const ADDRESSES = 'GET /email/routing/addresses';
-const KEY_PUT = 'PUT /storage/kv/namespaces/' + 'a'.repeat(32) + '/values/' + encodeURIComponent(SECRET_KEY);
+const VALUES = '/storage/kv/namespaces/' + 'a'.repeat(32) + '/values/';
+const KEY_PUT = 'PUT ' + VALUES + encodeURIComponent(SECRET_KEY);
+const PENDING_PUT = 'PUT ' + VALUES + encodeURIComponent(SECRET_PENDING_KEY);
+const PENDING_GONE = 'DELETE ' + VALUES + encodeURIComponent(SECRET_PENDING_KEY);
 const ok = (result) => ({ success: true, status: 200, errors: [], result });
 const no = (message, code = 9000) => ({ success: false, status: 400, errors: [{ code, message }], result: null });
 // What the Cloudflare API MCP server throws for a refused request: a line about the request, a blank line, the API's own answer (its published source, cloudflare/mcp src/tools/execute.ts,
@@ -52,7 +55,7 @@ function world({ bindings = boundTo(BOUND), verified = [BOUND], on = {} } = {}) 
     'GET /r2/buckets': ok({ buckets: [{ name: 'demo-releases' }] }),
     'GET /r2/buckets/demo-releases/domains/custom': ok({ domains: [] }),
     'POST /r2/buckets/demo-releases/domains/custom': ok({}),
-    [KEY_PUT]: ok(null),
+    [KEY_PUT]: ok(null), [PENDING_PUT]: ok(null), [PENDING_GONE]: ok(null),
     [UPLOAD]: ok({}),
     [`PUT /workers/scripts/${NAME}/schedules`]: ok({}),
     [`POST /workers/scripts/${NAME}/subdomain`]: (o) => ok(o.body),
@@ -157,7 +160,7 @@ each('settings that were not read stop the deploy before any write: they are nev
 
 // Each way a provider could write the address back: as it is, in another case, percent-encoded once and twice, JSON-, JavaScript- and HTML-escaped, and with the wide @.
 const SPELLINGS = [BOUND, BOUND.toUpperCase(), encodeURIComponent(BOUND), encodeURIComponent(encodeURIComponent(BOUND)), BOUND.replace('@', '\\u0040').replace('+', '\\u002b'), BOUND.replace('@', '\\x40'),
-  BOUND.replace('@', '&#64;').replace('+', '&#x2B;'), BOUND.replace('@', '&commat;'), BOUND.replace('@', '&amp;#64;'), BOUND.replace('@', '&amp;#x40;'), BOUND.replace('@', '&amp;amp;commat;'), BOUND.replace('@', '&#38;#64;'), BOUND.replace('+', '\\+').replace('@', '\\@'), BOUND.replace('@', '\uff20'), OTHER, `mailto:${OTHER}?x=1`];
+  BOUND.replace('@', '&#64;').replace('+', '&#x2B;'), BOUND.replace('@', '&commat;'), BOUND.replace('@', '&amp;#64;'), BOUND.replace('@', '&amp;#x40;'), BOUND.replace('@', '&#00000064;'), BOUND.replace('@', '&#x000000040;'), BOUND.replace('@', '\\u{000000040}'), BOUND.replace('@', '&amp;amp;commat;'), BOUND.replace('@', '&#38;#64;'), BOUND.replace('+', '\\+').replace('@', '\\@'), BOUND.replace('@', '\uff20'), OTHER, `mailto:${OTHER}?x=1`];
 each('a refused or cut upload answers with the provider\'s code and words, never with an address in any spelling', async (build) => {
   for (const s of SPELLINGS) {
     for (const answer of [no(`binding EMAIL: "${s}" is not allowed`), new Error(`Cloudflare API error: 9000: binding EMAIL to ${s} is not allowed`), thrown(no(`binding EMAIL to ${s} is not allowed`), 'PUT', 400)]) {
@@ -206,8 +209,23 @@ each('a list of KV namespaces that was not read is never "none": nothing is made
   }
 }, ['inbox', 'watcher']);
 
+each('the KV namespace is looked for on every page: found on a later one it is reused, and it is missing only after the last', async (build, { g }) => {
+  const filler = (n) => Array.from({ length: n }, (_, i) => ({ id: 'c'.repeat(32), title: 'other-' + i })); const mine = { id: 'a'.repeat(32), title: NAME + '-state' };
+  const paged = (pages) => (o) => ({ ...ok(pages[o.query.page - 1] ?? []), result_info: { page: o.query.page, per_page: 3 } });
+  const KV = 'GET /storage/kv/namespaces';
+  const later = world({ on: { [KV]: paged([filler(3), filler(3), [mine]]) } }); const out = await run(build(), later);
+  assert.deepStrictEqual([out.upload?.ok, out.kv?.reused], [true, true], JSON.stringify(out));
+  const none = world({ on: { [KV]: paged([filler(3), filler(2)]), 'POST /storage/kv/namespaces': ok(mine) } }); const made = await run(build(), none);
+  assert.strictEqual(none.keys().filter((k) => k === KV).length, 2);
+  if (g === 'inbox') assert.strictEqual(made.kv.reused, false); else { assert.match(made.stage, /^no KV namespace/); assert.deepStrictEqual(none.wrote(), []); }
+  for (const [page2, stage] of [[no(`for ${BOUND}`), 'the KV namespaces could not be read, nothing written'], [{ ...ok(filler(3)), result_info: { per_page: 3 } }, 'the list of KV namespaces was still full at the page limit (20 pages), nothing written']]) {
+    const w = world({ on: { [KV]: (o) => (o.query.page === 1 ? { ...ok(filler(3)), result_info: { per_page: 3 } } : page2) } }); const cut = await run(build(), w);
+    assert.strictEqual(cut.stage, stage); assert.deepStrictEqual(w.wrote(), []); staysIn(cut);
+  }
+}, ['inbox', 'watcher']);
+
 const AFTER = { scheduleSet: `PUT /workers/scripts/${NAME}/schedules`, subdomain: `POST /workers/scripts/${NAME}/subdomain`, crons: `GET /workers/scripts/${NAME}/schedules` };
-const EXTRA = { inbox: { url: 'GET /workers/subdomain' }, mirror: { domain: 'POST /r2/buckets/demo-releases/domains/custom' }, watcher: {} };
+const EXTRA = { inbox: { url: 'GET /workers/subdomain' }, mirror: { domainAttach: 'POST /r2/buckets/demo-releases/domains/custom' }, watcher: {} };
 each('a step that fails after the upload has its own line, names no address, and the steps behind it still run', async (build, { g }) => {
   const steps = { ...AFTER, ...EXTRA[g] };
   const clean = world(); const done = await run(build(), clean);
@@ -231,25 +249,51 @@ each('with --to a settings read-back that fails is a line in the answer, and the
 });
 
 // ---- the inbox's webhook secret
-const drawn = (w) => w.calls.find((c) => c.key === KEY_PUT)?.body;
-each('the new secret is written where the owner reads it BEFORE the Worker that holds it is uploaded', async (build) => {
+const drawn = (w) => w.calls.find((c) => c.key === PENDING_PUT)?.body;
+const secretCalls = (w) => w.keys().filter((k) => k === UPLOAD || k.includes('/values/'));
+each('a new secret waits under the pending key, and moves to the key the owner reads only once the upload is confirmed', async (build) => {
+  for (const o of [{}, { rotate: true }]) {
+    const r = world({ bindings: o.rotate ? undefined : null }); await run(build(o), r);
+    assert.deepStrictEqual(secretCalls(r), [PENDING_PUT, UPLOAD, KEY_PUT, PENDING_GONE]);
+  }
   const w = world({ bindings: null }); const out = await run(build(), w);
   assert.match(drawn(w), /^[0-9a-f]{64}$/);
-  assert.ok(w.keys().indexOf(KEY_PUT) < w.keys().indexOf(UPLOAD), w.keys().join(', '));
+  assert.strictEqual(w.calls.find((c) => c.key === KEY_PUT).body, drawn(w));
+  for (const k of [KEY_PUT, PENDING_PUT]) assert.deepStrictEqual(w.calls.find((c) => c.key === k).query, { expiration_ttl: 259200 }, k);
+  assert.deepStrictEqual(out.secret, { mode: 'generated', kvKey: SECRET_KEY, ttlSeconds: 259200, kvWritten: true });
   assert.strictEqual((await bindingsOf(w)).find((b) => b.name === 'WEBHOOK_SECRET').text, drawn(w));
   assert.ok(!JSON.stringify(out).includes(drawn(w)));
 }, ['inbox']);
 
-each('a secret that cannot be written where the owner reads it uploads no Worker, says --rotate, and is not in the answer', async (build) => {
+each('a secret that cannot be written to the pending key uploads no Worker, leaves the owner\'s key alone, and is not in the answer', async (build) => {
   const quoting = (o) => no(`value ${o.body} refused`);
   for (const answer of [quoting, (o) => { throw new Error(`value ${o.body} lost`); }, null]) {
     for (const o of [{}, { rotate: true }]) {
-      const w = world({ bindings: o.rotate ? undefined : null, on: { [KEY_PUT]: answer } }); const out = await run(build(o), w);
-      assert.match(out.stage, /no Worker was uploaded: run again with --rotate/);
-      assert.deepStrictEqual(w.wrote(), [KEY_PUT]);
+      const w = world({ bindings: o.rotate ? undefined : null, on: { [PENDING_PUT]: answer } }); const out = await run(build(o), w);
+      assert.match(out.stage, /no Worker was uploaded and the key the owner reads was not touched: run the same command again$/);
+      assert.deepStrictEqual(w.wrote(), [PENDING_PUT]);
       assert.ok(!JSON.stringify(out).includes(drawn(w)));
     }
   }
+}, ['inbox']);
+
+each('an upload that is not confirmed leaves the key the owner reads as it was, and says to copy neither value', async (build) => {
+  for (const answer of [new Error('socket closed'), no('refused')]) {
+    const w = world({ on: { [UPLOAD]: answer } }); const out = await run(build({ rotate: true }), w);
+    assert.deepStrictEqual(secretCalls(w), [PENDING_PUT, UPLOAD]);
+    assert.strictEqual(out.secret.kvWritten, false);
+    assert.match(out.secret.next, /copy neither, run again with --rotate$/);
+  }
+}, ['inbox']);
+
+each('after a confirmed upload, a new value that cannot be moved stays under the pending key, and the answer says so and goes on', async (build) => {
+  const quoting = (o) => no(`value ${o.body} refused`);
+  const w = world({ on: { [KEY_PUT]: quoting } }); const out = await run(build({ rotate: true }), w);
+  assert.deepStrictEqual(secretCalls(w), [PENDING_PUT, UPLOAD, KEY_PUT], 'the one readable copy is not deleted');
+  assert.deepStrictEqual([out.failed, out.secret.kvWritten, out.crons], [['secretKey'], false, ['1 * * * *']]);
+  assert.ok(out.secret.next.includes(SECRET_PENDING_KEY)); assert.ok(!JSON.stringify(out).includes(drawn(w)));
+  const left = world({ on: { [PENDING_GONE]: no('busy') } }); const o2 = await run(build({ rotate: true }), left);
+  assert.deepStrictEqual([o2.failed, o2.secret.kvWritten, o2.secret.next], [['secretPendingGone'], true, undefined]);
 }, ['inbox']);
 
 each('a secret in use is kept: no settings answer that failed draws a new one, and a cut upload after a new one says --rotate', async (build) => {
@@ -259,10 +303,30 @@ each('a secret in use is kept: no settings answer that failed draws a new one, a
   const failed = world({ on: { [SETTINGS]: no('try again', 10000) } }); await run(build({ to: BOUND }), failed);
   assert.deepStrictEqual(failed.wrote(), []);
   const cut = await run(build({ rotate: true }), world({ on: { [UPLOAD]: new Error('socket closed') } }));
-  assert.match(cut.secret.next, /do not use the value in that key, run again with --rotate/);
+  assert.match(cut.secret.next, /run again with --rotate/);
   const cutKept = await run(build(), world({ on: { [UPLOAD]: new Error('socket closed') } }));
   assert.deepStrictEqual([cutKept.secret.mode, cutKept.secret.next], ['kept', undefined]);
 }, ['inbox']);
+
+each('a probe that gets no answer is named in `failed`, and the next one still runs', async (build) => {
+  const w = world(); const out = await new AsyncFunction('cloudflare', 'accountId', 'crypto', 'fetch', `return (${build()})();`)(w.cloudflare, 'acct', webcrypto, async (_, init) => { if (init.method === 'GET') throw new Error('blocked'); return { status: 401 }; });
+  assert.deepStrictEqual([out.failed, out.probe.unsignedPostStatus], [['probe getStatus'], 401]); assert.match(out.probe.getStatus, /^unreachable: blocked/);
+}, ['inbox']);
+
+each('a domain lookup that holds no list is a failed line of its own, and nothing is attached on it', async (build) => {
+  for (const answer of [ok({}), ok(null), no('try again')]) {
+    const w = world({ on: { 'GET /r2/buckets/demo-releases/domains/custom': answer } }); const out = await run(build(), w);
+    assert.deepStrictEqual([out.failed, out.domainAttach], [['domain'], undefined]);
+    assert.ok(!w.keys().includes('POST /r2/buckets/demo-releases/domains/custom')); assert.deepStrictEqual(out.crons, ['1 * * * *']);
+  }
+  const refused = await run(build(), world({ on: { 'POST /r2/buckets/demo-releases/domains/custom': no('taken') } }));
+  assert.deepStrictEqual([refused.failed, refused.domain], [['domainAttach'], { name: 'dl.demo.example', alreadyAttached: false }]);
+}, ['mirror']);
+
+each('the bucket is asked for by its name, so one past the first page of the account\'s list is found', async (build) => {
+  const w = world(); await run(build(), w);
+  assert.deepStrictEqual(w.calls.find((c) => c.key === 'GET /r2/buckets').query, { name_contains: 'demo-releases', per_page: 1000 });
+}, ['mirror']);
 
 test('mirror: zones and buckets that could not be read stop the deploy before any write, and name no address', async () => {
   for (const [key, stage] of [['GET /zones', /^the zones could not be read, nothing written$/], ['GET /r2/buckets', /^the R2 buckets could not be read, nothing written$/]]) {

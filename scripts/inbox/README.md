@@ -61,13 +61,19 @@ Going back to an older payload (one without `--to`) needs the queue sent first. 
 
 ## The webhook secret never passes through chat
 
-On a first deploy the sandbox draws the secret (32 random bytes), writes it to one KV key, `setup:webhook-secret`, with a three-day lifetime, and only then uploads the Worker that is bound to it. The payload returns the mode and the lifetime, never the value. The owner copies the value from the Cloudflare dashboard (Storage & databases > KV > the namespace) into the GitHub webhook form's Secret field; the key expires on its own. A redeploy keeps the secret; `--rotate` draws a new one.
+On a first deploy the sandbox draws the secret (32 random bytes), writes it to a pending KV key, `setup:webhook-secret-pending`, and only then uploads the Worker that is bound to it. Once that upload is confirmed, the value moves to the key the owner reads, `setup:webhook-secret`, and the pending key is deleted. Both keys live three days. The payload returns the mode and the lifetime, never the value. The owner copies the value from the Cloudflare dashboard (Storage & databases > KV > the namespace) into the GitHub webhook form's Secret field; the key expires on its own. A redeploy keeps the secret; `--rotate` draws a new one.
 
-If the key cannot be written, no Worker is uploaded and the answer says to run again with `--rotate`. If the upload behind a new key is refused or cut, the answer says the same (`secret.next`): that value may not be the Worker's, so do not copy it. Settings that could not be read stop the deploy; they are never taken for "no secret yet", which would replace the one GitHub signs with.
+So `setup:webhook-secret` only ever holds a value that a running Worker was confirmed to hold, and a rotation that stops half way leaves it as it was:
+
+- **The pending key cannot be written:** no Worker is uploaded. Run the same command again.
+- **The upload is refused, is cut, or the run ends with no answer:** the Worker may hold either value. Copy neither, and run again with `--rotate`.
+- **The value cannot be moved after a confirmed upload:** `failed` names `secretKey`, and `secret.next` says to copy the value from the pending key.
+
+Settings that could not be read stop the deploy; they are never taken for "no secret yet", which would replace the one GitHub signs with.
 
 ### The window, and who can read the key in it
 
-For those three days the value sits in KV in the clear. Anyone who holds a read token for the account's KV, an all-accounts read token included, can read it, and nothing deletes it once the owner has copied it: it expires on its own at the end of the three days (a redeploy that keeps the secret writes no key at all). The owner's trade is therefore to copy the value into the GitHub webhook form soon after a first deploy or a `--rotate`. To end the window early, delete that one key, `setup:webhook-secret`, from the namespace in the dashboard; it is the only key of that name and nothing else reads it. (Auditor's pass 18, B-4.)
+For those three days the value sits in KV in the clear. Anyone who holds a read token for the account's KV, an all-accounts read token included, can read it, and nothing deletes it once the owner has copied it: it expires on its own at the end of the three days (a redeploy that keeps the secret writes no key at all). The owner's trade is therefore to copy the value into the GitHub webhook form soon after a first deploy or a `--rotate`. To end the window early, delete `setup:webhook-secret` from the namespace in the dashboard, and `setup:webhook-secret-pending` too if a run left it there; nothing else reads them. (Auditor's pass 18, B-4.)
 
 ## Limits
 

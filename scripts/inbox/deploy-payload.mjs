@@ -3,8 +3,9 @@
 // travel INSIDE the payload (the MCP sandbox cannot fetch from GitHub), a git blob guard refuses to write when any module differs from the id embedded here,
 // and the verified destination address is read inside the sandbox and never returned.
 //
-// The webhook secret never passes through chat. On a first deploy the SANDBOX draws it (32 random bytes), writes it to ONE key of the Worker's KV namespace with
-// a time-to-live (setup:webhook-secret, 3 days), and only then uploads the Worker that is bound to it, so no Worker ever holds a secret that nobody can read.
+// The webhook secret never passes through chat. On a first deploy the SANDBOX draws it (32 random bytes), writes it to a pending key of the Worker's KV namespace
+// (setup:webhook-secret-pending), uploads the Worker that is bound to it, and once that upload is confirmed moves it to the key the owner reads (setup:webhook-secret). Both keys live
+// 3 days. So no Worker ever holds a secret that nobody can read, and a rotation that stops half way leaves the owner's key as it was.
 // A Worker's settings that could not be read stop the run: read as "no secret yet" they would replace the one GitHub holds. The owner copies it from the dashboard
 // (Storage & databases > KV > the namespace) into the GitHub webhook form; the key expires on its own. The payload returns the mode and the lifetime, never
 // the value. A redeploy keeps the existing secret (an `inherit` binding); --rotate draws a new one.
@@ -14,7 +15,8 @@ import { fileURLToPath } from 'node:url';
 import { ADDRESS_SHAPE, gitBlobId, payloadHead } from '../lib/worker-payload.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-export const SECRET_KEY = 'setup:webhook-secret';
+export const SECRET_KEY = 'setup:webhook-secret'; // the key the owner reads: it only ever holds a value the running Worker was confirmed to hold
+export const SECRET_PENDING_KEY = SECRET_KEY + '-pending'; // where a new value waits for that
 export const SECRET_TTL = 259200; // 3 days, in seconds
 
 const lf = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
@@ -29,6 +31,7 @@ export function buildPayload({ files, name, from, org, to = null, cron = '41 * *
   return `${payloadHead({ files, name, to, server })}
   const ROTATE = ${rotate ? 'true' : 'false'};
   const KEY = ${JSON.stringify(SECRET_KEY)};
+  const PENDING = ${JSON.stringify(SECRET_PENDING_KEY)};
   const now = await kit.running();
   if (now.stage) return { ...now, blobs };
   const picked = await kit.destination(now.bindings);
@@ -38,12 +41,15 @@ export function buildPayload({ files, name, from, org, to = null, cron = '41 * *
   const out = { blobs, kv: { reused: kv.reused } };
   let secretBinding = { type: 'inherit', name: 'WEBHOOK_SECRET' };
   const drawn = ROTATE || !(now.bindings || []).some(x => x && x.name === 'WEBHOOK_SECRET');
+  const valueAt = (k) => acct + '/storage/kv/namespaces/' + kv.id + '/values/' + encodeURIComponent(k);
+  let putSecret = null;
   if (drawn) {
     const secret = [...crypto.getRandomValues(new Uint8Array(32))].map(b => b.toString(16).padStart(2, '0')).join('');
     kit.hide(secret, '<secret>');
     secretBinding = { type: 'secret_text', name: 'WEBHOOK_SECRET', text: secret };
-    const put = await kit.ask({ method: 'PUT', path: acct + '/storage/kv/namespaces/' + kv.id + '/values/' + encodeURIComponent(KEY), query: { expiration_ttl: ${SECRET_TTL} }, contentType: 'text/plain', body: secret, rawBody: true });
-    if (!put.ok) return { ...out, stage: 'the new webhook secret could not be written where the owner reads it, so no Worker was uploaded: run again with --rotate, and use no value that key holds now', errors: put.errors };
+    putSecret = (k) => ({ method: 'PUT', path: valueAt(k), query: { expiration_ttl: ${SECRET_TTL} }, contentType: 'text/plain', body: secret, rawBody: true });
+    const put = await kit.ask(putSecret(PENDING));
+    if (!put.ok) return { ...out, stage: 'the new webhook secret could not be written to its pending key, so no Worker was uploaded and the key the owner reads was not touched: run the same command again', errors: put.errors };
   }
   out.upload = await kit.upload({
     main_module: 'worker.mjs',
@@ -58,11 +64,16 @@ export function buildPayload({ files, name, from, org, to = null, cron = '41 * *
     ],
     observability: { enabled: true },
   }, texts);
-  out.secret = drawn ? { mode: 'generated', kvKey: KEY, ttlSeconds: ${SECRET_TTL}, kvWritten: true } : { mode: 'kept', kvKey: null, ttlSeconds: null };
+  out.secret = drawn ? { mode: 'generated', kvKey: KEY, ttlSeconds: ${SECRET_TTL}, kvWritten: false } : { mode: 'kept', kvKey: null, ttlSeconds: null };
   if (!out.upload.ok) {
     // the upload may have landed all the same, so neither the old value nor the new one can be called the Worker's
-    if (drawn) out.secret.next = 'the upload is not confirmed: do not use the value in that key, run again with --rotate, which writes a new one';
+    if (drawn) out.secret.next = 'the upload is not confirmed, so the Worker may hold the value under ' + PENDING + ' or the one before it: copy neither, run again with --rotate';
     return out;
+  }
+  if (drawn) {
+    out.secret.kvWritten = await kit.step(out, 'secretKey', putSecret(KEY), () => true) === true;
+    if (out.secret.kvWritten) await kit.step(out, 'secretPendingGone', { method: 'DELETE', path: valueAt(PENDING) }, () => true);
+    else out.secret.next = 'the Worker holds the new value, and the key the owner reads was not written: copy the value from ' + PENDING;
   }
   await kit.schedule(out, ${JSON.stringify(cron)});
   await kit.workersDev(out, true);
@@ -71,7 +82,7 @@ export function buildPayload({ files, name, from, org, to = null, cron = '41 * *
   out.probe = {};
   if (typeof out.url === 'string') {
     for (const [label, init] of [['getStatus', { method: 'GET' }], ['unsignedPostStatus', { method: 'POST', body: '{}' }]]) {
-      try { out.probe[label] = (await fetch(out.url, { ...init, signal: AbortSignal.timeout(8000) })).status; } catch (e) { out.probe[label] = 'unreachable: ' + kit.say(String(e && e.message || e)).slice(0, 80); }
+      try { out.probe[label] = (await fetch(out.url, { ...init, signal: AbortSignal.timeout(8000) })).status; } catch (e) { out.probe[label] = 'unreachable: ' + kit.say(String(e && e.message || e)).slice(0, 80); out.failed = [...(out.failed || []), 'probe ' + label]; }
     }
   }
   return out;

@@ -74,7 +74,7 @@ test('a first deploy creates the bucket, uploads the Worker with the BUCKET bind
   assert.deepStrictEqual(fake.calls[6].body, [{ cron: '23 * * * *' }]);
   assert.deepStrictEqual(fake.calls[7].body, { enabled: false, previews_enabled: false });
   assert.deepStrictEqual(fake.calls[9].body, { domain: 'dl.example.org', zoneId: 'z'.repeat(32), enabled: true, minTLS: '1.2' });
-  assert.deepStrictEqual([out.bucket.reused, out.domain.attached, out.crons, out.bindings], [false, true, ['23 * * * *'], ['BUCKET:r2_bucket', 'EMAIL:send_email', 'DIGEST_TO:secret_text', 'DIGEST_FROM:plain_text']]);
+  assert.deepStrictEqual([out.bucket.reused, out.domainAttach, out.crons, out.bindings], [false, true, ['23 * * * *'], ['BUCKET:r2_bucket', 'EMAIL:send_email', 'DIGEST_TO:secret_text', 'DIGEST_FROM:plain_text']]);
 });
 
 test('the compatibility date is yesterday UTC, never a future date the API refuses (it refused a date one day ahead of its own clock)', async () => {

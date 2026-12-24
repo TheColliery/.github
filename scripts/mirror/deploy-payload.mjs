@@ -32,7 +32,7 @@ export function buildPayload({ files, name, bucket, domain, zone, from, to = nul
   if (now.stage) return { ...now, blobs };
   const picked = await kit.destination(now.bindings);
   if (picked.stage) return { ...picked, blobs };
-  const have = await kit.ask({ method: 'GET', path: acct + '/r2/buckets' });
+  const have = await kit.ask({ method: 'GET', path: acct + '/r2/buckets', query: { name_contains: BUCKET, per_page: 1000 } }); // a page holds 20 by default (cloudflare/api-schemas openapi.json, read 2026-12-24)
   const list = (have.result || {}).buckets || have.result;
   if (!Array.isArray(list)) return { stage: 'the R2 buckets could not be read, nothing written', errors: have.errors || [], blobs };
   const names = list.map(b => b.name);
@@ -51,8 +51,8 @@ export function buildPayload({ files, name, bucket, domain, zone, from, to = nul
   await kit.schedule(out, ${JSON.stringify(cron)});
   await kit.workersDev(out, false);
   const custom = acct + '/r2/buckets/' + BUCKET + '/domains/custom';
-  const domain = await kit.step(out, 'domain', { method: 'GET', path: custom }, r => ({ name: DOMAIN, alreadyAttached: (r.domains || []).some(d => d.domain === DOMAIN) }));
-  if (domain && !domain.alreadyAttached) await kit.step(out, 'domain', { method: 'POST', path: custom, body: { domain: DOMAIN, zoneId: zoneRow.id, enabled: true, minTLS: '1.2' } }, () => ({ ...domain, attached: true }));
+  const domain = await kit.step(out, 'domain', { method: 'GET', path: custom }, r => ({ name: DOMAIN, alreadyAttached: r.domains.some(d => d.domain === DOMAIN) }));
+  if (domain && !domain.alreadyAttached) await kit.step(out, 'domainAttach', { method: 'POST', path: custom, body: { domain: DOMAIN, zoneId: zoneRow.id, enabled: true, minTLS: '1.2' } }, () => true);
   await kit.readBack(out);
   return out;
 }`;

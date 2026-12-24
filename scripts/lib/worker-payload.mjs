@@ -30,7 +30,7 @@ export function workerKit({ cloudflare, acct, NAME, TO, SERVER }) {
     while (t !== was) {
       was = t;
       t = t.normalize('NFKC')
-        .replace(/%([2-7][0-9a-f])|\\u([0-9a-f]{4})|\\u\{([0-9a-f]{1,6})\}|\\x([0-9a-f]{2})|&(?:amp;)*#x([0-9a-f]{1,6});|&(?:amp;)*#([0-9]{1,7});/gi, (_, a, b, c, d, e, dec) => char(dec ? Number(dec) : parseInt(a ?? b ?? c ?? d ?? e, 16)))
+        .replace(/%([2-7][0-9a-f])|\\u([0-9a-f]{4})|\\u\{0*([0-9a-f]{1,6})\}|\\x([0-9a-f]{2})|&(?:amp;)*#x0*([0-9a-f]{1,6});|&(?:amp;)*#0*([0-9]{1,7});/gi, (_, a, b, c, d, e, dec) => char(dec ? Number(dec) : parseInt(a ?? b ?? c ?? d ?? e, 16)))
         .replace(/&(?:amp;)*commat;/gi, '@').replace(/&(?:amp;)*plus;/gi, '+');
     }
     for (const [value, label] of hidden) t = t.replace(value, label);
@@ -75,27 +75,31 @@ export function workerKit({ cloudflare, acct, NAME, TO, SERVER }) {
     if (!a.ok && a.codes.length && a.codes.every((c) => c === '10007')) return { bindings: null };
     return { stage: "the running Worker's settings could not be read, nothing written", codes: (a.codes || []).filter((c) => /^\d+$/.test(c)) };
   };
+  // Every row of a list that comes in pages, or up to the first one `until` takes: { rows }, { errors } where a page could not be read, or { full } at the page limit, so a long list
+  // is never half-read. A page ends the list when it is empty, or shorter than the page size the API's result_info says it used (never the size asked for: the server clamps it;
+  // measured 2026-12-20, a requested per_page 2 came back as 5). A page that is no list is not the end of it.
+  const MAX_PAGES = 20;
+  const listOf = async (path, perPage, until = () => false) => {
+    const rows = [];
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const a = await ask({ method: 'GET', path, query: { page, per_page: perPage } });
+      if (!a.ok || !Array.isArray(a.result)) return { errors: a.errors || [] };
+      rows.push(...a.result);
+      const size = Number(a.info && a.info.per_page) || 0; // with no result_info only an empty page ends the list
+      if (a.result.length === 0 || (size > 0 && a.result.length < size) || a.result.some(until)) return { rows };
+    }
+    return { full: true };
+  };
   // The destination: --to, else the one the running Worker is bound to, else the account's one verified address. It reads EVERY page of the account's addresses before it matches or
-  // counts, and answers { dest } or { stage } (nothing written). A page ends the read when it is empty, or shorter than the page size the API's result_info says it used (never the size
-  // asked for: the server clamps it; measured 2026-12-20, a requested per_page 2 came back as 5). A full page at the limit is refused, so a long list is never half-read.
+  // counts, and answers { dest } or { stage } (nothing written).
   const destination = async (bindings) => {
-    const PER_PAGE = 50; // the endpoint's maximum per_page (Cloudflare API reference, List destination addresses: default 20, max 50; read 2026-12-20)
-    const MAX_PAGES = 20;
     const bound = TO === null ? ((bindings || []).find((x) => x && x.name === 'EMAIL' && x.type === 'send_email' && x.destination_address) || {}).destination_address || null : null;
     if (bound !== null) hide(bound, '<destination>');
-    const verified = [];
-    for (let page = 1; ; page++) {
-      // the server sets the page size, so the rows read by the limit are not a count of the list: the refusal names the limit only
-      if (page > MAX_PAGES) return { stage: 'the destination address list was still full at the page limit (' + MAX_PAGES + ' pages), so it could not be confirmed complete, nothing written' };
-      const a = await ask({ method: 'GET', path: acct + '/email/routing/addresses', query: { page, per_page: PER_PAGE } });
-      // a page that is no list is not the end of the list: only an empty one is
-      if (!a.ok || !Array.isArray(a.result)) return { stage: 'destination addresses could not be read, nothing written', errors: a.errors || [] };
-      const rows = a.result;
-      for (const x of rows) if (x && x.verified) verified.push(x);
-      // with no result_info only an empty page ends the list
-      const size = Number(a.info && a.info.per_page) || 0;
-      if (rows.length === 0 || (size > 0 && rows.length < size)) break;
-    }
+    const list = await listOf(acct + '/email/routing/addresses', 50); // the endpoint's maximum per_page (Cloudflare API reference, List destination addresses: default 20, max 50; read 2026-12-20)
+    // the server sets the page size, so the rows read by the limit are not a count of the list: the refusal names the limit only
+    if (list.full) return { stage: 'the destination address list was still full at the page limit (' + MAX_PAGES + ' pages), so it could not be confirmed complete, nothing written' };
+    if (!list.rows) return { stage: 'destination addresses could not be read, nothing written', errors: list.errors };
+    const verified = list.rows.filter((x) => x && x.verified);
     const want = TO ?? bound;
     const dest = want === null ? verified[0] : verified.find((x) => String(x.email).toLowerCase() === want.toLowerCase());
     // a refusal names an address only when the caller's own --to named it
@@ -107,9 +111,11 @@ export function workerKit({ cloudflare, acct, NAME, TO, SERVER }) {
   };
   // The KV namespace <name>-state, found or, when `create` says so, made.
   const stateNamespace = async (create) => {
-    const list = await ask({ method: 'GET', path: acct + '/storage/kv/namespaces', query: { per_page: 100 } });
-    if (!list.ok || !Array.isArray(list.result)) return { stage: 'the KV namespaces could not be read, nothing written', errors: list.errors || [] };
-    const found = list.result.find((n) => n.title === NAME + '-state');
+    const isMine = (n) => n && n.title === NAME + '-state';
+    const list = await listOf(acct + '/storage/kv/namespaces', 1000, isMine); // the endpoint's maximum per_page (cloudflare/api-schemas openapi.json, read 2026-12-24)
+    if (list.full) return { stage: 'the list of KV namespaces was still full at the page limit (' + MAX_PAGES + ' pages), nothing written' };
+    if (!list.rows) return { stage: 'the KV namespaces could not be read, nothing written', errors: list.errors };
+    const found = list.rows.find(isMine);
     if (found) return { id: found.id, reused: true };
     if (!create) return { stage: 'no KV namespace "' + NAME + '-state" on this account, and createKv was not given: nothing written' };
     const made = await ask({ method: 'POST', path: acct + '/storage/kv/namespaces', body: { title: NAME + '-state' } });
