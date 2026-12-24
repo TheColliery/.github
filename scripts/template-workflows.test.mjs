@@ -2771,6 +2771,7 @@ const CHILD_ENV_UNREAD = {
   'templates/overlay-coal-skill/scripts/verify-release-shape.test.mjs': 1,
   'templates/overlay-llm-deploy/scripts/post-deploy-check.test.mjs': 2,
   'templates/published-code/scripts/front-door-links.test.mjs': 9,
+  'templates/published-code/scripts/macos-legs.test.mjs': 1, // its one runner, for git and for the command: the five keys are its own folder
   'templates/published-code/scripts/owed-tests.test.mjs': 2,
   'templates/published-code/scripts/secret-gate.test.mjs': 25,
   'templates/published-code/scripts/secret-scan.test.mjs': 10,
@@ -3342,7 +3343,7 @@ test('the two gate workflows run one macOS leg on a pull request, every leg on m
   for (const file of [path.join(ROOT, '.github', 'workflows', 'verify-landing.yml'), path.join(TEMPLATES, 'published-code', '.github', 'workflows', 'ci.yml')]) {
     const wf = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
     const list = (key) => new RegExp(`^ {8}${key}: \\[([^\\]]+)\\]`, 'm').exec(wf)[1].split(', ');
-    const [, pull, daily, rest] = /^ {8}exclude: \$\{\{ fromJSON\(github\.event_name == 'pull_request' && '([^']+)' \|\| github\.event_name == 'schedule' && '([^']+)' \|\| '([^']+)'\) \}\}$/m.exec(wf) ?? assert.fail(file + ': the exclude line');
+    const [, pull, daily, rest] = /^ {8}exclude: \$\{\{ fromJSON\((?:needs\.macos\.outputs\.wait == 'no' && '\[\{"os":"macos-latest"\}\]' \|\| )?github\.event_name == 'pull_request' && '([^']+)' \|\| github\.event_name == 'schedule' && '([^']+)' \|\| '([^']+)'\) \}\}$/m.exec(wf) ?? assert.fail(file + ': the exclude line');
     const legs = (json) => list('os').flatMap((os) => list('node').map((node) => ({ os, node: Number(node) }))).filter((l) => !JSON.parse(json).some((x) => Object.entries(x).every(([k, v]) => l[k] === v))).map((l) => `${l.os.split('-')[0]} ${l.node}`).sort();
     const all = ['macos 22', 'macos 24', 'macos 26', 'ubuntu 22', 'ubuntu 24', 'ubuntu 26', 'windows 22', 'windows 24', 'windows 26'];
     assert.deepEqual(legs(rest), all, file);
@@ -3352,6 +3353,30 @@ test('the two gate workflows run one macOS leg on a pull request, every leg on m
     assert.match(wf, /^ {2}group: [a-z-]+-\$\{\{ github\.ref \}\}-\$\{\{ github\.event_name \}\}$/m, file + ': the daily run and a push to main do not cancel each other');
   }
   assert.match(PATTERN, /one macOS leg on a pull request/, 'the canon row says it');
+});
+// The switch: one repository variable. What a runner does with this text is not measured here; what the text says is.
+test('ci.yml waits for the macOS leg unless MACOS_LEGS is "release only" and no version moves, and what the required job needs never holds a leg nobody waits for', () => {
+  const wf = fs.readFileSync(path.join(TEMPLATES, 'published-code', '.github', 'workflows', 'ci.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const jobs = Object.fromEntries(wf.slice(wf.indexOf('\njobs:\n') + 7).split(/^(?= {2}[a-z-]+:\n)/m).slice(1).map((j) => [/^ {2}([a-z-]+):/.exec(j)[1], j]));
+  assert.deepEqual(Object.keys(jobs), ['macos', 'gate', 'gate-macos', 'all-green']);
+  const key = (job, k) => new RegExp(`^ {4}${k}: (.*?)(?: #.*)?$`, 'm').exec(jobs[job])?.[1];
+  assert.equal(key('macos', 'if'), "github.event_name == 'pull_request' && vars.MACOS_LEGS == 'release only'", 'absent, or any other value: the job is skipped, its output is empty and every leg stays in gate');
+  assert.equal(wf.split('vars.').length, 2, 'the variable is read in one place');
+  assert.deepEqual([key('gate', 'needs'), key('gate', 'if')], ['macos', '${{ !cancelled() }}'], 'a skipped or failed question does not stop the gate');
+  assert.deepEqual([key('gate-macos', 'needs'), key('gate-macos', 'if')], ['macos', "${{ !cancelled() && needs.macos.outputs.wait == 'no' }}"]);
+  assert.deepEqual([key('all-green', 'needs'), key('all-green', 'if')], ['[macos, gate]', 'always()'], 'a job cannot report before all it needs has ended');
+  assert.equal(jobs['gate-macos'].match(/^ {8}(?:os|node): .*/gm).join(), '        os: [macos-latest],        node: [24]', 'the leg a pull request runs in gate');
+  assert.match(jobs.gate, /^ {4}steps: &gate-steps/m);
+  assert.equal(key('gate-macos', 'steps'), '*gate-steps', 'the same steps');
+  const name = key('gate-macos', 'name');
+  assert.ok(jobs['all-green'].includes(`run: node scripts/macos-legs.mjs --read "${name}"\n`), 'the leg is read by the name it carries');
+  assert.equal(jobs['all-green'].match(/^ {8}if: needs\.macos\.outputs\.wait == 'no'$/gm).length, 2, 'with the switch off, the required job does what it did');
+  const minutes = (job) => Number(key(job, 'timeout-minutes'));
+  assert.equal(minutes('gate-macos'), minutes('gate'));
+  const longest = Number(/LONGEST_MS = ([0-9]+) \* 60_000/.exec(fs.readFileSync(path.join(TEMPLATES, 'published-code', 'scripts', 'macos-legs.mjs'), 'utf8'))[1]);
+  assert.ok(minutes('gate-macos') < longest && longest < minutes('all-green'), 'a leg ends before the wait for it, and the wait before its job');
+  assert.match(jobs.macos, /^ {8}run: node scripts\/macos-legs\.mjs --moved HEAD\^1 HEAD >> "\$GITHUB_OUTPUT"$/m);
+  assert.ok(PATTERN.includes('`MACOS_LEGS`') && PATTERN.includes('`release only`') && PATTERN.includes('`every pull request`'), 'the canon names the variable and its two values');
 });
 // 29d items 4 and 8 (node/runtime.md section 6, the umbrella rule of 4e721170): the published-code template's CI Node matrix is every LTS line, so Node 26 (Active LTS since 2026-10-28, the Release WG
 // schedule.json read 2026-11-29) joins [22, 24]; NEW-REPO-WIZARD.md names the same matrix, so the two move together and neither is left on the old pair.

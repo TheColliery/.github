@@ -30,8 +30,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # THE SWITCH: does a pull request wait for its macOS leg? One repository variable, MACOS_LEGS (Settings, Secrets and variables, Actions, Variables).
+  #   absent, "every pull request", or any other value: every pull request waits, and this job and `gate-macos` are skipped.
+  #   "release only": a pull request that moves no version does not wait for a macOS leg that gave no verdict. The leg runs all the same, in `gate-macos`, and one that ran and failed is red.
+  # When this job cannot answer, its output is empty and the pull request waits (scripts/macos-legs.mjs says what moves a version).
+  macos:
+    name: does this change wait for macOS
+    if: github.event_name == 'pull_request' && vars.MACOS_LEGS == 'release only'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      wait: ${{ steps.ask.outputs.wait }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # the merge commit of the pull request and its first parent, the base
+      - id: ask
+        run: node scripts/macos-legs.mjs --moved HEAD^1 HEAD >> "$GITHUB_OUTPUT"
+
   gate:
     name: gate (${{ matrix.os }} · node ${{ matrix.node }})
+    needs: macos
+    if: ${{ !cancelled() }} # `macos` is skipped on every run the switch does not touch, and a failed one means: wait
     strategy:
       fail-fast: false
       matrix:
@@ -39,10 +60,10 @@ jobs:
         node: [22, 24, 26]  # supported LTS only (26 Active, 24 and 22 Maintenance; Release WG schedule.json, read 2026-11-29); 18/20 are EOL — bump as the Node LTS schedule moves
         # One macOS leg on a pull request, the middle Node. GitHub's macOS machines are short, and a leg no machine takes ends cancelled after 15 minutes (actions/runner-images issue 15291, read 2026-12-23),
         # so each leg more is one more chance of a run that says nothing about the change. Linux and Windows keep every Node. The other two macOS legs run on main, and the daily run asks them again.
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"macos-latest","node":22},{"os":"macos-latest","node":26}]' || github.event_name == 'schedule' && '[{"os":"ubuntu-latest"},{"os":"windows-latest"},{"os":"macos-latest","node":24}]' || '[]') }}
+        exclude: ${{ fromJSON(needs.macos.outputs.wait == 'no' && '[{"os":"macos-latest"}]' || github.event_name == 'pull_request' && '[{"os":"macos-latest","node":22},{"os":"macos-latest","node":26}]' || github.event_name == 'schedule' && '[{"os":"ubuntu-latest"},{"os":"windows-latest"},{"os":"macos-latest","node":24}]' || '[]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20 # testing.md: every run has a finite clock; a room re-sizes this from its own measured suite time
-    steps:
+    steps: &gate-steps # `gate-macos` runs the same steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # This job pushes nothing, so the workflow token has no business staying in .git/config for the
@@ -89,16 +110,31 @@ jobs:
             echo "pwsh not found — skipping PS parity tests"
           fi
 
+  # The macOS leg of a pull request that does not wait for it: the same steps, outside what `all-green` needs, because a job cannot report before every job it needs has ended.
+  gate-macos:
+    name: gate, not waited for (macos-latest · node 24)
+    needs: macos
+    if: ${{ !cancelled() && needs.macos.outputs.wait == 'no' }}
+    strategy:
+      matrix:
+        os: [macos-latest]
+        node: [24]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20 # as `gate`
+    steps: *gate-steps
 
   # A single STABLE required-check context (the matrix names drift; this does not).
   # Succeeds iff every matrix gate passed or was legitimately skipped; fails if any
   # gate failed. Rulesets require `all-green`, never the per-matrix names.
   all-green:
     name: all-green
-    needs: gate
+    needs: [macos, gate]
     if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 20 # testing.md: every run has a finite clock; a room re-sizes this from its own measured suite time
+    timeout-minutes: 30 # longer than `macos-legs.mjs --read` waits for a macOS leg that a machine is running
+    permissions:
+      contents: read
+      actions: read # the list of this run's jobs
     steps:
       - name: gate result
         run: |
@@ -106,3 +142,13 @@ jobs:
             success|skipped) echo "gate ${{ needs.gate.result }}"; exit 0 ;;
             *) echo "gate ${{ needs.gate.result }}"; exit 1 ;;
           esac
+      # Only when the pull request does not wait for macOS: a leg a machine is running is waited for here, a red one is red, and one that gave no verdict is named in a warning.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.macos.outputs.wait == 'no'
+        with:
+          persist-credentials: false
+      - name: the macOS leg that is not waited for
+        if: needs.macos.outputs.wait == 'no'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/macos-legs.mjs --read "gate, not waited for (macos-latest · node 24)"
