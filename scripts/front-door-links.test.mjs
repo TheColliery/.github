@@ -773,6 +773,14 @@ test('extractLinks: an address inside the title of a link, a picture or a defini
   for (const t of [`](${A} "see ${N}")`, `a](<${A}> "see ${N}")`, `\\[x](${A} "see ${N}")`, `[x\\](${A} "see ${N}")`, `[x\\](<${A}> "see ${N}")`, `[x](${A}( "see ${N}")`, `[o [i](rel) o](${A} "see ${N}")`, `[o [i](rel) o](<${A}> "see ${N}")`, `([x] <${A}> "see ${N}")`]) assert.deepEqual(urls(t), [t.includes('( ') ? A + '(' : A, N], t);
   // and these are links and pictures still
   for (const t of [`[o ![i](rel) o](${A} "see ${N}")`, `![o [i](rel) o](${A} "see ${N}")`, `[i](rel) [x](${A} "see ${N}")`, `[o [i] o](${A} "see ${N}")`, `\\\\[x](${A} "see ${N}")`, `[x\\]](${A} "see ${N}")`, `[a [b](rel)] [x](${A} "see ${N}")`]) assert.deepEqual(urls(t), [A], t);
+  // a reference that is defined on the page is a link too, in its three forms, so a link around it is none; one that is not defined is text
+  const page = (t, name = 'i') => urls(`${t}\n\n[${name}]: rel`);
+  for (const t of ['[i][r]', '[i][]', '[i]', '[I]', '[a [b] c][r]', '[![x](rel)][r]', '[ i ]'].flatMap((x) => [`[o ${x} o](${A} "see ${N}")`, `[o ${x} o](<${A}> "see ${N}")`, `[o ${x}](${A} "see ${N}")`])) assert.deepEqual(page(t, /\[r\]/.test(t) ? 'r' : 'i'), [A, N], t);
+  assert.deepEqual(page(`[a][i](${A} "see ${N}")`), [A, N], 'the parenthesis behind a reference is text'); assert.deepEqual(page(`[o [a  B][] o](${A} "see ${N}")`, 'A b'), [A, N], 'a name in other letters and spaces');
+  for (const t of ['[i][s]', '[s]', '![i][r]', '![i]', '\\[i\\]', '[i\\]', '[a]', '[]'].map((x) => `[o ${x} o](${A} "see ${N}")`)) assert.deepEqual(page(t, /\[r\]/.test(t) ? 'r' : 'i'), [A], t);
+  assert.deepEqual(page(`[i] and [x](${A} "see ${N}")`), [A], 'a reference beside a link is not in it'); assert.deepEqual(page(`[z [o [q] i] o](${A} "see ${N}")`), [A], 'what stands behind a bracket is no name'); assert.deepEqual(page(`![o [i] o](${A} "see ${N}")`), [A], 'a picture may hold one'); assert.deepEqual(page(`[a][s](${A} "see ${N}")`), [A], 'a name that is not defined');
+  const work = (n) => { const c = { steps: 0 }; extractLinks('['.repeat(n) + 'i' + ']'.repeat(n), c); return c.steps; };
+  assert.ok(work(4000) < 5 * 4000, 'brackets in brackets are read in one pass');
   // what is no title hides nothing
   assert.deepEqual(urls(`<${A}> "see ${N}"`), [A, N]); assert.deepEqual(urls(`as in (<${A}> "see ${N}")`), [A, N]);
   assert.deepEqual(urls(`[x](${A} "see ${N}" two)`), [A, N], 'words behind the title: no link, so its text is text'); assert.deepEqual(urls(`[r]: ${A} "see ${N}" two`), [A, N], 'the same behind a definition');

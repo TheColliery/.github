@@ -97,18 +97,19 @@ export function proseLines(text) {
   return out;
 }
 
+const nameOf = (s) => s.trim().replace(/\s+/g, ' ').toLowerCase(); // a reference's name, as it is compared
 /** The outward links of a markdown text: [{ url, line, lineText }], fenced blocks and inline code spans skipped, fragments kept on `url` for the report.
  * `counter`, when given, receives `steps`: one per position the reader visits and one per character an autolink run reads (the work, not a clock). */
 export function extractLinks(text, counter) {
   const out = [];
   const prose = proseLines(text), uses = new Map(); // a reference's name -> is every use of it a picture?
-  const nameOf = (s) => s.trim().replace(/\s+/g, ' ').toLowerCase();
   for (const { line } of prose) for (const m of line.matchAll(/(!?)\[([^[\]]*)\](?:\[([^[\]]*)\])?(?![(:])/g)) { const k = nameOf(m[3] || m[2]); uses.set(k, m[1] === '!' && !escaped(line, m.index) && uses.get(k) !== false); }
+  const defined = new Set(prose.flatMap(({ line }) => { const d = DEFINITION.exec(line); return d ? [nameOf(d[1])] : []; }));
   for (const { raw, line, n } of prose) {
     // a markdown link or image destination, an autolink, an HTML href, and an address with no mark around it (a reference definition's among them)
     const images = [];
     const def = DEFINITION.exec(line);
-    linkUrls(line, counter, images).forEach((url, k) => out.push({ url, line: n, lineText: raw, image: images[k] || (k === 0 && def !== null && uses.get(nameOf(def[1])) === true) }));
+    linkUrls(line, counter, images, defined).forEach((url, k) => out.push({ url, line: n, lineText: raw, image: images[k] || (k === 0 && def !== null && uses.get(nameOf(def[1])) === true) }));
   }
   return out;
 }
@@ -174,6 +175,8 @@ const bareAddress = (line, p, counter) => {
 };
 // `[name]: ` at the start of a line: what follows, up to a white space, is the address of a reference, as written
 const DEFINITION = /^(?: {0,4}>)* {0,4}\[(?!\^)((?:[^\]\\]|\\.)+)\]:[ \t]*/;
+// The label behind a reference's text, `[name]` or `[]`
+const LABEL = /\[((?:[^[\]\\]|\\.)*)\]/y;
 const isStop = (c) => c === undefined || c === '>' || /\s/.test(c);
 // CommonMark reads a character after an ODD run of backslashes as text, so `\![x](u)` is a bang and a link, and
 // `\\![x](u)` is a backslash and an image. The backslash is built from its code point, so no tool on the way can halve it.
@@ -182,19 +185,19 @@ const escaped = (line, i) => { let n = 0; while (i - 1 - n >= 0 && line[i - 1 - 
 
 /** The URLs of one line, in its four shapes, read left to right in one pass; a failed autolink run is skipped, because a < inside it stops at the same character.
  * `images`, when given, receives one boolean per URL: true for a markdown IMAGE destination (`![alt](url)`), whose [ follows a ! (a badge wrapped in a
- * link gives its image first, then the link). */
-export function linkUrls(line, counter, images) {
+ * link gives its image first, then the link). `defined` holds the names the page defines: a reference to one is a link, and so none stands around it. */
+export function linkUrls(line, counter, images, defined = new Set()) {
   const urls = [];
   const brackets = []; // one entry per open [: does it open an image?
   // a link holds no other link (CommonMark), so once one closes, every [ that is open around it opens none: those below `dead`. `opened` is the last ] that closes a link or an image.
-  let dead = 0, opened = -1;
+  let dead = 0, opened = -1, bracket = -1; // `bracket`: the last [ or ] read
   let skipAutolinkUntil = -1, bareUntil = -1;
   const address = DEFINITION.exec(line)?.[0].length ?? -1;
   let p = 0;
   while (p < line.length) {
     if (counter) counter.steps++;
     let hit = null;
-    if (line[p] === '[' && !escaped(line, p)) brackets.push(p > 0 && line[p - 1] === '!' && !escaped(line, p - 1));
+    if (line[p] === '[' && !escaped(line, p)) { brackets.push(p > 0 && line[p - 1] === '!' && !escaped(line, p - 1)); bracket = p; }
     if (line[p] === ']') {
       let image = false;
       if (brackets.length && !escaped(line, p)) {
@@ -202,6 +205,12 @@ export function linkUrls(line, counter, images) {
         const at = brackets.length;
         if (image || at >= dead) opened = p;
         dead = !image && line[p + 1] === '(' ? at : Math.min(dead, at);
+        const own = line[bracket] === '[' ? line.slice(bracket + 1, p) : ''; // a text with a bracket in it is no name
+        if (counter) counter.steps += own.length;
+        bracket = p;
+        LABEL.lastIndex = p + 1;
+        const label = LABEL.exec(line);
+        if (defined.has(nameOf(label && label[1].trim() ? label[1] : own))) { if (!image) dead = at; if (label) { p = LABEL.lastIndex; continue; } }
       }
       const d = markdownDest(line, p, opened === p);
       if (d) hit = { url: d.url, end: d.end, image };
