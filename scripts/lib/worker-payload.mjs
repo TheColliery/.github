@@ -26,7 +26,7 @@ export function workerKit({ cloudflare, acct, NAME, TO, SERVER }) {
   // then the values the payload knows are taken out, and then every address, whoever's it is: the word or the quoted text (RFC 5321 section 4.1.2 allows a space in one) before an @, and the word
   // after it, a space beside the @ included. Limits: a display name before an address, a comment with a space inside it, and an HTML name other than commat, plus and quot are not looked for;
   // a text is read to its first 10,000 characters. That cut can fall inside an address and leave a part of it that no longer looks like one, so the last 320 characters of what was cut (64 for the local
-  // part, the @, 255 for the domain: RFC 5321 section 4.5.3.1) are not given back, nor is a word that reaches into them.
+  // part, the @, 255 for the domain: RFC 5321 section 4.5.3.1) are not given back, nor is a word that reaches into them: a text that was cut comes back empty when no space stands before them.
   const say = (text) => {
     const whole = typeof text === 'string' ? text : JSON.stringify(text) ?? '';
     let t = whole.slice(0, 10000); let was = null;
@@ -35,7 +35,8 @@ export function workerKit({ cloudflare, acct, NAME, TO, SERVER }) {
       was = t;
       t = t.normalize('NFKC')
         .replace(/%([2-7][0-9a-f])|\\u([0-9a-f]{4})|\\u\{0*([0-9a-f]{1,6})\}|\\x([0-9a-f]{2})|&(?:amp;)*#x0*([0-9a-f]{1,6});|&(?:amp;)*#0*([0-9]{1,7});?|&(?:amp;)*#x0*(40|22)/gi, (_, a, b, c, d, e, dec, bare) => char(dec ? Number(dec) : parseInt(a ?? b ?? c ?? d ?? e ?? bare, 16)))
-        .replace(/&(?:amp;)*commat;/gi, '@').replace(/&(?:amp;)*plus;/gi, '+').replace(/&(?:amp;)*quot;/gi, '"');
+        .replace(/&(?:amp;)*commat;/gi, '@').replace(/&(?:amp;)*plus;/gi, '+').replace(/&(?:amp;)*quot;/gi, '"')
+        .replace(/&(?:amp;)+/gi, '&').replace(/(\\u\{|&#x)0+/gi, '$1'); // a form that can be written at any length is made short, so a part of an address is never longer than an address
     }
     for (const [value, label] of hidden) t = t.replace(value, label);
     t = t.replace(/\s+/g, ' ').replace(/(?:"(?:[^"]|\\")*?"|[^\s"<>,;]*) ?@ ?[^\s"<>,;]*/g, '<address>');

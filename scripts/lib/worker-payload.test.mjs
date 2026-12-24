@@ -187,6 +187,16 @@ test('an error text is read to its first 10,000 characters, its runs of white sp
   assert.deepStrictEqual([say(' '.repeat(9600) + 'ab '.repeat(200)), say('ab '.repeat(5000))], [' ' + 'ab '.repeat(26), 'ab '.repeat(100)]);
 });
 
+test('a quoted name with a space, before an @ written in a long form, leaves nothing of itself wherever the first 10,000 characters end', () => {
+  const { say } = workerKit({ cloudflare: {}, acct: '/a', NAME, TO: null, SERVER: 'claude-ai' }); const zeros = '0'.repeat(400);
+  for (const name of ['"Planted Owner"', '"Pla\\"nted Owner"']) for (const at of ['&' + 'amp;'.repeat(100) + '#64;', `\\u{${zeros}40}`, `&#x${zeros}40;`, `&#${zeros}64;`]) {
+    const s = `${name}${at}example.invalid`; assert.equal(say(`to ${s} ref`), 'to <address> ref');
+    for (let n = 1; n <= s.length; n++) { const out = say(' '.repeat(9996 - n) + 'ref ' + s + ' ref'); assert.ok(!/pla|nted|owner/i.test(out), `${name}${at.slice(0, 8)} cut after ${n}: ${out}`); }
+  }
+  // a text with no address in it comes back as the words it says
+  assert.equal(say('R&amp;amp;D at 100 &#x00025; of &#0007 and A&B'), 'R&D at 100 % of and A&B');
+});
+
 test('an address that the first 10,000 characters hold only in part leaves nothing of itself, wherever in it they end', () => {
   const { say } = workerKit({ cloudflare: {}, acct: '/a', NAME, TO: null, SERVER: 'claude-ai' });
   for (const s of [...SPELLINGS, `Planted.Owner${'&' + 'amp;'.repeat(100)}#64;example.invalid`]) for (const fill of [' ', '%20'])
