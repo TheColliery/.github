@@ -1287,13 +1287,18 @@ const zipCheck = (event, stager) => (entries) => inTemp('zip-check-', (dist) => 
   fs.mkdirSync(path.join(dist, '..', 'scripts')); fs.writeFileSync(path.join(dist, '..', 'scripts', 'build-claude-ai-zips.mjs'), stager);
 }, `EVENT=${event}\n${stepRun('Check each ZIP holds its skill folder')}`);
 
+test('the ZIP check reads the event from GitHub: its step hands it over under the name the script asks for', () => {
+  const step = /- name: Check each ZIP holds its skill folder[\s\S]*?\n {8}run: \|/.exec(lfRead(path.join(TEMPLATES, 'overlay-coal-skill', '.github', 'workflows', 'claude-ai-zips.yml')))[0];
+  assert.match(step, /\n {8}env:\n {10}EVENT: \$\{\{ github\.event_name \}\}\n/); assert.match(stepRun('Check each ZIP holds its skill folder'), /"\$\{EVENT\}" != "push"/);
+});
+
 test('the ZIP check asks each archive for LICENSE and NOTICE by name; an older tag posted by hand, whose own script stages neither, keeps its bytes and is told; a pushed one is refused', { skip: !HAS_UNZIP && 'no unzip on this machine (CI has it)' }, () => {
   const all = ['LICENSE', 'NOTICE', 'SKILL.md'].map((f) => ['demo-skill/' + f, 'x']); const OLD = 'export const older = true;\n';
   for (const event of ['push', 'workflow_dispatch']) {
     assert.equal(zipCheck(event, STAGER)(all).status, 0, event);
     for (const [i, f] of ['LICENSE', 'NOTICE'].entries()) { const r = zipCheck(event, STAGER)(all.toSpliced(i, 1)); assert.equal(r.status, 1, event + ' ' + f); assert.match(r.stdout, new RegExp(`^::error::demo-skill\\.zip has no demo-skill/${f}$`, 'm')); }
-    // a name in another place is not the file
-    assert.equal(zipCheck(event, STAGER)([['demo-skill/references/LICENSE', 'x'], ...all.slice(1)]).status, 1, event);
+    // a name in another place is not the file, nor is a longer name that begins with it
+    for (const near of ['demo-skill/references/LICENSE', 'demo-skill/LICENSE.txt', 'demo-skill/a/demo-skill/LICENSE']) assert.equal(zipCheck(event, STAGER)([[near, 'x'], ...all.slice(1)]).status, 1, event + ' ' + near);
   }
   let r = zipCheck('workflow_dispatch', OLD)(all.slice(2));
   assert.deepEqual([r.status, /^::notice::this tag's own staging script puts no LICENSE and no NOTICE into its ZIPs/m.test(r.stdout)], [0, true], r.stdout + r.stderr);
@@ -2699,6 +2704,7 @@ test('CLAUDE-AI-INSTALL.md says which ZIP a claude.ai user starts with: rot-cana
   assert.ok(t.includes('Each ZIP is named after its canary (`rot-canary.zip` holds `rot-canary`)'), 'the naming rule');
   assert.ok(t.includes('`rot-canary.zip` (the v3.22.2 asset, one of nine ZIPs built the same way)') && t.includes('in two accounts: accepted, security scan passed, listed under "Created by you"'), 'the recorded upload, verbatim');
   assert.ok(t.includes('Not tested: a lower-case `skill.md`, the 201-byte description case (`telemetry-canary`), and the other eight ZIPs'), 'the untested cases, verbatim');
+  assert.ok(t.includes('no upload of a ZIP of that layout is on record yet') && t.includes('Nor is an upload on record of a ZIP that holds a `LICENSE` and a `NOTICE`'), 'both places say it of the ZIPs that hold the licence files; they change when an upload is on record');
   assert.ok(t.includes('Manual invocation only'), 'manual invocation');
   // where the ZIP is: asserted as the markdown link the page uses, anchored on its text and its closing parenthesis, so the URL standing in prose or inside a longer link does not pass (CodeQL #32)
   assert.match(t, /\[CoalMine's Releases\]\(https:\/\/github\.com\/TheColliery\/CoalMine\/releases\)/, 'the ZIP is linked from CoalMine\'s Releases');

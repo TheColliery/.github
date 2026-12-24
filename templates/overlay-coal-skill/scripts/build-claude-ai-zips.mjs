@@ -195,9 +195,11 @@ async function main() {
       copyDirRecursive(srcDir, destDir);
       for (const f of LICENCE_FILES) {
         const from = path.join(repo, f), to = path.join(destDir, f);
-        let own = null;
-        try { own = fs.readFileSync(to); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-        if (own && !own.equals(fs.readFileSync(from))) throw new Error(`holds a ${f} of its own that is not the repository root's: rename it (the root's goes into every ZIP under that name)`);
+        // the listing says how a name is written: `license` is another file than LICENSE on one volume and the same on the next, so it is refused on both
+        for (const e of fs.readdirSync(destDir, { withFileTypes: true })) {
+          if (e.name.toUpperCase() !== f || (e.name === f && e.isFile() && fs.readFileSync(to).equals(fs.readFileSync(from)))) continue;
+          throw new Error(`holds a ${e.isDirectory() ? 'folder' : 'file'} named ${e.name}, which is not the repository root's ${f}: rename it (the root's goes into every ZIP under that name)`);
+        }
         copyFileOnce(from, to);
       }
       const skillMdPath = path.join(destDir, 'SKILL.md');

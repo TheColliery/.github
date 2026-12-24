@@ -81,8 +81,16 @@ test('every staged skill holds the root\'s own LICENSE and NOTICE; where the roo
 test('a skill with a LICENSE or a NOTICE of its own is staged when it is the root\'s, and refused by name when it says something else: neither text is dropped in silence', () => {
   const root = repo(['alpha', 'beta'], (dir) => fs.writeFileSync(path.join(dir, 'NOTICE'), dir.endsWith('alpha') ? "the root's NOTICE\n" : 'another notice\n'));
   const r = stage(root);
-  assert.deepEqual([r.status, r.stderr.trim()], [1, "FAIL beta: holds a NOTICE of its own that is not the repository root's: rename it (the root's goes into every ZIP under that name)"]);
+  assert.deepEqual([r.status, r.stderr.trim()], [1, "FAIL beta: holds a file named NOTICE, which is not the repository root's NOTICE: rename it (the root's goes into every ZIP under that name)"]);
   assert.match(r.stdout, /^staged alpha /m);
+});
+
+test('a skill that holds a folder named like a licence file, or a licence name in another letter case, is refused in the same words, on every volume', () => {
+  const own = { alpha: (dir) => fs.mkdirSync(path.join(dir, 'LICENSE')), beta: (dir) => fs.writeFileSync(path.join(dir, 'license'), "the root's LICENSE\n"), gamma: (dir) => fs.writeFileSync(path.join(dir, 'LICENSE.md'), 'another name\n') };
+  const r = stage(repo(Object.keys(own), (dir) => own[path.basename(dir)](dir)));
+  const words = (what, f) => `holds ${what}, which is not the repository root's ${f}: rename it (the root's goes into every ZIP under that name)`;
+  assert.deepEqual([r.status, r.stderr.trim().split(/\r?\n/)], [1, ['FAIL alpha: ' + words('a folder named LICENSE', 'LICENSE'), 'FAIL beta: ' + words('a file named license', 'LICENSE')]]);
+  assert.match(r.stdout, /^staged gamma /m);
 });
 
 // The staging copy read each file whole with no bound: a file of any size in a skill folder was read into memory by the build. The bound is a named number of ours (far above any file a skill ships),
