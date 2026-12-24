@@ -16,6 +16,7 @@ const run = (exe, ...a) => spawnSync(exe, a, { cwd: dir, encoding: 'utf8', timeo
 const git = (...a) => { const r = run('git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...a); assert.equal(r.status, 0, r.stderr); };
 const LEG = 'gate, not waited for (macos-latest · node 24)';
 const job = (o) => ({ name: LEG, status: 'completed', conclusion: 'success', runner_id: 7, steps: [{ name: 'Set up job', status: 'completed', started_at: '2026-12-24T02:09:51Z' }], ...o });
+const GATE = ['.github/workflows/ci.yml', 'scripts/macos-legs.mjs', 'scripts/lib/macos-legs.mjs']; // written out here, so that a list cut short in the library is seen
 const UNTAKEN = job({ conclusion: 'cancelled', runner_id: 0, steps: [] }); // as GitHub listed a leg no machine took, 2026-12-24
 
 test('what a leg says: only a leg that never began gives no verdict, and whatever is not known is red', () => {
@@ -58,9 +59,18 @@ test('a version moves with a manifest in any folder or a CHANGELOG heading, and 
   const moves = (f) => movedIn([f]).length;
   for (const f of [file('package.json', v('1.0.0'), v('1.0.1')), file('plugin/.claude-plugin/plugin.json', v('1.0.0'), v('1.1.0')), file('.claude-plugin/marketplace.json', list('1.0.0'), list('1.0.1')),
     file('package.json', null, v('0.1.0')), file('package.json', v('1.0.0'), null), file('package.json', v('1.0.0'), '{ broken'), file('CHANGELOG.md', '## [1.0.0] - 2026-01-01\n', '## [1.1.0] - 2026-02-01\n\n## [1.0.0] - 2026-01-01\n'),
-    file('package.json', '{"version":"1.0.0","metadata":{"version":"2.0.0"}}', '{"version":"2.0.0","metadata":{"version":"1.0.0"}}')]) assert.equal(moves(f), 1, JSON.stringify(f));
+    file('package.json', '{"version":"1.0.0","metadata":{"version":"2.0.0"}}', '{"version":"2.0.0","metadata":{"version":"1.0.0"}}'),
+    // a repository of two packages: the name stands before the version, and the same number under another name is another version
+    file('CHANGELOG.md', '## [py 1.0.0]\n', '## [py 1.0.1]\n'), file('CHANGELOG.md', '## [py 0.0.1]\n', '## [npm 0.0.2]\n\n## [py 0.0.1]\n'), file('CHANGELOG.md', '## [py 1.0.0]\n', '## [npm 1.0.0]\n'),
+    file('CHANGELOG.md', ' ## [1.0.0]\n', ' ## [1.0.1]\n'), file('CHANGELOG.md', '', '   ## [py 1.0.0]\n'), // up to three spaces before it, and it is a heading still
+    file('package.json', '{"a/b":{"version":"1.0.0"},"a":{"b":{"version":"2.0.0"}}}', '{"a/b":{"version":"2.0.0"},"a":{"b":{"version":"1.0.0"}}}')]) assert.equal(moves(f), 1, JSON.stringify(f));
   for (const f of [file('package.json', v('1.0.0'), v('1.0.0', { description: 'new' })), file('package.json', null, '{"private":true}'), file('CHANGELOG.md', '## [Unreleased]\n\n## [1.0.0]\n', '## [Unreleased]\n\n- a line\n\n## [1.0.0]\n'),
-    file('package.json', '{"version":"1.0.0","metadata":{"version":"2.0.0"}}', '{"metadata":{"version":"2.0.0"},"version":"1.0.0"}'), file('CHANGELOG.md', '## [1.1.0]\n\n## [1.0.0]\n', '## [1.0.0]\n\n## [1.1.0]\n')]) assert.equal(moves(f), 0, JSON.stringify(f));
+    file('package.json', '{"version":"1.0.0","metadata":{"version":"2.0.0"}}', '{"metadata":{"version":"2.0.0"},"version":"1.0.0"}'), file('CHANGELOG.md', '## [1.1.0]\n\n## [1.0.0]\n', '## [1.0.0]\n\n## [1.1.0]\n'),
+    file('CHANGELOG.md', '## [py 1.0.0]\n', '## [py 1.0.0]\n\n- a line\n'), file('CHANGELOG.md', '', '    ## [1.0.0]\n')]) assert.equal(moves(f), 0, JSON.stringify(f));
+});
+
+test('a change to a file of the gate itself is a reason to wait, with no version in it', () => {
+  for (const name of GATE) for (const [before, after] of [['a', 'b'], [null, 'a'], ['a', null], ['a', 'a']]) assert.deepEqual(movedIn([{ name, before, after }]), [`${name}: a file of the gate itself changes`]);
 });
 
 test('--moved reads two commits, says wait=yes or wait=no alone on stdout, and says neither when git cannot answer', () => {
@@ -75,6 +85,7 @@ test('--moved reads two commits, says wait=yes or wait=no alone on stdout, and s
   assert.deepEqual(ask('--moved', 'HEAD~2', 'HEAD~1'), [0, 'wait=yes\n']);
   assert.deepEqual(ask('--moved', 'HEAD~1', 'HEAD'), [0, 'wait=yes\n'], 'the CHANGELOG alone');
   assert.deepEqual(ask('--moved', 'no-such-commit', 'HEAD'), [1, '']);
+  for (const [name, wait] of [['docs/scripts/macos-legs.mjs', 'no'], ...GATE.map((n) => [n, 'yes'])]) { put(name, 'x'); git('add', '-A'); git('commit', '-qm', name); assert.deepEqual(ask('--moved', 'HEAD~1', 'HEAD'), [0, `wait=${wait}\n`], name); }
   assert.deepEqual(ask('--read'), [64, '']);
   assert.match(ask('--help')[1], /^usage: /);
 });

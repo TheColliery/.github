@@ -3388,6 +3388,7 @@ test('ci.yml waits for the macOS leg unless MACOS_LEGS is "release only" and no 
   const longest = Number(/LONGEST_MS = ([0-9]+) \* 60_000/.exec(fs.readFileSync(path.join(TEMPLATES, 'published-code', 'scripts', 'macos-legs.mjs'), 'utf8'))[1]);
   assert.ok(minutes('gate-macos') < longest && longest < minutes('all-green'), 'a leg ends before the wait for it, and the wait before its job');
   assert.match(jobs.macos, /^ {8}run: node scripts\/macos-legs\.mjs --moved HEAD\^1 HEAD >> "\$GITHUB_OUTPUT"$/m);
+  assert.match(jobs.macos, /^ {10}fetch-depth: 2 /m, 'the question reads the merge commit and its first parent');
   assert.ok(PATTERN.includes('`MACOS_LEGS`') && PATTERN.includes('`release only`') && PATTERN.includes('`every pull request`'), 'the canon names the variable and its two values');
   assert.ok(PATTERN.includes('any value that is not the other one in upper or lower case') && PATTERN.includes('`skill-evaluator-pin/`') && PATTERN.includes("stands until that pull request's next run"), 'and says how the value is compared, the branch that waits, and what going back does not undo');
 });

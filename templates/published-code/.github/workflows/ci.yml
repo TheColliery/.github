@@ -35,7 +35,7 @@ jobs:
   #   "release only": a pull request that a person opened and that moves no version does not wait for a macOS leg that gave no verdict. The leg runs all the same, in `gate-macos`, and one that ran and failed is red.
   # A pull request a bot opened waits under every value: its merge can be armed, and then nobody reads the leg. The key is the author, not who pushed last: a push by somebody else leaves the merge armed.
   # So does one from a branch named skill-evaluator-pin/..., whoever opened it: a workflow opens that one with a person's token, so the author does not say it.
-  # When this job cannot answer, its output is empty and the pull request waits (scripts/macos-legs.mjs says what moves a version).
+  # When this job cannot answer, its output is empty and the pull request waits (scripts/macos-legs.mjs says what moves a version, and what else waits).
   macos:
     name: does this change wait for macOS
     if: github.event_name == 'pull_request' && github.event.pull_request.user.type == 'User' && !startsWith(github.head_ref, 'skill-evaluator-pin/') && vars.MACOS_LEGS == 'release only'

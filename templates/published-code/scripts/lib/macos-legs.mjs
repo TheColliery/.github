@@ -1,21 +1,24 @@
 // The rules of scripts/macos-legs.mjs, which says what they are for. Nothing here reads a file, git or the network.
 export const MANIFEST = /(?:^|\/)(?:package|plugin|marketplace)\.json$/;
-const HEADING = /^## \[?v?(\d+\.\d+\.\d+[^\]\s]*)/gm;
+/** The files that decide how the macOS leg is read: a change to one is a change to the gate itself. */
+export const GATE = ['.github/workflows/ci.yml', 'scripts/macos-legs.mjs', 'scripts/lib/macos-legs.mjs'];
+const HEADING = /^ {0,3}## \[?([a-z][a-z0-9]* )?v?(\d+\.\d+\.\d+[^\]\s]*)/gm; // the name of a package, where a repository ships more than one, is part of what is compared
 
 /** Every version a file states, as text to compare, whatever order the file states them in; null when the file is not there. Throws when a manifest is not JSON. */
 export function versionsIn(name, text) {
   if (text === null) return null;
-  if (!MANIFEST.test(name)) return JSON.stringify([...text.matchAll(HEADING)].map((m) => m[1]).sort());
+  if (!MANIFEST.test(name)) return JSON.stringify([...text.matchAll(HEADING)].map((m) => (m[1] ?? '') + m[2]).sort());
   const seen = [];
-  const walk = (v, at) => { if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { if (k === 'version') seen.push(JSON.stringify([at, x])); walk(x, `${at}/${k}`); } };
-  walk(JSON.parse(text.replace(/^\uFEFF/, '')), '');
+  const walk = (v, at) => { if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { if (k === 'version') seen.push(JSON.stringify([at, x])); walk(x, [...at, k]); } };
+  walk(JSON.parse(text.replace(/^\uFEFF/, '')), []);
   return JSON.stringify(seen.sort());
 }
 
-/** The reasons to wait: one line for each file whose versions differ, or could not be read. `files` holds { name, before, after }, a text or null. */
+/** The reasons to wait: one line for each file of the gate itself, and for each file whose versions differ, or could not be read. `files` holds { name, before, after }, a text or null. */
 export function movedIn(files) {
   const why = [];
   for (const { name, before, after } of files) {
+    if (GATE.includes(name)) { why.push(`${name}: a file of the gate itself changes`); continue; }
     try { if ((versionsIn(name, before) ?? '[]') !== (versionsIn(name, after) ?? '[]')) why.push(`${name}: a version moves`); }
     catch { why.push(`${name}: not readable as JSON, so it counts as a version that moves`); }
   }
