@@ -113,16 +113,16 @@ const bytesOf = (file) => {
   return all.digest('hex');
 };
 function fellShort(counts, bytes, log, emit) {
-  if (!log) return false;
+  if (!log) return 0;
   const at = path.join(path.dirname(log), 'tests-counted');
   let before = null;
   try { before = JSON.parse(fs.readFileSync(at, 'utf8')); } catch { /* none is kept yet, or it cannot be read: this run's counts are the first */ }
   const now = { ...before };
-  let short = false;
+  let short = 0;
   for (const [file, n] of counts) {
     const was = now[file];
     if (Array.isArray(was) && was[0] === bytes.get(file) && n < was[1]) {
-      short = true;
+      short++;
       emit(process.stderr, `gate-test-run: ${file} ran ${n} tests, and ${was[1]} at its last green run with the same bytes; when that is meant, write ${n} in place of ${was[1]} beside its name in ${path.resolve(at)}\n`);
     } else now[file] = [bytes.get(file), n];
   }
@@ -262,7 +262,8 @@ async function main(args) {
   for (const f of args) if (!fs.existsSync(f)) { console.error(`gate-test-run: missing test file: ${f}`); return 1; }
 
   const owed = owedTests('.', args); // asked by a hook: what passed here before, over the same bytes, is left out
-  const bytes = new Map(owed.run.map((f) => [f, bytesOf(f)]));
+  const bytes = new Map(), unread = [];
+  for (const f of owed.run) { try { bytes.set(f, bytesOf(f)); } catch (e) { unread.push(`FAIL ${f}: ${String(e?.message ?? e).split('\n')[0]}\n`); } } // one file that cannot be read does not keep the others from running
   const log = logPath();
   // Each run writes its OWN temporary log, created exclusively and owner-only, and publishes it over the kept log only when it fails, so two hook runs
   // beside each other never share a file: a green run's cleanup cannot delete a failing run's log (UMB3-032, the rename is the node/runtime.md section 5 shape).
@@ -271,6 +272,8 @@ async function main(args) {
   const kept = openLog(tmpLog);
   const emit = (sink, text, logged = false) => { if (text) { sink.write(text); if (!logged) kept.write(text); } };
 
+  for (const line of unread) emit(process.stderr, line);
+
   const stop = { why: null, kill: () => {}, halt(why) { if (!this.why) { this.why = why; this.kill(); } } };
   const timer = setTimeout(() => stop.halt({ timedOut: true }), RUN_TIMEOUT_MS);
   // the children sit in process groups of their own (detached, POSIX), which Ctrl-C and a hook's terminate do not reach: the runner kills the trees itself on an interrupt and exits 128 + the signal number (UMB3-006)
@@ -278,12 +281,14 @@ async function main(args) {
   for (const [sig, h] of handlers) process.on(sig, h);
   let ran;
   // a run that throws must still end: a live timer would hold the hook until the time limit
-  try { ran = await runInWaves(owed.run, stop, emit, kept); } finally {
+  try { ran = await runInWaves([...bytes.keys()], stop, emit, kept); } finally {
     clearTimeout(timer);
     for (const [sig, h] of handlers) process.off(sig, h);
   }
   const { total, unstarted, broke } = ran;
-  const code = fellShort(total.counts, bytes, log, emit) ? 1 : ran.code;
+  const short = fellShort(total.counts, bytes, log, emit);
+  total.bad += unread.length + short;
+  const code = unread.length || short ? 1 : ran.code;
   if (total.mark) emit(process.stdout, totalBlock(total, Date.now() - startedAt));
   if (total.bad) emit(process.stderr, `gate-test-run: ${total.bad} of ${owed.run.length} test files failed\n`);
   if (owed.line) emit(process.stdout, `gate-test-run: ${owed.line}\n`);

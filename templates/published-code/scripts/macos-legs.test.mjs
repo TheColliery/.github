@@ -64,6 +64,8 @@ test('a version moves with a manifest in any folder or a CHANGELOG heading, and 
     file('package.json', '{"version":"1.0.0","metadata":{"version":"2.0.0"}}', '{"version":"2.0.0","metadata":{"version":"1.0.0"}}'),
     // a repository of two packages: the name stands before the version, and the same number under another name is another version
     file('CHANGELOG.md', '## [py 1.0.0]\n', '## [py 1.0.1]\n'), file('CHANGELOG.md', '## [py 0.0.1]\n', '## [npm 0.0.2]\n\n## [py 0.0.1]\n'), file('CHANGELOG.md', '## [py 1.0.0]\n', '## [npm 1.0.0]\n'),
+    file('CHANGELOG.md', '## [my-pkg 1.0.0]\n', '## [my-pkg 1.1.0]\n'), file('CHANGELOG.md', '## my_pkg v1.0.0\n', '## my_pkg v1.1.0\n'), file('CHANGELOG.md', '## [Py 1.0.0]\n', '## [Py 1.1.0]\n'), // a hyphen, an underscore, a capital
+    file('CHANGELOG.md', '## [my-pkg 1.0.0]\n', '## [my_pkg 1.0.0]\n'), file('CHANGELOG.md', '## V1.0.0\n', '## V1.1.0\n'),
     file('CHANGELOG.md', ' ## [1.0.0]\n', ' ## [1.0.1]\n'), file('CHANGELOG.md', '', '   ## [py 1.0.0]\n'), // up to three spaces before it, and it is a heading still
     file('package.json', '{"a/b":{"version":"1.0.0"},"a":{"b":{"version":"2.0.0"}}}', '{"a/b":{"version":"2.0.0"},"a":{"b":{"version":"1.0.0"}}}'),
     // a heading as Markdown reads it: more spaces or a tab after the marks, and a byte order mark before the first line
@@ -73,8 +75,8 @@ test('a version moves with a manifest in any folder or a CHANGELOG heading, and 
   for (const f of [file('package.json', v('1.0.0'), v('1.0.0', { description: 'new' })), file('package.json', null, '{"private":true}'), file('CHANGELOG.md', '## [Unreleased]\n\n## [1.0.0]\n', '## [Unreleased]\n\n- a line\n\n## [1.0.0]\n'),
     file('package.json', '{"version":"1.0.0","metadata":{"version":"2.0.0"}}', '{"metadata":{"version":"2.0.0"},"version":"1.0.0"}'), file('CHANGELOG.md', '## [1.1.0]\n\n## [1.0.0]\n', '## [1.0.0]\n\n## [1.1.0]\n'),
     file('CHANGELOG.md', '## [py 1.0.0]\n', '## [py 1.0.0]\n\n- a line\n'), file('CHANGELOG.md', '', '    ## [1.0.0]\n'),
-    // a name outside the canon's grammar (small letters and digits) is not read, and a byte order mark alone moves nothing
-    file('CHANGELOG.md', '## [my-pkg 1.0.0]\n', '## [my-pkg 1.1.0]\n'), file('CHANGELOG.md', '## [Py 1.0.0]\n', '## [Py 1.1.0]\n'), file('CHANGELOG.md', '## [1.0.0]\n', BOM + '## [1.0.0]\n'),
+    // a name with a mark no package here has (a dot, a scope) is not read, two words are no name, and a byte order mark alone moves nothing
+    file('CHANGELOG.md', '## [@a/b 1.0.0]\n', '## [@a/b 1.1.0]\n'), file('CHANGELOG.md', '## [a.b 1.0.0]\n', '## [a.b 1.1.0]\n'), file('CHANGELOG.md', '## since the 1.0.0\n', '## since the 1.1.0\n'), file('CHANGELOG.md', '## [1.0.0]\n', BOM + '## [1.0.0]\n'),
     // no heading: nothing between the marks and the number, or a line break
     file('CHANGELOG.md', '##1.0.0\n', '##1.1.0\n'), file('CHANGELOG.md', '##\n1.0.0\n', '##\n1.1.0\n')]) assert.equal(moves(f), 0, JSON.stringify(f));
 });
