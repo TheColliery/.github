@@ -3367,7 +3367,8 @@ test('ci.yml waits for the macOS leg unless MACOS_LEGS is "release only" and no 
   const jobs = Object.fromEntries(wf.slice(wf.indexOf('\njobs:\n') + 7).split(/^(?= {2}[a-z-]+:\n)/m).slice(1).map((j) => [/^ {2}([a-z-]+):/.exec(j)[1], j]));
   assert.deepEqual(Object.keys(jobs), ['macos', 'gate', 'gate-macos', 'all-green']);
   const key = (job, k) => new RegExp(`^ {4}${k}: (.*?)(?: #.*)?$`, 'm').exec(jobs[job])?.[1];
-  assert.equal(key('macos', 'if'), "github.event_name == 'pull_request' && vars.MACOS_LEGS == 'release only'", 'absent, or any other value: the job is skipped, its output is empty and every leg stays in gate');
+  assert.equal(key('macos', 'if'), "github.event_name == 'pull_request' && github.event.pull_request.user.type == 'User' && vars.MACOS_LEGS == 'release only'", 'absent, or any other value, or a pull request a bot opened: the job is skipped, its output is empty and every leg stays in gate');
+  assert.ok(!wf.includes('github.actor'), 'the key is who opened the pull request: a push by somebody else leaves its merge armed');
   assert.equal(wf.split('vars.').length, 2, 'the variable is read in one place');
   assert.deepEqual([key('gate', 'needs'), key('gate', 'if')], ['macos', '${{ !cancelled() }}'], 'a skipped or failed question does not stop the gate');
   assert.deepEqual([key('gate-macos', 'needs'), key('gate-macos', 'if')], ['macos', "${{ !cancelled() && needs.macos.outputs.wait == 'no' }}"]);
@@ -3375,8 +3376,11 @@ test('ci.yml waits for the macOS leg unless MACOS_LEGS is "release only" and no 
   assert.equal(jobs['gate-macos'].match(/^ {8}(?:os|node): .*/gm).join(), '        os: [macos-latest],        node: [24]', 'the leg a pull request runs in gate');
   assert.match(jobs.gate, /^ {4}steps: &gate-steps/m);
   assert.equal(key('gate-macos', 'steps'), '*gate-steps', 'the same steps');
-  const name = key('gate-macos', 'name');
-  assert.ok(jobs['all-green'].includes(`run: node scripts/macos-legs.mjs --read "${name}"\n`), 'the leg is read by the name it carries');
+  // GitHub lists a job by the name its expressions make (the gate legs of CoalFace, CoalMine and CoalWash, read 2026-12-24). Whether it adds the values of a matrix the name does not state is not measured, so the name states them all.
+  const name = key('gate-macos', 'name').replace(/\$\{\{ matrix\.([a-z]+) \}\}/g, (_, axis) => new RegExp(`^ {8}${axis}: \\[([^\\],]+)\\]$`, 'm').exec(jobs['gate-macos'])[1]);
+  assert.equal(key('gate-macos', 'name').replace('gate, not waited for (', 'gate ('), key('gate', 'name'), 'the same expressions as gate, over both axes');
+  assert.equal(name, 'gate, not waited for (macos-latest · node 24)');
+  assert.ok(jobs['all-green'].includes(`run: node scripts/macos-legs.mjs --read "${name}"\n`), 'the leg is read by the name its own values make');
   assert.equal(jobs['all-green'].match(/^ {8}if: needs\.macos\.outputs\.wait == 'no'$/gm).length, 2, 'with the switch off, the required job does what it did');
   const minutes = (job) => Number(key(job, 'timeout-minutes'));
   assert.equal(minutes('gate-macos'), minutes('gate'));

@@ -1,4 +1,4 @@
-// macos-legs.mjs: which pull requests wait for the macOS leg, and what the leg that is not waited for said. No network: the job list is handed in.
+// macos-legs.mjs: which pull requests wait for the macOS leg, and what the leg that is not waited for said. No network: the job list is handed in, to the command as a data: address.
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -11,7 +11,8 @@ import { legSays, movedIn, readLeg } from './lib/macos-legs.mjs';
 const SCRIPT = fileURLToPath(new URL('./macos-legs.mjs', import.meta.url));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'macos-legs-'));
 after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
-const run = (exe, ...a) => spawnSync(exe, a, { cwd: dir, encoding: 'utf8', timeout: 60000, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_CONFIG_NOSYSTEM: '1', HOME: dir, USERPROFILE: dir, TEMP: dir, TMP: dir, TMPDIR: dir } });
+const plant = {}; // what the command reads about its run; empty for every other child
+const run = (exe, ...a) => spawnSync(exe, a, { cwd: dir, encoding: 'utf8', timeout: 60000, env: { ...plant, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_CONFIG_NOSYSTEM: '1', HOME: dir, USERPROFILE: dir, TEMP: dir, TMP: dir, TMPDIR: dir } });
 const git = (...a) => { const r = run('git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...a); assert.equal(r.status, 0, r.stderr); };
 const LEG = 'gate, not waited for (macos-latest · node 24)';
 const job = (o) => ({ name: LEG, status: 'completed', conclusion: 'success', runner_id: 7, steps: [{ name: 'Set up job', status: 'completed', started_at: '2026-12-24T02:09:51Z' }], ...o });
@@ -36,6 +37,18 @@ test('a running leg is waited for until it says red or green, or the time is ove
   assert.deepEqual(await read([[UNTAKEN, { ...UNTAKEN, name: 'gate (ubuntu-latest · node 24)', conclusion: 'failure' }]]), ['none', 0]);
   assert.deepEqual(await read([[]]), ['red', 0]);
   assert.deepEqual(await read([[job({}), job({})]]), ['red', 0]);
+});
+
+test('--read ends the required job red for a red leg and for a list without it, and green for a green leg and for one that gave no verdict, which it names', () => {
+  const ask = (...jobs) => {
+    Object.assign(plant, { GITHUB_API_URL: `data:application/json,${encodeURIComponent(JSON.stringify({ total_count: jobs.length, jobs }))}#`, GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '1', GITHUB_TOKEN: 'none' });
+    try { const r = run(process.execPath, SCRIPT, '--read', LEG); return [r.status, r.stdout.split(':').slice(0, 3).join(':')]; } finally { for (const k of Object.keys(plant)) delete plant[k]; }
+  };
+  const other = { ...job({}), name: 'gate (ubuntu-latest · node 24)' };
+  assert.deepEqual(ask(other, job({ conclusion: 'failure' })), [1, `red: ${LEG}: completed, failure\n`]);
+  assert.deepEqual(ask(other, job({})), [0, `green: ${LEG}: completed, success\n`]);
+  assert.deepEqual(ask(other, UNTAKEN), [0, '::warning title=macOS did not run']);
+  assert.deepEqual(ask(other), [1, `red: ${LEG}: 0 jobs of this run have that name\n`]);
 });
 
 test('a version moves with a manifest in any folder or a CHANGELOG heading, and what cannot be read counts as moved', () => {

@@ -32,11 +32,12 @@ concurrency:
 jobs:
   # THE SWITCH: does a pull request wait for its macOS leg? One repository variable, MACOS_LEGS (Settings, Secrets and variables, Actions, Variables).
   #   absent, "every pull request", or any other value: every pull request waits, and this job and `gate-macos` are skipped.
-  #   "release only": a pull request that moves no version does not wait for a macOS leg that gave no verdict. The leg runs all the same, in `gate-macos`, and one that ran and failed is red.
+  #   "release only": a pull request that a person opened and that moves no version does not wait for a macOS leg that gave no verdict. The leg runs all the same, in `gate-macos`, and one that ran and failed is red.
+  # A pull request a bot opened waits under every value: its merge can be armed, and then nobody reads the leg. The key is the author, not who pushed last: a push by somebody else leaves the merge armed.
   # When this job cannot answer, its output is empty and the pull request waits (scripts/macos-legs.mjs says what moves a version).
   macos:
     name: does this change wait for macOS
-    if: github.event_name == 'pull_request' && vars.MACOS_LEGS == 'release only'
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.type == 'User' && vars.MACOS_LEGS == 'release only'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -112,7 +113,7 @@ jobs:
 
   # The macOS leg of a pull request that does not wait for it: the same steps, outside what `all-green` needs, because a job cannot report before every job it needs has ended.
   gate-macos:
-    name: gate, not waited for (macos-latest · node 24)
+    name: gate, not waited for (${{ matrix.os }} · node ${{ matrix.node }}) # the form of `gate`, whose listed name is what its values make; `all-green` reads this leg by that name
     needs: macos
     if: ${{ !cancelled() && needs.macos.outputs.wait == 'no' }}
     strategy:
