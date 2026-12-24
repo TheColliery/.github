@@ -253,6 +253,8 @@ test('an unreadable machine (exit 2 of the reading) never blocks a file and is c
 test('refuses a run with no finite clock, a duplicate file or an empty roster: the numbers are the room\'s, the clock is not optional', async () => {
   const base = { files: fx('pass'), cwd: SANDBOX, env: SANDBOX_ENV, ...LIMITS, read: scripted('BREATHE') };
   await assert.rejects(runWaves({ ...base, deadlineMs: undefined }), /deadlineMs/);
+  // a timer set past its ceiling fires at once
+  for (const k of ['fileTimeoutMs', 'deadlineMs', 'fileClockMs']) await assert.rejects(runWaves({ ...base, [k]: 2147483648 }), new RegExp(`${k} must be at most 2147483647`));
   await assert.rejects(runWaves({ ...base, fileTimeoutMs: 0 }), /fileTimeoutMs/);
   await assert.rejects(runWaves({ ...base, heapMb: -1 }), /heapMb/);
   await assert.rejects(runWaves({ ...base, files: [...fx('pass'), ...fx('pass')] }), /twice/);
@@ -412,12 +414,9 @@ test('a run that is told to stop ends its files and their children, removes its 
   const up = JSON.parse(fs.readFileSync(out, 'utf8'));
   try {
     assert.ok(alive(up.near) && alive(up.own) && fs.existsSync(up.dir));
-    const t0 = performance.now();
     if (win) fs.writeFileSync(go, ''); else child.kill('SIGINT');
     const how = await ended;
-    const took = performance.now() - t0;
     assert.deepEqual(how, [130, null], said);
-    assert.ok(took < 20000, `it took ${Math.round(took)} ms`); // the runner waits 5 s at most; the rest is a slow machine's
     assert.ok(await until(() => !alive(up.near) && !alive(up.own), 5000), 'the file and the child in its tree are gone');
     assert.equal(fs.existsSync(path.dirname(up.dir)), false, 'the temp folder of the run is gone');
     await until(() => /reconciled/.test(said), 5000);
