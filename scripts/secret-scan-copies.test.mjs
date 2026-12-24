@@ -33,7 +33,7 @@ const CARRIERS = ['', 'templates/published-code/', 'templates/article/'];
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
 
 test('a part of a shared-out test file that is asked for one test by name says that the first file is the one to ask, and stays green', () => {
-  for (const c of CARRIERS) for (const [name, part] of [['secret-gate', 5], ['secret-scan', 3]]) {
+  for (const c of CARRIERS) for (const [name, part] of [...[2, 3, 4, 5].map((n) => ['secret-gate', n]), ...[2, 3].map((n) => ['secret-scan', n])]) {
     const r = spawnSync(process.execPath, ['--max-old-space-size=512', '--test-name-pattern=no test has this name', path.join(ROOT, c, 'scripts', `${name}-${part}.test.mjs`)], { cwd: BOX, encoding: 'utf8', timeout: 60000, env: sandboxEnv(BOX) });
     assert.equal(r.status, 0, c + name + r.stdout + r.stderr);
     assert.ok(r.stderr.includes(`no test was looked for here: ask ${name}.test.mjs, the first file, for a test by name (this is part ${part} of it)`), c + name + r.stdout + r.stderr);
