@@ -645,8 +645,12 @@ function markerBodies(lines, found, raw) {
 // `"kty": "oct"` (a symmetric key, 128 bits or more: 22 characters), so it is reported only where both are read in one object. An object is what
 // stands between a brace and its match, braces inside double quotes not counted. A name's value may stand on a later line. A name or a value written with
 // escapes is decoded before it is judged (RFC 8259: `"\u006bty"` is `"kty"`); an escape this reader does not decode, or a `\u` escape outside double quotes
-// (the one escape a bare name can hold), could spell any name, so its object is not seen whole. Any other backslash outside double quotes (a regular
-// expression, a path) says nothing.
+// (the one escape a bare name can hold), could spell any name, so its object is not seen whole, and its `"k"` is reported too unless a `kty` is read there as a
+// name, with its colon: the word alone (in a string, in a comment) does not say that the type is known. Any other backslash outside double quotes (a regular
+// expression, a path) says nothing. Three limits stay. A private member is read only with its name and its value in double quotes. A `kty` and its
+// `oct` count only where this reader takes them for a name and its value, or for one string. And in an object with no `kty` at all, another member speaks
+// only in its common spellings: a short name (`x`) in single quotes, in brackets or with no colon says nothing, and neither, inside a string's text, does a
+// name in brackets or in double quotes, or a spread with a space behind it. A real key holds its `kty` (RFC 7517).
 const JWK_NAME = /"(?:\\?[dk]|\\(?:u00|u\{0{0,4}|x)6[4bB]\}?)"[ \t]*(?::|$)/; // "d" or "k" in every spelling the reader decodes: without one there is nothing to judge
 const JWK_TOKEN = /"([^"\\]*(?:\\.[^"\\]*)*)"?|\w+|\\u(?:[0-9a-fA-F]{4}|\{[0-9a-fA-F]+\})|\.{3}|\*\*|[^\s\w]/g;
 const JWK_SIGN = new Set(['crv', 'dp', 'dq', 'qi']);
@@ -677,12 +681,12 @@ function jwkMembers(lines, found) {
     const sign = o.kty || o.odd || (o.near && o !== stack[0]);
     for (const h of o.d) if (closed && !sign && !o.hasKty) inner.push(h); else report(h);
     if (sign) inner.splice(o.from).forEach(report);
-    if (o.oct || o.hasOct || (o.odd && !o.kty)) o.k.forEach(report);
+    if (o.oct || o.hasOct || (o.odd && !o.named)) o.k.forEach(report);
     // A brace in single quotes or in a comment can open an object that is none and take the "kty" with it, so a member beside such an object is judged with it
     const around = stack[stack.length - 1];
     if (closed) { around.hasKty ||= o.kty || o.hasKty; around.hasOct ||= o.oct || o.hasOct; }
   };
-  const open = () => ({ kty: false, oct: false, odd: false, near: false, hasKty: false, hasOct: false, from: inner.length, d: [], k: [] });
+  const open = () => ({ kty: false, named: false, oct: false, odd: false, near: false, hasKty: false, hasOct: false, from: inner.length, d: [], k: [] });
   const stack = [open()]; // the first is what stands outside every object seen to open
   let last = null, name = null; // the string just read, and the name whose value comes next, each { text, i, at }
   let word = ''; // the token before this one, a string by its text
@@ -710,6 +714,7 @@ function jwkMembers(lines, found) {
         continue;
       } else if (m[0] === ':') {
         if (last && last.text === null) o.odd = true;
+        o.named ||= last?.text === 'kty';
         name = last;
         last = null;
         continue;
