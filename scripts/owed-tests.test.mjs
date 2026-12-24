@@ -54,7 +54,7 @@ test('a repository and a home named by the environment this suite is started in 
   fs.mkdirSync(planted); fs.mkdirSync(home);
   git(planted, 'init', '-q', '--template=', '.');
   fs.writeFileSync(path.join(home, '.gitconfig'), '[broken');
-  const files = () => fs.readdirSync(planted, { recursive: true }).sort().map((f) => { const p = path.join(planted, f); return [f, fs.statSync(p).isFile() ? fs.readFileSync(p, 'latin1') : '']; });
+  const files = () => fs.readdirSync(planted, { recursive: true, withFileTypes: true }).map((e) => { const p = path.join(e.parentPath, e.name); return [p, e.isFile() ? fs.readFileSync(p, 'latin1') : '']; }).sort(([a], [b]) => (a < b ? -1 : 1));
   const before = files();
   const r = spawnSync(process.execPath, ['--max-old-space-size=256', '--test-name-pattern=^the same tree: nothing of the gate', fileURLToPath(import.meta.url)], { cwd: OWN, encoding: 'utf8', timeout: 60000, env: {
     PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_DIR: path.join(planted, '.git'), GIT_WORK_TREE: planted, GIT_INDEX_FILE: path.join(planted, '.git', 'index'),
