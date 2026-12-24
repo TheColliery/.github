@@ -15,7 +15,7 @@ The watcher is the border post of the zone editors' beat: it learns which websit
 | `v` | schema version, 1 |
 | `instance` | the watcher instance (`thecolliery`, `kolwen`) |
 | `at` | the run's time, ISO 8601 UTC |
-| `kind` | `changed` (the newest entry moved), `baselined` (first sight of a source, no earlier state), `failing` (three runs in a row, or four of the last eight; or a card row held at its first refusal, [README](./README.md#card-rows)) |
+| `kind` | `changed` (the newest entry moved), `baselined` (first sight of a source, no earlier state), `failing` (three runs in a row, or four of the last eight; or a card row at its first failure or its first refusal, [README](./README.md#card-rows)) |
 | `id` | the source id in the registry, the join key to the warehouse row |
 | `site` | the source's name in the registry (the website and page) |
 | `host` | the URL's host, so an editor groups rows by website |

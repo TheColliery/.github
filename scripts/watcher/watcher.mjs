@@ -201,7 +201,9 @@ export function pageText(body, cap = PAGE_TEXT_CAP) {
   const html = /^\s*</.test(body); const lower = html ? body.toLowerCase() : '';
   let out = ''; let i = 0;
   while (i < body.length && out.length <= cap * 2) {
-    if (!html || body[i] !== '<') { out += body[i++]; continue; }
+    // a run of words at once, to the next tag or to where the text is long enough: a cron run has 10 ms of CPU, and a letter at a time cost most of it on a long page
+    const tag = html ? body.indexOf('<', i) : -1;
+    if (tag !== i) { const to = Math.min(tag < 0 ? body.length : tag, i + cap * 2 + 1 - out.length); out += body.slice(i, to); i = to; continue; }
     const head = body.slice(i, i + 10);
     const mute = /^<(script|style)\b/i.exec(head);
     const from = mute ? lower.indexOf('</' + mute[1].toLowerCase(), i) : i;
@@ -263,7 +265,7 @@ const readTo = (r) => (r.readTo ? ` (only its first ${r.readTo} bytes are read: 
 export function buildDigest({ at, instance, results }) {
   const changed = results.filter((r) => r.status === 'changed');
   const baselined = results.filter((r) => r.status === 'new');
-  const failing = results.filter((r) => r.status === 'error' && (r.fails === FAIL_REPORT_AT || r.flapping));
+  const failing = results.filter((r) => r.status === 'error' && (r.source.card || r.fails === FAIL_REPORT_AT || r.flapping));
   const held = results.filter((r) => r.status === 'held');
   const day = at.slice(0, 10);
   const lines = [`${instance} change watcher, ${at}`, ''];
@@ -280,7 +282,7 @@ export function buildDigest({ at, instance, results }) {
   }
   if (failing.length) {
     lines.push(`Failing (${failing.length}):`);
-    for (const r of failing) lines.push(`  ${r.source.name} - ${r.error} ${r.flapping ? `in ${r.failedOf} of the last ${r.window} runs` : `for ${r.fails} runs in a row`} (${r.source.url})`);
+    for (const r of failing) lines.push(`  ${r.source.name} - ${r.error} ${r.flapping ? `in ${r.failedOf} of the last ${r.window} runs` : r.fails === 1 ? 'at this read' : `for ${r.fails} runs in a row`} (${r.source.url})`);
     lines.push('');
   }
   const parts = [changed.length && `${changed.length} changed`, baselined.length && `${baselined.length} baselined`, held.length && `${held.length} held`, failing.length && `${failing.length} failing`].filter(Boolean);
@@ -380,9 +382,10 @@ export async function runOnce({ config, kv, fetchFn, send, now, to, from, runId 
       const hist = ((prev?.hist ?? '') + 'f').slice(-HIST_LEN);
       const failedOf = [...hist].filter((c) => c === 'f').length;
       const fails = Math.min(FAIL_REPORT_AT, (prev?.fails ?? 0) + 1);
-      // reported once per trouble spell: three in a row, or FLAP_AT failures in the window; a spell ends after three answered runs
-      const due = !prev?.rep && (fails === FAIL_REPORT_AT || failedOf >= FLAP_AT);
-      Object.assign(r, { fails, flapping: fails < FAIL_REPORT_AT, failedOf, window: hist.length });
+      // reported once per trouble spell: three in a row, or FLAP_AT failures in the window; a spell ends after three answered runs. A card row is named at its first failure (a weekly page
+      // would be known gone two weeks late, and a page taken down is what the watch is for), and one answer ends its spell
+      const due = !prev?.rep && (Boolean(r.source.card) || fails === FAIL_REPORT_AT || failedOf >= FLAP_AT);
+      Object.assign(r, { fails, flapping: !r.source.card && fails < FAIL_REPORT_AT, failedOf, window: hist.length });
       if (due) report.push(r);
       entry = tidy({ ...(r.source.card ? cardEntry(prev) : prev), fails, hist, rep: !!prev?.rep || due });
     }

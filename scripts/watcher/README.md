@@ -17,7 +17,7 @@ A new website joins as ONE data row in the instance's list, appended at the END 
 4. When anything changed, sends ONE digest email for the run through the `send_email` binding, and keeps the last digest in KV (`digest:last`).
    The digest ends with a machine-readable change list for the zone editors (one JSON line per reported source under a marker line, also in `digest:last.changes`): its shape, the registry, the sizing for hundreds of sources and the push-intake design are in [ANTENNA.md](./ANTENNA.md).
 
-A source that fails three runs in a row, or four times within its last eight runs (a source that answers every other hour), is reported once per trouble spell; the spell ends after three answered runs. A feed that mints a new entry id on every render but shows the same title at the same link is quiet. A feed whose newest entries are all ignored (`ignoreTitle`) is quiet, not an error; an entry the reader cannot name is one. The first read after a page's `bodyCap` or `keyPattern` changes can report that page as changed once, although the page did not move: its key is made from another part of it.
+A source that fails three runs in a row, or four times within its last eight runs (a source that answers every other hour), is reported once per trouble spell; the spell ends after three answered runs. A card row is reported at its first failure (Card rows, below). A feed that mints a new entry id on every render but shows the same title at the same link is quiet. A feed whose newest entries are all ignored (`ignoreTitle`) is quiet, not an error; an entry the reader cannot name is one. The first read after a page's `bodyCap` or `keyPattern` changes can report that page as changed once, although the page did not move: its key is made from another part of it.
 
 ## Source kinds
 
@@ -36,6 +36,7 @@ A row with `card: 'BB-<number>'` is a page read under the owner's named exceptio
 - **What is kept.** A hash and the day, and no `ETag` or `Last-Modified`. A terms row's hash is made of the date line the page shows, so a page that changes its words and not its date is not seen; the model list's is made of its first 64 KB.
 - **A change** puts the page's new text into the digest, up to 60,000 characters, from the request that found the change. That mail, and the copy of the last digest in `digest:last`, are the text's only homes.
 - **A refusal, a challenge or a redirect holds the row.** The digest names it at the first one, and the row is asked no more. Any 4xx but 404, 408 and 410 is a refusal. A challenge is an answer with `cf-mitigated: challenge`, a web page in place of the list, or a page without its date line.
+- **Trouble is no refusal.** A 404, a 408, a 410, any 5xx or no answer at all holds nothing: the digest names the row at its first failure, once until the page answers again, and the row is asked at its next slot. So a challenge that answers 5xx without the `cf-mitigated` header is read as an outage, and is asked again, one request a slot.
 - **To ask a held row again,** once the owner has been told and has answered, put `cleared: '<the day it was held>'` on the row and deploy. The digest prints that line. It clears that one hold: a later refusal holds the row again.
 
 No credential rides this Worker. A source that needs one is a gap to report, never an entry.
@@ -54,6 +55,8 @@ The payload finds the KV namespace `<name>-state` (creates it only with `--creat
 | --- | --- | --- |
 | `thecolliery` | `node scripts/watcher/deploy-payload.mjs thecolliery --from antenna-coal@thecolliery.org` | TheColliery |
 | `kolwen` | `node scripts/watcher/deploy-payload.mjs kolwen --from antenna-llm@kolwen.com` | Kolwen |
+
+**The day a card row is first deployed.** `card-days` starts empty, so a page that the running Worker already asked that UTC day can be asked once more. To avoid it, read the running Worker's list first. If it asks none of the card pages, any hour is right. If it asks one, deploy after 00:00 UTC and before that page's slot, or remove the row from the running list one UTC day earlier.
 
 `--server` names the MCP server that runs the payload: `claude-ai` (the default, the claude.ai Cloudflare connector) or `cloudflare-api` (the Cloudflare API MCP server). The connector refuses a multipart body built as a string, so the payload hands it a `FormData`: one part for the metadata and one for each module, each with its content type (the shape of the deploys of 2026-12-21 and 2026-12-24). The other server gets the string-built body with its Content-Type in `headers`, as before; that shape is held by a test and was not run again on the server since. A missing `<name>-state` KV namespace is created only with `--create-kv`; without it the payload answers "nothing written", so a run on the wrong account or under a drifted name cannot mint a second, empty state store.
 

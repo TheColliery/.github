@@ -643,11 +643,32 @@ test('a card row that is challenged or redirected is held too: by the challenge 
   }
 });
 
-test('an outage or a page that is gone holds no card row: it is asked at its next slot, one request a day, and reported as any row is', async () => {
+test('an outage or a page that is gone holds no card row: it is asked at its next slot, one request a day, and is named in the digest at its first failure, once a spell', async () => {
   for (const status of [404, 408, 410, 500, 503]) {
     const w = cardWorld(() => ({ status })); await w.days(0, 4);
-    assert.deepStrictEqual(w.asked.map((a) => a.day), [0, 1, 2, 3], 'HTTP ' + status); assert.strictEqual(w.sent.length, 1); assert.match(w.sent[0].text, /for 3 runs in a row/);
+    assert.deepStrictEqual(w.asked.map((a) => a.day), [0, 1, 2, 3], 'HTTP ' + status); assert.strictEqual(w.sent.length, 1);
+    assert.ok(w.sent[0].text.includes(`2026-12-28T`) && w.sent[0].text.includes(`Terms - HTTP ${status} at this read (${CARD_U})`), w.sent[0].text); assert.match(w.sent[0].subject, /1 failing/);
   }
+  const back = cardWorld((day) => (day === 1 ? { body: PAGE(1) } : { status: 500 })); await back.days(0, 4);
+  assert.deepStrictEqual(back.sent.map((m) => /(\S+)T.*?\n[^]*at this read/.exec(m.text)?.[1]), ['2026-12-28', undefined, '2026-12-30'], 'an answer ends the spell: the next failure is named again, the one after it is not');
+  // an outage already counted by an older Worker, and never reported, is named at the next failure with its true count
+  const older = cardWorld(() => ({ status: 500 }), {}, fakeKv({ state: JSON.stringify({ v: 1, sources: { tm: { key: 'k', fails: 1, hist: 'f' } } }) })); await older.days(0, 2);
+  assert.strictEqual(older.sent.length, 1); assert.ok(older.sent[0].text.includes(`Terms - HTTP 500 for 2 runs in a row (${CARD_U})`), older.sent[0].text);
+});
+
+test('a weekly card row whose page is gone is named in the digest of the hour that first found it so, not two weeks later', async () => {
+  for (const status of [404, 410, 500]) {
+    const w = cardWorld((day) => (day < 7 ? { body: PAGE(1) } : { status }), { everyHours: 168 }); await w.days(0, 7); const base = w.sent.length; await w.days(7, 28);
+    const [first, ...later] = w.sent.slice(base);
+    assert.deepStrictEqual(w.asked.map((a) => a.day - w.asked[0].day), [0, 7, 14, 21]); assert.strictEqual(later.length, 0);
+    assert.ok(first.text.startsWith('kolwen change watcher, ' + new Date(D0 + w.asked[1].day * 24 * HOURS).toISOString().slice(0, 10)), first.text); assert.ok(first.text.includes(`Terms - HTTP ${status} at this read`));
+  }
+});
+
+test('a plain row keeps its own pace of reporting: three failures in a row, and never "at this read"', async () => {
+  const plain = { id: 'pl', name: 'Plain', url: 'https://example.invalid/plain', kind: 'raw', everyHours: 24 };
+  const w = cardWorld((day, url) => (url === CARD_U ? { body: PAGE(1) } : { status: 500 }), { beside: plain }); await w.days(0, 4);
+  const said = w.sent.map((m) => m.text).filter((t) => t.includes('Failing')); assert.strictEqual(said.length, 1); assert.match(said[0], /2026-12-30T[^]*Plain - HTTP 500 for 3 runs in a row/);
 });
 
 test('a card row is asked once a day whatever a second run, a dead run or a failing store does, and a day that cannot be written is a day not asked', async () => {
@@ -681,7 +702,24 @@ test('of a card row the state keeps the hash and the day and nothing else, no va
   const late = cardWorld(() => ({ body: PAGE(1) }), {}, fakeKv({ state: JSON.stringify({ v: 1, sources: { another: { key: 'k' } } }) })); await late.days(0, 1);
   assert.deepStrictEqual([late.sent.length, Object.keys(late.state())], [0, ['key']], 'a card row that joins a list already running is baselined silently');
   const broken = cardWorld(() => ({ status: 500 }), {}, fakeKv({ state: JSON.stringify({ v: 1, sources: { tm: { key: 'k', title: 't', etag: '"e0"' } } }) })); await broken.days(0, 1);
-  assert.deepStrictEqual(broken.state(), { key: 'k', fails: 1, hist: 'f' }, 'a failed read drops the older form too');
+  assert.deepStrictEqual(broken.state(), { key: 'k', fails: 1, hist: 'f', rep: true }, 'a failed read drops the older form too');
+});
+
+// a page that counts what is asked of it: each letter read, each search, each cut is one step
+const countedPage = (text) => { let steps = 0; const page = new Proxy(Object(text), { get: (t, k) => { const v = text[k]; if (typeof k === 'string' && k !== 'length') steps++; return typeof v === 'function' ? v.bind(text) : v; } }); return { page, steps: () => steps }; };
+test('the words of a page are taken out a run at a time: the work grows with its tags, never with its letters (a cron run has 10 ms of CPU)', async () => {
+  const { pageText, PAGE_TEXT_CAP } = await import('./watcher.mjs');
+  const page = (letters) => '<html><script>var a = 1;</script>' + ('<p>' + 'word '.repeat(letters / 5) + '</p>').repeat(20) + '</html>';
+  const [small, large] = [100, 3000].map((n) => { const c = countedPage(page(n)); const got = pageText(c.page); return { ...got, steps: c.steps(), tags: page(n).split('<').length - 1 }; });
+  assert.strictEqual(small.steps, large.steps, 'thirty times the letters, the same steps'); assert.ok(large.steps <= 6 * large.tags + 10, `${large.steps} steps for ${large.tags} tags`);
+  assert.deepStrictEqual([large.cut, large.text.length > 50000, large.text.length <= PAGE_TEXT_CAP], [false, true, true]);
+  const flat = countedPage('x '.repeat(100000)); assert.strictEqual(pageText(flat.page).cut, true); assert.ok(flat.steps() < 20, `a page with no tag: ${flat.steps()} steps`);
+});
+
+test('a run of words is read to the same place a letter-by-letter reading stops at, so the text and its cut are the same', async () => {
+  const { pageText } = await import('./watcher.mjs');
+  // at a cap of 8 the reading stops at the 17th letter, whatever stands there: spaces that fold, an escape cut in two, a tag
+  for (const [body, text, cut] of [['<p>' + ' '.repeat(12) + 'abcdefghij</p>', 'abcd', true], ['<b>12345678901234567</b>', '12345678', true], ['<p>a          &amp;&amp;&amp;</p>', 'a &', true], ['<b>1234567890123456</b>', '12345678', true], ['12345678901234567890', '12345678', true], ['<b>1234</b>', '1234', false]]) assert.deepStrictEqual(pageText(body, 8), { text, cut }, body);
 });
 
 test('a change on a card row puts the page\'s new text, capped and marked line by line, into the digest from the one request; a plain row\'s change carries no text', async () => {
