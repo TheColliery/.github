@@ -34,6 +34,19 @@ function scratchRepo({ git = true } = {}) {
 const run = (dir, files, extraEnv = {}) => spawnSync(process.execPath, ['--max-old-space-size=512', RUNNER, ...files], { cwd: dir, encoding: 'utf8', timeout: 120000, env: childEnv(dir, extraEnv) });
 const LOG = (dir) => path.join(dir, '.git', 'hook-test-last.log');
 
+test('a test file that cannot be read is named and fails the run, and every other file still runs', () => {
+  const dir = scratchRepo();
+  fs.mkdirSync(path.join(dir, 'folder.test.mjs')); // it is there, and reading it fails on every system
+  const r = run(dir, ['folder.test.mjs', 'good.test.mjs', 'bad.test.mjs']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /^FAIL folder\.test\.mjs: .*EISDIR/m);
+  for (const mark of [/GREEN-STDERR-MARKER/, /CHILD-STDERR-MARKER/]) assert.match(r.stdout + r.stderr, mark);
+  assert.match(r.stderr, /^gate-test-run: 2 of 3 test files failed$/m);
+  assert.match(fs.readFileSync(LOG(dir), 'utf8'), /^FAIL folder\.test\.mjs: /m);
+  const alone = run(dir, ['folder.test.mjs']);
+  assert.deepEqual([alone.status, /^gate-test-run: 1 of 1 test files failed$/m.test(alone.stderr)], [1, true], alone.stderr);
+});
+
 test('a failing run keeps its whole output in the git directory: the child\'s stderr, the failure, and a note naming the path; the exit code is the runner\'s', () => {
   const dir = scratchRepo();
   const r = run(dir, ['bad.test.mjs', 'good.test.mjs']);
@@ -608,7 +621,7 @@ test('a file that ran fewer tests than at its last green run, with the same byte
   assert.equal(go('a b c').status, 0, 'nothing is known of it yet');
   for (let i = 0; i < 2; i++) {
     const r = go('a b');
-    assert.deepEqual([r.status, /^gate-test-run: list\.test\.mjs ran 2 tests, and 3 at its last green run with the same bytes; when that is meant, write 2 in place of 3 beside its name in .*tests-counted$/m.test(r.stderr)], [1, true], `and it is said again until the count is back: ${r.stderr}`);
+    assert.deepEqual([r.status, /^gate-test-run: list\.test\.mjs ran 2 tests, and 3 at its last green run with the same bytes; when that is meant, write 2 in place of 3 beside its name in .*tests-counted$/m.test(r.stderr), /^gate-test-run: 1 of 2 test files failed$/m.test(r.stderr)], [1, true, true], `and it is said again until the count is back: ${r.stderr}`);
   }
   assert.match(fs.readFileSync(LOG(dir), 'utf8'), /ran 2 tests, and 3 at/);
   assert.equal(go('a b', ['good.test.mjs']).status, 0, 'a run that leaves it out says nothing of it');
