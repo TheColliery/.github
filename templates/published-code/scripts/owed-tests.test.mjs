@@ -49,18 +49,25 @@ const due = (root, refs = '', env = {}) => gateDue(root, 'pre-push', refs, env);
 const commit = (root, name) => { git(root, 'add', '-A'); git(root, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--no-verify', '-m', name); return git(root, 'rev-parse', 'HEAD'); };
 const ZERO = '0'.repeat(40);
 
-test('a repository and a home named by the environment this suite is started in are neither read nor written', () => {
-  const planted = path.join(OWN, 'planted'), home = path.join(OWN, 'planted-home');
-  fs.mkdirSync(planted); fs.mkdirSync(home);
+test('a repository, a home, a config folder, a setting and a temp folder named by the environment this suite is started in are neither read nor written', () => {
+  const [planted, home, config, temp] = ['planted', 'planted-home', 'planted-config', 'planted-temp'].map((n) => path.join(OWN, n));
+  for (const d of [planted, home, path.join(config, 'git'), temp]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(config, 'git', 'config'), '[broken'); // git reads git/config of a config folder, and .gitconfig of a home
+  // every folder the child makes, in its order: the first is its own, in the temp folder it was given, and the others stand in that one
+  const made = path.join(OWN, 'made.txt'), note = path.join(OWN, 'note.cjs');
+  fs.writeFileSync(note, `const fs = require('fs'), real = fs.mkdtempSync; fs.mkdtempSync = (...a) => { const d = real(...a); fs.appendFileSync(${JSON.stringify(made)}, d + '\\n'); return d; };`);
   git(planted, 'init', '-q', '--template=', '.');
   fs.writeFileSync(path.join(home, '.gitconfig'), '[broken');
   const files = () => fs.readdirSync(planted, { recursive: true, withFileTypes: true }).map((e) => { const p = path.join(e.parentPath, e.name); return [p, e.isFile() ? fs.readFileSync(p, 'latin1') : '']; }).sort(([a], [b]) => (a < b ? -1 : 1));
   const before = files();
-  const r = spawnSync(process.execPath, ['--max-old-space-size=256', '--test-name-pattern=^the same tree: nothing of the gate', fileURLToPath(import.meta.url)], { cwd: OWN, encoding: 'utf8', timeout: 60000, env: {
+  const r = spawnSync(process.execPath, ['--max-old-space-size=256', '--require', note, '--test-name-pattern=^the same tree: nothing of the gate|^a hook that appears', fileURLToPath(import.meta.url)], { cwd: OWN, encoding: 'utf8', timeout: 60000, env: {
     PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_DIR: path.join(planted, '.git'), GIT_WORK_TREE: planted, GIT_INDEX_FILE: path.join(planted, '.git', 'index'),
-    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: path.join(planted, '.git', 'planted-hooks'), XDG_CONFIG_HOME: home, HOME: home, USERPROFILE: home, TEMP: OWN, TMP: OWN, TMPDIR: OWN } });
+    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: path.join(planted, '.git', 'planted-hooks'), XDG_CONFIG_HOME: config, HOME: home, USERPROFILE: home, TEMP: temp, TMP: temp, TMPDIR: temp } });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /pass 1\b/, 'the child ran its one row');
+  assert.match(r.stdout, /pass 2\b/, 'the child ran its two rows: the second changes a hook, which a planted hooks folder would hide');
+  const [own, ...rest] = fs.readFileSync(made, 'utf8').trim().split('\n');
+  assert.deepEqual([path.dirname(own), rest.length > 0, rest.filter((d) => path.dirname(d) !== own)], [temp, true, []]);
+  assert.deepEqual(fs.readdirSync(temp), [], 'and it leaves nothing there');
   assert.deepEqual(files(), before);
 });
 
