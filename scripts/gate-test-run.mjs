@@ -28,7 +28,17 @@
 // Exit:    the runner's own (0 green, 1 any failure) · 1 a missing test file · 64 usage error
 // Log:     <git dir>/hook-test-last.log (one file; the latest failing run replaces the last). Each run writes its own owner-only temporary
 //          <log>.<pid>.<time>.tmp and publishes it by rename only when it fails; a green run removes only a log older than itself.
+// Counts:  <git dir>/tests-counted (the tests of each file at its last green run; write the smaller number there when it is meant, and every other file keeps its own)
+//
+// WHAT A FILE THAT EXITS 0 MUST STILL SHOW, or it fails the run by name:
+//  - A test of its own that was not skipped. A file whose every test is skipped fails WITH a reason at each one too, so a file that skips all of them on one system turns
+//    the gate red there. A file whose tests are all `todo` passes: they are not skipped.
+//  - A reason at each skipped test. NOT SEEN: one in the part of a report past HELD_MAX (4 MiB) that was written out already and is not held.
+//  - No fewer tests than at its last green run here with the same bytes. NOT SEEN: a fall in CI, where a fresh clone has no list to compare with; a fall that comes with a
+//    change of the bytes of the test file or of a test file it imports; a test that turns from run to skipped with a reason, because the count is of all its tests, the skipped among them. Two runs that end
+//    together each write the list from their own reading: the later one stands, and the new counts of the other are lost until the next green run (never a false finding).
 // Report a problem: TheColliery/.github issues. Zero dependencies: node builtins and this repository's own canon.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -80,15 +90,46 @@ function takeSummary(text, total) {
 }
 
 // A file that ends 0 with no test in it (emptied, or gone before its first test) is reported by the runner as one passed test under the file's own name.
-// Its answer is about nothing, so it is a failure here. A report with no count in it says as little.
+// Its answer is about nothing, so it is a failure here. A report with no count in it says as little, and so does one whose every test was skipped.
 function noTestOfItsOwn(text, file) {
   const last = [...text.matchAll(SUMMARY)].pop();
-  if (!last || last[2] === '0') return true;
+  if (!last || last[2] === last[7]) return true; // tests, skipped
   const own = path.resolve(file);
   return last[2] === '1' && text.split('\n').some((l) => { const m = /^(?:✔|ok \d+ -) (.+?)(?: \([\d.]+ms\))?$/.exec(l); return m !== null && [m[1], m[1].replaceAll('\\\\', '\\')].some((n) => path.resolve(n) === own); }); // TAP doubles a backslash
 }
 
+// The skipped tests of a report that give no reason: a reader cannot tell what was not tested, or when it will be.
+const bareSkips = (text) => [...text.matchAll(/^ *(?:﹣ (.+) \([\d.]+ms\)|ok \d+ - (.+)) # SKIP$/gm)].map((m) => m[1] ?? m[2]);
+
 const totalBlock = (total, ms) => `${COUNTS.map((k, i) => `${total.mark} ${k} ${total.sums[i]}\n`).join('')}${total.mark} duration_ms ${ms}\n`;
+
+// How many tests each file ran at its last green run here, with its bytes then: { <file>: [<sha256>, <count>] } beside the log. A file that ends early, or whose tests
+// are made from a list that lost an entry, still ends green. Same bytes and fewer tests is a finding, and the count of before stays. True when a file fell short.
+// The bytes are the file's own and those of each test file it names by a relative path: a part of a test file that is shared out holds no test itself.
+const bytesOf = (file) => {
+  const own = fs.readFileSync(file);
+  const all = createHash('sha256').update(own);
+  for (const [, to] of String(own).matchAll(/['"](\.{1,2}\/[^'"?]+\.test\.mjs)/g)) { try { all.update(fs.readFileSync(path.resolve(path.dirname(file), to))); } catch { /* a name in a string, no file */ } }
+  return all.digest('hex');
+};
+function fellShort(counts, bytes, log, emit) {
+  if (!log) return false;
+  const at = path.join(path.dirname(log), 'tests-counted');
+  let before = null;
+  try { before = JSON.parse(fs.readFileSync(at, 'utf8')); } catch { /* none is kept yet, or it cannot be read: this run's counts are the first */ }
+  const now = { ...before };
+  let short = false;
+  for (const [file, n] of counts) {
+    const was = now[file];
+    if (Array.isArray(was) && was[0] === bytes.get(file) && n < was[1]) {
+      short = true;
+      emit(process.stderr, `gate-test-run: ${file} ran ${n} tests, and ${was[1]} at its last green run with the same bytes; when that is meant, write ${n} in place of ${was[1]} beside its name in ${path.resolve(at)}\n`);
+    } else now[file] = [bytes.get(file), n];
+  }
+  const tmp = `${at}.${process.pid}.tmp`;
+  try { fs.writeFileSync(tmp, JSON.stringify(now), { mode: 0o600 }); fs.renameSync(tmp, at); } catch { fs.rmSync(tmp, { force: true }); } // not kept: the next run compares with the older counts
+  return short;
+}
 
 // The temporary log, created exclusively and owner-only, and written synchronously so that no queue of it grows in memory. A write that fails ends the log, never the run.
 function openLog(file) {
@@ -153,7 +194,7 @@ async function runInWaves(files, stop, emit, log) {
   const queue = [...files];
   const running = new Set();
   const closes = [];
-  const total = { mark: null, sums: COUNTS.map(() => 0), bad: 0 };
+  const total = { mark: null, sums: COUNTS.map(() => 0), bad: 0, counts: new Map() };
   let code = 0;
   let broke = null;
   let ended = 0;
@@ -179,12 +220,15 @@ async function runInWaves(files, stop, emit, log) {
         const o = out.take();
         const e = err.take();
         const hollow = c === 0 && noTestOfItsOwn(o.text, file);
+        const bare = bareSkips(o.text);
+        if (c === 0 && !hollow && !bare.length) total.counts.set(file, Number([...o.text.matchAll(SUMMARY)].pop()[2]));
         emit(process.stdout, takeSummary(o.text, hollow ? { sums: [] } : total), o.over); // a stream past the bound is in the log already
         emit(process.stderr, e.text, e.over);
         const rest = log.whole() ? 'all of it is in the log a failing run keeps' : 'there is no log to hold the rest';
         for (const s of [o, e]) if (s.over) emit(process.stderr, `gate-test-run: ${file} printed ${s.printed} bytes; only the newest ${s.shown} are shown here (${rest})\n`);
         if (hollow) { code = 1; emit(process.stderr, `gate-test-run: ${file} ended with no test of its own, so nothing in it passed\n`); }
-        if (c !== 0 || hollow) total.bad++;
+        for (const name of bare) { code = 1; emit(process.stderr, `gate-test-run: ${file} skips a test and gives no reason: ${name}\n`); }
+        if (c !== 0 || hollow || bare.length) total.bad++;
         if (c !== 0) code = 1; // one failing answer of our own, never a child's raw code
         ended++;
         wake();
@@ -218,6 +262,7 @@ async function main(args) {
   for (const f of args) if (!fs.existsSync(f)) { console.error(`gate-test-run: missing test file: ${f}`); return 1; }
 
   const owed = owedTests('.', args); // asked by a hook: what passed here before, over the same bytes, is left out
+  const bytes = new Map(owed.run.map((f) => [f, bytesOf(f)]));
   const log = logPath();
   // Each run writes its OWN temporary log, created exclusively and owner-only, and publishes it over the kept log only when it fails, so two hook runs
   // beside each other never share a file: a green run's cleanup cannot delete a failing run's log (UMB3-032, the rename is the node/runtime.md section 5 shape).
@@ -237,7 +282,8 @@ async function main(args) {
     clearTimeout(timer);
     for (const [sig, h] of handlers) process.off(sig, h);
   }
-  const { code, total, unstarted, broke } = ran;
+  const { total, unstarted, broke } = ran;
+  const code = fellShort(total.counts, bytes, log, emit) ? 1 : ran.code;
   if (total.mark) emit(process.stdout, totalBlock(total, Date.now() - startedAt));
   if (total.bad) emit(process.stderr, `gate-test-run: ${total.bad} of ${owed.run.length} test files failed\n`);
   if (owed.line) emit(process.stdout, `gate-test-run: ${owed.line}\n`);

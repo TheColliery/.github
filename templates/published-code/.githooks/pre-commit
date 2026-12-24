@@ -43,4 +43,6 @@ node scripts/verify.mjs || exit 1
 OWED_TESTS_ONLY=1 node scripts/test.mjs || exit 1
 node scripts/lib/owed-tests.mjs --passed "$(basename "$0")" "$due" || exit 1 # the receipt, written only here
 fi
+# A commit holds what is staged when this hook ends, not when it began: the tree to be committed is scanned here, and a change during that scan is refused.
+[ "$(basename "$0")" = "pre-push" ] || node scripts/secret-gate.mjs --commit || exit 1
 echo "$(basename "$0"): the gate finished, every check passed"

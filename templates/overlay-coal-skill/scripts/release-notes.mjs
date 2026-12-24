@@ -20,11 +20,11 @@ const BARE = /^v\d+\.\d+\.\d+$/;
 
 const USAGE = 'usage: node scripts/release-notes.mjs            (derive mode: the workflow sets RELEASE_TAG or GITHUB_REF_NAME)\n'
   + '       node scripts/release-notes.mjs --check [--repo <name>] | -h\n'
-  + '  a multi-package repository tags each package line <pkg>-vX.Y.Z and heads its entries "## [<pkg> X.Y.Z] - YYYY-MM-DD" (RELEASE-PATTERN.md, "The multi-package form")\n'
+  + '  a multi-package repository tags each package line <pkg>-vX.Y.Z and heads its entries "## [<pkg> X.Y.Z] - YYYY-MM-DD" (github.com/TheColliery/.github/blob/main/RELEASE-PATTERN.md, "The multi-package form")\n'
   + '  --check reads the TOP CHANGELOG.md entry, writes nothing, and fails a summary whose announcement title ("<Repo> <Release title>")\n'
   + '  would overflow GitHub\'s 200-character title ceiling; run it BEFORE the tag. The repository name: --repo, else GITHUB_REPOSITORY,\n'
   + '  else the origin remote.\n'
-  + '  example: node scripts/release-notes.mjs --check --repo CoalBoard\n'
+  + '  example: node scripts/release-notes.mjs --check\n'
   + '  exit 0 done · 1 refused or a failed check · 64 usage error';
 
 // The CHANGELOG is the tag's own file, so it is read only as a regular file (a link or a device in its place is refused by name) and only under a byte

@@ -1604,6 +1604,20 @@ test("the overlay-llm-deploy deploy-check.yml carries a concurrency group, cance
 
 // UMB-392 / BA-14: the canon says where the title bound lives (the CHANGELOG summary line), what the band is, and where a longer
 // explanation goes; the numbers in the text are the ones the script uses.
+test('a script of a template that prints the name of RELEASE-PATTERN.md prints its address, and its example names no repository', () => {
+  const address = 'github.com/TheColliery/.github/blob/main/RELEASE-PATTERN.md';
+  const codeOf = (f) => lfRead(f).split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
+  const scripts = fs.readdirSync(TEMPLATES, { recursive: true }).filter((f) => /\.[cm]?js$/.test(f) && !/\.test\.[cm]?js$/.test(f));
+  assert.deepEqual(scripts.filter((f) => codeOf(path.join(TEMPLATES, f)).replaceAll(address, '').includes('RELEASE-PATTERN.md')), [], 'the bare name');
+  for (const kind of ['overlay-coal-skill', 'article']) for (const f of ['release-notes.mjs', 'verify-release-shape.mjs', 'lib/release-shape.mjs']) {
+    const code = codeOf(path.join(TEMPLATES, kind, 'scripts', f));
+    assert.ok(code.includes(address), `${kind}/${f}`);
+    const examples = code.match(/example: .*/gi) ?? [];
+    assert.equal(examples.length, f === 'release-notes.mjs' ? 1 : 0, `${kind}/${f}`);
+    assert.doesNotMatch(examples.join('\n'), /--repo/, `${kind}/${f}`);
+  }
+});
+
 test('RELEASE-PATTERN.md states the summary band from release-shape.mjs (aim 60, 45 to 75), the named warning and the lead paragraph -- RED before UMB-392', async () => {
   const { SUMMARY_AIM, SUMMARY_BAND } = await import(pathToFileURL(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', 'release-shape.mjs')).href);
   const t = fs.readFileSync(path.join(ROOT, 'RELEASE-PATTERN.md'), 'utf8').replace(/\r\n/g, '\n');
@@ -2080,7 +2094,7 @@ const readText = (rel) => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'u
 // The canon secret gate keeps GIT_INDEX_FILE BY DESIGN (commit mode reads the commit's own index, which a hook names through that variable), and GIT_INDEX_FILE is outside the three
 // GIT_ names the rule allows, so its two git spawns are findings the census is right to give. It is the ONE pinned carrier, at this blob; any edit spends the pin. The Bankfire source test was
 // the second until Bankfire returned gitEnv()'s literal alone (bd328f2e, 2026-10-09): it now passes the census with no pin, like the gate test.
-const GATE_PIN = { rel: 'scripts/secret-gate.mjs', blob: '73b48fc5dc5b5ed3d93011a4cc42dffbb7f3ceed', why: 'canon secret gate: keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (its gitEnv() copies process.env minus the other GIT_ names); the census counts gitIn\'s execFileSync, the one finding, and the streamed cat-file child (started by spawn, which the census does not count, its rule 5) takes the same gitEnv()' };
+const GATE_PIN = { rel: 'scripts/secret-gate.mjs', blob: '2cabdf0870bb2e0a58d39f6d43a1b2eb6184b46b', why: 'canon secret gate: keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (its gitEnv() copies process.env minus the other GIT_ names); the census counts gitIn\'s execFileSync, the one finding, and the streamed cat-file child (started by spawn, which the census does not count, its rule 5) takes the same gitEnv()' };
 
 test('the canon secret-gate test passes the canon census with no pin: it builds every git environment from named keys, in all three places it lives -- RED before 08d D3', () => {
   for (const dir of CARRIER_DIRS) {
@@ -2151,12 +2165,12 @@ test('the canon release-notes.mjs and its test (the list\'s P1 and P2) read clea
   }
 });
 
-test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob b161fc64; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
+test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob 8af90642; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
   for (const name of ['secret-scan.test.mjs', 'secret-gate.test.mjs', 'secret-gate.mjs', 'secret-gate-2.test.mjs', 'secret-gate-3.test.mjs', 'secret-gate-4.test.mjs', 'secret-gate-5.test.mjs', 'secret-scan-2.test.mjs', 'secret-scan-3.test.mjs']) {
     const blobs = CARRIER_DIRS.map((d) => gitBlobId(readText(`${d}/${name}`)));
     assert.equal(new Set(blobs).size, 1, `${name} differs between the three places: ${blobs.join(' ')}`);
   }
-  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('b161fc64'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
+  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('8af90642'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
 });
 
 test('the public hooks say what the secret scan does NOT catch, including a token header with a scheme word: the answer to CoalMine LOW-1 -- the scan-limit sentence', () => {
