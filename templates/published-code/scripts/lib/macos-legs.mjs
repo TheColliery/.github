@@ -2,14 +2,14 @@
 export const MANIFEST = /(?:^|\/)(?:package|plugin|marketplace)\.json$/;
 const HEADING = /^## \[?v?(\d+\.\d+\.\d+[^\]\s]*)/gm;
 
-/** Every version a file states, as text to compare; null when the file is not there. Throws when a manifest is not JSON. */
+/** Every version a file states, as text to compare, whatever order the file states them in; null when the file is not there. Throws when a manifest is not JSON. */
 export function versionsIn(name, text) {
   if (text === null) return null;
-  if (!MANIFEST.test(name)) return JSON.stringify([...text.matchAll(HEADING)].map((m) => m[1]));
+  if (!MANIFEST.test(name)) return JSON.stringify([...text.matchAll(HEADING)].map((m) => m[1]).sort());
   const seen = [];
-  const walk = (v, at) => { if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { if (k === 'version') seen.push([at, x]); walk(x, `${at}/${k}`); } };
+  const walk = (v, at) => { if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { if (k === 'version') seen.push(JSON.stringify([at, x])); walk(x, `${at}/${k}`); } };
   walk(JSON.parse(text.replace(/^\uFEFF/, '')), '');
-  return JSON.stringify(seen);
+  return JSON.stringify(seen.sort());
 }
 
 /** The reasons to wait: one line for each file whose versions differ, or could not be read. `files` holds { name, before, after }, a text or null. */

@@ -31,13 +31,14 @@ concurrency:
 
 jobs:
   # THE SWITCH: does a pull request wait for its macOS leg? One repository variable, MACOS_LEGS (Settings, Secrets and variables, Actions, Variables).
-  #   absent, "every pull request", or any other value: every pull request waits, and this job and `gate-macos` are skipped.
+  #   absent, "every pull request", or any other value: every pull request waits, and this job and `gate-macos` are skipped. (GitHub compares words without regard to upper and lower case.)
   #   "release only": a pull request that a person opened and that moves no version does not wait for a macOS leg that gave no verdict. The leg runs all the same, in `gate-macos`, and one that ran and failed is red.
   # A pull request a bot opened waits under every value: its merge can be armed, and then nobody reads the leg. The key is the author, not who pushed last: a push by somebody else leaves the merge armed.
+  # So does one from a branch named skill-evaluator-pin/..., whoever opened it: a workflow opens that one with a person's token, so the author does not say it.
   # When this job cannot answer, its output is empty and the pull request waits (scripts/macos-legs.mjs says what moves a version).
   macos:
     name: does this change wait for macOS
-    if: github.event_name == 'pull_request' && github.event.pull_request.user.type == 'User' && vars.MACOS_LEGS == 'release only'
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.type == 'User' && !startsWith(github.head_ref, 'skill-evaluator-pin/') && vars.MACOS_LEGS == 'release only'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -125,8 +126,10 @@ jobs:
     steps: *gate-steps
 
   # A single STABLE required-check context (the matrix names drift; this does not).
-  # Succeeds iff every matrix gate passed or was legitimately skipped; fails if any
-  # gate failed. Rulesets require `all-green`, never the per-matrix names.
+  # Succeeds only when `gate` succeeded. Nothing here skips `gate` on purpose, and a run cancelled before `gate`
+  # began leaves it skipped with nothing judged, so skipped is red. A room whose own classifier skips `gate` on purpose
+  # keeps its own condition in the step below: skipped passes only when that classifier succeeded and said so.
+  # Rulesets require `all-green`, never the per-matrix names.
   all-green:
     name: all-green
     needs: [macos, gate]
@@ -140,7 +143,7 @@ jobs:
       - name: gate result
         run: |
           case "${{ needs.gate.result }}" in
-            success|skipped) echo "gate ${{ needs.gate.result }}"; exit 0 ;;
+            success) echo "gate ${{ needs.gate.result }}"; exit 0 ;;
             *) echo "gate ${{ needs.gate.result }}"; exit 1 ;;
           esac
       # Only when the pull request does not wait for macOS: a leg a machine is running is waited for here, a red one is red, and one that gave no verdict is named in a warning.

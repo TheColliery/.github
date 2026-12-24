@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Two questions ci.yml asks about its macOS leg, and only while the repository variable MACOS_LEGS is "release only" (absent, or any other value: ci.yml waits for every leg of a pull request).
+// Two questions ci.yml asks about its macOS leg, and only while the repository variable MACOS_LEGS is "release only" (in upper or lower case; absent, or any other value: ci.yml waits for every leg of a pull request).
 //   node scripts/macos-legs.mjs --moved <base> <head>   does the change between the two commits move a version? prints wait=yes or wait=no
 //   node scripts/macos-legs.mjs --read "<job name>"     what did the macOS leg nobody waits for say? asks GitHub for this run's jobs
 // WHAT MOVES A VERSION: any `version` in a package.json, plugin.json or marketplace.json, in any folder, or the version headings of the root CHANGELOG.md. What cannot be read counts as moved, so the leg is waited for.

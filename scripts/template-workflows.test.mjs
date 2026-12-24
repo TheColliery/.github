@@ -3367,12 +3367,13 @@ test('ci.yml waits for the macOS leg unless MACOS_LEGS is "release only" and no 
   const jobs = Object.fromEntries(wf.slice(wf.indexOf('\njobs:\n') + 7).split(/^(?= {2}[a-z-]+:\n)/m).slice(1).map((j) => [/^ {2}([a-z-]+):/.exec(j)[1], j]));
   assert.deepEqual(Object.keys(jobs), ['macos', 'gate', 'gate-macos', 'all-green']);
   const key = (job, k) => new RegExp(`^ {4}${k}: (.*?)(?: #.*)?$`, 'm').exec(jobs[job])?.[1];
-  assert.equal(key('macos', 'if'), "github.event_name == 'pull_request' && github.event.pull_request.user.type == 'User' && vars.MACOS_LEGS == 'release only'", 'absent, or any other value, or a pull request a bot opened: the job is skipped, its output is empty and every leg stays in gate');
+  assert.equal(key('macos', 'if'), "github.event_name == 'pull_request' && github.event.pull_request.user.type == 'User' && !startsWith(github.head_ref, 'skill-evaluator-pin/') && vars.MACOS_LEGS == 'release only'", 'absent, or any other value, or a pull request a bot opened, or one from a branch of the pin mover: the job is skipped, its output is empty and every leg stays in gate');
   assert.ok(!wf.includes('github.actor'), 'the key is who opened the pull request: a push by somebody else leaves its merge armed');
   assert.equal(wf.split('vars.').length, 2, 'the variable is read in one place');
   assert.deepEqual([key('gate', 'needs'), key('gate', 'if')], ['macos', '${{ !cancelled() }}'], 'a skipped or failed question does not stop the gate');
   assert.deepEqual([key('gate-macos', 'needs'), key('gate-macos', 'if')], ['macos', "${{ !cancelled() && needs.macos.outputs.wait == 'no' }}"]);
   assert.deepEqual([key('all-green', 'needs'), key('all-green', 'if')], ['[macos, gate]', 'always()'], 'a job cannot report before all it needs has ended');
+  assert.deepEqual(jobs['all-green'].match(/^ {12}\S+\) echo .*$/gm), ['            success) echo "gate ${{ needs.gate.result }}"; exit 0 ;;', '            *) echo "gate ${{ needs.gate.result }}"; exit 1 ;;'], 'only success passes: a run cancelled before gate began leaves it skipped');
   assert.equal(jobs['gate-macos'].match(/^ {8}(?:os|node): .*/gm).join(), '        os: [macos-latest],        node: [24]', 'the leg a pull request runs in gate');
   assert.match(jobs.gate, /^ {4}steps: &gate-steps/m);
   assert.equal(key('gate-macos', 'steps'), '*gate-steps', 'the same steps');
@@ -3388,6 +3389,7 @@ test('ci.yml waits for the macOS leg unless MACOS_LEGS is "release only" and no 
   assert.ok(minutes('gate-macos') < longest && longest < minutes('all-green'), 'a leg ends before the wait for it, and the wait before its job');
   assert.match(jobs.macos, /^ {8}run: node scripts\/macos-legs\.mjs --moved HEAD\^1 HEAD >> "\$GITHUB_OUTPUT"$/m);
   assert.ok(PATTERN.includes('`MACOS_LEGS`') && PATTERN.includes('`release only`') && PATTERN.includes('`every pull request`'), 'the canon names the variable and its two values');
+  assert.ok(PATTERN.includes('any value that is not the other one in upper or lower case') && PATTERN.includes('`skill-evaluator-pin/`') && PATTERN.includes("stands until that pull request's next run"), 'and says how the value is compared, the branch that waits, and what going back does not undo');
 });
 // 29d items 4 and 8 (node/runtime.md section 6, the umbrella rule of 4e721170): the published-code template's CI Node matrix is every LTS line, so Node 26 (Active LTS since 2026-10-28, the Release WG
 // schedule.json read 2026-11-29) joins [22, 24]; NEW-REPO-WIZARD.md names the same matrix, so the two move together and neither is left on the old pair.

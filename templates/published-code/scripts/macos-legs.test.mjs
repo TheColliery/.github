@@ -57,8 +57,10 @@ test('a version moves with a manifest in any folder or a CHANGELOG heading, and 
   const list = (version) => JSON.stringify({ metadata: { version: '1.0.0' }, plugins: [{ name: 'x', version }] });
   const moves = (f) => movedIn([f]).length;
   for (const f of [file('package.json', v('1.0.0'), v('1.0.1')), file('plugin/.claude-plugin/plugin.json', v('1.0.0'), v('1.1.0')), file('.claude-plugin/marketplace.json', list('1.0.0'), list('1.0.1')),
-    file('package.json', null, v('0.1.0')), file('package.json', v('1.0.0'), null), file('package.json', v('1.0.0'), '{ broken'), file('CHANGELOG.md', '## [1.0.0] - 2026-01-01\n', '## [1.1.0] - 2026-02-01\n\n## [1.0.0] - 2026-01-01\n')]) assert.equal(moves(f), 1, JSON.stringify(f));
-  for (const f of [file('package.json', v('1.0.0'), v('1.0.0', { description: 'new' })), file('package.json', null, '{"private":true}'), file('CHANGELOG.md', '## [Unreleased]\n\n## [1.0.0]\n', '## [Unreleased]\n\n- a line\n\n## [1.0.0]\n')]) assert.equal(moves(f), 0, JSON.stringify(f));
+    file('package.json', null, v('0.1.0')), file('package.json', v('1.0.0'), null), file('package.json', v('1.0.0'), '{ broken'), file('CHANGELOG.md', '## [1.0.0] - 2026-01-01\n', '## [1.1.0] - 2026-02-01\n\n## [1.0.0] - 2026-01-01\n'),
+    file('package.json', '{"version":"1.0.0","metadata":{"version":"2.0.0"}}', '{"version":"2.0.0","metadata":{"version":"1.0.0"}}')]) assert.equal(moves(f), 1, JSON.stringify(f));
+  for (const f of [file('package.json', v('1.0.0'), v('1.0.0', { description: 'new' })), file('package.json', null, '{"private":true}'), file('CHANGELOG.md', '## [Unreleased]\n\n## [1.0.0]\n', '## [Unreleased]\n\n- a line\n\n## [1.0.0]\n'),
+    file('package.json', '{"version":"1.0.0","metadata":{"version":"2.0.0"}}', '{"metadata":{"version":"2.0.0"},"version":"1.0.0"}'), file('CHANGELOG.md', '## [1.1.0]\n\n## [1.0.0]\n', '## [1.0.0]\n\n## [1.1.0]\n')]) assert.equal(moves(f), 0, JSON.stringify(f));
 });
 
 test('--moved reads two commits, says wait=yes or wait=no alone on stdout, and says neither when git cannot answer', () => {
