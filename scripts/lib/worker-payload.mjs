@@ -25,9 +25,11 @@ export function workerKit({ cloudflare, acct, NAME, TO, SERVER }) {
   // What a provider wrote, made safe to return. It is decoded first (URL, JSON and HTML escapes, one inside another too), so that an address cannot leave in another spelling (an HTML escape counts however often its own & was escaped);
   // then the values the payload knows are taken out, and then every address, whoever's it is: the word or the quoted text (RFC 5321 section 4.1.2 allows a space in one) before an @, and the word
   // after it, a space beside the @ included. Limits: a display name before an address, a comment with a space inside it, and an HTML name other than commat, plus and quot are not looked for;
-  // a text is read to its first 10,000 characters.
+  // a text is read to its first 10,000 characters. That cut can fall inside an address and leave a part of it that no longer looks like one, so the last 320 characters of what was cut (64 for the local
+  // part, the @, 255 for the domain: RFC 5321 section 4.5.3.1) are not given back, nor is a word that reaches into them.
   const say = (text) => {
-    let t = (typeof text === 'string' ? text : JSON.stringify(text) ?? '').slice(0, 10000); let was = null;
+    const whole = typeof text === 'string' ? text : JSON.stringify(text) ?? '';
+    let t = whole.slice(0, 10000); let was = null;
     const char = (n) => (n > 31 && n <= 0x10ffff ? String.fromCodePoint(n) : ' ');
     while (t !== was) {
       was = t;
@@ -36,7 +38,9 @@ export function workerKit({ cloudflare, acct, NAME, TO, SERVER }) {
         .replace(/&(?:amp;)*commat;/gi, '@').replace(/&(?:amp;)*plus;/gi, '+').replace(/&(?:amp;)*quot;/gi, '"');
     }
     for (const [value, label] of hidden) t = t.replace(value, label);
-    return t.replace(/\s+/g, ' ').replace(/(?:"(?:[^"]|\\")*?"|[^\s"<>,;]*) ?@ ?[^\s"<>,;]*/g, '<address>').slice(0, 300);
+    t = t.replace(/\s+/g, ' ').replace(/(?:"(?:[^"]|\\")*?"|[^\s"<>,;]*) ?@ ?[^\s"<>,;]*/g, '<address>');
+    if (whole.length > 10000) { t = t.slice(0, -320); t = t.slice(0, t.lastIndexOf(' ') + 1); }
+    return t.slice(0, 300);
   };
   const fault = (code, message) => ({ ...(/^\d+$/.test(String(code)) ? { code: Number(code) } : {}), message: say(message) });
   // A read is good unless it says it failed, a write only when it says it worked; so a read's codes come only from an answer that says `success: false`, or from a client that throws. The

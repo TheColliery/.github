@@ -182,7 +182,15 @@ each('a refused or cut upload answers with the provider\'s code and words, never
 
 test('an error text is read to its first 10,000 characters, its runs of white space made one', () => {
   const { say } = workerKit({ cloudflare: {}, acct: '/a', NAME, TO: null, SERVER: 'claude-ai' });
-  assert.deepStrictEqual([say(' '.repeat(9996) + 'tail'), say(' '.repeat(9998) + 'tail'), say('a \n\t b')], [' tail', ' ta', 'a b']);
+  assert.deepStrictEqual([say(' '.repeat(9996) + 'tail'), say(' '.repeat(9998) + 'tail'), say('a \n\t b')], [' tail', '', 'a b']);
+  // of a text that was cut, what stands in its last 320 characters may be the first part of an address, so it is not given back, nor is a word that reaches into them
+  assert.deepStrictEqual([say(' '.repeat(9600) + 'ab '.repeat(200)), say('ab '.repeat(5000))], [' ' + 'ab '.repeat(26), 'ab '.repeat(100)]);
+});
+
+test('an address that the first 10,000 characters hold only in part leaves nothing of itself, wherever in it they end', () => {
+  const { say } = workerKit({ cloudflare: {}, acct: '/a', NAME, TO: null, SERVER: 'claude-ai' });
+  for (const s of [...SPELLINGS, `Planted.Owner${'&' + 'amp;'.repeat(100)}#64;example.invalid`]) for (const fill of [' ', '%20'])
+    for (let n = 1; n <= s.length; n++) { const lead = fill.repeat(Math.ceil((10000 - n) / fill.length)).slice(-(10000 - n)); const out = say(lead + s + ' ref'); assert.ok(!/planted|owner|person|second/i.test(out), `${JSON.stringify(s)} cut after ${n}: ${out}`); }
 });
 
 each('an upload whose answer does not say it worked is not called done', async (build) => {
