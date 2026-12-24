@@ -1827,30 +1827,30 @@ test('push path guard: a pushed wide hunk reports the key on the decoded line (l
     'stripe-live-key': ['sk' + '_live_' + 'a'.repeat(24), 'rk' + '_live_' + 'a'.repeat(24)],
     'google-api-key': ['AI' + 'za' + 'a'.repeat(35)],
   };
-  // The body of the leading lookahead, read by balancing parentheses. Null when the source does not open with one.
-  const leadingLookaheadBody = (source) => {
-    if (!source.startsWith('(?=')) return null;
-    let depth = 1;
-    for (let i = 3; i < source.length; i++) {
-      const ch = source[i];
-      if (ch === '\\') { i++; continue; }
-      if (ch === '(') depth++;
-      else if (ch === ')' && --depth === 0) return source.slice(3, i);
+  // The places where a start guard stands: `<head>(?<=<guard><head>)`. A source that opens with a look-around has an empty head there.
+  const guardSites = (source) => {
+    const sites = [];
+    for (let i = source.indexOf('(?<'), end = 0; i !== -1; i = source.indexOf('(?<', end)) {
+      const before = source.slice(end, i);
+      const head = end ? before.slice(before.indexOf('|') + 1) : before.slice(before.split('(').length > before.split(')').length ? '(?:'.length : 0);
+      let depth = 1;
+      for (end = i + 1; depth; end++) { const ch = source[end]; if (ch === '\\') end++; else if (ch === '(') depth++; else if (ch === ')') depth--; }
+      sites.push({ head, body: source.slice(i + '(?<='.length, end - 1) });
     }
-    return null;
+    return sites;
   };
 
-  test('each glued key pattern opens with a lookahead that admits the head of each listed key and refuses a plain run of letters', () => {
-    for (const p of glued) {
-      const body = leadingLookaheadBody(p.re.source);
-      assert.ok(body !== null, `${p.name}: the source does not open with a lookahead, so every position reaches the glue`);
-      const head = new RegExp('^' + body);
-      for (const key of LISTED[p.name] || []) {
-        assert.ok(p.re.test(key), `${p.name}: a listed key is not a true positive of its pattern`);
-        assert.ok(head.test(key), `${p.name}: the lookahead refuses the head of a listed key`);
+  test('every pattern with a start guard reads its literal head first, and the guard behind that same head', () => {
+    const guarded = PATTERNS.filter((p) => p.re.source.includes('(?<'));
+    assert.ok(guarded.length > glued.length, 'the guarded patterns are more than the glued ones');
+    for (const p of guarded) {
+      assert.doesNotMatch(p.re.source, /^(?:\(\?:)*\(\?(?:=|!|<)/, `${p.name}: the source opens with a look-around, so every position is asked for it`);
+      for (const { head, body } of guardSites(p.re.source)) {
+        assert.ok(head !== '' && !new RegExp(`^(?:${head})`).test('x'.repeat(40)), `${p.name}: the guard is met before the head, so it is asked at every position`);
+        assert.ok(body.endsWith(head) && body !== head, `${p.name}: no guard, or one that does not name the head it stands behind`);
       }
-      assert.ok(!head.test('x'.repeat(40)), `${p.name}: the lookahead accepts a plain run of letters`);
     }
+    for (const p of glued) for (const key of LISTED[p.name] || []) assert.ok(p.re.test(key), `${p.name}: a listed key is not a true positive of its pattern`);
   });
 
   test('the listed keys cover exactly the glued patterns the scanner derives, so a glued pattern without a listed key cannot pass', () => {
