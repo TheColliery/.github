@@ -651,6 +651,10 @@ const JWK_NAME = /"(?:\\?[dk]|\\(?:u00|u\{0{0,4}|x)6[4bB]\}?)"[ \t]*(?::|$)/; //
 const JWK_TOKEN = /"([^"\\]*(?:\\.[^"\\]*)*)"?|\w+|\\u(?:[0-9a-fA-F]{4}|\{[0-9a-fA-F]+\})|\.{3}|\*\*|[^\s\w]/g;
 const JWK_SIGN = new Set(['crv', 'dp', 'dq', 'qi']);
 const JWK_LETTER = new Set(['x', 'y', 'n', 'e', 'p', 'q']); // everyday words, so only as a name
+// What this reader takes for one string can hold more than one value, so a string's text is asked for the signs too: a `kty` as a word, and another member
+// or a spread only where a name can stand.
+const JWK_KTY_IN = /\bkty\b/;
+const JWK_NEAR_IN = /[{,/][ \t]*(?:['`]?(?:crv|dp|dq|qi)\b|['`]?[xynepq]['`]?[ \t]*:|(?:\.{3}|\*\*)\w)/;
 const JWK_MIN = { d: 40, k: 22 };
 // The text of a quoted string, or null when it holds an escape this reader does not decode or a NUL byte.
 function unescaped(text) {
@@ -690,6 +694,11 @@ function jwkMembers(lines, found) {
       word = text;
       if (m[1] !== undefined || m[0] === 'kty') {
         if (text === 'kty') o.kty = true;
+        else if (m[1] !== undefined) {
+          const inside = text ?? m[1];
+          if (JWK_KTY_IN.test(inside)) { o.kty = true; o.oct ||= /\boct\b/.test(inside); }
+          o.near ||= JWK_NEAR_IN.test(inside);
+        }
         if (name?.text === 'kty') o.oct ||= text === 'oct' || text === null;
         else if (JWK_MIN[name?.text] <= text?.length && /^[\w-]+$/.test(text) && m[0].endsWith('"')) {
           const here = name.i === i;
