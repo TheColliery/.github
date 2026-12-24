@@ -623,17 +623,20 @@ function bodyUnder(first, below) {
   }
   return body;
 }
+// Returns the last line it asked for (past the end when every line was body), so a caller that holds part of a text knows whether the body went on.
 function markerBodies(lines, found, raw) {
+  let asked = 0;
   const marked = found.map((list) => list.filter((h) => MARKERS.has(h.pattern)).sort((a, b) => a.at - b.at));
   marked.forEach((list, i) => list.forEach((h, j) => {
     const whole = /^\(\d/.test(h.value);
     const first = raw[i].slice(h.at + h.value.length, list[j + 1]?.at);
-    const below = (k) => (j === list.length - 1 && !marked[i + 1 + k]?.length ? raw[i + 1 + k] : undefined);
+    const below = (k) => { asked = Math.max(asked, i + 1 + k); return j === list.length - 1 && !marked[i + 1 + k]?.length ? raw[i + 1 + k] : undefined; };
     let body = first;
     if (whole) for (let k = 0, line; (line = below(k)) !== undefined; k++) body += '\n' + line;
     body = whole ? body.trimEnd() : bodyUnder(first, below).join('\n');
     if (body) h.value += `\n${body}`;
   }));
+  return asked;
 }
 // (2) A JWK MEMBER is judged by the object it sits in. `"d"` is also an ordinary JSON name: its hit is dropped only when its object is seen whole and neither
 // that object nor one around it holds a sign of a JWK: `kty`, the member every JWK has (RFC 7517); another member of one (`crv`, `dp`, `dq` or `qi` anywhere,
@@ -1018,33 +1021,31 @@ function spelledWindow(text, base, lead, first, last, onMatch, onCut = () => {},
   for (const [k, { pos, span }] of cut) if (!(ended.get(k) >= span)) onCut(base + pos - lead);
 }
 // A marker found by its spelling takes the body under it, as in text (markerBodies): the bytes from the marker to the next one of its unit size, decoded.
-// Big-endian text is read one byte on, from the marker's own first byte, as little-endian; its last character then has no zero bytes after it, so at the end of the bytes they are put back. A body mostly ends near its marker, so a part is read first, and twice as much until reading more changes nothing.
+// Big-endian text is read one byte on, from the marker's own first byte, as little-endian; its last character then has no zero bytes after it, so at the end of the bytes they are put back. A body mostly ends near its marker, so a part is read first, and four times as much until a line that is no body has been read.
 // FINGERPRINTS THAT MOVED, for a repository that committed an acknowledgement of one: a private-key marker with a body under it, found by its spelling (in
 // a file named as a binary, or spelled wide in bytes that do not read as wide text). It was fingerprinted by its header alone, so an acknowledgement of
-// one key cleared another put in its place, and the push gave the same key another fingerprint than the tree.
+// one key cleared another put in its place, and the push gave the same key another fingerprint than the tree. And a second time: such a marker with 64 KiB or more
+// of blank lines (or of the rest of its own line) above or inside its body. The body was cut at that gap, so two keys could share one fingerprint.
 const SPELL_BODY = 1 << 16;
 function spelledBodies(bytes, markers) {
   const next = new Map(); // unit size: where the marker after this one starts
   for (let i = markers.length - 1; i >= 0; i--) {
     const h = markers[i], start = h.pos, stop = next.get(h.w) ?? bytes.length;
     next.set(h.w, start);
-    const read = (end) => {
+    const read = (end) => { // whether the body ended inside this part: a line that is no body was read, and it was not the part's last, which may be cut
       let part = bytes.subarray(start, end);
       if (h.stray) part = Buffer.from(part.filter((c) => c !== 0));
       if (end === bytes.length && part.length % h.w) part = Buffer.concat([part, Buffer.alloc(h.w - (part.length % h.w))]);
       const raw = (h.w === 1 ? textKeepingBytes(part) : decodeUnits(part, h.w, 0, true)).split('\n');
       if (end === stop && stop < bytes.length && raw.length > 1) raw.pop(); // the next marker's own line is no body of this one
       const hit = { ...h, at: 0 };
-      markerBodies(raw, raw.map((_, k) => (k ? [] : [hit])), raw);
-      return hit.value;
+      const asked = markerBodies(raw, [[hit]], raw); // the hit is on the first line; no other line has a list, which on millions of blank lines is most of the time
+      value = hit.value;
+      return asked < raw.length - 1;
     };
     let value = null;
-    for (let size = SPELL_BODY; ; size *= 2) {
-      const more = read(Math.min(stop, start + size));
-      const done = start + size >= stop || more === value;
-      value = more;
-      if (done) break;
-    }
+    // the same value from two parts is no end: a long blank gap gives it too
+    for (let size = SPELL_BODY; !read(Math.min(stop, start + size)) && start + size < stop; size *= 4);
     h.value = value;
   }
 }
@@ -1426,7 +1427,8 @@ export function looksBinary(bytes) {
 // A hit is at line 1, and its fingerprint is that of the file and its exact bytes (as WIDE_TOO_LARGE's), so an acknowledgement covers those
 // bytes only. LIMITS: a container inside another file (an archive, or a base64 text, but for a PKCS#12 store, which has a pattern of its own), a DER key with trailing bytes past its SEQUENCE, and the
 // containers not listed (a BKS or UBER key store, a keychain database) are not found.
-const KEY_CONTAINER_MIN_BYTES = 40; // the smallest real DER private key is an Ed25519 PKCS#8 key of 48 bytes
+// The smallest key judged: a SEC1 key of a 160-bit curve with the curve's name is 36 bytes, a P-256 key alone is 39. Not judged, stated: a shorter one (a 160-bit key without its curve, a smaller curve).
+const KEY_CONTAINER_MIN_BYTES = 36;
 const ENCRYPTED_PKCS8_OIDS = [[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d], [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x01]];
 // A DER definite length at b[i]: { len, at } with `at` the first byte after it, or null.
 function derLength(b, i) {
