@@ -55,7 +55,7 @@ test('a repository, a home, a config folder, a setting and a temp folder named b
   fs.writeFileSync(path.join(config, 'git', 'config'), '[broken'); // git reads git/config of a config folder, and .gitconfig of a home
   // every folder the child makes, in its order: the first is its own, in the temp folder it was given, and the others stand in that one
   const made = path.join(OWN, 'made.txt'), note = path.join(OWN, 'note.cjs');
-  fs.writeFileSync(note, `const fs = require('fs'), real = fs.mkdtempSync; fs.mkdtempSync = (...a) => { const d = real(...a); fs.appendFileSync(${JSON.stringify(made)}, d + '\\n'); return d; };`);
+  fs.writeFileSync(note, "const fs = require('fs'), real = fs.mkdtempSync; fs.mkdtempSync = (...a) => { const d = real(...a); fs.appendFileSync(require('path').join(__dirname, 'made.txt'), d + String.fromCharCode(10)); return d; };");
   git(planted, 'init', '-q', '--template=', '.');
   fs.writeFileSync(path.join(home, '.gitconfig'), '[broken');
   const files = () => fs.readdirSync(planted, { recursive: true, withFileTypes: true }).map((e) => { const p = path.join(e.parentPath, e.name); return [p, e.isFile() ? fs.readFileSync(p, 'latin1') : '']; }).sort(([a], [b]) => (a < b ? -1 : 1));
