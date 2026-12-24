@@ -211,9 +211,8 @@ test('a sparse checkout is refused with the way out of it, and that way works', 
 });
 
 test('a program beside the files is not taken for git', (t) => {
-  if (process.platform !== 'win32') { t.skip('Windows alone looks in the current folder first'); return; }
   const root = clone();
-  fs.copyFileSync(path.join(process.env.SystemRoot, 'System32', 'whoami.exe'), path.join(root, 'git.exe'));
+  try { fs.copyFileSync(path.join(process.env.SystemRoot ?? '', 'System32', 'whoami.exe'), path.join(root, 'git.exe')); } catch (e) { t.skip(`no whoami.exe here to stand in for git (${e.code}); Windows alone looks beside the files first`); return; }
   const [code, word] = cli(root, '', '--due', 'pre-push');
   assert.deepEqual([code, /^all-[0-9a-f]{40}$/.test(word)], [0, true], word);
 });

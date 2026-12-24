@@ -97,7 +97,8 @@ The set is derived from the workflow, so the list cannot rot. The files it names
     missing file starts a new config. A malformed config is backed up to `.bak` and
     rebuilt, exit 1; a `.bak` that holds anything else is never replaced, and the run is
     refused. The config is read again right before each write, and one that another
-    program changed meanwhile is refused too, never replaced. Every argument is judged
+    program changed meanwhile is refused too; a change made between that read and the
+    write that follows it at once is not seen. Every argument is judged
     first, so a wrong one writes nothing. A HARD kill (the process ended between making
     the temp file and renaming it) leaves `.{{TOOL}}.json.tmp-<pid>` beside the config;
     the old config is intact, and a later run is not blocked (its temp has its own

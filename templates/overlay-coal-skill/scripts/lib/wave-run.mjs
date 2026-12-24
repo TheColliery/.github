@@ -178,6 +178,8 @@ function killTree(child) {
   try { process.kill(-child.pid, 'SIGKILL'); } catch (e) { if (e.code !== 'ESRCH') child.kill('SIGKILL'); }
 }
 
+// A Node timer reads anything above this as 1 ms, so a clock set far out would stop the run at once
+const MAX_TIMER_MS = 2147483647;
 const posInt = (n) => Number.isInteger(n) && n > 0;
 
 export async function runWaves(opts) {
@@ -189,6 +191,7 @@ export async function runWaves(opts) {
     if (!posInt(v)) throw new UsageError(`${k} must be a positive integer: the heap cap, the clock per test (node --test's --test-timeout) and the whole-run deadline are the room's numbers, and a run with no finite clock is refused`);
   }
   if (fileClockMs !== undefined && !posInt(fileClockMs)) throw new UsageError('fileClockMs must be a positive integer when given: it is the wall clock of one file, in milliseconds');
+  for (const [k, v] of [['fileTimeoutMs', fileTimeoutMs], ['deadlineMs', deadlineMs], ['fileClockMs', fileClockMs]]) if (v > MAX_TIMER_MS) throw new UsageError(`${k} must be at most ${MAX_TIMER_MS} milliseconds (got ${v})`);
   const dupe = files.find((f, i) => files.indexOf(f) !== i);
   if (dupe) throw new UsageError(`${dupe} is listed twice`);
   const read = opts.read ?? defaultRead({ timeoutMs: fileTimeoutMs, cpuMax: opts.cpuMax, memMin: opts.memMin });
@@ -338,8 +341,6 @@ const USAGE = `usage: wave-run.mjs --heap-mb N --file-timeout-ms N --deadline-ms
   Example, in the folder of this script: node wave-run.mjs --heap-mb 2048 --file-timeout-ms 240000 --deadline-ms 600000 -- wave-run.test.mjs
 `;
 
-// A Node timer reads anything above this as 1 ms, so a clock set far out would stop the run at once
-const MAX_TIMER_MS = 2147483647;
 function parseArgs(argv) {
   const out = { files: [], serial: false, help: false };
   const num = { '--heap-mb': 'heapMb', '--file-timeout-ms': 'fileTimeoutMs', '--deadline-ms': 'deadlineMs', '--file-clock-ms': 'fileClockMs', '--cpu-max': 'cpuMax', '--mem-min': 'memMin' };

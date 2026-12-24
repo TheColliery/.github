@@ -143,9 +143,8 @@ test('with no repository only the disk is asked, and it says so; a git that fail
 });
 
 test('a program beside the files is not taken for git', (t) => {
-  if (process.platform !== 'win32') { t.skip('Windows alone looks in the current folder first'); return; }
   const { run, root } = repo({ 'a.md': '[x](a.md)\n' });
-  fs.copyFileSync(path.join(process.env.SystemRoot, 'System32', 'whoami.exe'), path.join(root, 'git.exe'));
+  try { fs.copyFileSync(path.join(process.env.SystemRoot ?? '', 'System32', 'whoami.exe'), path.join(root, 'git.exe')); } catch (e) { t.skip(`no whoami.exe here to stand in for git (${e.code}); Windows alone looks beside the files first`); return; }
   assert.deepEqual([run().code, run().out], [0, '0 finding(s); 1 link(s) in 1 of 1 file(s)\n']);
 });
 
@@ -158,7 +157,8 @@ test('a forged line cannot be printed from a link', () => {
 test('the reader comes to an end on lines made to hold it up', () => {
   const n = 20000;
   assert.deepEqual(links(`${'[]('.repeat(100000)} x y`), []);
-  for (const s of ['> '.repeat(n), '['.repeat(n), '[]('.repeat(n), '[](<'.repeat(n), `[${'a'.repeat(n)}`, 'href="'.repeat(n), `# a${' '.repeat(n)}b`, `# ${'<a'.repeat(n)}`, `# ${'`'.repeat(n)}`, '# a\n'.repeat(n)]) {
-    assert.ok(Array.isArray(links(s)) && anchors(s).size >= 0, s.slice(0, 9));
+  // each with the number of links and of headings the reader gives today
+  for (const [s, ...given] of [['> '.repeat(n), 0, 0], ['['.repeat(n), 0, 0], ['[]('.repeat(n), 1, 0], ['[](<'.repeat(n), 0, 0], [`[${'a'.repeat(n)}`, 0, 0], ['href="'.repeat(n), n / 2, 0], [`# a${' '.repeat(n)}b`, 0, 1], [`# ${'<a'.repeat(n)}`, 0, 1], [`# ${'`'.repeat(n)}`, 0, 1], ['# a\n'.repeat(n), 0, n]]) {
+    assert.deepEqual([links(s).length, anchors(s).size], given, s.slice(0, 9));
   }
 });

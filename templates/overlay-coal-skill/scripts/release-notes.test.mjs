@@ -402,15 +402,17 @@ for (const name of ['HOME', 'USERPROFILE', 'HOMEPATH']) {
 
 test('release-notes.mjs --check: the folder of a home drive and a home path is not looked for when HOME counts', () => {
   const dir = realrepo();
-  const probe = path.join(dir, 'probe.cjs'), seen = path.join(dir, 'seen'), far = path.join(dir, 'far');
-  fs.writeFileSync(probe, "const fs = require('node:fs'), path = require('node:path'), s = fs.statSync; fs.statSync = (p, ...a) => { if (path.basename(String(p)) === 'far') fs.writeFileSync(path.join(__dirname, 'seen'), ''); return s(p, ...a); };");
-  const looked = (home) => { fs.rmSync(seen, { force: true }); run(dir, { ...homes('HOMEPATH', far), HOME: home, NODE_OPTIONS: `--require "${probe.replaceAll('\\', '/')}"` }, ['--check'], [...Object.keys(homes()), 'NODE_OPTIONS']); return fs.existsSync(seen); };
+  const probe = path.join(dir, 'probe.cjs'), seen = path.join(dir, 'seen'), loaded = path.join(dir, 'loaded'), far = path.join(dir, 'far');
+  fs.writeFileSync(probe, "const fs = require('node:fs'), path = require('node:path'), s = fs.statSync; fs.writeFileSync(path.join(__dirname, 'loaded'), ''); fs.statSync = (p, ...a) => { if (path.basename(String(p)) === 'far') fs.writeFileSync(path.join(__dirname, 'seen'), ''); return s(p, ...a); };");
+  const looked = (home) => { for (const f of [seen, loaded]) fs.rmSync(f, { force: true }); run(dir, { ...homes('HOMEPATH', far), HOME: home, NODE_OPTIONS: `--require "${probe.replaceAll('\\', '/')}"` }, ['--check'], [...Object.keys(homes()), 'NODE_OPTIONS']); assert.ok(fs.existsSync(loaded), 'the probe was in the run, so what it did not see was not looked for'); return fs.existsSync(seen); };
   assert.deepEqual([looked(dir), looked('relhome')], [false, process.platform === 'win32']);
 });
-test('release-notes.mjs --check: on Windows, with no home left, a path from the home names nothing', (t) => {
-  if (process.platform !== 'win32') { t.skip('elsewhere git refuses such a path when it has no home'); return; }
+test('release-notes.mjs --check: where git still answers with no home left, a path from the home names nothing', (t) => {
   const dir = realrepo(), answers = (env) => /announcement title "Realrepo /.test(run(dir, env, ['--check'], Object.keys(homes())).stdout);
   const root = path.parse(dir).root, file = path.join(withSettings(scratchWithLib()), '.gitconfig').slice(root.length).replaceAll('\\', '/');
+  inRepo(dir, ['config', 'include.path', '~/no such file']); // one that is not there is passed over, unless git refuses the path itself
+  const asked = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd: dir, encoding: 'utf8', timeout: 30000, env: { ...sandboxEnv(dir), HOME: undefined, USERPROFILE: '', HOMEDRIVE: '', HOMEPATH: '', XDG_CONFIG_HOME: undefined, APPDATA: undefined } });
+  if (asked.status !== 0) { t.skip(`git reads no such path here when it has no home: ${asked.stderr.trim().split('\n')[0]}`); return; }
   inRepo(dir, ['config', 'include.path', `~/${file}`]);
   assert.equal(answers(homes('HOME', root)), false, 'the file is there: a home at the drive names it');
   for (const none of [homes('HOME', undefined), homes('HOME', 'relhome'), homes('USERPROFILE', 'relhome'), homes('HOMEPATH', path.join(dir, 'no such folder'))]) assert.equal(answers(none), true, JSON.stringify(none));
