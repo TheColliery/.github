@@ -467,18 +467,21 @@ test('a staged text file with a binary-looking name is still scanned: the bytes 
   assert.doesNotMatch(r.out, /real\.png/, 'a blob whose first bytes hold a NUL is binary by its content and stays out of the text scan');
 });
 
-// The run a commit hook ends with. A preload stages one more file while the gate runs, right after git answered it the call named by STAGE_AFTER
+// The run a commit hook ends with. A preload stages one more file while the gate runs, right after git answered it the call named by STAGE_AFTER; with HOLD_INDEX it
+// takes git's lock on the index there instead, as another git at work does
 test('--commit scans the tree a commit would hold, and refuses when the staged files are not that tree any more', () => {
   const dir = repo([{ 'README.md': 'hello\n' }]);
   const preload = path.join(SANDBOX, `stage-meanwhile-${made.length}.mjs`);
   fs.writeFileSync(preload, [
     "import cp from 'node:child_process';",
+    "import fs from 'node:fs';",
     "import { syncBuiltinESMExports } from 'node:module';",
     'const orig = cp.execFileSync;',
-    "cp.execFileSync = function (file, args) { const r = orig.apply(this, arguments); if (process.env.STAGE_AFTER && args.includes(process.env.STAGE_AFTER)) { delete process.env.STAGE_AFTER; orig('git', ['add', 'late.txt'], { timeout: 60000 }); } return r; };",
+    "cp.execFileSync = function (file, args) { const r = orig.apply(this, arguments); if (process.env.STAGE_AFTER && args.includes(process.env.STAGE_AFTER)) { delete process.env.STAGE_AFTER; if (process.env.HOLD_INDEX) fs.writeFileSync('.git/index.lock', ''); else orig('git', ['add', 'late.txt'], { timeout: 60000 }); } return r; };",
     'syncBuiltinESMExports();',
   ].join('\n'));
-  const go = (after, ...args) => run(dir, args, '', { NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`].filter(Boolean).join(' '), STAGE_AFTER: after });
+  const env = { NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`].filter(Boolean).join(' ') };
+  const go = (after, ...args) => run(dir, args, '', { ...env, STAGE_AFTER: after });
   const good = go('', '--commit');
   assert.deepEqual([good.code, /^PASS SECRETS: tree scan of \d+ tracked text file\(s\) clean; the tree to be committed\b/m.test(good.out)], [0, true], good.out + good.err);
   fs.writeFileSync(path.join(dir, 'late.txt'), 'nothing in it\n');
@@ -492,6 +495,10 @@ test('--commit scans the tree a commit would hold, and refuses when the staged f
   git(dir, 'add', 'late.txt');
   const hit = go('', '--commit');
   assert.deepEqual([hit.code, /tree "late\.txt":1 /.test(hit.out)], [1, true], hit.out + hit.err);
+  // git cannot answer the last question: what was found is still named, beside a line that says so
+  const held = run(dir, ['--commit'], '', { ...env, STAGE_AFTER: 'ls-tree', HOLD_INDEX: '1' });
+  fs.rmSync(path.join(dir, '.git', 'index.lock'));
+  assert.deepEqual([held.code, /tree "late\.txt":1 /.test(held.out), /^FAIL SECRETS: git could not say whether the staged files are still those that were scanned/m.test(held.out)], [1, true, true], held.out + held.err);
   assert.strictEqual(run(dir, ['--commit', '--pre-push']).code, 64, 'one question at a time');
 });
 

@@ -523,7 +523,10 @@ async function main() {
   if (cutRuns.size) fails.push(`${cutRuns.size} spelled run(s) go on past the scanner's re-read cap (${(scan.SPELL_REREAD_MAX || 0) >> 20} MiB), so the bytes past each stop were NOT read; an acknowledgement does not clear this. Remove the file or split the run: ${[...cutRuns].join('; ')}`);
   if (matches.length) fails.push(`${matches.length} secret-shaped match(es), values never printed. Remove each and rotate it if it was real, or acknowledge a known public value by fingerprint in ${ACKS}, committed where the gate reads it: for a "tree" hit in HEAD (the commit checked out), for a "pushed" hit in the tip of the ref you push: ${matches.join('; ')}`);
   if (wholeNote) fails.push(wholeNote);
-  if (tree && gitIn(['write-tree']).trim() !== tree) fails.push('the staged files changed while they were scanned, so what was scanned is not what would be committed; commit again'); // the last question of all
+  if (tree) { // the last question of all; without an answer the commit is refused as well, and what was found above is still named
+    try { if (gitIn(['write-tree']).trim() !== tree) fails.push('the staged files changed while they were scanned, so what was scanned is not what would be committed; commit again'); }
+    catch (e) { fails.push(`git could not say whether the staged files are still those that were scanned (${e && e.code ? e.code : 'git error'}); another git may hold the index (.git/index.lock), so let it end, then commit again`); }
+  }
   if (fails.length) {
     for (const f of fails) console.log(`FAIL SECRETS: ${f}`);
     process.exitCode = 1;
