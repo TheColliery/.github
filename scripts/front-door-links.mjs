@@ -34,7 +34,7 @@ const env = (k, d) => (process.env[k] === undefined ? d : Number(process.env[k])
 const MAX_FILE_BYTES = 4194304;
 const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
 const LINK_OPEN_ERRORS = new Set(['ELOOP', 'EMLINK', 'EFTYPE']); // what an O_NOFOLLOW open of a link fails with (Linux and macOS, FreeBSD, NetBSD)
-function readBounded(f) {
+export function readBounded(f) {
   const notRegular = () => Object.assign(new Error('not a regular file'), { code: 'not a regular file' });
   let fd;
   try { fd = fs.openSync(f, OPEN_FLAGS); } catch (e) { throw e && LINK_OPEN_ERRORS.has(e.code) ? notRegular() : e; }
@@ -62,7 +62,7 @@ const BACKSLASH = String.fromCharCode(92);
 // The runner's older command parser reads `##[` ANYWHERE in a line (actions/runner, ActionCommand.cs TryParse), so a URL
 // holding it would turn a WARN or FAIL line into a legacy runner command; the second `#` is written as its code point, which leaves no `##[` behind.
 const LEGACY_MARK = '##[';
-const printable = (s) => Array.from(String(s), (ch) => {
+export const printable = (s) => Array.from(String(s), (ch) => {
   const c = ch.codePointAt(0);
   return c < 0x20 || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029 ? `${BACKSLASH}u{${c.toString(16)}}` : ch;
 }).join('').split(LEGACY_MARK).join(`#${BACKSLASH}u{23}[`);
@@ -148,7 +148,7 @@ function fileIdentity(p) {
     return null;
   }
 }
-function isMainModule(url) {
+export function isMainModule(url) {
   if (!process.argv[1]) return false;
   const self = fileURLToPath(url);
   try {

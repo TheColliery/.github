@@ -86,7 +86,7 @@ export function proseLines(text) {
     }
     const open = !blank && at - (mark ? items[items.length - 1] : base) <= 3 ? FENCE_OPEN.exec(body) : null;
     if (open && !(open[1][0] === '`' && open[2].includes('`'))) { fence = { ch: open[1][0], len: open[1].length, base: mark ? items[items.length - 1] : base }; continue; }
-    out.push({ raw, line: maskCodeSpans(raw), n: i + 1 });
+    out.push({ raw, line: maskCodeSpans(raw), n: i + 1, deep: !blank && at - (items.length ? items[items.length - 1] : 0) > 3 });
   }
   return out;
 }
@@ -95,10 +95,14 @@ export function proseLines(text) {
  * `counter`, when given, receives `steps`: one per position the reader visits and one per character an autolink run reads (the work, not a clock). */
 export function extractLinks(text, counter) {
   const out = [];
-  for (const { raw, line, n } of proseLines(text)) {
-    // a markdown link or image destination, an autolink, an HTML href: the three shapes a front door uses
+  const prose = proseLines(text), uses = new Map(); // a reference's name -> is every use of it a picture?
+  const nameOf = (s) => s.trim().replace(/\s+/g, ' ').toLowerCase();
+  for (const { line } of prose) for (const m of line.matchAll(/(!?)\[([^[\]]*)\](?:\[([^[\]]*)\])?(?![(:])/g)) { const k = nameOf(m[3] || m[2]); uses.set(k, m[1] === '!' && uses.get(k) !== false); }
+  for (const { raw, line, n } of prose) {
+    // a markdown link or image destination, an autolink, an HTML href, and an address with no mark around it (a reference definition's among them)
     const images = [];
-    linkUrls(line, counter, images).forEach((url, k) => out.push({ url, line: n, lineText: raw, image: images[k] }));
+    const def = DEFINITION.exec(line);
+    linkUrls(line, counter, images).forEach((url, k) => out.push({ url, line: n, lineText: raw, image: images[k] || (k === 0 && def !== null && uses.get(nameOf(def[1])) === true) }));
   }
   return out;
 }
@@ -138,22 +142,42 @@ const markdownDest = (line, p) => {
     else if (line[e] === ')') { if (depth === 0) break; depth--; }
     e++;
   }
-  return e > s + scheme ? { url: line.slice(s, e), end: e } : null;
+  return { url: line.slice(s, e), end: e }; // an address that is only http:// or https:// is a link too, and a finding
 };
-const HREF_DEST = /href=["'](https?:\/\/[^"']+)["']/y;
+const HREF_DEST = /href=["'](https?:\/\/[^"']*)["']/y;
+// An address with no mark around it is a link too on GitHub: at the start of a line, or after a white space or one of `*_~(`, up to a white space or a `<`, without the punctuation that ends
+// the sentence, a closing parenthesis it did not open, or an entity at its end (GFM, extended autolinks). A reference definition's address is one of these.
+const bareAddress = (line, p, counter) => {
+  const from = p + (line.startsWith('https://', p) ? 8 : line.startsWith('http://', p) ? 7 : 0);
+  if (from === p || (p > 0 && !/[\s*_~(]/.test(line[p - 1])) || !/^[\p{L}\p{N}]/u.test(line.slice(from, from + 2))) return null;
+  let e = from, open = 0;
+  for (; e < line.length && line[e] !== '<' && line[e] !== '`' && !/\s/.test(line[e]) && !line.startsWith('](', e); e++) open += line[e] === '(' ? 1 : line[e] === ')' ? -1 : 0;
+  const end = e;
+  if (counter) counter.steps += end - p;
+  for (;;) {
+    if (e > from && '?!.,:*_~\'"'.includes(line[e - 1])) e--;
+    else if (e > from && line[e - 1] === ')' && open < 0) { e--; open++; }
+    else if (e > from && line[e - 1] === ';' && /&[a-z0-9]{1,31};$/i.test(line.slice(Math.max(from, e - 33), e))) e = line.lastIndexOf('&', e - 1);
+    else break;
+  }
+  return e > from ? { url: line.slice(p, e), end } : null;
+};
+// `[name]: ` at the start of a line: what follows, up to a white space, is the address of a reference, as written
+const DEFINITION = /^(?: {0,4}>)* {0,4}\[(?!\^)((?:[^\]\\]|\\.)+)\]:[ \t]*/;
 const isStop = (c) => c === undefined || c === '>' || /\s/.test(c);
 // CommonMark reads a character after an ODD run of backslashes as text, so `\![x](u)` is a bang and a link, and
 // `\\![x](u)` is a backslash and an image. The backslash is built from its code point, so no tool on the way can halve it.
 const BACKSLASH = String.fromCharCode(92);
 const escaped = (line, i) => { let n = 0; while (i - 1 - n >= 0 && line[i - 1 - n] === BACKSLASH) n++; return n % 2 === 1; };
 
-/** The URLs of one line's three shapes, read left to right in one pass; a failed autolink run is skipped, because a < inside it stops at the same character.
+/** The URLs of one line, in its four shapes, read left to right in one pass; a failed autolink run is skipped, because a < inside it stops at the same character.
  * `images`, when given, receives one boolean per URL: true for a markdown IMAGE destination (`![alt](url)`), whose [ follows a ! (a badge wrapped in a
  * link gives its image first, then the link). */
 export function linkUrls(line, counter, images) {
   const urls = [];
   const brackets = []; // one entry per open [: does it open an image?
-  let skipAutolinkUntil = -1;
+  let skipAutolinkUntil = -1, bareUntil = -1;
+  const address = DEFINITION.exec(line)?.[0].length ?? -1;
   let p = 0;
   while (p < line.length) {
     if (counter) counter.steps++;
@@ -163,17 +187,22 @@ export function linkUrls(line, counter, images) {
       const image = brackets.pop() === true;
       const d = markdownDest(line, p);
       if (d) hit = { url: d.url, end: d.end, image };
+    } else if (p === address && /^https?:\/\//.test(line.slice(p, p + 8))) {
+      let e = p;
+      while (e < line.length && !/\s/.test(line[e])) e++;
+      hit = { url: line.slice(p, e), end: e };
     } else if (line[p] === 'h') {
       HREF_DEST.lastIndex = p;
       const m = HREF_DEST.exec(line);
-      if (m) hit = { url: m[1], end: p + m[0].length };
+      hit = m ? { url: m[1], end: p + m[0].length } : p < bareUntil ? null : bareAddress(line, p, counter);
+      if (hit && !m) { bareUntil = hit.end; hit.end = p + 1; } // read on from inside it: a link of another shape there is not lost to it
     } else if (line[p] === '<' && p >= skipAutolinkUntil) {
       const prefix = line.startsWith('https://', p + 1) ? 8 : line.startsWith('http://', p + 1) ? 7 : 0;
       if (prefix) {
         const from = p + 1 + prefix;
         let e = from;
         while (e < line.length && !isStop(line[e])) { e++; if (counter) counter.steps++; }
-        if (e > from && line[e] === '>') hit = { url: line.slice(p + 1, e), end: e + 1 };
+        if (line[e] === '>') hit = { url: line.slice(p + 1, e), end: e + 1 };
         else skipAutolinkUntil = e;
       }
     }
