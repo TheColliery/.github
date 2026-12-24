@@ -33,8 +33,9 @@ export function buildPayload({ files, name, bucket, domain, zone, from, to = nul
   const picked = await kit.destination(now.bindings);
   if (picked.stage) return { ...picked, blobs };
   const have = await kit.ask({ method: 'GET', path: acct + '/r2/buckets' });
-  if (!have.ok) return { stage: 'the R2 buckets could not be read, nothing written', errors: have.errors, blobs };
-  const names = ((have.result || {}).buckets || have.result || []).map(b => b.name);
+  const list = (have.result || {}).buckets || have.result;
+  if (!Array.isArray(list)) return { stage: 'the R2 buckets could not be read, nothing written', errors: have.errors || [], blobs };
+  const names = list.map(b => b.name);
   const out = { blobs, bucket: { name: BUCKET, reused: names.includes(BUCKET) } };
   if (!out.bucket.reused) {
     const made = await kit.ask({ method: 'POST', path: acct + '/r2/buckets', body: { name: BUCKET } });

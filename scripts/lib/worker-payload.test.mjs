@@ -61,7 +61,7 @@ function world({ bindings = boundTo(BOUND), verified = [BOUND], on = {} } = {}) 
     async request(o) {
       const key = `${o.method} ${o.path.replace('/accounts/acct', '')}`;
       calls.push({ ...o, key });
-      const a = base[key] ?? no('unexpected ' + key);
+      const a = Object.hasOwn(base, key) ? base[key] : no('unexpected ' + key); // a null here is an answer too
       if (a instanceof Error) throw a;
       return typeof a === 'function' ? a(o) : a;
     },
@@ -148,7 +148,7 @@ each('settings that were not read stop the deploy before any write: they are nev
 
 // Each way a provider could write the address back: as it is, in another case, percent-encoded once and twice, JSON-, JavaScript- and HTML-escaped, and with the wide @.
 const SPELLINGS = [BOUND, BOUND.toUpperCase(), encodeURIComponent(BOUND), encodeURIComponent(encodeURIComponent(BOUND)), BOUND.replace('@', '\\u0040').replace('+', '\\u002b'), BOUND.replace('@', '\\x40'),
-  BOUND.replace('@', '&#64;').replace('+', '&#x2B;'), BOUND.replace('@', '&commat;'), BOUND.replace('+', '\\+').replace('@', '\\@'), BOUND.replace('@', '\uff20'), OTHER, `mailto:${OTHER}?x=1`];
+  BOUND.replace('@', '&#64;').replace('+', '&#x2B;'), BOUND.replace('@', '&commat;'), BOUND.replace('@', '&amp;#64;'), BOUND.replace('@', '&amp;amp;commat;'), BOUND.replace('@', '&#38;#64;'), BOUND.replace('+', '\\+').replace('@', '\\@'), BOUND.replace('@', '\uff20'), OTHER, `mailto:${OTHER}?x=1`];
 each('a refused or cut upload answers with the provider\'s code and words, never with an address in any spelling', async (build) => {
   for (const s of SPELLINGS) {
     for (const answer of [no(`binding EMAIL: "${s}" is not allowed`), new Error(`Cloudflare API error: 9000: binding EMAIL to ${s} is not allowed`)]) {
@@ -170,6 +170,15 @@ each('an address list that fails, by an answer or by a throw, writes nothing and
   for (const answer of [no(`while reading ${OTHER}`), new Error(`connection lost while reading ${OTHER}`)]) {
     const w = world({ on: { [ADDRESSES]: answer } }); const out = await run(build(), w);
     assert.strictEqual(out.stage, 'destination addresses could not be read, nothing written');
+    assert.deepStrictEqual(w.wrote(), []); staysIn(out);
+  }
+});
+
+each('a page of addresses that is no list, the first or a later one, writes nothing: a part of the list is never matched or counted', async (build) => {
+  for (const [first, result] of [[1, null], [1, { email: BOUND }], [2, null], [2, undefined]]) {
+    const w = world({ on: { [ADDRESSES]: (o) => ({ success: true, result: o.query.page < first ? [{ email: BOUND, verified: true }] : result }) } });
+    const out = await run(build(), w);
+    assert.strictEqual(out.stage, 'destination addresses could not be read, nothing written', `page ${first}`);
     assert.deepStrictEqual(w.wrote(), []); staysIn(out);
   }
 });
@@ -248,7 +257,8 @@ each('a secret in use is kept: no settings answer that failed draws a new one, a
 
 test('mirror: zones and buckets that could not be read stop the deploy before any write, and name no address', async () => {
   for (const [key, stage] of [['GET /zones', /^the zones could not be read, nothing written$/], ['GET /r2/buckets', /^the R2 buckets could not be read, nothing written$/]]) {
-    for (const answer of [no(`for ${BOUND}`), new Error(`for ${BOUND}`)]) {
+    for (const answer of [no(`for ${BOUND}`), new Error(`for ${BOUND}`), ok(null), ok({})]) {
+      if (key === 'GET /zones' && answer.success) continue; // no zone in the answer has its own refusal
       const w = world({ on: { [key]: answer } }); const out = await run(GENERATORS.mirror(), w);
       assert.match(out.stage, stage); assert.deepStrictEqual(w.wrote(), []); staysIn(out);
     }

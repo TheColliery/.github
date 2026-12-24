@@ -31,7 +31,7 @@ export function workerKit({ cloudflare, acct, NAME, TO, SERVER }) {
       was = t;
       t = t.normalize('NFKC')
         .replace(/%([2-7][0-9a-f])|\\u([0-9a-f]{4})|\\u\{([0-9a-f]{1,6})\}|\\x([0-9a-f]{2})|&#x([0-9a-f]{1,6});|&#([0-9]{1,7});/gi, (_, a, b, c, d, e, dec) => char(dec ? Number(dec) : parseInt(a ?? b ?? c ?? d ?? e, 16)))
-        .replace(/&commat;/gi, '@').replace(/&plus;/gi, '+');
+        .replace(/&amp;/gi, '&').replace(/&commat;/gi, '@').replace(/&plus;/gi, '+');
     }
     for (const [value, label] of hidden) t = t.replace(value, label);
     return t.split(/([\s"<>,;]+)/).map((word) => (word.includes('@') ? '<address>' : word)).join('').slice(0, 300);
@@ -83,8 +83,9 @@ export function workerKit({ cloudflare, acct, NAME, TO, SERVER }) {
       // the server sets the page size, so the rows read by the limit are not a count of the list: the refusal names the limit only
       if (page > MAX_PAGES) return { stage: 'the destination address list was still full at the page limit (' + MAX_PAGES + ' pages), so it could not be confirmed complete, nothing written' };
       const a = await ask({ method: 'GET', path: acct + '/email/routing/addresses', query: { page, per_page: PER_PAGE } });
-      if (!a.ok) return { stage: 'destination addresses could not be read, nothing written', errors: a.errors };
-      const rows = Array.isArray(a.result) ? a.result : [];
+      // a page that is no list is not the end of the list: only an empty one is
+      if (!a.ok || !Array.isArray(a.result)) return { stage: 'destination addresses could not be read, nothing written', errors: a.errors || [] };
+      const rows = a.result;
       for (const x of rows) if (x && x.verified) verified.push(x);
       // with no result_info only an empty page ends the list
       const size = Number(a.info && a.info.per_page) || 0;
