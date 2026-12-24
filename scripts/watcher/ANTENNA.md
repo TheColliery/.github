@@ -15,7 +15,7 @@ The watcher is the border post of the zone editors' beat: it learns which websit
 | `v` | schema version, 1 |
 | `instance` | the watcher instance (`thecolliery`, `kolwen`) |
 | `at` | the run's time, ISO 8601 UTC |
-| `kind` | `changed` (the newest entry moved), `baselined` (first sight of a source, no earlier state), `failing` (three runs in a row, or four of the last eight) |
+| `kind` | `changed` (the newest entry moved), `baselined` (first sight of a source, no earlier state), `failing` (three runs in a row, or four of the last eight; or a card row held at its first refusal, [README](./README.md#card-rows)) |
 | `id` | the source id in the registry, the join key to the warehouse row |
 | `site` | the source's name in the registry (the website and page) |
 | `host` | the URL's host, so an editor groups rows by website |
@@ -30,7 +30,7 @@ Absent fields are absent, never empty. Every string is JSON-escaped, so a record
 
 ## 2. The registry (built): a website is a data row
 
-`sources/<instance>.mjs` is DATA ONLY (a test round-trips it through JSON). A new website joins as one row appended at the END of the instance's list: `id` (lowercase), `name`, `url` (https, no credential), `kind` (`atom`, `rss`, `headings`, `raw`, `incidents`), `everyHours` (1 to 24), `ignoreTitle` when a repository mixes release lines, and `bodyCap` (bytes, above the default 64 KB and at most 256 KB) for a page whose newest entry stands past the first 64 KB. The order is the stagger: a source is due when `(hour + its index) % everyHours === 0`, so an append moves no earlier slot. A cut moves every later slot (the index is the stagger): `until` or `tier: 'cold'` drops a row from the cron without moving them. The tests hold: a valid list, no URL twice in a list, the busiest hour of the week under `maxPerRun` and near the mean, every source due exactly once per cycle. The busiest hour and the mean are measured over the 168 hours of a week with the real `pickRun`, by those tests; no count of sources is kept here, because a count in prose drifts the day a row moves.
+`sources/<instance>.mjs` is DATA ONLY (a test round-trips it through JSON). A new website joins as one row appended at the END of the instance's list: `id` (lowercase), `name`, `url` (https, no credential), `kind` (`atom`, `rss`, `headings`, `raw`, `incidents`), `everyHours` (1 to 168, a week), `ignoreTitle` when a repository mixes release lines, and `bodyCap` (bytes, above the default 64 KB and at most 256 KB) for a page whose newest entry stands past the first 64 KB; `card` and `cleared` belong to a row read under a card of the owner's ([README](./README.md#card-rows)). The order is the stagger: a source is due when `(hour + its index) % everyHours === 0`, so an append moves no earlier slot. A cut moves every later slot (the index is the stagger): `until` or `tier: 'cold'` drops a row from the cron without moving them. The tests hold: a valid list, no URL twice in a list, the busiest hour of the week under `maxPerRun` and near the mean, every source due exactly once per cycle. The busiest hour and the mean are measured over the 168 hours of a week with the real `pickRun`, by those tests; no count of sources is kept here, because a count in prose drifts the day a row moves.
 
 ## 3. Sizing a run for hundreds of sources
 

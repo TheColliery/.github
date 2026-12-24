@@ -25,7 +25,22 @@ const TITLE_CAP = 200; // a title in the mail and in state; a feed entry can car
 const UNSAFE = new RegExp('[\\x00-\\x20\\x7f-\\x9f' + String.fromCharCode(0x2028, 0x2029) + ']', 'g');
 const oneLine = (s) => String(s).replace(UNSAFE, ' ').replace(/ +/g, ' ').trim();
 const KINDS = ['atom', 'rss', 'headings', 'raw', 'incidents'];
-const SOURCE_FIELDS = ['id', 'name', 'url', 'kind', 'everyHours', 'ignoreTitle', 'tier', 'keyPattern', 'until', 'bodyCap'];
+const SOURCE_FIELDS = ['id', 'name', 'url', 'kind', 'everyHours', 'ignoreTitle', 'tier', 'keyPattern', 'until', 'bodyCap', 'card', 'cleared'];
+// A CARD ROW (`card: 'BB-<n>'`) is a page read under the owner's named exception, never a passed check, and the exception's bounds are held here, for such a row alone:
+// one request a read and one a UTC day, whatever the answer · no redirect followed · of a read the state keeps the page's hash and the day, so no validator is kept or sent · on a change the page's
+// new text goes into the digest from that one request · a refusal, a challenge or a redirect HOLDS the row: it is named in the digest at once and asked no more, until `cleared` on the row names the
+// day it was held (the owner has been told and has answered).
+export const PAGE_TEXT_CAP = 60000; // characters of a changed page in the digest (ours)
+// What holds a row. A 4xx is a no to this request (RFC 9110 section 15.5: 401 and 403; RFC 6585 section 4: 429; RFC 7725: 451; 402 is Cloudflare's pay per crawl, asking an agent to pay), so every
+// 4xx holds, one nobody has listed too, but these three: 404 and 410 say the page is not there, 408 that the request came late (RFC 9110 sections 15.5.5, 15.5.9, 15.5.11). A 5xx is trouble, not a no.
+const NOT_A_REFUSAL = new Set([404, 408, 410]);
+const holdOf = (r) => {
+  // a challenge page carries this header whatever its status (cloudflare/cloudflare-docs, "Detect a Challenge Page response", read 2026-12-24)
+  if (r.headers.get('cf-mitigated') === 'challenge') return `HTTP ${r.status}, a challenge`;
+  if (r.status >= 300 && r.status < 400 && r.status !== 304) return `HTTP ${r.status}, a redirect to ${oneLine(r.headers.get('location') ?? 'no address').slice(0, LINK_CAP)}`;
+  if (r.status >= 400 && r.status < 500 && !NOT_A_REFUSAL.has(r.status)) return `HTTP ${r.status}, a refusal`;
+  return '';
+};
 const DAY_MS = 86400000;
 // until: 'YYYY-MM-DD', the last UTC day the cron reads a source (a dated drop, 19c): the row stays in the registry and pickRun leaves it from the next day on
 const untilEnd = (s) => Date.parse(s.until + 'T00:00:00Z') + DAY_MS;
@@ -142,8 +157,9 @@ const remember = (prev, key) => {
 
 // stateless cadence: a source with everyHours=n is due when (hour + its list index) % n === 0, so a list spreads over the hours by construction.
 export const isDue = (source, index, hourNumber) => (hourNumber + index) % (source.everyHours || 1) === 0;
-export function pickRun(sources, hourNumber, max) {
-  const due = sources.filter((s, i) => s.tier !== 'cold' && !(s.until && hourNumber * 3600000 >= untilEnd(s)) && isDue(s, i, hourNumber)); // the list index stays the stagger slot, cold, dated out or not
+// `waits` leaves out a card row that has had its request of the day or is held; the row keeps its slot.
+export function pickRun(sources, hourNumber, max, waits = () => false) {
+  const due = sources.filter((s, i) => !waits(s) && s.tier !== 'cold' && !(s.until && hourNumber * 3600000 >= untilEnd(s)) && isDue(s, i, hourNumber)); // the list index stays the stagger slot, cold, dated out or not
   return { run: due.slice(0, max), deferred: due.slice(max) };
 }
 
@@ -178,24 +194,57 @@ const feedIsQuiet = (source, body, cut) => {
   return whole > 0 && (!cut || whole >= ENTRY_LOOKAHEAD);
 };
 
-// one source, one conditional GET. Never throws: a failure is a result.
+// The words of a page, for a reader: its tags, scripts and styles taken out, one line per block. A body that is no HTML (a JSON list) is given as it came. The digest's own mark is written
+// as (mark), so a page cannot write a change list of its own.
+const BLOCK_TAG = /^<\/?(?:p|div|li|h[1-6]|br|tr|ul|ol|table|section|article|header|footer|dt|dd)\b/i;
+export function pageText(body, cap = PAGE_TEXT_CAP) {
+  const html = /^\s*</.test(body); const lower = html ? body.toLowerCase() : '';
+  let out = ''; let i = 0;
+  while (i < body.length && out.length <= cap * 2) {
+    if (!html || body[i] !== '<') { out += body[i++]; continue; }
+    const head = body.slice(i, i + 10);
+    const mute = /^<(script|style)\b/i.exec(head);
+    const from = mute ? lower.indexOf('</' + mute[1].toLowerCase(), i) : i;
+    const close = from < 0 ? -1 : body.indexOf('>', from);
+    if (close < 0) break;
+    if (BLOCK_TAG.test(head)) out += '\n';
+    i = close + 1;
+  }
+  try { out = entities(out); } catch { /* an escape past the last code point: the text stays as it came */ }
+  const text = out.split('\n').map(oneLine).filter(Boolean).join('\n').split(CHANGE_LIST_MARK).join('(mark)');
+  return { text: text.slice(0, cap), cut: text.length > cap || i < body.length };
+}
+
+// one source, one conditional GET (a card row: one plain GET). Never throws: a failure is a result.
 export async function fetchSource(source, prev, fetchFn) {
   const headers = { 'user-agent': USER_AGENT };
-  if (prev?.etag) headers['if-none-match'] = prev.etag;
-  if (prev?.lastModified) headers['if-modified-since'] = prev.lastModified;
+  if (prev?.etag && !source.card) headers['if-none-match'] = prev.etag;
+  if (prev?.lastModified && !source.card) headers['if-modified-since'] = prev.lastModified;
   try {
-    const r = await fetchFn(source.url, { headers, redirect: 'follow', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    const r = await fetchFn(source.url, { headers, redirect: source.card ? 'manual' : 'follow', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    const hold = source.card ? holdOf(r) : '';
+    if (hold) return { source, status: 'held', error: hold };
     if (r.status === 304) return { source, status: 'same' };
     if (!r.ok) return { source, status: 'error', error: 'HTTP ' + r.status };
     const cap = source.bodyCap ?? BODY_CAP;
     const { text: body, cut } = await readCapped(r, cap);
+    // a challenge is an HTML page whatever was asked for (the same document), and one with no header of its own shows by what it lacks
+    if (source.card && !source.keyPattern && /^\s*</.test(body)) return { source, status: 'held', error: `HTTP ${r.status}, a web page where a list was expected: read as a challenge` };
     const found = await keyFor(source, body, prev);
+    if (source.card && !found) return { source, status: 'held', error: `HTTP ${r.status}, a page without the line this row looks for${cut ? ` in its first ${cap} bytes` : ''}: read as a challenge` };
     // a feed of nothing but ignored entries (an alpha-only run of tags) has no news: quiet, not broken; a body cut before any kept entry is an error
     // that names the cap, so the digest reports it once it repeats (feedIsQuiet)
     if (!found) return feedIsQuiet(source, body, cut) ? { source, status: 'same' } : { source, status: 'error', error: cut ? `no entry found inside bodyCap ${cap} (the body was cut there)` : 'no entry found' };
     // a key made of the page's CONTENT is blind past the cut: a raw page with no keyPattern, or a page cut before its third heading. The digest says so wherever it names the row
     const blind = cut && ((source.kind === 'raw' && !source.keyPattern) || found.short === true);
     const base = { source, ...(blind ? { readTo: cap } : {}), key: found.key, to: found.title.slice(0, TITLE_CAP), link: found.link, etag: r.headers.get('etag') || '', lastModified: r.headers.get('last-modified') || '' };
+    if (source.card) {
+      const key = source.keyPattern ? (await rawKey(found.key)).key : found.key; // the state keeps a hash, never the page's words
+      const row = { source, ...(blind ? { readTo: cap } : {}), key, to: base.to, link: '' };
+      if (!prev?.key) return { ...row, status: 'new' };
+      if (prev.key === key || prev.key === found.key) return { ...row, status: 'same' }; // the second: a state written before this rule holds the line itself
+      return { ...row, status: 'changed', from: '', page: pageText(body) };
+    }
     if (!prev?.key) return { ...base, status: 'new' };
     if (prev.key === found.key) return { ...base, status: 'same' };
     if (recalls(source) && prev.seen?.includes(found.key)) return { ...base, status: 'same', returning: true };
@@ -215,19 +264,26 @@ export function buildDigest({ at, instance, results }) {
   const changed = results.filter((r) => r.status === 'changed');
   const baselined = results.filter((r) => r.status === 'new');
   const failing = results.filter((r) => r.status === 'error' && (r.fails === FAIL_REPORT_AT || r.flapping));
+  const held = results.filter((r) => r.status === 'held');
+  const day = at.slice(0, 10);
   const lines = [`${instance} change watcher, ${at}`, ''];
   if (changed.length) {
     lines.push(`Changed (${changed.length}):`);
-    for (const r of changed) { lines.push(r.sameTitle ? `  ${r.source.name}: ${r.to ? `the page changed, its newest heading still "${r.to}"` : 'the page changed (no heading to name what is new)'}${readTo(r)}` : `  ${r.source.name}: ${r.from || '?'} -> ${r.to || '?'}${readTo(r)}`); if (r.link) lines.push(`    ${r.link}`); else lines.push(`    ${r.source.url}`); }
+    for (const r of changed) { lines.push(r.source.card ? `  ${r.source.name}: the page changed${r.to ? `, it now says "${r.to}"` : ''}${readTo(r)}` : r.sameTitle ? `  ${r.source.name}: ${r.to ? `the page changed, its newest heading still "${r.to}"` : 'the page changed (no heading to name what is new)'}${readTo(r)}` : `  ${r.source.name}: ${r.from || '?'} -> ${r.to || '?'}${readTo(r)}`); if (r.link) lines.push(`    ${r.link}`); else lines.push(`    ${r.source.url}`); }
     lines.push('');
   }
   if (baselined.length) lines.push(`Baselined ${baselined.length} source(s), no earlier state to compare: ${baselined.map((r) => `${r.source.name} (${r.to || 'seen'})${readTo(r)}`).join(', ')}`, '');
+  if (held.length) {
+    lines.push(`Held (${held.length}), asked no more until the owner has been told and has answered:`);
+    for (const r of held) lines.push(`  ${r.source.name} - ${r.error} (${r.source.url})`, `    to ask it again: cleared: '${day}' on the row ${r.source.id}`);
+    lines.push('');
+  }
   if (failing.length) {
     lines.push(`Failing (${failing.length}):`);
     for (const r of failing) lines.push(`  ${r.source.name} - ${r.error} ${r.flapping ? `in ${r.failedOf} of the last ${r.window} runs` : `for ${r.fails} runs in a row`} (${r.source.url})`);
     lines.push('');
   }
-  const parts = [changed.length && `${changed.length} changed`, baselined.length && `${baselined.length} baselined`, failing.length && `${failing.length} failing`].filter(Boolean);
+  const parts = [changed.length && `${changed.length} changed`, baselined.length && `${baselined.length} baselined`, held.length && `${held.length} held`, failing.length && `${failing.length} failing`].filter(Boolean);
   const pick = (r) => ({ id: r.source.id, name: r.source.name, url: r.source.url, from: r.from, to: r.to, link: r.link, error: r.error });
   // One record per reported source, in the digest's own order. Absent fields are absent, not empty; every string is JSON-escaped, so one record is one line.
   const record = (kind, r) => {
@@ -240,12 +296,14 @@ export function buildDigest({ at, instance, results }) {
     if (kind === 'failing') o.error = r.error;
     return o;
   };
-  const changes = [...changed.map((r) => record('changed', r)), ...baselined.map((r) => record('baselined', r)), ...failing.map((r) => record('failing', r))];
+  const changes = [...changed.map((r) => record('changed', r)), ...baselined.map((r) => record('baselined', r)), ...[...held, ...failing].map((r) => record('failing', r))];
+  // every line of a page is marked as the page's, so none reads as the digest's own
+  for (const r of changed.filter((x) => x.page)) lines.push(`Text of ${r.source.name} (${r.source.url}), for the legal seat${r.page.cut ? `, its first ${r.page.text.length} characters` : ''}:`, ...r.page.text.split('\n').map((l) => '| ' + l), '');
   lines.push(CHANGE_LIST_MARK, ...changes.map((c) => JSON.stringify(c)));
   return {
     subject: `[${instance} watcher] ${parts.join(', ')}`,
     text: lines.join('\n').trimEnd() + '\n',
-    json: { at, instance, changed: changed.map(pick), baselined: baselined.map(pick), failing: failing.map(pick), changes },
+    json: { at, instance, changed: changed.map(pick), baselined: baselined.map(pick), failing: [...held, ...failing].map(pick), changes },
   };
 }
 
@@ -263,10 +321,15 @@ const answered = (e) => {
   return tidy({ ...e, fails: 0, hist: hist.includes('f') ? hist : '', rep: hist.endsWith('...') ? false : !!e.rep });
 };
 
+// all the state keeps of a card row: the page's hash, beside this watcher's own marks (its failures, its hold); the day is in CARD_DAYS
+const CARD_DAYS = 'card-days'; // { <row id>: the UTC day of its last request }, a key of its own: KV takes one write a second to one key (kv/platform/limits), and a run may write 'state' right after
+const cardEntry = ({ key, fails, hist, rep, held } = {}) => JSON.parse(JSON.stringify(tidy({ key, fails, hist, rep, held })));
+
 // Another run committed this item while this one was fetching: the source already holds the key this run found, or the failure spell this run was about to report has been reported.
 function committedElsewhere(r, prev, fresh) {
   if (!fresh) return false;
   if (r.status === 'changed' || r.status === 'new') return fresh.key === r.key;
+  if (r.status === 'held') return Boolean(fresh.held) && fresh.held.day !== prev?.held?.day;
   return !prev?.rep && fresh.rep === true;
 }
 
@@ -278,8 +341,14 @@ function committedElsewhere(r, prev, fresh) {
 // run that was slow, which is the usual shape of an overlap.
 export async function runOnce({ config, kv, fetchFn, send, now, to, from, runId = globalThis.crypto.randomUUID() }) {
   const at = new Date(now).toISOString();
-  const { run, deferred } = pickRun(config.sources, Math.floor(now / 3600000), config.maxPerRun);
+  const day = at.slice(0, 10);
   const state = (await kv.get('state', 'json')) ?? { v: 1, sources: {} };
+  const days = config.sources.some((s) => s.card) ? (await kv.get(CARD_DAYS, 'json')) ?? {} : {};
+  const waits = (s) => { if (!s.card) return false; const { held: h } = state.sources[s.id] ?? {}; return days[s.id] === day || (Boolean(h) && h.day !== s.cleared); };
+  const { run, deferred } = pickRun(config.sources, Math.floor(now / 3600000), config.maxPerRun, waits);
+  // a card row's day is written BEFORE its request, so a run that dies after it, or a second run of the same hour, does not ask again that day; no write, no request
+  const cards = run.filter((s) => s.card);
+  if (cards.length) await kv.put(CARD_DAYS, JSON.stringify({ ...days, ...Object.fromEntries(cards.map((s) => [s.id, day])) }));
   const next = { v: 1, sources: { ...state.sources } };
   const results = await pooled(run, (s) => fetchSource(s, state.sources[s.id], fetchFn));
   // the hello digest belongs to the first run that actually BASELINES something: a failed source leaves a {fails} stub in state, which is no baseline
@@ -291,7 +360,13 @@ export async function runOnce({ config, kv, fetchFn, send, now, to, from, runId 
     const id = r.source.id;
     const prev = state.sources[id];
     let entry;
-    if (r.status === 'changed' || r.status === 'new') {
+    if (r.status === 'held') {
+      entry = cardEntry({ ...prev, held: { day, why: r.error } });
+      report.push(r);
+    } else if (r.source.card && r.status !== 'error') {
+      entry = { key: r.key };
+      if (r.status === 'changed' || (r.status === 'new' && firstEver)) report.push(r);
+    } else if (r.status === 'changed' || r.status === 'new') {
       entry = answered({ ...prev, key: r.key, title: r.to, link: r.link, etag: r.etag, lastModified: r.lastModified, ...(recalls(r.source) ? { seen: remember(prev, r.key) } : {}) });
       // a baseline is not a change: only the first run that baselines reports them (one hello digest); a source that comes due later is recorded silently
       if (r.status === 'changed' || firstEver) report.push(r);
@@ -309,7 +384,7 @@ export async function runOnce({ config, kv, fetchFn, send, now, to, from, runId 
       const due = !prev?.rep && (fails === FAIL_REPORT_AT || failedOf >= FLAP_AT);
       Object.assign(r, { fails, flapping: fails < FAIL_REPORT_AT, failedOf, window: hist.length });
       if (due) report.push(r);
-      entry = tidy({ ...prev, fails, hist, rep: !!prev?.rep || due });
+      entry = tidy({ ...(r.source.card ? cardEntry(prev) : prev), fails, hist, rep: !!prev?.rep || due });
     }
     if (JSON.stringify(entry) !== JSON.stringify(prev)) { next.sources[id] = entry; dirty = true; changedIds.push(id); }
   }
@@ -318,6 +393,8 @@ export async function runOnce({ config, kv, fetchFn, send, now, to, from, runId 
     changed: results.filter((r) => r.status === 'changed').length, baselined: results.filter((r) => r.status === 'new').length,
     errors: results.filter((r) => r.status === 'error').length, emailed: false,
   };
+  const held = results.filter((r) => r.status === 'held').length;
+  if (held) summary.held = held;
   if (!report.length) {
     if (dirty) await kv.put('state', JSON.stringify(next));
     return summary;
@@ -367,7 +444,14 @@ export function validateConfig(config) {
     if (u.protocol !== 'https:') return `${s.id}: url must be https`;
     if (u.username || u.password) return `${s.id}: url carries a credential`;
     if (!KINDS.includes(s.kind)) return `${s.id}: kind must be one of ${KINDS.join(', ')}`;
-    if (s.everyHours !== undefined && (!Number.isInteger(s.everyHours) || s.everyHours < 1 || s.everyHours > 24)) return `${s.id}: everyHours must be an integer 1-24`;
+    if (s.everyHours !== undefined && (!Number.isInteger(s.everyHours) || s.everyHours < 1 || s.everyHours > 168)) return `${s.id}: everyHours must be an integer 1-168 (168 is a week)`;
+    if (s.card !== undefined) {
+      if (typeof s.card !== 'string' || !/^BB-\d+$/.test(s.card)) return `${s.id}: card must name the owner's card, BB-<number>`;
+      if (s.kind !== 'raw') return `${s.id}: a card row is a raw page`;
+      if (!(s.everyHours >= 24)) return `${s.id}: a card row is asked at most once a day, so everyHours must be 24 or more`;
+      if (s.tier !== undefined) return `${s.id}: a card row is read by the cron alone, so it carries no tier`;
+    }
+    if (s.cleared !== undefined && (s.card === undefined || !isCalendarDate(s.cleared))) return `${s.id}: cleared belongs to a card row and is the day it was held, YYYY-MM-DD`;
     if (s.tier !== undefined && !TIERS.includes(s.tier)) return `${s.id}: tier must be one of ${TIERS.join(', ')}`;
     if (s.until !== undefined && !isCalendarDate(s.until)) return `${s.id}: until must be a calendar date, YYYY-MM-DD`;
     if (s.keyPattern !== undefined) {
