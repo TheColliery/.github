@@ -3,8 +3,8 @@
 // by the LLM chief with `node scripts/watcher/deploy-payload.mjs kolwen --from <sender>` (see README.md).
 // Order is the stagger: a source with everyHours=n is due when (hour + its index) % n === 0, so adding to the END keeps every earlier slot.
 // The busiest hour of the week asks for the number the test prints in its failure message, against maxPerRun and the Free plan's 50 subrequests. No source count is written here: a test refuses one.
-// SWITCHED OFF SINCE 2026-12-24, by `until: '2026-12-23'`: every row of a host under cloudflare.com. Cloudflare's Website Terms (section 8, read 2026-12-24) are taken here as closing those hosts to
-// automated reading. The rows stay, each with its slot; one comes back, by deleting its `until`, when its host or its feed is read as open. cloudflarestatus.com is another host.
+// NOT ASKED SINCE 2026-12-24, by `until: '2026-12-23'`: every row of a host under cloudflare.com, and the rows `openai-news`, `openai-status`, `openrouter-blog` and `xai-news`.
+// Each row stays, with its slot. It is asked again when its `until` is deleted, and that is the house's decision for each row. cloudflarestatus.com is another host.
 export default {
   instance: 'kolwen',
   maxPerRun: 24,
@@ -18,8 +18,8 @@ export default {
     { id: 'anthropic-models', name: 'Anthropic · models overview', url: 'https://platform.claude.com/docs/en/models/overview.md', kind: 'raw', everyHours: 6 },
     { id: 'anthropic-news', name: 'Anthropic · newsroom', url: 'https://www.anthropic.com/news', kind: 'headings', everyHours: 6 },
     { id: 'anthropic-status', name: 'Anthropic · Claude status', url: 'https://status.claude.com/history.atom', kind: 'atom', everyHours: 2 },
-    { id: 'openai-news', name: 'OpenAI · news', url: 'https://openai.com/news/rss.xml', kind: 'rss', everyHours: 2 },
-    { id: 'openai-status', name: 'OpenAI · status', url: 'https://status.openai.com/history.atom', kind: 'atom', everyHours: 2 },
+    { id: 'openai-news', name: 'OpenAI · news', url: 'https://openai.com/news/rss.xml', kind: 'rss', everyHours: 2, until: '2026-12-23' },
+    { id: 'openai-status', name: 'OpenAI · status', url: 'https://status.openai.com/history.atom', kind: 'atom', everyHours: 2, until: '2026-12-23' },
     { id: 'gemini-api-changelog', name: 'Google · Gemini API changelog', url: 'https://aistudio.google.com/docs/changelog.md', kind: 'raw', everyHours: 2 },
     { id: 'google-ai-blog', name: 'Google · AI blog', url: 'https://blog.google/innovation-and-ai/technology/ai/rss/', kind: 'rss', everyHours: 6 },
     { id: 'google-developers-blog', name: 'Google · developers blog', url: 'https://developers.googleblog.com/feeds/posts/default/', kind: 'rss', everyHours: 6 },
@@ -27,7 +27,7 @@ export default {
     { id: 'mistral-changelog', name: 'Mistral · docs changelog', url: 'https://docs.mistral.ai/resources/changelogs', kind: 'headings', everyHours: 6 },
     { id: 'groq-changelog', name: 'Groq · API changelog', url: 'https://console.groq.com/docs/changelog.md', kind: 'raw', everyHours: 6 },
     { id: 'nvidia-dev-blog', name: 'NVIDIA · developer technical blog', url: 'https://developer.nvidia.com/blog/feed/', kind: 'atom', everyHours: 12 },
-    { id: 'openrouter-blog', name: 'OpenRouter · blog', url: 'https://openrouter.ai/blog/feed.xml', kind: 'rss', everyHours: 6 },
+    { id: 'openrouter-blog', name: 'OpenRouter · blog', url: 'https://openrouter.ai/blog/feed.xml', kind: 'rss', everyHours: 6, until: '2026-12-23' },
     { id: 'openrouter-models', name: 'OpenRouter · public model list', url: 'https://openrouter.ai/api/v1/models', kind: 'raw', everyHours: 6 },
     { id: 'hf-blog', name: 'Hugging Face · blog', url: 'https://huggingface.co/blog/feed.xml', kind: 'rss', everyHours: 6 },
     { id: 'hfapi-qwen', name: 'Alibaba Qwen · newest model on the Hub', url: 'https://huggingface.co/api/models?author=Qwen&sort=createdAt&direction=-1&limit=2&expand[]=createdAt', kind: 'raw', everyHours: 12 },
@@ -47,7 +47,7 @@ export default {
     { id: 'sealion-blog', name: 'AI Singapore · SEA-LION blog', url: 'https://sea-lion.ai/feed/', kind: 'rss', everyHours: 12 },
     { id: 'deepseek-updates', name: 'DeepSeek · API change log', url: 'https://api-docs.deepseek.com/updates/', kind: 'headings', everyHours: 6 },
     { id: 'deepseek-status', name: 'DeepSeek · status', url: 'https://status.deepseek.com/history.atom', kind: 'atom', everyHours: 6 },
-    { id: 'xai-news', name: 'xAI · news', url: 'https://x.ai/news', kind: 'headings', everyHours: 6 },
+    { id: 'xai-news', name: 'xAI · news', url: 'https://x.ai/news', kind: 'headings', everyHours: 6, until: '2026-12-23' },
     { id: 'perplexity-changelog', name: 'Perplexity · API changelog', url: 'https://docs.perplexity.ai/docs/resources/changelog/rss.xml', kind: 'rss', everyHours: 6 },
     { id: 'allenai-blog', name: 'Ai2 · research and news', url: 'https://allenai.org/rss.xml', kind: 'rss', everyHours: 12 },
     { id: 'sarvam-blog', name: 'Sarvam · blog', url: 'https://www.sarvam.ai/rss.xml', kind: 'rss', everyHours: 12 },

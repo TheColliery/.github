@@ -563,15 +563,29 @@ test('no instance list names one URL twice (a second row for a feed is a second 
   }
 });
 
-test('from 2026-12-24 on no instance reads a host under cloudflare.com, or github.blog (its feed answers from blog.github.com), by the cron or by cold-read, and each such row stays in its list', async () => {
-  const off = [], from = Date.parse('2026-12-24T00:00:00Z') / 3600000;
+const FROM_24 = Date.parse('2026-12-24T00:00:00Z') / 3600000;
+const readInAWeek = (sources) => new Set(Array.from({ length: 24 * 7 }, (_, h) => pickRun(sources, FROM_24 + h, 1e9).run).flat());
+test('from 2026-12-24 on no instance reads cloudflare.com, github.blog, blog.github.com (that feed answers there) or a host under one of the three, by the cron or by cold-read, and each such row stays in its list', async () => {
+  const off = [];
   for (const file of INSTANCES) {
     const { sources } = await load(file);
-    const read = new Set(Array.from({ length: 24 * 7 }, (_, h) => pickRun(sources, from + h, 1e9).run).flat());
+    const read = readInAWeek(sources);
     assert.ok(read.size > 0, file);
-    for (const s of sources.filter((x) => /(^|\.)cloudflare\.com$|^github\.blog$|^blog\.github\.com$/.test(new URL(x.url).hostname))) { assert.ok(!read.has(s) && s.tier !== 'cold', s.id + ' is still read'); off.push(s.id); }
+    for (const s of sources.filter((x) => /(^|\.)(cloudflare\.com|github\.blog|blog\.github\.com)$/.test(new URL(x.url).hostname))) { assert.ok(!read.has(s) && s.tier !== 'cold', s.id + ' is still read'); off.push(s.id); }
   }
   assert.strictEqual(off.length, 14, 'the rows are kept: ' + off.join(' '));
+});
+
+// Held by address, not by host: other rows of two of these hosts are read, so a host pattern would say too much. The number is the row's slot in the stagger.
+test('from 2026-12-24 on four rows of the Kolwen list are not asked, by the cron or by cold-read, under any id, and each stays in its slot', async () => {
+  const stopped = [[8, 'https://openai.com/news/rss.xml'], [9, 'https://status.openai.com/history.atom'], [17, 'https://openrouter.ai/blog/feed.xml'], [37, 'https://x.ai/news']];
+  for (const file of INSTANCES) {
+    const { sources } = await load(file); const read = readInAWeek(sources);
+    for (const [slot, url] of stopped) {
+      if (file === 'kolwen.mjs') assert.strictEqual(sources[slot].url, url, 'slot ' + slot);
+      for (const s of sources.filter((x) => x.url === url)) assert.ok(!read.has(s) && s.tier !== 'cold', s.id + ' is still read');
+    }
+  }
 });
 
 // UMB2-014 added GitHub's six label feeds; UMB4-230 cut them (the owner's rule, ANTENNA.md section 5): each answered 301 to the unfiltered feed at blog.github.com/changelog/feed/ on 2026-12-06, and the big row's own URL answers the same 301 (a body byte for byte the one `github-changelog` reads, 10 entries over 26.8 hours, the busiest 2-hour burst 3), so seven rows read one body.

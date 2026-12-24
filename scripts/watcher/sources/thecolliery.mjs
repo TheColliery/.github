@@ -4,8 +4,8 @@
 // Preferred sources, in order: a releases.atom feed or an RSS feed, a raw markdown changelog, an HTML changelog by its first headings; where a repository
 // buries its stable releases under alpha or nightly tags (Codex, Gemini CLI, Qwen Code), the npm registry's `latest` manifest, which only a stable publish moves. ignoreTitle drops
 // pre-release noise (nightly, alpha, SDK or desktop tags that share a repository with the platform itself).
-// SWITCHED OFF SINCE 2026-12-24, by `until: '2026-12-23'`: `github-changelog`, the one row of github.blog. No seat here has yet read that host's robots file whole, nor put its terms on record, and a host
-// is read by a machine only after both. The row stays, with its slot; it comes back, by deleting its `until`, when both are on record and leave the host open. github.com is another host.
+// NOT ASKED SINCE 2026-12-24, by `until: '2026-12-23'`: `github-changelog`, the one row of github.blog.
+// The row stays, with its slot. It is asked again when its `until` is deleted, and that is the house's decision for each row. github.com is another host.
 export default {
   instance: 'thecolliery',
   maxPerRun: 24,
