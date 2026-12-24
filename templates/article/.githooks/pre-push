@@ -22,6 +22,6 @@ trap 'echo "$(basename "$0"): stopped from outside before the gate finished; thi
 if [ "$(basename "$0")" = "pre-push" ]; then
   node scripts/secret-gate.mjs --pre-push "--remote=$1" "--url=$2" || exit 1
 else
-  node scripts/secret-gate.mjs || exit 1
+  node scripts/secret-gate.mjs --commit || exit 1
 fi
 echo "$(basename "$0"): the gate finished, every check passed"

@@ -45,7 +45,9 @@ test('each carrier\'s hook pair is identical bytes and runs the scan: tree on pr
     const hooks = ['pre-commit', 'pre-push'].map((h) => read(c + '.githooks/' + h));
     assert.equal(hooks[0], hooks[1], c + '.githooks: one file wired twice');
     assert.ok(hooks[0].includes('node scripts/secret-gate.mjs --pre-push "--remote=$1" "--url=$2" || exit 1'), c + ': the pre-push branch');
-    assert.ok(/else\n {2}node scripts\/secret-gate\.mjs \|\| exit 1\nfi/.test(hooks[0]), c + ': the pre-commit branch fails the commit');
+    const before = c.includes('article') ? ' --commit' : ''; // the article hook has nothing else to run, so its one scan is the last one too
+    assert.ok(hooks[0].includes(`else\n  node scripts/secret-gate.mjs${before} || exit 1\nfi`), c + ': the pre-commit branch fails the commit');
+    if (!before) assert.match(hooks[0], /\n\[ "\$\(basename "\$0"\)" = "pre-push" \] \|\| node scripts\/secret-gate\.mjs --commit \|\| exit 1[^\n]*\necho "[^\n]*\n$/, c + ': the last act of a commit gate is the scan of the tree to be committed');
     const scan = hooks[0].indexOf('secret-gate.mjs');
     for (const later of ['node scripts/verify.mjs', 'node --test']) {
       const i = hooks[0].indexOf(later);
@@ -208,6 +210,44 @@ test('a push hook whose list of pushed refs cannot be read refuses; an empty lis
     assert.deepEqual([unread.status, /the gate finished/.test(unread.stdout)], [1, false], rel + unread.stdout + unread.stderr);
     assert.deepEqual([empty.status, /the gate finished/.test(empty.stdout)], [0, true], rel + empty.stdout + empty.stderr);
   }
+});
+
+// The published hook pair with the real gate; the suite stood in for stages one more file while it runs, as another program could
+test('a commit holds what its gate scanned: a file staged while the tests run is scanned too, and a push reads a commit no hook saw', { skip: !GIT_OK && 'no git on this machine' }, () => {
+  const box = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-late-'));
+  MADE.push(box);
+  const git = (...a) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd: path.join(box, 'w'), encoding: 'utf8', timeout: 120000, env: { ...sandboxEnv(box), CI: '', GITHUB_ACTIONS: '', HOME: box, USERPROFILE: box, TEMP: box, TMP: box, TMPDIR: box } }); return { code: r.status, out: r.stdout + r.stderr }; };
+  const write = (f, text, o) => { fs.mkdirSync(path.dirname(path.join(box, 'w', f)), { recursive: true }); fs.writeFileSync(path.join(box, 'w', f), text, o); };
+  for (const f of ['scripts/secret-gate.mjs', 'scripts/lib/secret-scan.mjs', 'scripts/lib/owed-tests.mjs']) write(f, read(`templates/published-code/${f}`));
+  write('scripts/verify.mjs', '');
+  write('scripts/test.mjs', "import { execFileSync } from 'node:child_process';\nimport fs from 'node:fs';\nif (fs.existsSync('late.txt')) execFileSync('git', ['add', 'late.txt'], { timeout: 60000 });\n");
+  for (const h of ['pre-commit', 'pre-push']) write(`.githooks/${h}`, read(`templates/published-code/.githooks/${h}`), { mode: 0o755 });
+  for (const a of [['init', '-q', '-b', 'main', '.'], ['init', '-q', '--bare', '../to.git'], ['config', 'core.hooksPath', '.githooks'], ['config', 'core.autocrlf', 'false'], ['add', '-A'], ['commit', '-q', '-m', 'one']]) assert.equal(git(...a).code, 0, a.join(' '));
+  const last = () => git('log', '-1', '--format=%s').out.trim();
+  const value = `${'AK'}${'IA'}ABCDEFGHIJKLMNOP`; // made up, and never whole in this file
+  write('late.txt', `id ${value}\n`);
+  write('mine.txt', '1');
+  git('add', 'mine.txt');
+  const late = git('commit', '-q', '-m', 'late');
+  assert.deepEqual([late.code, last(), /tree "late\.txt":1 /.test(late.out), late.out.includes(value)], [1, 'one', true, false], late.out);
+  git('reset', '-q', '--', 'late.txt'); // it stays staged after the refusal, and is taken out here to come late again
+  write('late.txt', 'nothing in it');
+  const clean = git('commit', '-q', '-m', 'clean');
+  assert.deepEqual([clean.code, last(), git('show', 'HEAD:late.txt').out], [0, 'clean', 'nothing in it'], clean.out);
+  fs.rmSync(path.join(box, 'w', 'late.txt'));
+  for (const how of [['-a'], ['mine.txt']]) { // git hands these two an index of their own
+    const before = last();
+    write('mine.txt', `${how[0]} ${value}\n`);
+    const bad = git('commit', '-q', '-m', 'own index', ...how);
+    assert.deepEqual([bad.code, last(), /tree "mine\.txt":1 /.test(bad.out)], [1, before, true], how[0] + bad.out);
+    write('mine.txt', how[0]);
+    const ok = git('commit', '-q', '-m', how[0], ...how);
+    assert.deepEqual([ok.code, last()], [0, how[0]], ok.out);
+  }
+  write('mine.txt', `id ${value}\n`); git('add', '-A'); git('commit', '-q', '--no-verify', '-m', 'unseen');
+  write('mine.txt', '2'); git('add', '-A'); git('commit', '-q', '-m', 'taken out again');
+  const pushed = git('push', '../to.git', 'main');
+  assert.deepEqual([pushed.code, /pushed [0-9a-f]{12} "mine\.txt":1 /.test(pushed.out), git('--git-dir=../to.git', 'for-each-ref').out], [1, true, ''], pushed.out);
 });
 
 // Real commits and pushes through the published hook pair, its checks stood in for: `verify` leaves a mark each time it runs

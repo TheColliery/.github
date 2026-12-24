@@ -119,7 +119,7 @@ export function gateDue(root, hook, refLines = '', env = process.env) {
     : `${t.name} is tree ${t.tree}, which has not passed this gate here, and this gate would judge the checkout, ${tree ? `tree ${tree}` : 'which has changes that are not staged, or files git is told not to look at'}`)).join('\n  ')
     + [...new Set(other.filter((t) => t.tree !== null).map((t) => t.sha))].map((sha) => `\n  push it alone from a full checkout of it: git worktree add <new folder> ${sha}, then push from that folder${tree ? '' : '; if the new folder is sparse too, run git sparse-checkout disable in it first'}`).join('') };
 }
-// The last step of a hook: the word gateDue gave is kept as a receipt when the checkout still is what it was then. false: a push was judged by files that changed meanwhile.
+// The last step of a push, and of a commit the step before its last secret scan: the word gateDue gave is kept as a receipt when the checkout still is what it was then. false: a push was judged by files that changed meanwhile.
 export function gatePassed(root, hook, due, env = process.env) {
   let same = false;
   try {
