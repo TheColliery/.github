@@ -5,10 +5,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { extractLinks, probe as probeListed, judge, checkFiles as checkListed, apiRouteOf, proseLines } from './lib/front-door-links.mjs';
+import { USER_AGENT, extractLinks, probe as probeListed, judge, checkFiles as checkListed, apiRouteOf, proseLines } from './lib/front-door-links.mjs';
 import { LINK_HOSTS, VERDICTS } from './lib/link-hosts.mjs';
 
 // Most rows below are about what the engine does with an answer, so they run with every host open (github.com keeps its REST route); the rows on the list itself hand in their own, or the real one.
@@ -581,17 +582,35 @@ test('a redirect into a github.com page the REST API has no answer for is one fe
   assert.deepEqual([r.findings, r.fetched, r.notChecked.map((x) => x.what)], [[], 1, [REPO + '/discussions/7']]);
 });
 
+const robotsHash = (text) => createHash('sha256').update(text).digest('hex');
+test('a host whose line keeps the hash of a robots file is asked only while the file is that one, read once a run before the first question', async () => {
+  const FILE = 'Sitemap: https://kept.example/sitemap.xml\n'; const row = { verdict: 'open', read: '2026-01-01', robots: robotsHash(FILE) };
+  const go = async (robots, text = '[a](https://kept.example/a) [b](https://kept.example/b) [c](https://open.example/c)', o = {}) => { const asked = []; const r = await checkListed([{ name: 'R.md', text }], { hosts: new Map([['kept.example', row], ['open.example', { verdict: 'open', read: '2026-01-01' }]]), retryMs: 0, fetchFn: async (u, init) => {
+    asked.push([String(u), init.redirect, init.headers['user-agent'] === USER_AGENT]); if (String(u).endsWith('/robots.txt')) return robots(); return o.answer ? o.answer(String(u)) : new Response('x'); } }); return { asked: asked.map(([u]) => u), manual: asked.every(([, r, a]) => r === 'manual' && a), r }; };
+  const ROBOTS = 'https://kept.example/robots.txt', NOTE = 'the robots file of this host is not the one it was read with, or did not answer';
+  const same = await go(() => new Response(FILE)); assert.deepEqual([same.asked, same.manual, same.r.notChecked, same.r.findings, same.r.fetched], [[ROBOTS, 'https://kept.example/a', 'https://kept.example/b', 'https://open.example/c'], true, [], [], 3]);
+  for (const [name, robots] of Object.entries({ longer: () => new Response(FILE + '\n'), 'a rule': () => new Response('User-agent: *\nDisallow: /\n'), empty: () => new Response(''), gone: () => new Response(FILE, { status: 404 }), moved: () => new Response(null, { status: 301, headers: { location: '/r.txt' } }), 'an error': () => new Response(FILE, { status: 503 }), 'no answer': () => { throw new TypeError('fetch failed'); },
+    'a body that breaks off': () => new Response(new ReadableStream({ pull(c) { c.error(new Error('cut')); } })), 'a body with no end': () => new Response(new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(65536)); } })) })) {
+    const x = await go(robots); assert.deepEqual([x.asked, x.r.findings, x.r.notChecked.map((n) => [n.what, n.why])], [[ROBOTS, 'https://open.example/c'], [], [['kept.example', NOTE], ['kept.example', NOTE]]], name);
+  }
+  // a redirect into the host meets the same question
+  const hop = await go(() => new Response('other'), '[c](https://open.example/c)', { answer: () => new Response(null, { status: 302, headers: { location: 'https://kept.example/a' } }) });
+  assert.deepEqual([hop.asked, hop.r.notChecked.map((n) => n.what)], [['https://open.example/c', ROBOTS], ['kept.example']]);
+});
+
 test('the list itself: every host is written as a URL parser writes it, with a known verdict and the day it was read; the REST API answers for github.com and for nothing else', () => {
   for (const [host, v] of LINK_HOSTS) {
     assert.equal(new URL(`https://${host}/`).host, host); assert.ok(VERDICTS.includes(v.verdict), host);
     assert.match(v.read, /^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/); assert.equal(new Date(v.read + 'T00:00:00Z').toISOString().slice(0, 10), v.read, host);
+    assert.ok(v.robots === undefined || (v.verdict === 'open' && /^[0-9a-f]{64}$/.test(v.robots)), host + ': the hash of a robots file, on an open line only');
   }
   assert.deepEqual([...LINK_HOSTS].filter(([, v]) => v.verdict === 'api').map(([h]) => h), ['github.com']);
+  assert.deepEqual([...LINK_HOSTS].filter(([, v]) => v.robots).map(([h]) => h), ['opensource.guide'], 'the one host that is open only while its robots file is the one that was read');
 });
 
 // The hosts a reading closed, by name: one word changed in the list would open one of them with every other row green. A host leaves this row only with the reading that opened it.
 test('the list holds each host that a reading closed as closed', () => {
-  for (const h of ['developers.cloudflare.com', 'docs.github.com', 'img.shields.io', 'www.bestpractices.dev']) assert.equal(LINK_HOSTS.get(h)?.verdict, 'closed', h);
+  for (const h of ['developers.cloudflare.com', 'docs.github.com', 'img.shields.io', 'www.bestpractices.dev', 'www.gitbook.com']) assert.equal(LINK_HOSTS.get(h)?.verdict, 'closed', h);
 });
 
 
@@ -750,6 +769,10 @@ test('extractLinks: an address inside the title of a link, a picture or a defini
     assert.deepEqual(urls(`[x](${A} ${t}) and [y](${N})`), [A, N], t); assert.deepEqual(urls(`![x](${A}  ${t} )\n${N}`), [A, N], t); assert.deepEqual(urls(`[r]: ${A} ${t}`), [A], t);
     assert.deepEqual(urls(`[x](<${A}> ${t}) and [y](${N})`), [A, N], t); assert.deepEqual(urls(`[r]: <${A}> ${t}`), [A], t);
   }
+  // a title belongs to a link or a picture that is one: behind a ] that closes nothing, an escaped bracket, a link around a link, or an address no link can have, its words are text
+  for (const t of [`](${A} "see ${N}")`, `a](<${A}> "see ${N}")`, `\\[x](${A} "see ${N}")`, `[x\\](${A} "see ${N}")`, `[x\\](<${A}> "see ${N}")`, `[x](${A}( "see ${N}")`, `[o [i](rel) o](${A} "see ${N}")`, `[o [i](rel) o](<${A}> "see ${N}")`, `([x] <${A}> "see ${N}")`]) assert.deepEqual(urls(t), [t.includes('( ') ? A + '(' : A, N], t);
+  // and these are links and pictures still
+  for (const t of [`[o ![i](rel) o](${A} "see ${N}")`, `![o [i](rel) o](${A} "see ${N}")`, `[i](rel) [x](${A} "see ${N}")`, `[o [i] o](${A} "see ${N}")`, `\\\\[x](${A} "see ${N}")`, `[x\\]](${A} "see ${N}")`, `[a [b](rel)] [x](${A} "see ${N}")`]) assert.deepEqual(urls(t), [A], t);
   // what is no title hides nothing
   assert.deepEqual(urls(`<${A}> "see ${N}"`), [A, N]); assert.deepEqual(urls(`as in (<${A}> "see ${N}")`), [A, N]);
   assert.deepEqual(urls(`[x](${A} "see ${N}" two)`), [A, N], 'words behind the title: no link, so its text is text'); assert.deepEqual(urls(`[r]: ${A} "see ${N}" two`), [A, N], 'the same behind a definition');

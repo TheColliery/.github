@@ -42,7 +42,7 @@ test('both workflows run the same engine over the front doors they name, on chan
   assert.ok(org.listed.includes('profile/README.md') && org.listed.includes('.github/SECURITY.md'), 'the org copy names the landing and the org-default community files');
 });
 
-// A pull request that adds a host to the list is checked with the list of the branch it goes into, so it cannot open a host for itself. The step is run here as the runner runs it.
+// A pull request that adds a host to the list is checked with the list of the branch it goes into, so it cannot open a host for itself; only while that branch holds no list yet is the pull request's own used. The step is run here as the runner runs it.
 test('on a pull request the step before the check puts the base branch\'s list in place, says so when the base has none, and refuses a commit that is no merge', (t) => {
   const steps = [WORKFLOW, 'templates/published-code/' + WORKFLOW].map((f) => /\n {6}- name: A pull request is checked with the list of its base\n(?: {8}#[^\n]*\n)* {8}if: github\.event_name == 'pull_request'\n {8}run: \|\n((?: {10}[^\n]*\n)+)/.exec(read(f)));
   assert.ok(steps[0] && steps[1], 'both workflows carry the step'); assert.equal(steps[0][1], steps[1][1]);

@@ -24,6 +24,7 @@
 // names the asked page (GitHub's /login?return_to=<the page>: a wall in front of the page, not a page that is gone).
 // Zero dependencies (Phoenix #2): global fetch. Requests run one at a time with a timeout each, and ONE retry after a pause when the answer was
 // no answer, a 5xx or a 408, so a weekly run never hammers a docs host. Every link is fetched once per run, however many lines name it.
+import { createHash } from 'node:crypto';
 import { LINK_HOSTS } from './link-hosts.mjs';
 
 export const MAX_HOPS = 5;
@@ -135,7 +136,7 @@ const maskCodeSpans = (line) => {
 };
 // A markdown link destination starting at the `]` at p: `(` and an http(s) address read to a space, a `>` or the parenthesis that closes the link; a `(` inside the address is matched by
 // its own `)` (CommonMark allows balanced parentheses), so `item(v2)` is not cut at its first `)`. An unbalanced `(` runs the address to the end of its line.
-const markdownDest = (line, p) => {
+const markdownDest = (line, p, opened) => {
   if (line[p + 1] !== '(') return null;
   const s = p + 2;
   const scheme = line.startsWith('https://', s) ? 8 : line.startsWith('http://', s) ? 7 : 0;
@@ -147,9 +148,10 @@ const markdownDest = (line, p) => {
     else if (line[e] === ')') { if (depth === 0) break; depth--; }
     e++;
   }
-  return { url: line.slice(s, e), end: titleEnd(line, e, ')') }; // an address that is only http:// or https:// is a link too, and a finding
+  return { url: line.slice(s, e), end: opened && depth === 0 ? titleEnd(line, e, ')') : e }; // an address that is only http:// or https:// is a link too, and a finding
 };
-// The title behind an address, in its three forms (CommonMark, link titles), from the white space before it: its text is no place for a link. Read within one line; one that is not closed is no title.
+// The title behind an address, in its three forms (CommonMark, link titles), from the white space before it: its text is no place for a link. Read within one line; one that is not closed is no title. Behind a `]` that closes no link of this
+// line (linkUrls) it is text, and an address in it a link: a link whose text began on the line before has the addresses of its title asked too, never the other way round.
 const TITLE = /[ \t]+(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\))[ \t]*/y;
 const titleEnd = (line, p, close) => { TITLE.lastIndex = p; const m = TITLE.exec(line); return m && (close ? line[TITLE.lastIndex] === close : TITLE.lastIndex === line.length) ? TITLE.lastIndex : p; };
 const HREF_DEST = /href=["'](https?:\/\/[^"']*)["']/y;
@@ -184,16 +186,24 @@ const escaped = (line, i) => { let n = 0; while (i - 1 - n >= 0 && line[i - 1 - 
 export function linkUrls(line, counter, images) {
   const urls = [];
   const brackets = []; // one entry per open [: does it open an image?
+  // a link holds no other link (CommonMark), so once one closes, every [ that is open around it opens none: those below `dead`. `opened` is the last ] that closes a link or an image.
+  let dead = 0, opened = -1;
   let skipAutolinkUntil = -1, bareUntil = -1;
   const address = DEFINITION.exec(line)?.[0].length ?? -1;
   let p = 0;
   while (p < line.length) {
     if (counter) counter.steps++;
     let hit = null;
-    if (line[p] === '[') brackets.push(p > 0 && line[p - 1] === '!' && !escaped(line, p - 1));
-    else if (line[p] === ']') {
-      const image = brackets.pop() === true;
-      const d = markdownDest(line, p);
+    if (line[p] === '[' && !escaped(line, p)) brackets.push(p > 0 && line[p - 1] === '!' && !escaped(line, p - 1));
+    if (line[p] === ']') {
+      let image = false;
+      if (brackets.length && !escaped(line, p)) {
+        image = brackets.pop();
+        const at = brackets.length;
+        if (image || at >= dead) opened = p;
+        dead = !image && line[p + 1] === '(' ? at : Math.min(dead, at);
+      }
+      const d = markdownDest(line, p, opened === p);
       if (d) hit = { url: d.url, end: d.end, image };
     } else if (p === address && /^https?:\/\//.test(line.slice(p, p + 8))) {
       let e = p;
@@ -210,7 +220,7 @@ export function linkUrls(line, counter, images) {
         const from = p + 1 + prefix;
         let e = from;
         while (e < line.length && !isStop(line[e])) { e++; if (counter) counter.steps++; }
-        if (line[e] === '>') hit = { url: line.slice(p + 1, e), end: p === address ? titleEnd(line, e + 1) : line.startsWith('](', p - 2) ? titleEnd(line, e + 1, ')') : e + 1 };
+        if (line[e] === '>') hit = { url: line.slice(p + 1, e), end: p === address ? titleEnd(line, e + 1) : opened === p - 2 && line[p - 1] === '(' ? titleEnd(line, e + 1, ')') : e + 1 };
         else skipAutolinkUntil = e;
       }
     }
@@ -224,6 +234,7 @@ const errorName = (e) => (e && (e.name === 'TimeoutError' ? 'timeout' : e.cause?
 const NOT_ASKED = {
   unread: 'this host has not been read',
   closed: 'this check does not ask this host',
+  robots: 'the robots file of this host is not the one it was read with, or did not answer',
   route: 'the REST API has no answer for this kind of page',
   refused: 'the REST API does not answer for this page (HTTP 403)',
   moved: 'the REST API names another address for this page (it has moved), and that one is not asked',
@@ -231,17 +242,33 @@ const NOT_ASKED = {
   pull: 'the REST API says this number is a pull request, not an issue',
 };
 
+const ROBOTS_MAX_BYTES = 524288; // RFC 9309 section 2.5 asks a reader to take at least 500 KiB
+/** Is the host's robots file, byte for byte, the one whose sha256 its line keeps? Read once a run (`cache`), before the first question; any answer but a whole 200 is a no. */
+const robotsSame = (fetchFn, host, sha256, timeoutMs, cache) => {
+  if (!cache.has(host)) cache.set(host, (async () => {
+    try {
+      const r = await fetchFn(`https://${host}/robots.txt`, { method: 'GET', redirect: 'manual', headers: { 'user-agent': USER_AGENT, accept: 'text/plain,*/*;q=0.8' }, signal: AbortSignal.timeout(timeoutMs) });
+      const hash = createHash('sha256'); let size = 0;
+      for await (const part of r.body ?? []) { size += part.length; if (r.status !== 200 || size > ROBOTS_MAX_BYTES) return false; hash.update(part); }
+      return r.status === 200 && hash.digest('hex') === sha256;
+    } catch { return false; }
+  })());
+  return cache.get(host);
+};
+
 /** Follow the chain by hand: { status, finalUrl, hops } or { status: 0, error, finalUrl } when nothing answered. Never throws.
  * A hop into a host on `skipHosts` (lower-case) is not fetched: the chain stops there with { skippedHost, finalUrl }, because the caller's skip list
  * names hosts this check must never ask, and a redirect is the asked server's choice, not the caller's. The same holds, at the first address and at every hop,
  * for `hosts`, the list of the hosts that were read: only an `open` or an `own` one is fetched, an `api` one ends the chain with { api: true, finalUrl }
- * for the caller to ask its REST API, and any other with { notAsked, finalUrl }, the reason in words. */
-export async function probe(fetchFn, url, { timeoutMs = DEFAULT_TIMEOUT_MS, maxHops = MAX_HOPS, skipHosts = [], hosts = LINK_HOSTS } = {}) {
+ * for the caller to ask its REST API, and any other with { notAsked, finalUrl }, the reason in words. An open host whose line keeps the hash of its robots file (`robots`) is asked only
+ * while that file is the same; `robots` here is the run's own memory of those answers. */
+export async function probe(fetchFn, url, { timeoutMs = DEFAULT_TIMEOUT_MS, maxHops = MAX_HOPS, skipHosts = [], hosts = LINK_HOSTS, robots = new Map() } = {}) {
   let u = url;
   for (let hops = 0; ; hops++) {
-    const verdict = hosts.get(new URL(u).host)?.verdict;
+    const { host } = new URL(u), row = hosts.get(host), verdict = row?.verdict;
     if (verdict === 'api') return { api: true, finalUrl: u, hops };
     if (verdict !== 'open' && verdict !== 'own') return { notAsked: verdict === 'closed' ? NOT_ASKED.closed : NOT_ASKED.unread, finalUrl: u, hops };
+    if (row.robots !== undefined && !await robotsSame(fetchFn, host, row.robots, timeoutMs, robots)) return { notAsked: NOT_ASKED.robots, finalUrl: u, hops };
     let r;
     try {
       r = await fetchFn(u, { method: 'GET', redirect: 'manual', headers: { 'user-agent': USER_AGENT, accept: 'text/html,*/*;q=0.8' }, signal: AbortSignal.timeout(timeoutMs) });
@@ -381,8 +408,9 @@ export async function checkFiles(files, { fetchFn = globalThis.fetch, timeoutMs 
   const findings = [];
   const warnings = [];
   const notChecked = [];
+  const robots = new Map(); // a host's robots file is read once a run
   const ask = async (href) => {
-    const r = await probe(fetchFn, href, { timeoutMs, maxHops, skipHosts, hosts });
+    const r = await probe(fetchFn, href, { timeoutMs, maxHops, skipHosts, hosts, robots });
     if (!r.api) return r;
     if (skipHosts.includes(API_HOSTNAME)) return { skippedHost: API_HOSTNAME, finalUrl: r.finalUrl, hops: r.hops };
     return { ...await viaApi(fetchFn, r.finalUrl, token, timeoutMs), hops: r.hops };
