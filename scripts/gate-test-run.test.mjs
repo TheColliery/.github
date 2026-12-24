@@ -617,6 +617,12 @@ test('a file that ran fewer tests than at its last green run, with the same byte
   assert.match(go('a b c').stderr, /ran 3 tests, and 4 at/, 'a green file of a failing run counts');
   fs.writeFileSync(path.join(dir, 'list.test.mjs'), `${text}// changed\n`);
   assert.equal(go('a').status, 0, 'other bytes, another count');
+  // a part of a test file that is shared out imports its tests: another branch changes them, and never a byte of the part
+  fs.writeFileSync(path.join(dir, 'list-2.test.mjs'), "await import('./list.test.mjs?part=2');\n");
+  assert.equal(go('a b', ['list-2.test.mjs']).status, 0);
+  assert.match(go('a', ['list-2.test.mjs']).stderr, /list-2\.test\.mjs ran 1 tests, and 2 at/);
+  fs.writeFileSync(path.join(dir, 'list.test.mjs'), `${text}// changed again\n`);
+  assert.equal(go('a', ['list-2.test.mjs']).status, 0, 'the tests it imports have other bytes, so another count');
   fs.writeFileSync(kept, '{"list.test.mjs":');
   assert.equal(go('a').status, 0, 'a list that cannot be read is no list');
   fs.writeFileSync(kept, 'null');

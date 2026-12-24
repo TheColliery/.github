@@ -35,7 +35,7 @@
 //    the gate red there. A file whose tests are all `todo` passes: they are not skipped.
 //  - A reason at each skipped test. NOT SEEN: one in the part of a report past HELD_MAX (4 MiB) that was written out already and is not held.
 //  - No fewer tests than at its last green run here with the same bytes. NOT SEEN: a fall in CI, where a fresh clone has no list to compare with; a fall that comes with a
-//    change of the test file's own bytes; a test that turns from run to skipped with a reason, because the count is of all its tests, the skipped among them. Two runs that end
+//    change of the bytes of the test file or of a test file it imports; a test that turns from run to skipped with a reason, because the count is of all its tests, the skipped among them. Two runs that end
 //    together each write the list from their own reading: the later one stands, and the new counts of the other are lost until the next green run (never a false finding).
 // Report a problem: TheColliery/.github issues. Zero dependencies: node builtins and this repository's own canon.
 import { createHash } from 'node:crypto';
@@ -105,6 +105,13 @@ const totalBlock = (total, ms) => `${COUNTS.map((k, i) => `${total.mark} ${k} ${
 
 // How many tests each file ran at its last green run here, with its bytes then: { <file>: [<sha256>, <count>] } beside the log. A file that ends early, or whose tests
 // are made from a list that lost an entry, still ends green. Same bytes and fewer tests is a finding, and the count of before stays. True when a file fell short.
+// The bytes are the file's own and those of each test file it names by a relative path: a part of a test file that is shared out holds no test itself.
+const bytesOf = (file) => {
+  const own = fs.readFileSync(file);
+  const all = createHash('sha256').update(own);
+  for (const [, to] of String(own).matchAll(/['"](\.{1,2}\/[^'"?]+\.test\.mjs)/g)) { try { all.update(fs.readFileSync(path.resolve(path.dirname(file), to))); } catch { /* a name in a string, no file */ } }
+  return all.digest('hex');
+};
 function fellShort(counts, bytes, log, emit) {
   if (!log) return false;
   const at = path.join(path.dirname(log), 'tests-counted');
@@ -255,7 +262,7 @@ async function main(args) {
   for (const f of args) if (!fs.existsSync(f)) { console.error(`gate-test-run: missing test file: ${f}`); return 1; }
 
   const owed = owedTests('.', args); // asked by a hook: what passed here before, over the same bytes, is left out
-  const bytes = new Map(owed.run.map((f) => [f, createHash('sha256').update(fs.readFileSync(f)).digest('hex')]));
+  const bytes = new Map(owed.run.map((f) => [f, bytesOf(f)]));
   const log = logPath();
   // Each run writes its OWN temporary log, created exclusively and owner-only, and publishes it over the kept log only when it fails, so two hook runs
   // beside each other never share a file: a green run's cleanup cannot delete a failing run's log (UMB3-032, the rename is the node/runtime.md section 5 shape).
