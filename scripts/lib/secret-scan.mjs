@@ -36,7 +36,7 @@
 // single-case `sk-` body (that pattern requires mixed case), and
 // these forms inside a named container: a GnuPG private key with a line
 // break after its first token, an encrypted PKCS#8 key under a PBES1 scheme, a JWK whose `"k"` is shorter than 22 characters, whose `"k"`
-// was added without its `"kty"` in one hunk of a patch that is read without its repository, a `"d"` in a JSON object seen whole when neither that object nor one around it holds a sign of a JWK (JWK MEMBER, below), or whose `"d"` or `"k"` value was pushed without its name in one hunk (the tree scan finds both), a WireGuard
+// was added without its `"kty"` in one hunk of a patch that is read without its repository, a `"d"` in a JSON object seen whole when neither that object nor one around it holds a sign of a JWK (JWK MEMBER, below), or whose `"d"` or `"k"` value was pushed without its name in one hunk, or a symmetric key that came before its `"kty"`, in an earlier commit, or that is replaced alone in UTF-16 or UTF-32 text (the tree scan finds each of them), a WireGuard
 // `PresharedKey`, and a Cloudflare token made before its prefixed format; a `password` written in .netrc syntax (no `=` or `:`) in a file not
 // named `.netrc` or `_netrc` (in prose the same words are English, so the rule reads only those files), or, in such a file, a password that is wholly
 // of a reference's shape (`$NAME` in capitals, `${...}`, `{{...}}`, `%NAME%`, `<...>`, `[...]`), one on the line after its keyword when the password is itself a .netrc keyword, or, in a pushed range, one whose
@@ -703,7 +703,7 @@ function markerBodies(lines, found, raw) {
 // And in an object with no `kty` at all, another member speaks
 // only in its common spellings: a short name (`x`) in single quotes, in brackets or with no colon says nothing, and neither, inside a string's text, does a
 // name in brackets or in double quotes, or a spread with a space behind it. A real key holds its `kty` (RFC 7517).
-const JWK_NAME = /"(?:\\?[dk]|\\(?:u00|u\{0{0,4}|x)6[4bB]\}?)"[ \t]*(?::|$)/; // "d" or "k" in every spelling the reader decodes: without one there is nothing to judge
+const JWK_NAME = /"(?:\\?[dk]|\\(?:u00|u\{0{0,4}|x)6[4bB]\}?)"[ \t]*(?::|\r?$)/; // "d" or "k" in every spelling the reader decodes: without one there is nothing to judge
 const JWK_TOKEN = /"([^"\\]*(?:\\.[^"\\]*)*)"?|\w+|\\u(?:[0-9a-fA-F]{4}|\{[0-9a-fA-F]+\})|\.{3}|\*\*|[^\s\w]/g;
 const JWK_SIGN = new Set(['crv', 'dp', 'dq', 'qi']);
 const JWK_LETTER = new Set(['x', 'y', 'n', 'e', 'p', 'q']); // everyday words, so only as a name

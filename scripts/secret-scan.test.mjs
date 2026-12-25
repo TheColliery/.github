@@ -2555,6 +2555,7 @@ test('a "k" that is pushed without its type is read in its whole committed file,
     above: ['{\n  "kty": "oct",\n' + old + ',\n  "alg": "HS256"\n}\n', '{\n  "kty": "oct",\n' + k + ',\n  "alg": "HS256"\n}\n', ['jwk-private-key 3']],
     below: ['{\n' + old + ',\n  "kty": "oct"\n}\n', '{\n' + k + ',\n  "kty": "oct"\n}\n', ['jwk-private-key 2']],
     next: ['{\n  "kty": "oct",\n' + old + '\n}\n', '{\n  "kty": "oct",\n' + name + v + '\n}\n', ['jwk-private-key 4']], // its value on the line after its name
+    crlf: ['{\r\n  "kty": "oct",\r\n  "k": "changeme"\r\n}\r\n', '{\r\n  "kty": "oct",\r\n  "k"\r\n  : ' + v + '\r\n}\r\n', ['jwk-private-key 4']], // its name at the end of a line that ends in CR LF
     public: ['{\n  "kty": "EC",\n' + old + '\n}\n', '{\n  "kty": "EC",\n' + k + '\n}\n', []],
     whole: ['{\n  "a": 1\n}\n', '{\n  "kty": "oct",\n' + k + '\n}\n', ['jwk-private-key 3']], // the hunk holds the whole object, and the key is told once
     beside: ['{\n  "kty": "oct",\n' + k + '\n}\n{\n}\n', '{\n  "kty": "oct",\n' + k + '\n}\n{\n' + old + '\n}\n', []], // the key itself did not change
