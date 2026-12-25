@@ -36,7 +36,7 @@
 // single-case `sk-` body (that pattern requires mixed case), and
 // these forms inside a named container: a GnuPG private key with a line
 // break after its first token, an encrypted PKCS#8 key under a PBES1 scheme, a JWK whose `"k"` is shorter than 22 characters, whose `"k"`
-// was pushed without its `"kty"` in one hunk, a `"d"` in a JSON object seen whole when neither that object nor one around it holds a sign of a JWK (JWK MEMBER, below), or whose `"d"` or `"k"` value was pushed without its name in one hunk (the tree scan finds both), a WireGuard
+// was added without its `"kty"` in one hunk of a patch that is read without its repository, a `"d"` in a JSON object seen whole when neither that object nor one around it holds a sign of a JWK (JWK MEMBER, below), or whose `"d"` or `"k"` value was pushed without its name in one hunk (the tree scan finds both), a WireGuard
 // `PresharedKey`, and a Cloudflare token made before its prefixed format; a `password` written in .netrc syntax (no `=` or `:`) in a file not
 // named `.netrc` or `_netrc` (in prose the same words are English, so the rule reads only those files), or, in such a file, a password that is wholly
 // of a reference's shape (`$NAME` in capitals, `${...}`, `{{...}}`, `%NAME%`, `<...>`, `[...]`), one on the line after its keyword when the password is itself a .netrc keyword, or, in a pushed range, one whose
@@ -1664,15 +1664,22 @@ export function keyContainerAt(prefix) {
 // and the caller's explicit choice (e.g. a path it knows is a genuine binary). A skip decided by a NAME alone is a hole: a text file
 // named like a binary carries its secrets past the scan. Decide "binary" from the content, with looksBinary above.
 // A patch held as BYTES (the caller's git(args, { buffer: true }) returned a Buffer) is also read as wide text, hunk by hunk; a patch held as a
-// string is read as it always was. opts.bomOf(commit, file) gives a file's committed mark ({ kinds } or { tooLarge }, each with `containers`, the key containers of the whole committed file; scanPushed supplies it). opts.treeHits(commit, file) gives scanBytes of the whole committed file, for markerFingerprints. The wide reading adds only a key (by commit, file, pattern and fingerprint) the UTF-8 reading did not find.
+// string is read as it always was. opts.bomOf(commit, file) gives a file's committed mark ({ kinds } or { tooLarge }, each with `containers`, the key containers of the whole committed file; scanPushed supplies it). opts.treeHits(commit, file) gives scanBytes of the whole committed file, for markerFingerprints and for the members of a JWK. The wide reading adds only a key (by commit, file, pattern and fingerprint) the UTF-8 reading did not find.
 export function scanPatch(patch, opts = {}) {
-  const read = (nulDrop) => (text) => scanPatchText(text, opts, nulDrop);
+  const named = [];
+  const read = (nulDrop) => (text) => scanPatchText(text, opts, nulDrop, named);
   const byBytes = Buffer.isBuffer(patch);
   const hits = (byBytes ? readKeepingBytes(patch, read('stray')) : read(true)(String(patch))).map(({ value, ...h }) => ({ ...h, fp: fingerprint(h.file, h.pattern, value) }));
   markerFingerprints(hits, opts.treeHits);
-  if (!byBytes) return hits;
   const key = (h) => `${h.commit} ${h.file} ${h.pattern} ${h.fp}`;
   const seen = new Set(hits.map(key));
+  // A JWK member is judged by its object, and a hunk holds only the lines that changed: a "k" that is replaced alone stands without its "kty". So a hunk that
+  // adds a member's name is read in the whole committed file too, and takes that file's hits on the hunk's own lines, with the tree's fingerprint.
+  if (typeof opts.treeHits === 'function') for (const { commit, file, from, to } of named) for (const t of opts.treeHits(commit, file)) {
+    const h = { commit, file, line: t.line, pattern: t.pattern, fp: t.fp };
+    if (t.pattern === 'jwk-private-key' && t.line >= from && t.line < to && !seen.has(key(h))) { seen.add(key(h)); hits.push(h); }
+  }
+  if (!byBytes) return hits;
   const wide = scanPatchWide(patch, opts);
   markerFingerprints(wide, opts.treeHits);
   for (const h of wide) if (!seen.has(key(h))) { seen.add(key(h)); hits.push(h); }
@@ -1701,7 +1708,9 @@ function markerFingerprints(hits, treeHits) {
 // nulDrop: the NUL-removed second reading of each added line; on for a patch held as a string (its bytes are gone, so the wide-text rule cannot
 // run), 'stray' for the UTF-8 reading of a patch held as bytes (scanPatchWide runs it whole on the hunks the rule reads as wide text). Its hits still hold
 // their values: scanPatch, its one caller, turns each into a fingerprint.
-function scanPatchText(patch, opts, nulDrop) {
+// It takes no line that did not change: the patch is a --unified=0 stream (scanPatch's contract), and one with context lines loses them here. named: gets each
+// hunk that adds a line with the name of a JWK member, { commit, file, from, to }, its lines from `from` to before `to`.
+function scanPatchText(patch, opts, nulDrop, named) {
   const skip = typeof opts.skipFile === 'function' ? opts.skipFile : null;
   const hits = [];
   // inHeader: a `+++ ` line is a file header only between `diff --git` and the first `@@`. Inside
@@ -1710,6 +1719,7 @@ function scanPatchText(patch, opts, nulDrop) {
   let commit = '', file = null, start = 0, inHeader = false, run = [];
   const flush = () => {
     if (run.length) for (const h of readText(run, file, nulDrop)) hits.push({ commit, file, line: start + h.i, pattern: h.pattern, value: h.value });
+    if (run.some((l) => JWK_NAME.test(l))) named.push({ commit, file, from: start, to: start + run.length });
     run = [];
   };
   for (const raw of patch.split('\n')) {
@@ -1866,7 +1876,7 @@ export function scanPushed(stdinText, git, opts = {}) {
     for (let i = head.indexOf(0x0a); i >= 0; i = head.indexOf(0x0a, i + 1)) breaks.push(i);
     return { kinds, containers, lineOf: decodedLineMap(head, breaks, { width: kinds[0] === 'utf32' ? 4 : 2, offset: 0, le: head[0] === 0xff }) };
   };
-  // The whole committed file's own hits, for markerFingerprints: one git call per file that holds a marker hit.
+  // The whole committed file's own hits, for markerFingerprints and for the members of a JWK: one git call per file that holds a marker hit or adds a line with a member's name.
   const trees = new Map();
   const treeHits = (commit, file) => {
     const spec = `${commit}:${file}`;

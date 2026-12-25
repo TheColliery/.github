@@ -2549,6 +2549,31 @@ test('the words of an inner object count for the object around it, unless that o
   for (const text of [`{"kty": "EC", ${k}, "in": ${note}}`, `{${k}, "in": ${note}}`, `{"kty": T, ${k}, "in": {"kty": "EC"}}`]) assert.deepStrictEqual(both(text), [[], []], text.replace(v, 'v'));
 });
 
+test('a "k" that is pushed without its type is read in its whole committed file, with the fingerprint of the tree scan', () => {
+  const v = '"' + pickFrom(B64URL_ALPHA, 43) + '"', k = `  "k": ${v}`, old = '  "k": "changeme"', name = '  "k":\n    ';
+  const cases = {
+    above: ['{\n  "kty": "oct",\n' + old + ',\n  "alg": "HS256"\n}\n', '{\n  "kty": "oct",\n' + k + ',\n  "alg": "HS256"\n}\n', ['jwk-private-key 3']],
+    below: ['{\n' + old + ',\n  "kty": "oct"\n}\n', '{\n' + k + ',\n  "kty": "oct"\n}\n', ['jwk-private-key 2']],
+    next: ['{\n  "kty": "oct",\n' + old + '\n}\n', '{\n  "kty": "oct",\n' + name + v + '\n}\n', ['jwk-private-key 4']], // its value on the line after its name
+    public: ['{\n  "kty": "EC",\n' + old + '\n}\n', '{\n  "kty": "EC",\n' + k + '\n}\n', []],
+    whole: ['{\n  "a": 1\n}\n', '{\n  "kty": "oct",\n' + k + '\n}\n', ['jwk-private-key 3']], // the hunk holds the whole object, and the key is told once
+    beside: ['{\n  "kty": "oct",\n' + k + '\n}\n{\n}\n', '{\n  "kty": "oct",\n' + k + '\n}\n{\n' + old + '\n}\n', []], // the key itself did not change
+  };
+  inTemp((root) => {
+    const d = repoIn(root, 'alone'), files = (n) => Object.fromEntries(Object.entries(cases).map(([f, c]) => [f + '.json', c[n]]));
+    const base = commitIn(d, files(0), 'before'), top = commitIn(d, files(1), 'after');
+    const { hits } = scanPushed(refLine(top, base), gitBytesAt(d), { remote: null });
+    for (const [f, [, text, want]] of Object.entries(cases)) {
+      const mine = hits.filter((h) => h.file === f + '.json');
+      assert.deepStrictEqual(mine.map((h) => `${h.pattern} ${h.line}`), want, f);
+      assert.deepStrictEqual(mine.map((h) => h.fp), want.length ? scanText(text, f + '.json').map((h) => h.fp) : [], f + ': one acknowledgement clears both');
+    }
+    // only a key object's hits are taken from the file: a password under a keyword line that did not change stays with the tree scan, as the limits at the top say
+    const word = 'machine h login u ' + NETRC_KEY + '\n', net = commitIn(d, { '.netrc': word + '  changeme\n' }, 'the word'), next = commitIn(d, { '.netrc': word + '  ' + pickFrom(B64URL_ALPHA, 24) + '\n# "k":\n' }, 'the value');
+    assert.deepStrictEqual(scanPushed(refLine(next, net), gitBytesAt(d), { remote: null }).hits, []);
+  });
+});
+
 test('a "d" in an object with no "kty" is a private key when another JWK member or a spread stands in that object, or a sign of a JWK around it', () => {
   const v = (n) => pickFrom(B64URL_ALPHA, n), d = '"d": "' + v(43) + '"', E = String.fromCharCode(92);
   const both = (text) => [scanText(text, 'a.json'), scanPatch(added('a.json', 1, ...text.split('\n')))].map((hits) => hits.map((h) => h.pattern));
