@@ -299,7 +299,8 @@ const NAME = String.raw`(?:secret|token|passw(?:or)?d|passwd|pwd|credential|api[
 //    once per character for the whole line to stay linear. The residues: a key inside a
 //    secret-named value that fails on content is reported only if the whole value passes; and a
 //    secret name glued onto the end of the preceding value, with no whitespace, quote, `,` `;`
-//    `)` or `&` between, is read as part of that value, so the key after it is missed. Against
+//    `)` or `&` between, is read as part of that value, so a key right behind it, with no space,
+//    is judged only as part of that value (behind a space or a quote it is found: lastName). Against
 //    the previous single-regex version, fewer glued keys are missed overall, but some it found
 //    are now missed, because this walk reaches the class from more places.
 // A single regex with NAME between two name-character runs backtracks through both runs at every
@@ -316,6 +317,18 @@ const VALUE_END = new RegExp(String.raw`[\s"'\x60,;)&]|<\/[A-Za-z][\w.:-]*>(?=$|
 // tags at most are read, so a line of many costs a constant a value.
 const TAGS_BEHIND = /(?:<\/[A-Za-z][\w.:-]*>){1,4}/y;
 const TAGGED_MIN_LENGTH = 8; // a shorter one is a version or a word in a table cell (`token=v1</td>`)
+// A VALUE NEVER KEEPS THE NAME OF THE ASSIGNMENT BEHIND IT. An operator crosses the space after an empty secret (`token= production_password: <key>`), so the next name reads as
+// the value; a value can also end in one (`token=https://h/start?password= <key>`). Where a judged run ends in a name with its operator, or in one with the operator behind it,
+// the walk goes on from that name, so what follows is judged under it. Only the last name is read again, once a run, so the line stays linear.
+const NAME_CHAR = /[A-Za-z0-9_.-]/;
+const NAME_AT = /[A-Za-z0-9_.-]+["'\x60]?\s*(?::=|=>|[:=])/y;
+function lastName(line, start, end) {
+  let p = end;
+  while (p > start && end - p < 2 && /[:=>]/.test(line[p - 1])) p--;
+  while (p > start && NAME_CHAR.test(line[p - 1])) p--;
+  NAME_AT.lastIndex = p;
+  return NAME_AT.test(line) ? p : end;
+}
 function strongWithTags(line, start, end) {
   TAGS_BEHIND.lastIndex = end;
   if (!TAGS_BEHIND.test(line)) return false;
@@ -507,11 +520,15 @@ function genericValues(line) {
   };
   const walk = (re, atStart) => {
     runEnd = -1;
+    let back = -1; // the name the walk went back to (lastName): where the value under it is no hit, a key inside that value is still looked for
     const judgedTo = [-1, -1]; // under auth, under an account id: the end of the last run judged. Each judges a run once, so a line of them stays linear
     for (let m = re.exec(line); m; m = re.exec(line)) {
       const name = m[1] ?? m[2];
       const start = re.lastIndex;
-      if (namesSecret(name, atStart ? 0 : m.index)) { const end = judge(name, start); if (end >= 0) re.lastIndex = end; }
+      if (namesSecret(name, atStart ? 0 : m.index)) {
+        const hits = out.length, end = judge(name, start);
+        if (end >= 0 && !(m.index === back && out.length === hits)) { back = lastName(line, start, end); re.lastIndex = back; }
+      }
       else {
         const kind = namesAuth(name) ? 0 : holdsAccountId(line, start, name) ? 1 : -1;
         if (kind >= 0 && endOf(start) > judgedTo[kind]) judgedTo[kind] = Math.max(judgedTo[kind], judge(name, start));

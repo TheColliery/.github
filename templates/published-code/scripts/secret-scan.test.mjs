@@ -2292,6 +2292,20 @@ test('a value under a name with auth as a segment, or an account id, is read as 
   assert.deepStrictEqual(scanLine(a + '="' + url + 'tok' + `en=${key}"`), [...one, ...one], 'the address and the value in it');
 });
 
+// The value behind an empty secret on the same line: the operator crosses the space, so the next name reads as the value of the one before it.
+test('an empty secret does not hide the assignment behind it, whatever name leads the line; the name itself is no value', () => {
+  const key = mixed(24), one = ['generic-high-entropy-assignment'], a = 'au' + 'th', tok = 'tok' + 'en', pw = 'production_database_pass' + 'word', sec = 'AZURE_STORAGE_CLIENT_SEC' + 'RET', print = fingerprint('a.py', one[0], key);
+  for (const line of [
+    `${a}=https://a.example/start?${tok}= ${pw}: ${key}`, `${a}: https://a.example/start?${tok}=  ${sec}="${key}"`, `account_id=${hexOf(32)}:${tok}= ${pw}: ${key}`,
+    `${tok}= ${pw}: ${key}`, `url=https://a.example/start?${tok}= ${pw}: ${key}`, `${a}=(${tok}= ${pw}: ${key})`, `${tok}: "${pw}" : "${key}"`,
+    `${tok}=https://a.example/start?${pw}= ${key}`, `${tok}=${mixed(30)}/${pw}=> ${key}`, `${tok}= spring.datasource-pass` + `word := ${key}`,
+    `${tok}=${mixed(24)}?${pw}="${'a'.repeat(60)}#api_k` + `ey:${key}"`, // a value that is no hit under the name behind the first one is still walked inside
+    `${tok}= ${pw}:service-account-private-k` + `ey:${sec}= ${key}`, `${tok}= aws_s3_b7_prod_x9_sec` + `ret_q4_k2: ${key}`,
+  ]) assert.ok(scanText(line, 'a.py').some((h) => h.fp === print), line.replace(key, '...'));
+  assert.deepStrictEqual(scanLine(`${tok}=${pw}:${key}`), one, 'one run that holds more than names is one value');
+  for (const line of [`${tok}= production_database_username: ${key}`, `${tok}= ${pw}:`, `${tok}= ${pw}: changeme`, `${tok}=${'name-with-no-digit-in-it:'.repeat(6)}`]) assert.deepStrictEqual(scanLine(line), [], line.replace(key, '...'));
+});
+
 const added = (file, start, ...lines) => ['\0COMMIT ' + 'c'.repeat(40), `diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, `@@ -0,0 +${start},${lines.length} @@`, ...lines.map((l) => '+' + l), ''].join('\n');
 
 test('a secret set by a command that takes a name and a value as two words is found, whatever its shell; another name, a reference or prose is not', () => {
