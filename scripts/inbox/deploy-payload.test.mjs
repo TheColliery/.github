@@ -111,6 +111,14 @@ test('the Worker gets the five named bindings, a public workers.dev route, the s
   assert.deepStrictEqual(out.crons, ['41 * * * *']);
 });
 
+test('a deploy keeps the Worker\'s own log lines and leaves no record of a request with the platform, on a first deploy, a redeploy and a rotation', async () => {
+  for (const [args, existing] of [[{}, undefined], [{}, ['STATE', 'WEBHOOK_SECRET']], [{ rotate: true }, ['STATE', 'WEBHOOK_SECRET']]]) {
+    const fake = fakeCloudflare(existing ? { existing } : {});
+    await runPayload(buildPayload({ files: FILES, ...ARGS, ...args }), fake);
+    assert.deepStrictEqual((await metadataOf(fake.calls)).observability, { enabled: true, logs: { enabled: true, invocation_logs: false } });
+  }
+});
+
 test('an unreachable probe is recorded, not thrown', async () => {
   const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fakeCloudflare(), async () => { throw new Error('blocked'); });
   assert.match(out.probe.getStatus, /^unreachable: blocked/);

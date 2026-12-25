@@ -65,7 +65,7 @@ export function buildPayload({ files, name, from, org, to = null, cron = '41 * *
       { type: 'plain_text', name: 'ORG', text: ${JSON.stringify(org)} },
       secretBinding,
     ],
-    observability: { enabled: true },
+    observability: { enabled: true, logs: { enabled: true, invocation_logs: false } }, // the Worker's own log lines stay, the platform's record of each request is off, as in the watcher and the mirror
   }, texts);
   out.secret = drawn ? { mode: 'generated', kvKey: KEY, ttlSeconds: ${SECRET_TTL}, kvWritten: false } : { mode: 'kept', kvKey: null, ttlSeconds: null };
   if (!out.upload.ok) {
