@@ -24,6 +24,7 @@
 // names the asked page (GitHub's /login?return_to=<the page>: a wall in front of the page, not a page that is gone).
 // Zero dependencies (Phoenix #2): global fetch. Requests run one at a time with a timeout each, and ONE retry after a pause when the answer was
 // no answer, a 5xx or a 408, so a weekly run never hammers a docs host. Every link is fetched once per run, however many lines name it.
+import { createHash } from 'node:crypto';
 import { LINK_HOSTS } from './link-hosts.mjs';
 
 export const MAX_HOPS = 5;
@@ -96,18 +97,19 @@ export function proseLines(text) {
   return out;
 }
 
+const nameOf = (s) => s.trim().replace(/\s+/g, ' ').toLowerCase(); // a reference's name, as it is compared
 /** The outward links of a markdown text: [{ url, line, lineText }], fenced blocks and inline code spans skipped, fragments kept on `url` for the report.
  * `counter`, when given, receives `steps`: one per position the reader visits and one per character an autolink run reads (the work, not a clock). */
 export function extractLinks(text, counter) {
   const out = [];
   const prose = proseLines(text), uses = new Map(); // a reference's name -> is every use of it a picture?
-  const nameOf = (s) => s.trim().replace(/\s+/g, ' ').toLowerCase();
-  for (const { line } of prose) for (const m of line.matchAll(/(!?)\[([^[\]]*)\](?:\[([^[\]]*)\])?(?![(:])/g)) { const k = nameOf(m[3] || m[2]); uses.set(k, m[1] === '!' && uses.get(k) !== false); }
+  for (const { line } of prose) for (const m of line.matchAll(/(!?)\[([^[\]]*)\](?:\[([^[\]]*)\])?(?![(:])/g)) { const k = nameOf(m[3] || m[2]); uses.set(k, m[1] === '!' && !escaped(line, m.index) && uses.get(k) !== false); }
+  const defined = new Set(prose.flatMap(({ line }) => { const d = DEFINITION.exec(line); return d ? [nameOf(d[1])] : []; }));
   for (const { raw, line, n } of prose) {
     // a markdown link or image destination, an autolink, an HTML href, and an address with no mark around it (a reference definition's among them)
     const images = [];
     const def = DEFINITION.exec(line);
-    linkUrls(line, counter, images).forEach((url, k) => out.push({ url, line: n, lineText: raw, image: images[k] || (k === 0 && def !== null && uses.get(nameOf(def[1])) === true) }));
+    linkUrls(line, counter, images, defined).forEach((url, k) => out.push({ url, line: n, lineText: raw, image: images[k] || (k === 0 && def !== null && uses.get(nameOf(def[1])) === true) }));
   }
   return out;
 }
@@ -135,7 +137,7 @@ const maskCodeSpans = (line) => {
 };
 // A markdown link destination starting at the `]` at p: `(` and an http(s) address read to a space, a `>` or the parenthesis that closes the link; a `(` inside the address is matched by
 // its own `)` (CommonMark allows balanced parentheses), so `item(v2)` is not cut at its first `)`. An unbalanced `(` runs the address to the end of its line.
-const markdownDest = (line, p) => {
+const markdownDest = (line, p, opened) => {
   if (line[p + 1] !== '(') return null;
   const s = p + 2;
   const scheme = line.startsWith('https://', s) ? 8 : line.startsWith('http://', s) ? 7 : 0;
@@ -147,8 +149,12 @@ const markdownDest = (line, p) => {
     else if (line[e] === ')') { if (depth === 0) break; depth--; }
     e++;
   }
-  return { url: line.slice(s, e), end: e }; // an address that is only http:// or https:// is a link too, and a finding
+  return { url: line.slice(s, e), end: opened && depth === 0 ? titleEnd(line, e, ')') : e }; // an address that is only http:// or https:// is a link too, and a finding
 };
+// The title behind an address, in its three forms (CommonMark, link titles), from the white space before it: its text is no place for a link. Read within one line; one that is not closed is no title. Behind a `]` that closes no link of this
+// line (linkUrls) it is text, and an address in it a link: a link whose text began on the line before has the addresses of its title asked too, never the other way round.
+const TITLE = /[ \t]+(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\))[ \t]*/y;
+const titleEnd = (line, p, close) => { TITLE.lastIndex = p; const m = TITLE.exec(line); return m && (close ? line[TITLE.lastIndex] === close : TITLE.lastIndex === line.length) ? TITLE.lastIndex : p; };
 const HREF_DEST = /href=["'](https?:\/\/[^"']*)["']/y;
 // An address with no mark around it is a link too on GitHub: at the start of a line, or after a white space or one of `*_~(`, up to a white space or a `<`, without the punctuation that ends
 // the sentence, a closing parenthesis it did not open, or an entity at its end (GFM, extended autolinks). A reference definition's address is one of these.
@@ -169,6 +175,8 @@ const bareAddress = (line, p, counter) => {
 };
 // `[name]: ` at the start of a line: what follows, up to a white space, is the address of a reference, as written
 const DEFINITION = /^(?: {0,4}>)* {0,4}\[(?!\^)((?:[^\]\\]|\\.)+)\]:[ \t]*/;
+// The label behind a reference's text, `[name]` or `[]`
+const LABEL = /\[((?:[^[\]\\]|\\.)*)\]/y;
 const isStop = (c) => c === undefined || c === '>' || /\s/.test(c);
 // CommonMark reads a character after an ODD run of backslashes as text, so `\![x](u)` is a bang and a link, and
 // `\\![x](u)` is a backslash and an image. The backslash is built from its code point, so no tool on the way can halve it.
@@ -177,25 +185,39 @@ const escaped = (line, i) => { let n = 0; while (i - 1 - n >= 0 && line[i - 1 - 
 
 /** The URLs of one line, in its four shapes, read left to right in one pass; a failed autolink run is skipped, because a < inside it stops at the same character.
  * `images`, when given, receives one boolean per URL: true for a markdown IMAGE destination (`![alt](url)`), whose [ follows a ! (a badge wrapped in a
- * link gives its image first, then the link). */
-export function linkUrls(line, counter, images) {
+ * link gives its image first, then the link). `defined` holds the names the page defines: a reference to one is a link, and so none stands around it. */
+export function linkUrls(line, counter, images, defined = new Set()) {
   const urls = [];
   const brackets = []; // one entry per open [: does it open an image?
+  // a link holds no other link (CommonMark), so once one closes, every [ that is open around it opens none: those below `dead`. `opened` is the last ] that closes a link or an image.
+  let dead = 0, opened = -1, bracket = -1; // `bracket`: the last [ or ] read
   let skipAutolinkUntil = -1, bareUntil = -1;
   const address = DEFINITION.exec(line)?.[0].length ?? -1;
   let p = 0;
   while (p < line.length) {
     if (counter) counter.steps++;
     let hit = null;
-    if (line[p] === '[') brackets.push(p > 0 && line[p - 1] === '!' && !escaped(line, p - 1));
-    else if (line[p] === ']') {
-      const image = brackets.pop() === true;
-      const d = markdownDest(line, p);
+    if (line[p] === '[' && !escaped(line, p)) { brackets.push(p > 0 && line[p - 1] === '!' && !escaped(line, p - 1)); bracket = p; }
+    if (line[p] === ']') {
+      let image = false;
+      if (brackets.length && !escaped(line, p)) {
+        image = brackets.pop();
+        const at = brackets.length;
+        if (image || at >= dead) opened = p;
+        dead = !image && line[p + 1] === '(' ? at : Math.min(dead, at);
+        const own = line[bracket] === '[' ? line.slice(bracket + 1, p) : ''; // a text with a bracket in it is no name
+        if (counter) counter.steps += own.length;
+        bracket = p;
+        LABEL.lastIndex = p + 1;
+        const label = LABEL.exec(line);
+        if (defined.has(nameOf(label && label[1].trim() ? label[1] : own))) { if (!image) dead = at; if (label) { p = LABEL.lastIndex; continue; } }
+      }
+      const d = markdownDest(line, p, opened === p);
       if (d) hit = { url: d.url, end: d.end, image };
     } else if (p === address && /^https?:\/\//.test(line.slice(p, p + 8))) {
       let e = p;
       while (e < line.length && !/\s/.test(line[e])) e++;
-      hit = { url: line.slice(p, e), end: e };
+      hit = { url: line.slice(p, e), end: titleEnd(line, e) };
     } else if (line[p] === 'h') {
       HREF_DEST.lastIndex = p;
       const m = HREF_DEST.exec(line);
@@ -207,7 +229,7 @@ export function linkUrls(line, counter, images) {
         const from = p + 1 + prefix;
         let e = from;
         while (e < line.length && !isStop(line[e])) { e++; if (counter) counter.steps++; }
-        if (line[e] === '>') hit = { url: line.slice(p + 1, e), end: e + 1 };
+        if (line[e] === '>') hit = { url: line.slice(p + 1, e), end: p === address ? titleEnd(line, e + 1) : opened === p - 2 && line[p - 1] === '(' ? titleEnd(line, e + 1, ')') : e + 1 };
         else skipAutolinkUntil = e;
       }
     }
@@ -221,21 +243,41 @@ const errorName = (e) => (e && (e.name === 'TimeoutError' ? 'timeout' : e.cause?
 const NOT_ASKED = {
   unread: 'this host has not been read',
   closed: 'this check does not ask this host',
+  robots: 'the robots file of this host is not the one it was read with, or did not answer',
   route: 'the REST API has no answer for this kind of page',
   refused: 'the REST API does not answer for this page (HTTP 403)',
+  moved: 'the REST API names another address for this page (it has moved), and that one is not asked',
+  issue: 'the REST API says this number is an issue, not a pull request',
+  pull: 'the REST API says this number is a pull request, not an issue',
+};
+
+const ROBOTS_MAX_BYTES = 524288; // RFC 9309 section 2.5 asks a reader to take at least 500 KiB
+/** Is the host's robots file, byte for byte, the one whose sha256 its line keeps? Read once a run (`cache`), before the first question; any answer but a whole 200 is a no. */
+const robotsSame = (fetchFn, host, sha256, timeoutMs, cache) => {
+  if (!cache.has(host)) cache.set(host, (async () => {
+    try {
+      const r = await fetchFn(`https://${host}/robots.txt`, { method: 'GET', redirect: 'manual', headers: { 'user-agent': USER_AGENT, accept: 'text/plain,*/*;q=0.8' }, signal: AbortSignal.timeout(timeoutMs) });
+      const hash = createHash('sha256'); let size = 0;
+      for await (const part of r.body ?? []) { size += part.length; if (r.status !== 200 || size > ROBOTS_MAX_BYTES) return false; hash.update(part); }
+      return r.status === 200 && hash.digest('hex') === sha256;
+    } catch { return false; }
+  })());
+  return cache.get(host);
 };
 
 /** Follow the chain by hand: { status, finalUrl, hops } or { status: 0, error, finalUrl } when nothing answered. Never throws.
  * A hop into a host on `skipHosts` (lower-case) is not fetched: the chain stops there with { skippedHost, finalUrl }, because the caller's skip list
  * names hosts this check must never ask, and a redirect is the asked server's choice, not the caller's. The same holds, at the first address and at every hop,
  * for `hosts`, the list of the hosts that were read: only an `open` or an `own` one is fetched, an `api` one ends the chain with { api: true, finalUrl }
- * for the caller to ask its REST API, and any other with { notAsked, finalUrl }, the reason in words. */
-export async function probe(fetchFn, url, { timeoutMs = DEFAULT_TIMEOUT_MS, maxHops = MAX_HOPS, skipHosts = [], hosts = LINK_HOSTS } = {}) {
+ * for the caller to ask its REST API, and any other with { notAsked, finalUrl }, the reason in words. An open host whose line keeps the hash of its robots file (`robots`) is asked only
+ * while that file is the same; `robots` here is the run's own memory of those answers. */
+export async function probe(fetchFn, url, { timeoutMs = DEFAULT_TIMEOUT_MS, maxHops = MAX_HOPS, skipHosts = [], hosts = LINK_HOSTS, robots = new Map() } = {}) {
   let u = url;
   for (let hops = 0; ; hops++) {
-    const verdict = hosts.get(new URL(u).host)?.verdict;
+    const { host } = new URL(u), row = hosts.get(host), verdict = row?.verdict;
     if (verdict === 'api') return { api: true, finalUrl: u, hops };
     if (verdict !== 'open' && verdict !== 'own') return { notAsked: verdict === 'closed' ? NOT_ASKED.closed : NOT_ASKED.unread, finalUrl: u, hops };
+    if (row.robots !== undefined && !await robotsSame(fetchFn, host, row.robots, timeoutMs, robots)) return { notAsked: NOT_ASKED.robots, finalUrl: u, hops };
     let r;
     try {
       r = await fetchFn(u, { method: 'GET', redirect: 'manual', headers: { 'user-agent': USER_AGENT, accept: 'text/html,*/*;q=0.8' }, signal: AbortSignal.timeout(timeoutMs) });
@@ -302,6 +344,7 @@ export const RESERVED_ROUTES = new Set(['about', 'account', 'advisories', 'apps'
 const REPO_PAGES = new Set(['actions', 'activity', 'branches', 'commits', 'forks', 'graphs', 'labels', 'milestones', 'network', 'pulls', 'pulse', 'releases', 'security', 'stargazers', 'tags', 'watchers']);
 const SWITCHED_PAGES = { discussions: 'has_discussions', issues: 'has_issues', wiki: 'has_wiki' };
 /** The REST route that answers for a github.com page, or null for a page the API has no twin for (a product page, one discussion, one wiki page, a compare view).
+ * A path with a tail its route does not cover (`/pull/5/files`, `/security/policy/x`) is another page, so it has no route: a page nobody was asked about is never a page that answers.
  * The page's query and fragment are not the page. A blob or a tree link asks the contents API at its ref: the ref is a query value, decoded once and then percent-encoded, so a plus sign in a
  * branch name reaches the API as %2B (a form decoder reads a bare + as a space) and a ref written with an encoded slash (release%2Fv1) stays one ref. A ref that holds a slash, written
  * plainly (feature/x), cannot be told from the start of the path: it is read as ref `feature` and path `x/...`, so the API answers 404 and the link is a finding: write such a ref encoded. */
@@ -324,38 +367,41 @@ export function apiRouteOf(url) {
     try { ref = encodeURIComponent(decodeURIComponent(a)); } catch { return null; }
     return `${repo}/contents${rest.map((s) => '/' + s).join('')}?ref=${ref}`;
   }
-  if ((page === 'issues' || page === 'pull') && /^[0-9]+$/.test(a ?? '')) return `${repo}/issues/${a}`;
+  if ((page === 'issues' || page === 'pull') && /^[0-9]+$/.test(a ?? '') && !rest.length) return `${repo}/issues/${a}`;
   if (page === 'commit' && /^[0-9a-f]{7,40}$/i.test(a ?? '') && !rest.length) return `${repo}/commits/${a}`;
   if (page === 'releases' && a === 'latest' && !rest.length) return `${repo}/releases/latest`;
   // a tag with no Release has a page there too, so the tag is what is asked
   if (page === 'releases' && a === 'tag' && rest.length) return `${repo}/git/ref/tags/${rest.join('/')}`;
   if (page === 'actions' && a === 'workflows' && rest.length) return rest.length === 1 || (rest.length === 2 && rest[1] === 'badge.svg') ? `${repo}/actions/workflows/${rest[0]}` : null;
-  if (page === 'security' && a === 'advisories' && /^GHSA(-[0-9a-z]{4}){3}$/i.test(rest[0] ?? '')) return `${repo}/security-advisories/${rest[0]}`;
+  if (page === 'security' && a === 'advisories' && rest.length === 1 && /^GHSA(-[0-9a-z]{4}){3}$/i.test(rest[0])) return `${repo}/security-advisories/${rest[0]}`;
   if (page === 'security' && a === 'advisories' && (!rest.length || rest.join() === 'new')) return repo;
-  if (page === 'issues' && a === 'new') return repo;
-  if ((page === 'network' && ['members', 'dependencies'].includes(a)) || (page === 'graphs' && a === 'contributors') || (page === 'security' && a === 'policy')) return repo;
+  if (page === 'issues' && a === 'new' && (!rest.length || rest.join() === 'choose')) return repo;
+  if (!rest.length && ((page === 'network' && ['members', 'dependencies'].includes(a)) || (page === 'graphs' && a === 'contributors') || (page === 'security' && a === 'policy'))) return repo;
   return !a && (REPO_PAGES.has(page) || Object.hasOwn(SWITCHED_PAGES, page)) ? repo : null;
 }
-/** Ask GitHub's REST API for a github.com page: the same result shape as probe. A 2xx, or a redirect the API gives for a repository that has moved (its page redirects too), is the page's answer;
- * a 404 is a page that is not there; a page its repository has switched off is an error; a rate limit is a 429; any other 403 says the API does not answer for this page to this caller, so the
- * page is not checked. Anything else keeps its status, a finding. THREE RAILS HOLD THE TOKEN: it goes to the one fixed API host, in a header and never in a URL, and no redirect is followed with
+/** Ask GitHub's REST API for a github.com page: the same result shape as probe. A 2xx is the page's answer;
+ * a 404 is a page that is not there; a page its repository has switched off is an error; a rate limit is a 429. Three answers are about something else than the page asked, so the page is not checked:
+ * any other 403 (the API does not answer for this page to this caller), a redirect (it has moved, and nothing is known of it where it went), and a number of the other kind (the API answers for an
+ * issue and for a pull request at one address, and says which it is; what the site does with such a link GitHub's documentation does not say, searched 2026-12-25). Anything else keeps its status, a finding. THREE RAILS HOLD THE TOKEN: it goes to the one fixed API host, in a header and never in a URL, and no redirect is followed with
  * it. With no token the same question is asked without one. A page only the token's owner can see answers here as it does for that owner: the workflow's own token sees its own repository only. */
 export async function viaApi(fetchFn, href, token, timeoutMs = DEFAULT_TIMEOUT_MS) {
   const route = apiRouteOf(href);
   if (!route) return { notAsked: NOT_ASKED.route, what: href, finalUrl: href, hops: 0 };
   const done = (o) => ({ finalUrl: href, hops: 0, ...o });
   const headers = { 'user-agent': USER_AGENT, accept: 'application/vnd.github+json', ...(token ? { authorization: `Bearer ${token}` } : {}) };
-  let r, repo = null;
+  let r, body = null;
   const [, , page] = new URL(href).pathname.split('/').filter(Boolean);
   const field = Object.hasOwn(SWITCHED_PAGES, page ?? '') && route.split('/').length === 4 ? SWITCHED_PAGES[page] : null;
+  const kind = route.includes('/issues/') ? page : null; // 'issues' or 'pull', as the link names it
   try {
     r = await fetchFn(API_HOST + route, { method: 'GET', redirect: 'manual', headers, signal: AbortSignal.timeout(timeoutMs) });
-    if (field && r.status === 200) repo = await r.json();
+    if ((field || kind) && r.status === 200) body = await r.json();
   } catch (e) { return done({ status: 0, error: errorName(e) }); }
   try { await r.body?.cancel(); } catch { /* the body is not the answer, or it was read */ }
-  if (repo && repo[field] === false) return done({ status: 404, error: `the repository has its ${page} switched off` });
-  if (r.status === 301 || r.status === 307 || r.status === 308) return done({ status: 200 });
-  if (r.status === 403) return r.headers.get('x-ratelimit-remaining') === '0' || r.headers.get('retry-after') ? done({ status: 429 }) : done({ notAsked: NOT_ASKED.refused, what: href });
+  if (field && body?.[field] === false) return done({ status: 404, error: `the repository has its ${page} switched off` });
+  if (kind && r.status === 200 && Boolean(body?.pull_request) !== (kind === 'pull')) return done({ notAsked: kind === 'pull' ? NOT_ASKED.issue : NOT_ASKED.pull, what: href, asked: true });
+  if (r.status === 301 || r.status === 307 || r.status === 308) return done({ notAsked: NOT_ASKED.moved, what: href, asked: true });
+  if (r.status === 403) return r.headers.get('x-ratelimit-remaining') === '0' || r.headers.get('retry-after') ? done({ status: 429 }) : done({ notAsked: NOT_ASKED.refused, what: href, asked: true });
   return done({ status: r.status });
 }
 
@@ -371,8 +417,9 @@ export async function checkFiles(files, { fetchFn = globalThis.fetch, timeoutMs 
   const findings = [];
   const warnings = [];
   const notChecked = [];
+  const robots = new Map(); // a host's robots file is read once a run
   const ask = async (href) => {
-    const r = await probe(fetchFn, href, { timeoutMs, maxHops, skipHosts, hosts });
+    const r = await probe(fetchFn, href, { timeoutMs, maxHops, skipHosts, hosts, robots });
     if (!r.api) return r;
     if (skipHosts.includes(API_HOSTNAME)) return { skippedHost: API_HOSTNAME, finalUrl: r.finalUrl, hops: r.hops };
     return { ...await viaApi(fetchFn, r.finalUrl, token, timeoutMs), hops: r.hops };
@@ -402,6 +449,6 @@ export async function checkFiles(files, { fetchFn = globalThis.fetch, timeoutMs 
       (link.image && hostTrouble ? warnings : findings).push({ file: name, line: link.line, url: link.url, message });
     }
   }
-  // a link nobody was asked about is not a fetch; one that was asked and led into a host that is not asked is
-  return { findings, warnings, notChecked, links, fetched: [...seen.values()].filter((r) => !r.hops ? !r.notAsked && !r.skippedHost : true).length, skipped };
+  // a link nobody was asked about is not a fetch; one that was asked and led into a host that is not asked is, and so is one whose answer was about something else
+  return { findings, warnings, notChecked, links, fetched: [...seen.values()].filter((r) => (!r.hops && !r.asked ? !r.notAsked && !r.skippedHost : true)).length, skipped };
 }

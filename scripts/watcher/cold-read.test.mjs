@@ -51,6 +51,18 @@ test('a second read prints exactly what changed since the last-seen state, in th
   assert.strictEqual(b.next.sources['cold-feed'].key.includes('v1.1.0'), true);
 });
 
+test('a cold source past its until day is not asked, and the read names it; on that day it still is', async () => {
+  const dated = { ...config, sources: config.sources.map((s) => (s.id === 'cold-page' ? { ...s, until: '2026-11-15' } : s)) };
+  const calls = [], fetchFn = stub({ 'https://example.invalid/cold-feed': atom('v1.0.0'), 'https://example.invalid/cold-page': 'page one' }, calls);
+  const r = await coldRead({ config: dated, state: { v: 1, sources: {} }, fetchFn, now: NOW });
+  assert.deepStrictEqual(calls, ['https://example.invalid/cold-feed']);
+  assert.match(r.text, /^Not asked, by their `until`: cold-page$/m);
+  assert.match(r.text, /1 cold source\(s\) read, 0 changed, 1 baselined, 0 failing/);
+  calls.length = 0;
+  const last = await coldRead({ config: dated, state: { v: 1, sources: {} }, fetchFn, now: Date.parse('2026-11-15T23:59:59Z') });
+  assert.strictEqual(calls.length, 2); assert.doesNotMatch(last.text, /Not asked/);
+});
+
 test('a source that does not answer is named under Failing and the run is not clean; its earlier state is kept', async () => {
   const a = await coldRead({ config, state: { v: 1, sources: {} }, fetchFn: stub({ 'https://example.invalid/cold-feed': atom('v1.0.0'), 'https://example.invalid/cold-page': 'page one' }), now: NOW });
   const b = await coldRead({ config, state: a.next, fetchFn: stub({ 'https://example.invalid/cold-page': 'page one' }), now: NOW });
