@@ -83,7 +83,7 @@ export function proseLines(text, counter) {
       if (behindBlank && ind === 0) held = false; // behind a blank line, a line at the margin ends every item
       if (behindBlank && !held && !html && ind >= 4) continue; // indented code, where nothing above can make it text
       const opens = /^<(?:(pre|script|style|textarea)\b|!--)/i.exec(rest);
-      if (opens) html = opens[1] ? /<\/(?:pre|script|style|textarea)>/i : /-->/;
+      if (opens) html = opens[1] ? /<\/(?:pre|script|style|textarea)>/i : { test: (s) => s.includes('-->') }; // CommonMark ends a comment block at these three signs and at nothing else, --!> included
       if (html?.test(rest)) html = null;
       held ||= LIST_MARK.test(rest) || /^\[\^[^\]]+\]:/.test(rest);
       behindBlank = false;
