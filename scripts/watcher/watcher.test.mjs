@@ -625,10 +625,11 @@ test('the rows with an `until` are these and no others, in each instance', async
   const dated = {
     'kolwen.mjs': {
       '2026-12-23': ['cloudflare-changelog', 'cloudflare-blog', 'openai-news', 'openai-status', 'openrouter-blog', 'cloudflare-workers-ai', 'xai-news', 'cloudflare-one-client', 'cloudflare-doc-workers-limits', 'cloudflare-doc-workers-pricing', 'cloudflare-doc-kv-limits', 'cloudflare-doc-kv-pricing', 'cloudflare-doc-observability-pricing', 'cloudflare-doc-r2-pricing', 'cloudflare-doc-email-service-limits', 'terms-cloudflare', 'terms-cloudflare-devplatform'],
-      '2026-12-24': ['terms-thaillm'],
+      '2026-12-24': ['deepseek-updates', 'groq-status', 'terms-thaillm'],
     },
     'thecolliery.mjs': {
       '2026-12-23': ['github-changelog'],
+      '2026-12-24': ['kiro'],
       '2026-12-31': ['jules'],
     },
   };
@@ -647,6 +648,7 @@ const CARD_ROWS = {
     [76, 'terms-anthropic-consumer', 'https://www.anthropic.com/legal/consumer-terms', 'BB-915', 1], [77, 'terms-anthropic-commercial', 'https://www.anthropic.com/legal/commercial-terms', 'BB-915', 1],
     [78, 'terms-anthropic-aup', 'https://www.anthropic.com/legal/aup', 'BB-915', 1], [79, 'terms-anthropic-credit', 'https://www.anthropic.com/legal/credit-terms', 'BB-915', 1],
     [80, 'terms-anthropic-directory-terms', 'https://support.claude.com/en/articles/13145338-anthropic-software-directory-terms', 'BB-915', 1], [81, 'terms-anthropic-directory-policy', 'https://support.claude.com/en/articles/13145358-anthropic-software-directory-policy', 'BB-915', 1],
+    [82, 'terms-claude-code-legal', 'https://code.claude.com/docs/en/legal-and-compliance', 'BB-915', 1],
     [87, 'terms-coderabbit', 'https://tos.coderabbit.ai/', 'BB-915', 1],
     [101, 'terms-openrouter', 'https://openrouter.ai/terms', 'BB-915', 1], [102, 'terms-openrouter-privacy', 'https://openrouter.ai/privacy', 'BB-915', 1], [103, 'terms-openrouter-dpa', 'https://openrouter.ai/data-processing-agreement', 'BB-915', 1],
     [106, 'terms-openai-usage', 'https://openai.com/policies/usage-policies/', 'BB-915', 1], [107, 'terms-openai-services', 'https://openai.com/policies/services-agreement/', 'BB-915', 1],
@@ -669,7 +671,7 @@ test('the card rows are these and no others, each in its slot with its card: a t
       assert.strictEqual(new Set(hours.map((h) => Math.floor(h / 24))).size, hours.length, url + ': never twice in a day');
     }
     // the hosts of BB-963 and of the terms pages are asked by a card row or not at all
-    for (const s of sources.filter((x) => /(^|\.)(anthropic\.com|devin\.ai|coderabbit\.ai|openai\.com|openrouter\.ai)$|^(support\.)?claude\.com$/.test(new URL(x.url).host))) assert.ok(s.card || s.until, s.id);
+    for (const s of sources.filter((x) => /(^|\.)(anthropic\.com|devin\.ai|coderabbit\.ai|openai\.com|openrouter\.ai)$|^((support|code)\.)?claude\.com$/.test(new URL(x.url).host))) assert.ok(s.card || s.until, s.id);
   }
 });
 
@@ -861,6 +863,10 @@ test('a card row that keeps headings alone gives away a new heading and no other
   for (const [a, b] of [['<script>t="<h2>Old</h2>"</script>', '<script>t="<h2>New</h2>"</script>'], ['<!-- <h2>Old</h2> -->', '<!-- <h2>New</h2> -->']]) assert.strictEqual((await cardDays([a, b].map((s) => html('One') + s), { kind: 'headings', keyPattern: undefined, card: 'BB-963', keep: 'headings' })).said.length, 0, a);
   const fenced = (s) => '# Log\n\n````md\n```\n# ' + s + '\n```\n~~~\n# ' + s + '\n````js\n# ' + s + '\n````\n\n## One\n'; const inCode = await cardDays([fenced('secret'), fenced('secret too')], { keyPattern: undefined, keep: 'headings' });
   assert.ok(inCode.said[0].includes('no new heading') && !inCode.said[0].includes('secret'), inCode.said[0]);
+  const custom = (s) => '<h2>One</h2><style-box><script-widget>' + s; assert.match((await cardDays([custom(''), custom('<h2>Two</h2>')], { kind: 'headings', keyPattern: undefined, keep: 'headings' })).said[0], /\n\| # Two\n/, 'a custom element whose name starts as a script does hides nothing');
+  // what an attribute's quoted value says opens nothing, and a script with attributes of its own is still passed over
+  for (const s of ['<a title="<script>">', "<a title = '<style>'>", '<a data-x="<!--">']) { const page = (more) => '<h2>One</h2>' + s + more; assert.match((await cardDays([page(''), page('<h2>Two</h2>')], { kind: 'headings', keyPattern: undefined, keep: 'headings' })).said[0], /\n\| # Two\n/, s); }
+  const own = (s) => '<h2>One</h2><script type="module" src=\'a.js\'>t="<h2>' + s + '</h2>"</script>'; assert.strictEqual((await cardDays([own('Old'), own('New')], { kind: 'headings', keyPattern: undefined, card: 'BB-963', keep: 'headings' })).said.length, 0);
   const first = cardWorld(() => ({ body: '## [2.0.0] secret words\n\nv9.9.9 secret\n' }), { keyPattern: undefined, keep: 'headings' }); await first.days(0, 1); assert.ok(first.sent[0].text.includes('Terms ([2.0.0] secret words)'), first.sent[0].text);
   const bare = cardWorld(() => ({ body: '{"version":"9.9.9-secret"}' }), { keyPattern: undefined, keep: 'headings' }); await bare.days(0, 1); assert.ok(bare.sent[0].text.includes('Terms (seen)') && !JSON.stringify(bare.kv.store).includes('secret') && !JSON.stringify(bare.sent).includes('secret'), 'a line that is no heading names nothing');
   const text = await cardDays([md('One'), md('One').replace('words', 'lines')], { keyPattern: undefined, keep: 'headings' });

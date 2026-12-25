@@ -5,7 +5,7 @@
 // The busiest hour of the week asks for the number the test prints in its failure message, against maxPerRun and the Free plan's 50 subrequests. No source count is written here: a test refuses one.
 // NOT ASKED SINCE 2026-12-24, by `until: '2026-12-23'`: every row of a host under cloudflare.com, and the rows `openai-news`, `openai-status`, `openrouter-blog` and `xai-news`.
 // Each row stays, with its slot. It is asked again when its `until` is deleted, and that is the house's decision for each row. cloudflarestatus.com is another host.
-// NOT ASKED SINCE 2026-12-25, by `until: '2026-12-24'`: the row `terms-thaillm`. The row stays, with its slot.
+// NOT ASKED SINCE 2026-12-25, by `until: '2026-12-24'`: the rows `deepseek-updates`, `groq-status` and `terms-thaillm`. Each row stays, with its slot.
 // GITHUB, since 2026-12-25 (card BB-947): the rows that read feeds of github.com read GitHub's REST API, kind `github`, with the Worker secret GITHUB_PUBLIC_READ_TOKEN.
 // ASKED BY A CARD, each the owner's named exception, not a passed check. BB-915 (2026-12-24): `openrouter-models` and the terms pages of OpenRouter, OpenAI, Anthropic and CodeRabbit that carry it.
 // BB-963 (2026-12-25): `anthropic-news` and `anthropic-engineering`, of which only headings are kept (`keep`). The terms pages are asked once a week and every other card row once a day,
@@ -52,7 +52,7 @@ export default {
     { id: 'hfapi-minimax', name: 'MiniMax · newest model on the Hub', url: 'https://huggingface.co/api/models?author=MiniMaxAI&sort=createdAt&direction=-1&limit=2&expand[]=createdAt', kind: 'raw', everyHours: 12 },
     { id: 'cloudflare-workers-ai', name: 'Cloudflare · Workers AI changelog', url: 'https://developers.cloudflare.com/changelog/rss/workers-ai.xml', kind: 'rss', everyHours: 2, until: '2026-12-23' },
     { id: 'sealion-blog', name: 'AI Singapore · SEA-LION blog', url: 'https://sea-lion.ai/feed/', kind: 'rss', everyHours: 12 },
-    { id: 'deepseek-updates', name: 'DeepSeek · API change log', url: 'https://api-docs.deepseek.com/updates/', kind: 'headings', everyHours: 6 },
+    { id: 'deepseek-updates', name: 'DeepSeek · API change log', url: 'https://api-docs.deepseek.com/updates/', kind: 'headings', everyHours: 6, until: '2026-12-24' },
     { id: 'deepseek-status', name: 'DeepSeek · status', url: 'https://status.deepseek.com/history.atom', kind: 'atom', everyHours: 6 },
     { id: 'xai-news', name: 'xAI · news', url: 'https://x.ai/news', kind: 'headings', everyHours: 6, until: '2026-12-23' },
     { id: 'perplexity-changelog', name: 'Perplexity · API changelog', url: 'https://docs.perplexity.ai/docs/resources/changelog/rss.xml', kind: 'rss', everyHours: 6 },
@@ -66,7 +66,7 @@ export default {
     // first version) never saw: an 11-minute CDN incident of 2026-10-02 fell through it (Issue 39). Not history.atom: Cloudflare's history feed holds scheduled maintenance dated in the future.
     { id: 'cloudflare-status', name: 'Cloudflare status (incident history)', url: 'https://www.cloudflarestatus.com/api/v2/incidents.json', kind: 'incidents', everyHours: 1 },
     // incidents.json, not summary.json: the history keeps an incident that opened and closed between two reads, the summary forgets it.
-    { id: 'groq-status', name: 'Groq status (incidents)', url: 'https://groqstatus.com/api/v2/incidents.json', kind: 'raw', everyHours: 2 },
+    { id: 'groq-status', name: 'Groq status (incidents)', url: 'https://groqstatus.com/api/v2/incidents.json', kind: 'raw', everyHours: 2, until: '2026-12-24' },
     // BB-112 sweep gaps (Issues 39, 41, 42 of the .github repo, read 2026-10-08): the Cloudflare beat's holes, appended at the END so every earlier slot keeps its hour.
     // The One Client (WARP) release notes arrive only through the changelog's per-product feed; the four GitHub feeds carry the releases that never reach the
     // changelog (a monorepo's tags are filtered to the package the commercial hub runs: Wrangler, the Agents SDK); the seven pages are the Free-plan facts the
@@ -125,7 +125,7 @@ export default {
     { id: 'terms-anthropic-credit', name: 'Anthropic · Credit Terms', url: 'https://www.anthropic.com/legal/credit-terms', kind: 'raw', keyPattern: '(?<=Effective</dt><dd[^>]*><time dateTime=")[^"]+', bodyCap: 262144, everyHours: 168, card: 'BB-915' },
     { id: 'terms-anthropic-directory-terms', name: 'Anthropic · Software Directory Terms', url: 'https://support.claude.com/en/articles/13145338-anthropic-software-directory-terms', kind: 'raw', keyPattern: '(?<=dateTime=")[^"]+(?=" title="Updated)', bodyCap: 262144, everyHours: 168, card: 'BB-915' },
     { id: 'terms-anthropic-directory-policy', name: 'Anthropic · Software Directory Policy', url: 'https://support.claude.com/en/articles/13145358-anthropic-software-directory-policy', kind: 'raw', keyPattern: '(?<=dateTime=")[^"]+(?=" title="Updated)', bodyCap: 262144, everyHours: 168, card: 'BB-915' },
-    { id: 'terms-claude-code-legal', name: 'Anthropic · Claude Code legal and compliance', url: 'https://code.claude.com/docs/en/legal-and-compliance', kind: 'raw', keyPattern: '(?<="dateModified":")[^"]+', everyHours: 24 },
+    { id: 'terms-claude-code-legal', name: 'Anthropic · Claude Code legal and compliance', url: 'https://code.claude.com/docs/en/legal-and-compliance', kind: 'raw', keyPattern: '(?<="dateModified":")[^"]+', bodyCap: 262144, everyHours: 168, card: 'BB-915' },
     { id: 'terms-resend-aup', name: 'Resend · Acceptable Use', url: 'https://resend.com/legal/acceptable-use', kind: 'raw', keyPattern: '(?<=updated_at[^0-9]{1,12})\\d{4}-\\d{2}-\\d{2}', bodyCap: 163840, everyHours: 24 },
     { id: 'terms-cloudflare', name: 'Cloudflare · Terms', url: 'https://www.cloudflare.com/terms/', kind: 'raw', bodyCap: 229376, everyHours: 24, until: '2026-12-23' },
     { id: 'terms-cloudflare-devplatform', name: 'Cloudflare · Developer Platform service-specific terms', url: 'https://www.cloudflare.com/service-specific-terms-developer-platform/', kind: 'raw', keyPattern: 'Last updated: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 131072, everyHours: 24, until: '2026-12-23' },
