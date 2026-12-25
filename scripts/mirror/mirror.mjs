@@ -23,7 +23,7 @@ const API = 'https://api.github.com';
 const MARKER_DIR = '.mirror';
 const LAST_RUN = `${MARKER_DIR}/last-run.json`;
 const STREAK = `${MARKER_DIR}/streak.json`;
-export const FAIL_RUNS = 3; // failed runs in a row before ONE mail, the watcher's own pattern (UMB-454)
+export const FAIL_RUNS = 1; // failed runs in a row before ONE mail: the first one, since the cron runs once a day and three would be three days (UMB-454, 2026-12-25)
 const MAIL_LINES = 10;
 
 const safeSegment = (s) => typeof s === 'string' && SEGMENT.test(s) && s !== '.' && s !== '..' && !s.includes('..');
@@ -169,16 +169,17 @@ export async function runOnce({ config, bucket, fetchFn, now, token }) {
   return out;
 }
 
-// ---- the failure mail (UMB-454, BB-46 (1)): ONE mail after FAIL_RUNS failed runs in a row, once per trouble spell ----
+// ---- the failure mail (UMB-454, BB-46 (1)): ONE mail at the first failed run (FAIL_RUNS), once per trouble spell ----
 // A text is one line: controls, line separators and runs of blanks become one space. No regex, no typed escape.
 const oneLine = (s) => Array.from(String(s), (c) => { const n = c.codePointAt(0); return n <= 32 || (n >= 0x7f && n <= 0x9f) || n === 0x2028 || n === 0x2029 ? ' ' : c; }).join('').replace(/ +/g, ' ').trim();
 
+const count = (fails) => `${fails} failed run${fails === 1 ? '' : 's'}`;
 export function buildFailureMail({ org, fails, run }) {
-  const lines = [`${org} release mirror, run ${run.at}: ${fails} failed runs in a row.`, '', 'Failing in the last run:'];
+  const lines = [`${org} release mirror, run ${run.at}: ${count(fails)} in a row.`, '', 'Failing in the last run:'];
   for (const p of run.problems.slice(0, MAIL_LINES)) lines.push('  ' + oneLine(p).slice(0, 200));
   if (run.errors > Math.min(run.problems.length, MAIL_LINES)) lines.push(`  and ${run.errors - Math.min(run.problems.length, MAIL_LINES)} more`);
-  lines.push('', 'The last run is also in .mirror/last-run.json on the bucket. One mail per trouble spell: the next one comes only after a clean run and three failed ones.');
-  return { subject: `[${org} mirror] release mirror failing for ${fails} runs`, text: lines.join('\n') + '\n' };
+  lines.push('', 'The last run is also in .mirror/last-run.json on the bucket. One mail per trouble spell: the next one comes only when a run fails after a clean daily run.');
+  return { subject: `[${org} mirror] release mirror: ${count(fails)}`, text: lines.join('\n') + '\n' };
 }
 
 // Called after every run. The streak (.mirror/streak.json) counts consecutive runs with an error; the mail goes out at FAIL_RUNS, once, and a clean run ends the

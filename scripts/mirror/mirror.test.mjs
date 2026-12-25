@@ -354,20 +354,21 @@ test('a published release copies that repository alone, after the answer; every 
 test('a copy of one repository that fails counts toward the mail, and a clean one does not end the spell of the others', async () => {
   const bucket = fakeBucket(); const env = { BUCKET: bucket, GITHUB_PUBLIC_READ_TOKEN: TOKEN, GITHUB_WEBHOOK_SECRET: HOOK_SECRET };
   const body = release({ repository: { full_name: `${config.org}/${config.repos[0]}` } }); const fails = () => JSON.parse(bucket.objects.get('.mirror/streak.json').body.toString()).fails;
-  await settled((ctx) => worker.scheduled({ scheduledTime: 1 }, env, ctx)); assert.equal(fails(), 1);
-  await settled((ctx) => worker.fetch(post(body), env, ctx)); assert.equal(fails(), 2);
-  await settled((ctx) => worker.fetch(post(body), env, ctx), async () => Response.json([])); assert.equal(fails(), 2);
+  await settled((ctx) => worker.fetch(post(body), env, ctx)); assert.equal(fails(), 1);
+  await settled((ctx) => worker.fetch(post(body), env, ctx), async () => Response.json([])); assert.equal(fails(), 1);
   await settled((ctx) => worker.scheduled({ scheduledTime: 2 }, env, ctx), async () => Response.json([])); assert.equal(fails(), 0);
+  await settled((ctx) => worker.scheduled({ scheduledTime: 3 }, env, ctx)); assert.equal(fails(), 1);
 });
 
-// ---- UMB-454 / BB-46 (1): ONE mail after three failed runs in a row, reported once per trouble spell (the watcher's own pattern) ----
+// ---- UMB-454 / BB-46 (1): ONE mail at the first failed run, reported once per trouble spell: the cron runs once a day ----
 const bad = (problems = ['CoalMine@v3.22.1: release page HTTP 503']) => ({ at: '2026-10-08T03:23:21.000Z', repos: 8, copied: 0, releasesDone: 0, deferred: 0, pruned: 0, errors: problems.length, problems });
 const good = () => ({ at: '2026-10-08T04:23:21.000Z', repos: 8, copied: 0, releasesDone: 0, deferred: 0, pruned: 0, errors: 0, problems: [] });
 const mailer = () => { const sent = []; return { sent, send: async (m) => { sent.push(m); }, to: 'dest-fixture', from: 'from-fixture' }; };
 
 test('buildFailureMail names the run, the number of failed runs, and every failing repo and error in one line each, with no address and nothing a line break could split', () => {
   const m = buildFailureMail({ org: 'TheColliery', fails: 3, run: bad(['CoalMine@v3.22.1: release page HTTP 503', 'CoalFace: feed bad\nBcc: x']) });
-  assert.strictEqual(m.subject, '[TheColliery mirror] release mirror failing for 3 runs');
+  assert.strictEqual(m.subject, '[TheColliery mirror] release mirror: 3 failed runs');
+  const one = buildFailureMail({ org: 'O', fails: 1, run: bad() }); assert.deepStrictEqual([one.subject, one.text.split('\n')[0]], ['[O mirror] release mirror: 1 failed run', 'O release mirror, run 2026-10-08T03:23:21.000Z: 1 failed run in a row.']);
   const lines = m.text.split('\n');
   assert.ok(lines[0].includes('2026-10-08T03:23:21.000Z'), 'the run');
   assert.ok(lines.includes('  CoalMine@v3.22.1: release page HTTP 503'));
@@ -385,24 +386,20 @@ test('settle: a clean run with no streak sends nothing and writes nothing', asyn
   assert.deepStrictEqual([mail.sent.length, bucket.calls.put.length, out.mailed], [0, 0, false]);
 });
 
-test('settle: two failed runs send nothing; the third sends ONE mail; the fourth and fifth send none; a clean run ends the spell; the next three send one again', async () => {
+test('settle: the first failed run sends ONE mail; the second and third send none; a clean run ends the spell; the next failed run sends one again -- RED before 2026-12-25', async () => {
   const bucket = fakeBucket(); const mail = mailer();
   const step = (run) => settle({ bucket, run, ...mail });
-  await step(bad()); await step(bad());
-  assert.strictEqual(mail.sent.length, 0, 'fewer than ' + FAIL_RUNS);
-  const third = await step(bad());
-  assert.strictEqual(mail.sent.length, 1); assert.strictEqual(third.mailed, true);
+  assert.strictEqual(FAIL_RUNS, 1, 'one run a day: a day of failure is told on that day');
+  const first = await step(bad());
+  assert.strictEqual(mail.sent.length, 1); assert.strictEqual(first.mailed, true);
   assert.deepStrictEqual([mail.sent[0].to, mail.sent[0].from], ['dest-fixture', 'from-fixture']);
-  await step(bad());
-  const putsAtFour = bucket.calls.put.length;
-  await step(bad());
+  const putsAtOne = bucket.calls.put.length;
+  await step(bad()); await step(bad());
   assert.strictEqual(mail.sent.length, 1, 'once per trouble spell');
-  assert.strictEqual(bucket.calls.put.length, putsAtFour, 'a reported, capped spell writes nothing more');
+  assert.strictEqual(bucket.calls.put.length, putsAtOne, 'a reported, capped spell writes nothing more');
   assert.strictEqual(JSON.parse(bucket.objects.get('.mirror/streak.json').body.toString()).fails, FAIL_RUNS, 'the streak is capped at the threshold');
   await step(good());
   assert.strictEqual(JSON.parse(bucket.objects.get('.mirror/streak.json').body.toString()).fails, 0);
-  await step(bad()); await step(bad());
-  assert.strictEqual(mail.sent.length, 1);
   await step(bad());
   assert.strictEqual(mail.sent.length, 2, 'a new spell is a new mail');
 });
@@ -411,9 +408,9 @@ test('settle: a failed send keeps the spell unreported, so the next failed run t
   const bucket = fakeBucket(); const sent = [];
   let boom = true;
   const send = async (m) => { if (boom) { const e = new Error('nope'); e.code = 'E_SEND'; throw e; } sent.push(m); };
-  for (let i = 0; i < 3; i++) await settle({ bucket, run: bad(), send, to: 't', from: 'f' });
+  for (let i = 0; i < 2; i++) await settle({ bucket, run: bad(), send, to: 't', from: 'f' });
   const failed = JSON.parse(bucket.objects.get('.mirror/streak.json').body.toString());
-  assert.deepStrictEqual([failed.fails, failed.reported, failed.mailError], [3, false, 'E_SEND']);
+  assert.deepStrictEqual([failed.fails, failed.reported, failed.mailError], [1, false, 'E_SEND']);
   boom = false;
   const again = await settle({ bucket, run: bad(), send, to: 't', from: 'f' });
   assert.deepStrictEqual([sent.length, again.mailed], [1, true]);
@@ -426,22 +423,20 @@ test('settle: a run with deferred work and no error is not a failure; a missing 
   assert.ok(!bucket.objects.has('.mirror/streak.json'));
   for (let i = 0; i < 3; i++) await settle({ bucket, run: bad(), send: undefined, to: undefined, from: undefined });
   const kept = JSON.parse(bucket.objects.get('.mirror/streak.json').body.toString());
-  assert.deepStrictEqual(kept, { fails: 3, reported: false }, 'counted, not reported, no error invented');
+  assert.deepStrictEqual(kept, { fails: 1, reported: false }, 'counted, not reported, no error invented');
 });
 
 test('settle writes the streak only when it changed: a quiet run after a clean streak writes nothing', async () => {
   const bucket = fakeBucket(); const mail = mailer();
   await settle({ bucket, run: bad(), ...mail });
-  bucket.calls.put.length = 0;
-  await settle({ bucket, run: bad(), ...mail });
-  assert.strictEqual(bucket.calls.put.length, 1, 'a growing streak is a change');
+  assert.strictEqual(bucket.calls.put.length, 1, 'a new streak is a change');
   await settle({ bucket, run: good(), ...mail });
   bucket.calls.put.length = 0;
   await settle({ bucket, run: good(), ...mail }); await settle({ bucket, run: good(), ...mail });
   assert.strictEqual(bucket.calls.put.length, 0);
 });
 
-test('the Worker sends the failure mail on the third failed tick through its EMAIL binding, from DIGEST_FROM to DIGEST_TO', async () => {
+test('the Worker sends the failure mail on the first failed tick, and none on the next two, through its EMAIL binding, from DIGEST_FROM to DIGEST_TO', async () => {
   const bucket = fakeBucket(); const mails = [];
   const env = { BUCKET: bucket, GITHUB_PUBLIC_READ_TOKEN: TOKEN, EMAIL: { send: async (m) => { mails.push(m); } }, DIGEST_TO: 'dest-fixture', DIGEST_FROM: 'from-fixture' };
   const realFetch = globalThis.fetch; globalThis.fetch = async () => new Response('down', { status: 503 });
@@ -450,6 +445,6 @@ test('the Worker sends the failure mail on the third failed tick through its EMA
   } finally { globalThis.fetch = realFetch; }
   assert.strictEqual(mails.length, 1);
   assert.deepStrictEqual([mails[0].to, mails[0].from], ['dest-fixture', 'from-fixture']);
-  assert.match(mails[0].subject, /failing for 3 runs/);
+  assert.match(mails[0].subject, /1 failed run$/); assert.match(mails[0].text, /run 2023-11-14T22:13:20\.000Z/, 'the first tick');
   assert.match(mails[0].text, /CoalMine: release list HTTP 503/);
 });
