@@ -166,7 +166,7 @@ jobs:
                 echo "::error::could not read the signature verification of ${tag} from the GitHub API; nothing was posted -- run it again"; exit 1
               fi
               if [[ "${verdict%% *}" != "true" ]]; then
-                echo "::error::${tag} is not signed: GitHub reports its signature as '${verdict#* }'; the repository variable RELEASE_REQUIRE_SIGNED_TAG is true, so a Release is posted only for a tag whose signature GitHub verifies"; exit 1
+                echo "::error::GitHub reports no verified signature for ${tag} (its reason: '${verdict#* }'); the repository variable RELEASE_REQUIRE_SIGNED_TAG is true, so a Release is posted only for a tag whose signature GitHub verifies; where the reason names a fault of GitHub's own check (gpgverify_error, gpgverify_unavailable), run it again"; exit 1
               fi
             fi
           fi
@@ -343,7 +343,7 @@ jobs:
           # from the same CHANGELOG. A window of one call stays, between this read and the edit below it.
           if LATEST_TAG=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name 2>latest-err.txt); then :
           elif grep -q 'HTTP 404' latest-err.txt; then LATEST_TAG=''
-          else cat latest-err.txt >&2; echo "::error::could not read the current Latest release; ${RELEASE_TAG} stays a draft, so run it again" >&2; exit 1; fi
+          else cat latest-err.txt >&2; echo "::error::could not read the current Latest release; the publish step of ${RELEASE_TAG} did not run, so run it again" >&2; exit 1; fi
           export LATEST_TAG
           node ../canon/scripts/release-notes.mjs
           gh release edit "${RELEASE_TAG}" --draft=false --latest="$(cat release-latest.txt)" --prerelease="$(cat release-prerelease.txt)"
