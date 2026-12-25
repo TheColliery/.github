@@ -2256,6 +2256,20 @@ test('a value under a name with auth as a whole segment is judged, Docker\'s "au
   ]) assert.deepStrictEqual(scanLine(line), [], line.slice(0, 24));
 });
 
+test('a value under a name with auth as a segment, or an account id, is read as one value and for the names inside it too', () => {
+  const key = mixed(24), url = 'https://a.example/login?', one = ['generic-high-entropy-assignment'], a = 'au' + 'th', print = fingerprint('a.py', one[0], key);
+  for (const line of [
+    a + ' = HTTPBasicAuth(pass' + `word="${key}")`, 'requests.get(url, ' + a + '=HTTPBearerAuth(tok' + `en="${key}"))`, a + ' = requests.auth.HTTPBasicAuth(pass' + `word="${key}")`,
+    a + '_url=' + url + 'client_sec' + `ret="${key}"`, a + ': my-service.production.api_' + `key: ${key}`, a + ' = process.env.SERVICE_API_TOK' + `EN = "${key}"`, a + '=' + 'a'.repeat(60) + '/tok' + `en=${key}`,
+    'account_id=' + hexOf(32) + '/api_tok' + `en="${key}"`,
+  ]) assert.ok(scanText(line, 'a.py').some((h) => h.fp === print), line.replace(key, '...'));
+  // the value as a whole is still judged, once for a run that names auth more than once
+  assert.deepStrictEqual(scanLine(a + '=' + key), one);
+  assert.deepStrictEqual(scanLine((a + '=').repeat(3) + key), one);
+  assert.ok(scanText('account_id=' + hexOf(32) + '/' + a + '=' + key, 'a.py').some((h) => h.fp === print), 'an account id before it');
+  assert.deepStrictEqual(scanLine(a + '="' + url + 'tok' + `en=${key}"`), [...one, ...one], 'the address and the value in it');
+});
+
 const added = (file, start, ...lines) => ['\0COMMIT ' + 'c'.repeat(40), `diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, `@@ -0,0 +${start},${lines.length} @@`, ...lines.map((l) => '+' + l), ''].join('\n');
 
 test('a secret set by a command that takes a name and a value as two words is found, whatever its shell; another name, a reference or prose is not', () => {

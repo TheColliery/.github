@@ -399,7 +399,10 @@ const NAME_RE = new RegExp(NAME, 'i');
 // `auth` as a WHOLE segment of the name (split as HEX KEYS splits it) also names a secret: Docker's config.json member `"auth"` (base64 of
 // user:password), `basic_auth`, `AUTH_VALUE`, `proxyAuth`. A segment, never a substring: `author`, `oauth_state` and `authorization` are other words
 // (an `oauth_token` is named by `token`). Its value is judged like any other: a bare value with no digit, or one that reads as code, stays quiet.
-const namesSecret = (name, runStart) => NAME_RE.test(runStart === 0 ? name : ` ${name}`) || nameSegments(name).includes('auth');
+// Unlike a name of NAME_RE it often holds a call, an address or a list with names of its own (`auth = Basic(password=...)`), so its value is judged and then
+// walked inside too; an account id's likewise.
+const namesSecret = (name, runStart) => NAME_RE.test(runStart === 0 ? name : ` ${name}`);
+const namesAuth = (name) => nameSegments(name).includes('auth');
 
 // AN ACCOUNT ID is judged only when it has the shape of one that opens part of a credential: exactly 32 hex characters (a Cloudflare account id, half of
 // an R2 endpoint) under a name with `account id` in it (`R2_ACCOUNT_ID`, `accountId`). It opens nothing alone, and any other value under such a name
@@ -487,11 +490,16 @@ function genericValues(line) {
   };
   const walk = (re, atStart) => {
     runEnd = -1;
+    const judgedTo = [-1, -1]; // under auth, under an account id: the end of the last run judged. Each judges a run once, so a line of them stays linear
     for (let m = re.exec(line); m; m = re.exec(line)) {
       const name = m[1] ?? m[2];
-      // a name that is no secret's: walk on inside its value
-      const end = namesSecret(name, atStart ? 0 : m.index) || holdsAccountId(line, re.lastIndex, name) ? judge(name, re.lastIndex) : -1;
-      if (end >= 0) re.lastIndex = end;
+      const start = re.lastIndex;
+      if (namesSecret(name, atStart ? 0 : m.index)) { const end = judge(name, start); if (end >= 0) re.lastIndex = end; }
+      else {
+        const kind = namesAuth(name) ? 0 : holdsAccountId(line, start, name) ? 1 : -1;
+        if (kind >= 0 && endOf(start) > judgedTo[kind]) judgedTo[kind] = Math.max(judgedTo[kind], judge(name, start));
+      }
+      // any other name: walk on inside its value
     }
   };
   walk(new RegExp(NAME_OP), false);
