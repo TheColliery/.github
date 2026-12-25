@@ -43,6 +43,8 @@ node scripts/verify.mjs || exit 1
 OWED_TESTS_ONLY=1 node scripts/test.mjs || exit 1
 node scripts/lib/owed-tests.mjs --passed "$(basename "$0")" "$due" || exit 1 # the receipt, written only here
 fi
+# The test files of this push once more with the temp folder behind a link, which has two spellings on a macOS and a Windows runner (scripts/lib/temp-link.mjs). Not covered by a receipt.
+[ "$(basename "$0")" = "pre-commit" ] || printf '%s\n' "$refs" | node scripts/lib/temp-link.mjs "--remote=$1" || exit 1
 # A commit holds what is staged when this hook ends, not when it began: the tree to be committed is scanned here, and a change during that scan is refused.
 [ "$(basename "$0")" = "pre-push" ] || node scripts/secret-gate.mjs --commit || exit 1
 echo "$(basename "$0"): the gate finished, every check passed"

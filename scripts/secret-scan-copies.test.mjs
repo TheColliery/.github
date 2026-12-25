@@ -226,7 +226,7 @@ test('a commit holds what its gate scanned: a file staged while the tests run is
   MADE.push(box);
   const git = (...a) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd: path.join(box, 'w'), encoding: 'utf8', timeout: 120000, env: { ...sandboxEnv(box), CI: '', GITHUB_ACTIONS: '', HOME: box, USERPROFILE: box, TEMP: box, TMP: box, TMPDIR: box } }); return { code: r.status, out: r.stdout + r.stderr }; };
   const write = (f, text, o) => { fs.mkdirSync(path.dirname(path.join(box, 'w', f)), { recursive: true }); fs.writeFileSync(path.join(box, 'w', f), text, o); };
-  for (const f of ['scripts/secret-gate.mjs', 'scripts/lib/secret-scan.mjs', 'scripts/lib/owed-tests.mjs']) write(f, read(`templates/published-code/${f}`));
+  for (const f of ['scripts/secret-gate.mjs', 'scripts/lib/secret-scan.mjs', 'scripts/lib/owed-tests.mjs', 'scripts/lib/temp-link.mjs']) write(f, read(`templates/published-code/${f}`));
   write('scripts/verify.mjs', '');
   write('scripts/test.mjs', "import { execFileSync } from 'node:child_process';\nimport fs from 'node:fs';\nif (fs.existsSync('late.txt')) execFileSync('git', ['add', 'late.txt'], { timeout: 60000 });\n");
   for (const h of ['pre-commit', 'pre-push']) write(`.githooks/${h}`, read(`templates/published-code/.githooks/${h}`), { mode: 0o755 });
@@ -270,7 +270,7 @@ test('a push hook judges what is pushed: a tree that passed is not judged again,
   write('scripts/secret-gate.mjs', "import fs from 'node:fs';\nif (process.argv.includes('--pre-push')) console.log('scanned ' + fs.readFileSync(0, 'utf8').trim().split('\\n').length + ' ref(s)');\n");
   write('scripts/verify.mjs', "import fs from 'node:fs';\nfs.appendFileSync(process.env.BOX + '/ran', 'x');\n");
   write('scripts/test.mjs', '');
-  write('scripts/lib/owed-tests.mjs', read('templates/published-code/scripts/lib/owed-tests.mjs'));
+  for (const f of ['owed-tests', 'temp-link']) write(`scripts/lib/${f}.mjs`, read(`templates/published-code/scripts/lib/${f}.mjs`));
   for (const h of ['pre-commit', 'pre-push']) write(`.githooks/${h}`, read(`templates/published-code/.githooks/${h}`), { mode: 0o755 });
   git('init', '-q', '-b', 'main', '.'); git('init', '-q', '--bare', '../to.git'); git('config', 'core.hooksPath', '.githooks'); git('config', 'core.autocrlf', 'false'); git('remote', 'add', 'to', '../to.git');
   const push = (dir, ...refs) => at(dir, 'push', 'to', ...refs);
