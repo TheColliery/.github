@@ -34,6 +34,9 @@ const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(scriptDir, '..');
 const pluginSkills = path.join(repo, 'plugin', 'skills');
 const outDir = path.join(repo, 'dist-claude-ai');
+// The root's licence and its notice go into every staged folder: whoever passes a skill ZIP on owes both (Apache-2.0, section 4), and can give only what the ZIP held. The workflow's ZIP check looks for
+// this line in a tag's own copy of this script to know whether that tag's ZIPs hold them.
+const LICENCE_FILES = ['LICENSE', 'NOTICE'];
 
 const hasControlChar = (name) => [...name].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
 const byCodeUnit = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
@@ -154,6 +157,13 @@ async function main() {
     process.exitCode = 1;
     return;
   }
+  for (const f of LICENCE_FILES) {
+    const st = fs.lstatSync(path.join(repo, f), { throwIfNoEntry: false });
+    if (st?.isFile() && st.size > 0) continue;
+    console.error(`FAIL: the repository root has no ${f} (missing, empty or not a plain file); every skill ZIP carries the root's LICENSE and NOTICE, so nothing was staged.`);
+    process.exitCode = 1;
+    return;
+  }
   fs.rmSync(outDir, { recursive: true, force: true });
   // Each entry of plugin/skills is read by lstat, never by its Dirent alone: a junction reads as a link, so a filter on isDirectory() drops it with exit 0.
   // A dot name is not a skill: it is not staged, and the run names it on a `skipped <name>` line; a plain file is not a skill; a folder is one; a symlink,
@@ -183,6 +193,15 @@ async function main() {
       const srcDir = path.join(pluginSkills, skill.name);
       const destDir = path.join(outDir, skill.name);
       copyDirRecursive(srcDir, destDir);
+      for (const f of LICENCE_FILES) {
+        const from = path.join(repo, f), to = path.join(destDir, f);
+        // the listing says how a name is written: `license` is another file than LICENSE on one volume and the same on the next, so it is refused on both
+        for (const e of fs.readdirSync(destDir, { withFileTypes: true })) {
+          if (e.name.toUpperCase() !== f || (e.name === f && e.isFile() && fs.readFileSync(to).equals(fs.readFileSync(from)))) continue;
+          throw new Error(`holds a ${e.isDirectory() ? 'folder' : 'file'} named ${e.name}, which is not the repository root's ${f}: rename it (the root's goes into every ZIP under that name)`);
+        }
+        copyFileOnce(from, to);
+      }
       const skillMdPath = path.join(destDir, 'SKILL.md');
       const text = fs.readFileSync(skillMdPath, 'utf8');
       const description = frontmatterField(text, 'description');
