@@ -4047,3 +4047,22 @@ test('the two template files that guard their sandbox with an exit handler say t
   const gate = fs.readFileSync(path.join(ROOT, 'scripts', 'secret-gate.test.mjs'), 'utf8').replace(/\r?\n\s*\/\/\s*/g, ' ').replace(/\s+/g, ' ');
   assert.match(gate, /test\.after is skipped when the run ends early \(an uncaught error, a call to process\.exit\) or the file throws while it loads; 'exit' still runs, so the sandbox goes then too/, 'the sentence is secret-gate\'s own');
 });
+
+// On Windows a program started by its bare name is looked for in the working folder first, unless the process that starts it says not to. Every script here says so before it starts one.
+// Read as text: a script that reaches child_process by another way than an import, a require or an import() of its name is not seen, nor is a benchmark's own script.
+const STARTS_A_PROGRAM = /^\s*import\b[^'"]*\bfrom\s*['"](?:node:)?child_process['"]|^[^'"`/]*\b(?:require|import)\(\s*['"](?:node:)?child_process['"]\s*\)/m;
+const PATH_ONLY_LINE = /^if \(process\.platform === 'win32'\) process\.env\.NoDefaultCurrentDirectoryInExePath = '1';/m;
+const lacksPathOnly = (text) => STARTS_A_PROGRAM.test(text) && !PATH_ONLY_LINE.test(text);
+
+test('every script of the canon and of its templates that can start a program looks for it on PATH, never beside the files', () => {
+  const line = "if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1';\n";
+  for (const reach of ["import { spawn } from 'node:child_process';\n", 'import cp from "child_process";\n', "const cp = require('child_process');\n", "const { spawn } = await import('node:child_process');\n"]) {
+    assert.ok(lacksPathOnly(reach), reach); assert.ok(!lacksPathOnly(reach + line), reach); assert.ok(lacksPathOnly(reach + '// ' + line), 'a comment is no line of code'); assert.ok(lacksPathOnly(reach + '  ' + line), 'a line inside a function may never run');
+  }
+  assert.ok(!lacksPathOnly("// it reads require('child_process')\nconst s = \"import { x } from 'child_process'\";\n"), 'a comment and a string start nothing');
+  const under = (d) => fs.readdirSync(path.join(ROOT, d), { recursive: true }).map((f) => d + '/' + f.split(path.sep).join('/'));
+  const scripts = ['install.mjs', ...under('scripts'), ...under('templates')].filter((f) => /\.[cm]?js$/.test(f) && !/\.test\.[cm]?js$/.test(f));
+  const starts = scripts.filter((f) => STARTS_A_PROGRAM.test(readText(f)));
+  assert.ok(starts.length >= 12, `only ${starts.length} scripts were read as starting a program`);
+  assert.deepEqual(starts.filter((f) => lacksPathOnly(readText(f))), []);
+});

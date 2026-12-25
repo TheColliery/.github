@@ -44,6 +44,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1'; // a program is looked for on PATH, never beside the files
+
 export const STATUS = Object.freeze({ PASS: 'PASS', FAIL: 'FAIL', VACUOUS: 'VACUOUS', SKIP: 'SKIP', NOT_RUN: 'NOT-RUN' });
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const EXIT_USAGE = 64;

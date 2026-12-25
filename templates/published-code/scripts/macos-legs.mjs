@@ -8,6 +8,8 @@
 import { execFileSync } from 'node:child_process';
 import { GATE, MANIFEST, movedIn, readLeg } from './lib/macos-legs.mjs';
 
+if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1'; // a program is looked for on PATH, never beside the files
+
 const USAGE = 'usage: node scripts/macos-legs.mjs --moved <base> <head> | --read "<job name>"\n'
   + '  example: node scripts/macos-legs.mjs --moved HEAD^1 HEAD\n  exit 0 answered (--read: nothing red) · 1 red, or no answer; the reason is named · 64 usage error\n  report a problem: an issue in this repository';
 const TRIES = 5, PAUSE_MS = 20_000, LONGEST_MS = 25 * 60_000; // longer than the leg's own timeout-minutes in ci.yml
