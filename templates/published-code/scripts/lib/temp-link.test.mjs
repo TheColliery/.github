@@ -24,12 +24,15 @@ const TOOL = "import fs from 'node:fs';\nexport const nameOf = (d) => fs.realpat
 const asks = (expected) => `import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { nameOf } from '../tool.mjs';\nimport fs from 'node:fs';\nimport os from 'node:os';\nimport path from 'node:path';\ntest('prints the folder', () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'x-')); assert.equal(nameOf(d), ${expected}); });\n`;
 const reads = (body) => `import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport fs from 'node:fs';\n${body}\n`;
 
+// asked of the volume, never of the platform's name; the legs that need a link stand in tests of their own
+const noLink = (() => { const l = path.join(dir, 'probe'); try { fs.symlinkSync(temp, l, 'junction'); fs.unlinkSync(l); return false; } catch (e) { return `no link can be made on this volume (${e.code})`; } })();
+
 git('init', '-q', '-b', 'main', '.');
 write('tool.mjs', TOOL); write('old.test.mjs', reads("test('old', () => { fs.writeFileSync('old-ran', ''); });"));
 const first = commit();
 git('update-ref', 'refs/remotes/to/main', first);
 
-test('a test that spells the temp folder one way, where its program prints the real name, is red behind the link and green at the desk; spelled the same way on both sides it is green', () => {
+test('a test that spells the temp folder one way, where its program prints the real name, is red behind the link and green at the desk; spelled the same way on both sides it is green', { skip: noLink }, () => {
   write('scripts/a b.test.mjs', asks('d'));
   const bad = commit();
   assert.equal(run('', process.execPath, '--test', 'scripts/a b.test.mjs').status, 0, 'the premise: green without the link');
@@ -42,28 +45,52 @@ test('a test that spells the temp folder one way, where its program prints the r
   assert.deepEqual([fs.existsSync(path.join(repo, 'old-ran')), fs.readdirSync(temp).filter((f) => f.startsWith('temp-link-'))], [false, []], 'a file the remote has is not run, and nothing of the run is left');
 });
 
-test('what a push brings: nothing for a deletion, for a push with no test file and for one whose test files are gone; every file where the remote has no name', () => {
+test('what a push brings: nothing for a deletion, for a push with no test file and for one whose test files are gone', () => {
   git('update-ref', 'refs/remotes/to/main', 'HEAD');
   const at = git('rev-parse', 'HEAD');
   for (const r of [push(NONE), push(at), run('', process.execPath, SCRIPT, '--remote=to')]) assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', '']);
   write('gone.test.mjs', reads("test('gone', () => assert.fail());")); commit(); fs.rmSync(path.join(repo, 'gone.test.mjs')); write('plain.mjs', '');
   const none = push(commit()); assert.deepEqual([none.status, none.stdout], [0, ''], none.stderr);
-  const all = push(git('rev-parse', 'HEAD'), 'https://example.invalid/x.git'); assert.equal(all.status, 0, all.stderr); assert.match(all.stdout, /: 2 changed test file/);
-  assert.equal(run('', process.execPath, SCRIPT).status, 64);
+  assert.equal(run('', process.execPath, SCRIPT).status, 64); assert.equal(push('1'.repeat(40)).status, 1, 'a commit that is not there stops the push');
 });
 
-test('a pushed tree that is not the checkout is not judged, and that is said', () => {
-  write('scripts/a b.test.mjs', asks('d')); const bad = commit(); git('reset', '-q', '--hard', 'HEAD~1');
-  const r = push(bad); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /a pushed tree is not the checkout/);
+test('a push to an address the clone has no name for brings every test file there is', { skip: noLink }, () => {
+  write('named.test.mjs', reads("test('named', () => {});")); const sha = commit();
+  const names = git('ls-files', '*.test.mjs').split('\n').length, all = push(sha, 'https://example.invalid/x.git');
+  assert.match(all.stdout, new RegExp(`: ${names} changed test file`), all.stderr);
 });
 
-test('a test behind the link sees no git variable of the hook, and a commit that is not there stops the push', () => {
+test('a pushed tree that brings a test file and is not the tree on the disk is refused: another checkout, a change not staged; one that brings none passes', () => {
+  const sound = git('rev-parse', 'HEAD'), refused = (r) => { assert.equal(r.status, 1, r.stdout + r.stderr); assert.match(r.stderr, /^temp-link: REFUSED, a pushed tree is not the tree on the disk.*"scripts\/a b\.test\.mjs"/); };
+  git('update-ref', 'refs/remotes/to/main', sound);
+  write('scripts/a b.test.mjs', asks('d')); const bad = commit();
+  write('scripts/a b.test.mjs', asks('fs.realpathSync.native(d)')); refused(push(bad)); // cured on the disk alone
+  git('checkout', '-q', '--', '.'); write('tool.mjs', `${TOOL}// next\n`); refused(push(bad)); // the test is as pushed, its program is not
+  git('add', '-A'); refused(push(bad)); // staged is not pushed either
+  git('reset', '-q', '--hard', bad); git('update-index', '--assume-unchanged', 'tool.mjs'); write('tool.mjs', '// kept from git'); refused(push(bad)); git('update-index', '--no-assume-unchanged', 'tool.mjs');
+  git('reset', '-q', '--hard', sound); refused(push(bad)); // another checkout
+  write('tool.mjs', `${TOOL}// next\n`); const none = push(sound); assert.deepEqual([none.status, none.stdout, none.stderr], [0, '', '']); // nothing new to the remote
+  git('checkout', '-q', '--', '.');
+});
+
+test('a merge brings no test file that it takes as the remote has it', () => {
+  const base = git('rev-parse', 'HEAD'); write('side.test.mjs', reads("test('side', () => {});")); const side = commit();
+  git('reset', '-q', '--hard', base); write('plain.mjs', '// main'); const main = commit(); git('update-ref', 'refs/remotes/to/main', main); git('update-ref', 'refs/remotes/to/side', side);
+  git('merge', '-q', '--no-ff', '-m', 'm', side); const r = push(git('rev-parse', 'HEAD')); assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', '']);
+});
+
+test('a checkout that changes while the tests run is refused', { skip: noLink }, () => {
+  write('moves.test.mjs', reads("test('moves', () => { fs.appendFileSync('tool.mjs', '// moved'); });"));
+  const r = push(commit()); assert.equal(r.status, 1, r.stdout); assert.match(r.stderr, /REFUSED, the checkout changed while these tests ran/);
+  git('checkout', '-q', '--', '.'); fs.rmSync(path.join(repo, 'moves.test.mjs')); commit();
+});
+
+test('a test behind the link sees no git variable of the hook', { skip: noLink }, () => {
   write('env.test.mjs', reads("test('env', () => { assert.deepEqual(Object.keys(process.env).filter((k) => k.startsWith('GIT_')), []); });"));
   const r = push(commit()); assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /1 changed test file/);
-  assert.equal(push('1'.repeat(40)).status, 1);
 });
 
-test('a program beside the files is not taken for git', (t) => {
+test('a program beside the files is not taken for git', { skip: noLink }, (t) => {
   write('last.test.mjs', reads("test('last', () => {});")); const sha = commit(), git2 = path.join(repo, 'git.exe');
   try { fs.copyFileSync(path.join(process.env.SystemRoot ?? '', 'System32', 'whoami.exe'), git2); } catch (e) { t.skip(`no whoami.exe here to stand in for git (${e.code}); Windows alone looks beside the files first`); return; }
   t.after(() => fs.rmSync(git2, { force: true }));
