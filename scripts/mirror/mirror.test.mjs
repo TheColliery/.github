@@ -228,6 +228,15 @@ test('a run that still holds the older list does not delete what another run sto
   assert.deepStrictEqual([...bucket.objects.keys()].filter((k) => k.startsWith('alpha/')).sort(), ['alpha/v2/a.zip', 'alpha/v3/a.zip']);
 });
 
+test('a run whose marker is written after another run with an older list has pruned keeps the file that marker names -- RED before 2026-12-25', async () => {
+  const files = { 'alpha/v3': [{ name: 'a.zip', body: 'C' }], 'alpha/v2': [{ name: 'a.zip', body: 'B' }], 'alpha/v1': [{ name: 'a.zip', body: 'A' }] }; const lists = (...t) => fakeGitHub({ releases: files, lists: { alpha: tags(...t) } }).fetchFn;
+  const bucket = fakeBucket(), one = cfg({ repos: ['alpha'] }), now = Date.now() - 1000, run = (b, fetchFn, at) => runOnce({ config: one, bucket: b, fetchFn, now: at, token: TOKEN });
+  // the newer run has stored its file and is about to write its marker when the older one runs from its start to its end
+  const newer = { ...bucket, put: async (key, ...rest) => { if (key === '.mirror/alpha/v3.json') await run(bucket, lists('v2', 'v1'), now); return bucket.put(key, ...rest); } };
+  await run(newer, lists('v3', 'v2', 'v1'), now); assert.ok(bucket.objects.has('.mirror/alpha/v3.json') && bucket.objects.has('alpha/v3/a.zip'));
+  const next = await run(bucket, lists('v3', 'v2', 'v1'), Date.now() + 1000); assert.equal(next.errors, 0); assert.ok(bucket.objects.has('alpha/v3/a.zip'), 'the next daily run finds it whole');
+});
+
 test('a full page that names fewer releases than are kept deletes nothing; a short page does -- RED before 2026-12-25', async () => {
   const drafts = (n) => Array.from({ length: n }, (_, i) => ({ tag_name: 'd' + i, draft: true, published_at: null }));
   for (const [n, kept] of [[9, true], [8, false]]) {
