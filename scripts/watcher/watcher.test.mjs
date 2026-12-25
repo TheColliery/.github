@@ -909,6 +909,7 @@ test('a card row of a feed or a list: a new entry with an old title is told, two
     assert.deepStrictEqual(await after(['aaaaaa3', 'Title one', 'x'], A, B), ['| # Title one'], kind);
     assert.deepStrictEqual(await after(['aaaaaa4', 'Down', 'x'], ['aaaaaa3', 'Down', 'x'], A, B), ['| # Down | # Down'], kind);
     assert.deepStrictEqual(await after(['aaaaaa1', 'Title 1', 'x'], B), ['| # Title 1'], kind + ': an entry with a new title');
+    assert.deepStrictEqual(await after(A, B, ['aaaaaa3', 'Title three', 'x']), ['| # Title three'], kind + ': a new entry at the end of a list that was read whole');
     for (const es of [[['aaaaaa1', 'Title one', 'edited'], B], [A], [B, A], []]) assert.deepStrictEqual(await after(...es), [], kind + JSON.stringify(es));
   }
 });
@@ -933,20 +934,44 @@ test('a card row of a feed that is cut by its cap: an old entry that moves up in
   }
 });
 
+test('a card row of a feed or a list: words of an entry that look like an entry are no entry, a title that changed behind its two hundredth letter is told, and an entry with no name at all is trouble -- RED before the cures of 2026-12-25', async () => {
+  const lines = (said) => said.map((t) => t.split('\n').filter((l) => l.startsWith('| ')).join(' '));
+  const fake = 'example </item></entry><item><guid>no</guid><title>secret title</title></item><entry><id>no</id><title>secret title</title></entry>';
+  for (const [kind, plain] of [['rss', '<description>words</description>'], ['atom', '<content>words</content>']]) for (const text of [`<![CDATA[${fake}]]>`, `<!-- ${fake} -->`]) {
+    const [name, id] = kind === 'rss' ? ['item', 'guid'] : ['entry', 'id']; const feed = (inner) => `<${kind === 'rss' ? 'rss' : 'feed'}><${name}>${inner}<${id}>1</${id}><title>Known</title></${name}></${kind === 'rss' ? 'rss' : 'feed'}>`;
+    assert.deepStrictEqual((await cardDays([feed(plain), feed(plain.replace('words', () => text))], LIST_ROW(kind))).said, [], kind + text);
+  }
+  const long = 'x'.repeat(200);
+  for (const kind of Object.keys(LISTS)) assert.deepStrictEqual(lines((await cardDays([LISTS[kind](['aaaaaa1', long + ' one', 'w']), LISTS[kind](['aaaaaa1', long + ' two', 'w'])], LIST_ROW(kind))).said), ['| # ' + long], kind);
+  const w = cardWorld((day) => ({ body: day ? '<rss><item><description>secret words</description></item></rss>' : LISTS.rss(A) }), LIST_ROW('rss')); await w.days(0, 2);
+  assert.match(w.sent.at(-1).text, /Terms - an entry with neither an id nor a title/); assert.ok(!w.sent.at(-1).text.includes('secret'));
+  const bare = await cardDays([LISTS.rss(A), '<rss><item><guid>7</guid><description>secret</description></item></rss>'], LIST_ROW('rss')); assert.deepStrictEqual(lines(bare.said), ['| # (an entry without a title)']);
+});
+
+test('a card row of a feed that was cut at its last read and is whole now: the old entries that come into sight are no news, a new one is, and the mark of the cut then goes -- RED before the cures of 2026-12-25', async () => {
+  const feed = (size, ...first) => LISTS.rss(...first, ...['1', '2', '3'].map((n) => ['old' + n, 'Old ' + n, 'x'.repeat(size)]));
+  const { said, w } = await cardDays([feed(20000), feed(10), feed(10, B), feed(20000, B)], LIST_ROW('rss'));
+  assert.deepStrictEqual(said.map((t) => t.split('\n').filter((l) => l.startsWith('| ')).join(' ')), ['| # Title two']); assert.strictEqual(w.state().part, true);
+  const { said: both, w: whole } = await cardDays([feed(20000), feed(10, B)], LIST_ROW('rss')); assert.strictEqual(both.length, 1); assert.ok(both[0].includes('\n| # Title two\n') && !both[0].includes('| # Old')); assert.ok(!('part' in whole.state()));
+});
+
 test('the first read of a row that was a plain feed: the newest entry it knew is quiet, another says that the page changed and names the newest title alone', async () => {
-  for (const [key, quiet] of [['aaaaaa1', true], ['aaaaaa0', false]]) {
-    const w = cardWorld(() => ({ body: LISTS.rss(A) }), LIST_ROW('rss'), fakeKv({ state: JSON.stringify({ v: 1, sources: { tm: { key, title: 'T', link: 'https://example.invalid/x', etag: 'e' } } }) })); await w.days(0, 2);
+  const spaced = '{"incidents": [{"id": "aaaaaa1", "name": "Title one"}]}'; // the plain reader names no incident in it, so the older key answers nothing
+  for (const [key, quiet, kind = 'rss', body = LISTS.rss(A)] of [['aaaaaa1', true], ['aaaaaa0', false], ['aaaaaa1', false, 'incidents', spaced]]) {
+    const w = cardWorld(() => ({ body }), LIST_ROW(kind), fakeKv({ state: JSON.stringify({ v: 1, sources: { tm: { key, title: 'T', link: 'https://example.invalid/x', etag: 'e' } } }) })); await w.days(0, 2);
     assert.strictEqual(w.sent.length, quiet ? 0 : 1, key); assert.deepStrictEqual(Object.keys(w.state()).toSorted(), ['key', 'paras']);
     if (!quiet) assert.ok(w.sent[0].text.includes('which ones are new cannot be told') && !/secret|aaaaaa|\n\| /.test(w.sent[0].text) && w.sent[0].text.includes('"to":"Title one"'), w.sent[0].text);
   }
 });
 
 test('listEntries reads what stands directly in an entry, and a body made to be slow is read in one pass', () => {
-  assert.deepStrictEqual(listEntries('rss', '<rss><item><media:title>no</media:title><category/><title>a &lt;b&gt; <![CDATA[</title> & c]]></title><link>https://example.invalid/1</link></item></rss>'), [{ id: 'https://example.invalid/1', title: 'a <b> & c' }]);
-  assert.deepStrictEqual(listEntries('atom', '<feed><entry><id>1</id><content>words</content></entry></feed>'), [{ id: '1', title: '(an entry without a title)' }]);
+  assert.deepStrictEqual(listEntries('rss', '<rss><item><media:title>no</media:title><category/><title>a &lt;b&gt; <![CDATA[</title> & c]]></title><link>https://example.invalid/1</link></item></rss>'), [{ id: 'https://example.invalid/1', title: 'a <b> </title> & c' }]);
+  assert.deepStrictEqual(listEntries('atom', '<feed><entry><id>1</id><content>words</content></entry></feed>'), [{ id: '1', title: '' }]);
   assert.deepStrictEqual(listEntries('incidents', '{"incidents":[{"id":"1","name":"p99 < 5 ms \\"x\\""},{"id":"2","na'), [{ id: '1', title: 'p99 < 5 ms "x"' }]);
+  assert.deepStrictEqual(listEntries('rss', '<!-- a > b --><rss><item><guid>1</guid><title>first</title><title>second</title></item></rss>'), [{ id: '1', title: 'first' }]);
+  assert.deepStrictEqual(listEntries('incidents', '{"incidents":[{"id":"1","components":[{"id":"no","name":"no"}],"name":"yes"}]}'), [{ id: '1', title: 'yes' }]);
   const n = 40000;
-  for (const [kind, body] of [['rss', '<rss><item>' + '<a>'.repeat(n) + '</item></rss>'], ['rss', '<rss><item>' + '<a></a>'.repeat(n) + '</item></rss>'], ['rss', '<rss><item><title>' + '<![CDATA[]]>'.repeat(n) + '</title></item></rss>'], ['rss', '<?a?>'.repeat(n)], ['incidents', '{"incidents":[' + '{"id":"1",'.repeat(n)]]) {
+  for (const [kind, body] of [['rss', '<rss><item>' + '<a>'.repeat(n) + '</item></rss>'], ['rss', '<rss><item>' + '<a></a>'.repeat(n) + '</item></rss>'], ['rss', '<rss>' + '<item>'.repeat(n)], ['rss', '<rss>' + '<item></item>'.repeat(n)], ['rss', '<rss>' + '<!--'.repeat(n)], ['rss', '<rss>' + '<![CDATA['.repeat(n)], ['rss', '<rss><item><title>' + '<![CDATA[]]>'.repeat(n) + '</title></item></rss>'], ['rss', '<?a?>'.repeat(n)], ['incidents', '{"incidents":[' + '{"id":"1",'.repeat(n)]]) {
     const cpu = process.cpuUsage(); listEntries(kind, body); const { user } = process.cpuUsage(cpu); assert.ok(user < 2e6, `${body.slice(0, 30)}: ${user} us of CPU`);
   }
 });

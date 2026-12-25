@@ -290,33 +290,35 @@ const isFeed = (body) => {
   while (/^<[?!]/.test(b)) { const end = b.startsWith('<!--') ? '-->' : '>'; const i = b.indexOf(end); if (i < 0) return false; b = b.slice(i + end.length).trimStart(); }
   return /^<(?:rss|feed|rdf:RDF)[\s>]/i.test(b);
 };
-// the fields that stand directly in an entry, read in one pass: each child is passed over whole, to its own closing tag, and a CDATA block closes nothing
-const FIELDS = new Set(['id', 'guid', 'link', 'title']);
+// A CDATA block is text: written as escaped text it opens no tag and closes none. A comment says nothing. One the cap cut runs to the end of the body.
+const plainXml = (body) => body.replace(/<!\[CDATA\[([\s\S]*?)(?:\]\]>|$)|<!--[\s\S]*?(?:-->|$)/g, (_, words) => (words ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;'));
+const ENTRY_OPEN = /<(entry|item)(?:\s[^>]*)?>/g;
 const CHILD_OPEN = /<([\w:-]+)([^>]*)>/g;
-const entryFields = (entry) => {
-  const at = {}; let cdata = -2;
-  CHILD_OPEN.lastIndex = entry.indexOf('>') + 1;
-  for (let m; (m = CHILD_OPEN.exec(entry));) {
-    if (m[2].endsWith('/')) continue;
-    const from = CHILD_OPEN.lastIndex; let to = entry.indexOf('</' + m[1], from);
-    for (let i = from; to >= 0;) {
-      if (cdata !== -1 && cdata < i) cdata = entry.indexOf('<![CDATA[', i);
-      if (cdata < 0 || cdata > to) break;
-      i = entry.indexOf(']]>', cdata); if (i < 0) return at;
-      if (to < i) to = entry.indexOf('</' + m[1], i);
+const FIELDS = new Set(['id', 'guid', 'link', 'title']);
+// the fields that stand directly in each whole entry, in one pass: each child is passed over to its own closing tag
+function* feedEntries(xml) {
+  ENTRY_OPEN.lastIndex = 0;
+  for (let m; (m = ENTRY_OPEN.exec(xml));) {
+    const end = xml.indexOf('</' + m[1] + '>', ENTRY_OPEN.lastIndex);
+    if (end < 0) return;
+    const entry = xml.slice(ENTRY_OPEN.lastIndex, end); ENTRY_OPEN.lastIndex = end;
+    const at = {}; CHILD_OPEN.lastIndex = 0;
+    for (let c; (c = CHILD_OPEN.exec(entry));) {
+      if (c[2].endsWith('/')) continue;
+      const from = CHILD_OPEN.lastIndex; const to = entry.indexOf('</' + c[1], from);
+      if (to < 0) break;
+      if (FIELDS.has(c[1])) at[c[1]] ??= clean(entry.slice(from, to));
+      CHILD_OPEN.lastIndex = to;
     }
-    if (to < 0) return at;
-    if (FIELDS.has(m[1])) at[m[1]] ??= clean(entry.slice(from, to));
-    CHILD_OPEN.lastIndex = to;
+    yield at;
   }
-  return at;
-};
+}
 export function listEntries(kind, body) {
   const found = [];
-  const add = (id, title) => found.push({ id, title: oneLine(title).slice(0, TITLE_CAP) || '(an entry without a title)' });
+  const add = (id, title) => found.push({ id, title: oneLine(title) });
   if (kind !== 'incidents') {
     if (!isFeed(body)) return null;
-    for (const [entry] of body.matchAll(FEED_ENTRY)) { const at = entryFields(entry); add(at.id || at.guid || at.link || '', at.title ?? ''); }
+    for (const at of feedEntries(plainXml(body))) add(at.id || at.guid || at.link || '', at.title ?? '');
     return found;
   }
   const start = /^\s*\{[\s\S]*?"incidents"\s*:\s*\[/.exec(body);
@@ -326,7 +328,7 @@ export function listEntries(kind, body) {
   for (let t; (t = JSON_TOKEN.exec(body)?.[0]) !== undefined;) {
     if (t === '{' || t === '[') { if (++depth === 1) e = {}; } else if (t === '}' || t === ']') { if (--depth < 0) break; } else if (depth === 1) {
       if (/^\s*:/.test(body.slice(JSON_TOKEN.lastIndex, JSON_TOKEN.lastIndex + 8))) field = t.slice(1, -1);
-      else if ((field === 'id' || field === 'name') && !(field in e)) { try { e[field] = String(JSON.parse(t) ?? ''); } catch { /* cut by the cap */ } if ('id' in e && 'name' in e) add(e.id, e.name); }
+      else if (field === 'id' || field === 'name') { try { e[field] = String(JSON.parse(t) ?? ''); } catch { /* cut by the cap */ } if ('id' in e && 'name' in e) add(e.id, e.name); }
     }
   }
   return found;
@@ -343,13 +345,12 @@ async function readCard(source, prev, body, found, cut, cap) {
   const line = source.keyPattern ? (source.keep === 'headings' ? '# ' : '') + oneLine(found.key) : '';
   const { all, shown } = cardParts(source, body, line);
   const paras = all.map(paraHash);
-  const isList = LIST_KINDS.has(source.kind); const say = (p) => (isList ? '# ' + p.slice(p.indexOf('\n') + 1) : p);
+  const isList = LIST_KINDS.has(source.kind); const say = (p) => (isList ? '# ' + (p.slice(p.indexOf('\n') + 1).slice(0, TITLE_CAP) || '(an entry without a title)') : p); // the whole title decides, its first letters are shown
   const title = source.keep === 'headings' && !line ? say(shown[0] ?? '').slice(2) : found?.title ?? ''; // the raw reader can name a page by a line that is no heading
-  const row = { source, ...(cut ? { readTo: cap } : {}), key: (await rawKey(paras.join(' '))).key, paras, to: title.slice(0, TITLE_CAP), link: '' };
+  const row = { source, ...(cut ? { readTo: cap } : {}), ...(cut && isList ? { part: true } : {}), key: (await rawKey(paras.join(' '))).key, paras, to: title.slice(0, TITLE_CAP), link: '' };
   if (!prev?.key) return { ...row, status: 'new' };
   if (!prev.paras) { // a state from before the paragraphs: it holds the hash of the row's line or page, or the line itself, and is compared by that once
-    if (!found) return { ...row, status: 'same' };
-    if (prev.key === found.key || prev.key === (await rawKey(found.key)).key) return { ...row, status: 'same' };
+    if (found && (prev.key === found.key || prev.key === (await rawKey(found.key)).key)) return { ...row, status: 'same' };
     return { ...row, status: 'changed', from: '', page: { fresh: null } };
   }
   if (prev.key === row.key) return { ...row, status: 'same' };
@@ -359,8 +360,8 @@ async function readCard(source, prev, body, found, cut, cap) {
   const hashOf = new Map(all.map((p, i) => [p, paras[i]]));
   let fresh = shown.filter((p) => { const h = hashOf.get(p), n = had.get(h) ?? 0; had.set(h, n - 1); return n < 1; });
   if (isList) {
-    // newest first: past the last entry known before, a cut list shows an old one that moved up into the reading
-    const known = cut ? paras.findLastIndex((h) => prev.paras.includes(h)) : -1;
+    // newest first: where this list or the last one was cut, an entry past the last one known is an old one that moved up into the reading
+    const known = cut || prev.part ? paras.findLastIndex((h) => prev.paras.includes(h)) : -1;
     if (known >= 0) { const upTo = new Set(all.slice(0, known)); fresh = fresh.filter((p) => upTo.has(p)); }
     if (!fresh.length) return { ...row, status: 'same' }; // an entry that left or moved is no news
   }
@@ -394,6 +395,7 @@ export async function fetchSource(source, prev, fetchFn, github = {}) {
     if (source.card && LIST_KINDS.has(source.kind)) {
       const list = listEntries(source.kind, body);
       if (!list) return { source, status: 'held', error: `HTTP ${r.status}, a page where a feed or a list was expected: read as a challenge` };
+      if (list.some((x) => !x.id && !x.title)) return { source, status: 'error', error: 'an entry with neither an id nor a title' };
       if (!list.length && cut) return { source, status: 'error', error: `no entry found inside bodyCap ${cap} (the body was cut there)` };
       return await readCard(source, prev, body, found, cut, cap);
     }
@@ -495,7 +497,7 @@ const answered = (e) => {
 
 // all the state keeps of a card row: the hashes of the page and of its paragraphs, beside this watcher's own marks (its failures, its hold); the day is in CARD_DAYS
 const CARD_DAYS = 'card-days'; // { <row id>: the UTC day of its last request }, a key of its own: KV takes one write a second to one key (kv/platform/limits), and a run may write 'state' right after
-const cardEntry = ({ key, paras, fails, hist, rep, held } = {}) => JSON.parse(JSON.stringify(tidy({ key, paras, fails, hist, rep, held })));
+const cardEntry = ({ key, paras, part, fails, hist, rep, held } = {}) => JSON.parse(JSON.stringify(tidy({ key, paras, part, fails, hist, rep, held }))); // part: the list of entries was cut by its cap
 
 // Another run committed this item while this one was fetching: the source already holds the key this run found, or the failure spell this run was about to report has been reported.
 function committedElsewhere(r, prev, fresh) {
@@ -536,7 +538,7 @@ export async function runOnce({ config, kv, fetchFn, send, now, to, from, github
       entry = cardEntry({ ...prev, held: { day, why: r.error } });
       report.push(r);
     } else if (r.source.card && r.status !== 'error') {
-      entry = { key: r.key, paras: r.paras };
+      entry = cardEntry({ key: r.key, paras: r.paras, part: r.part });
       if (r.status === 'changed' || (r.status === 'new' && firstEver)) report.push(r);
     } else if (r.status === 'changed' || r.status === 'new') {
       entry = answered({ ...prev, key: r.key, title: r.to, link: r.link, etag: r.etag, lastModified: r.lastModified, ...(recalls(r.source) ? { seen: remember(prev, r.key) } : {}) });
