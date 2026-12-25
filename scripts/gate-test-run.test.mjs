@@ -624,6 +624,11 @@ test('a file that ran fewer tests than at its last green run, with the same byte
     assert.deepEqual([r.status, /^gate-test-run: list\.test\.mjs ran 2 tests, and 3 at its last green run with the same bytes; when that is meant, write 2 in place of 3 beside its name in .*tests-counted$/m.test(r.stderr), /^gate-test-run: 1 of 2 test files failed$/m.test(r.stderr)], [1, true, true], `and it is said again until the count is back: ${r.stderr}`);
   }
   assert.match(fs.readFileSync(LOG(dir), 'utf8'), /ran 2 tests, and 3 at/);
+  // two files that fell short in one run are two
+  fs.writeFileSync(path.join(dir, 'list-b.test.mjs'), text); const both = ['list.test.mjs', 'list-b.test.mjs', 'good.test.mjs'];
+  assert.equal(go('a b c', both).status, 0);
+  const two = go('a b', both);
+  assert.deepEqual([two.status, [...two.stderr.matchAll(/^gate-test-run: (\S+) ran 2 tests, and 3 at/gm)].map((m) => m[1]).sort(), /^gate-test-run: 2 of 3 test files failed$/m.test(two.stderr)], [1, ['list-b.test.mjs', 'list.test.mjs'], true], two.stderr);
   assert.equal(go('a b', ['good.test.mjs']).status, 0, 'a run that leaves it out says nothing of it');
   assert.equal(go('a b').status, 1, 'and does not forget it');
   assert.equal(go('a b c d', ['list.test.mjs', 'bad.test.mjs']).status, 1);

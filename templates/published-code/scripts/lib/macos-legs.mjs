@@ -2,7 +2,7 @@
 export const MANIFEST = /(?:^|\/)(?:package|plugin|marketplace)\.json$/;
 /** The files that decide how the macOS leg is read: a change to one is a change to the gate itself. */
 export const GATE = ['.github/workflows/ci.yml', 'scripts/macos-legs.mjs', 'scripts/lib/macos-legs.mjs'];
-const HEADING = /^ {0,3}##[ \t]+\[?([a-z][a-z0-9_-]* )?v?(\d+\.\d+\.\d+[^\]\s]*)/gim; // the name of a package, where a repository ships more than one, is part of what is compared
+const HEADING = /^ {0,3}##[ \t]+\[?((?:@[a-z0-9][a-z0-9_.-]*\/)?[a-z][a-z0-9_.-]* )?v?(\d+\.\d+\.\d+[^\]\s]*)/gim; // the name of a package, where a repository ships more than one, is part of what is compared
 
 /** Every version a file states, each with its place and the name beside it, as text to compare, whatever order the file states them in; null when the file is not there. Throws when a manifest is not JSON. */
 export function versionsIn(name, text) {
