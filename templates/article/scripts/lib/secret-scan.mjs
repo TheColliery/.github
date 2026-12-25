@@ -67,7 +67,8 @@
 // A value also stops at a closing tag, `</name>`, that is followed by the end of the line, whitespace or `<`;
 // what follows such a tag is not judged as part of the value. A tag followed by any other character
 // does not stop it. A value that such a tag ends is measured, for its length and its entropy, with the tag and up to three more right behind it as
-// well as alone, so a mixed value shorter than ENTROPY_MIN_LENGTH can be a hit there; one of digits only, or a short hex one, is not.
+// well as alone, so a mixed value shorter than ENTROPY_MIN_LENGTH can be a hit there, from TAGGED_MIN_LENGTH characters on;
+// one of digits only, or a short hex one, is not.
 //
 // Also for the generic rule only (2026-10-28): a BARE value that opens with `/` and whose regex literal, read forward from that
 // slash, is followed by a terminator or the end of the line AND holds one of `\ [ ] ( ) { } | ? * ^ $`, is a regex literal, not a secret, and
@@ -314,6 +315,7 @@ const VALUE_END = new RegExp(String.raw`[\s"'\x60,;)&]|<\/[A-Za-z][\w.:-]*>(?=$|
 // The value itself still has to hold a digit and a letter and not be hex only. The tags lend it length and entropy, nothing else (LIMITS above). Four
 // tags at most are read, so a line of many costs a constant a value.
 const TAGS_BEHIND = /(?:<\/[A-Za-z][\w.:-]*>){1,4}/y;
+const TAGGED_MIN_LENGTH = 8; // a shorter one is a version or a word in a table cell (`token=v1</td>`)
 function strongWithTags(line, start, end) {
   TAGS_BEHIND.lastIndex = end;
   if (!TAGS_BEHIND.test(line)) return false;
@@ -489,7 +491,7 @@ function genericValues(line) {
     const end = endOf(start);
     const short = end - start < ENTROPY_MIN_LENGTH;
     const tagged = line[end] === '<'; // a closing tag ended it
-    if ((short && !tagged) || /^[$<%{[]/.test(line[start])) return -1; // cheap skip
+    if ((short && !(tagged && end - start >= TAGGED_MIN_LENGTH)) || /^[$<%{[]/.test(line[start])) return -1; // cheap skip
     const quiet = short ? -1 : end; // a short value that is no hit is walked again from its first character
     const quoted = /["'\x60]/.test(line[start - 1]);
     if (!quoted && (readsAsCode(line, start, end) || isRegexLiteralAt(line, start))) return -1; // a bare code or regex value

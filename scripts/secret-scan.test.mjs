@@ -168,6 +168,8 @@ test('a value that a closing tag ends is measured with the tags behind it as wel
   }
   // too short even with its tags, and the same values with no closing tag behind them: quiet, as before
   for (const [v, tail] of [[mixed.slice(0, 11), '</value>'], [mixed, ''], [mixed, ' </value>'], [mixed, '"</value>'], [mixed.slice(0, 5), '</b>'.repeat(3)]]) assert.deepStrictEqual(at('Pass', v, tail), [], v.length + ' ' + tail);
+  // a word or a version in a table cell, however many tags close behind it, and a plain value whose tags lend it length and no entropy
+  for (const [v, tail] of [['v1', '</b></td></tr></table>'], ['oauth2', '</code></li></ul></div>'], [mixed.slice(0, 7), '</connectionString>'], ['x7k2m9qa', `</${'a'.repeat(40)}>`]]) assert.deepStrictEqual(at('Pass', v, tail), [], v + ' ' + tail);
   // what the content gates keep quiet stays quiet: the tag's letters never make a value look mixed
   for (const v of ['314159265358979323846264', '4f1c9ae27b3d5086', 'correcthorsebattery', '$aB3dE5gH7jK9mN', '{aB3dE5gH7jK9mN', 'aaaaaaaaaaa1']) assert.deepStrictEqual(at('Pass', v, '</value>'), [], v);
   // a value of full length whose own entropy is low is read with its tag, as a short one is
