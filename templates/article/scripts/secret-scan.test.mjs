@@ -2503,7 +2503,7 @@ test('a type outweighs a note only where its object is read whole, member by mem
   // a brace in a comment closes an inner object early, and the member after it is read in the outer one
   assert.deepStrictEqual(both(`{"kty": "EC", "in": {'kty': "oct", "a": {/* } */ "b": 1}, ${note}, ${k}}}`), [found, found], 'a brace that is none, two objects down');
   // half an object in a line comment takes the members of the lines below
-  for (const mark of ['//', '#', '<!--']) for (const text of [`{'kty': "oct", ${mark} {"kty": "EC",\n${note}, ${k}}`, `{'kty': "oct", ${mark} } {"in": {"kty": "EC",\n${k}, ${note}}`]) assert.deepStrictEqual(both(text), [found, found], text.replace(v, 'v'));
+  for (const mark of ['//', '#', '<!--']) for (const text of [`{'kty': "oct", ${mark} {"kty": "EC",\n${note}, ${k}}`, `{'kty': "oct", ${mark} {"kty": "EC", "use": "kty",\n${note}, ${k}}`, `{'kty': "oct", ${mark} } {"in": {"kty": "EC",\n${k}, ${note}}`]) assert.deepStrictEqual(both(text), [found, found], text.replace(v, 'v'));
   assert.deepStrictEqual(both(`// a key\n{"kty": "EC", ${note}, ${k}}`), [[], []], 'a comment on another line');
   assert.deepStrictEqual(both(`{"kty": "EC", ${note}, ${k}, "a": [1}`), [found, found], 'a list that is not');
 });
