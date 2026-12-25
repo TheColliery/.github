@@ -19,9 +19,9 @@
 // A NAMED LIMIT of that rule: "times out" is read from the error's code (TIMEOUT_NAMES). When a host has several addresses and every attempt fails,
 // Node raises an aggregate whose code is its FIRST error's (lib/internal/errors.js, `this.code = errors[0]?.code`), so a slow host on a runner with no
 // route for the first address family can arrive as ENETUNREACH and fail the run as a host that is gone. The engine does not open the aggregate.
-// NOT a finding: a link inside a fenced code block or an inline code span (an example, not a claim) · a mailto:, a relative path, a bare anchor (the
+// NOT a finding: a link inside a fenced or an indented code block or an inline code span (an example, not a claim) · a mailto:, a relative path, a bare anchor (the
 // room's own link check) · a host on the caller's skip list (a placeholder or a host that refuses robots), whether the link names it or a redirect leads into it · a redirect to a sign-in page whose query
-// names the asked page (GitHub's /login?return_to=<the page>: a wall in front of the page, not a page that is gone).
+// names the asked page in one of the four parameters of RETURN_PARAMS (GitHub's /login?return_to=<the page>: a wall in front of the page, not a page that is gone).
 // Zero dependencies (Phoenix #2): global fetch. Requests run one at a time with a timeout each, and ONE retry after a pause when the answer was
 // no answer, a 5xx or a 408, so a weekly run never hammers a docs host. Every link is fetched once per run, however many lines name it.
 import { createHash } from 'node:crypto';
@@ -36,29 +36,34 @@ const RETURN_PARAMS = ['return_to', 'next', 'redirect', 'returnTo'];
 
 const segments = (u) => u.pathname.split('/').filter(Boolean).map((s) => { try { return decodeURIComponent(s).toLowerCase(); } catch { return s.toLowerCase(); } });
 
-// A line's indentation in columns (a tab runs to the next multiple of four) and what follows it.
-const leadOf = (s) => {
-  let col = 0;
+// The white space a text opens with, in columns (a tab runs to the next multiple of four, counted from the column `from` the text starts in), and what follows it.
+const leadOf = (s, from = 0) => {
+  let col = from;
   let i = 0;
   for (; i < s.length; i++) {
     if (s[i] === ' ') col++;
     else if (s[i] === '\t') col += 4 - (col % 4);
     else break;
   }
-  return { ind: col, rest: s.slice(i) };
+  return { ind: col - from, rest: s.slice(i) };
 };
 const LIST_MARK = /^([-+*]|[0-9]{1,9}[.)])(?:([ \t]+)|$)/;
 const FENCE_OPEN = /^(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE = /^(`{3,}|~{3,})[ \t]*$/;
+const RULE = /^(?:(?:-[ \t]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})$/;
+// What a line opens with when it is no going on with the paragraph before it: a list mark, a heading, a quote, HTML, a table row, a fence, a rule
+const NEW_BLOCK = /^(?:[-+*](?:[ \t]|$)|[0-9]{1,9}[.)](?:[ \t]|$)|#{1,6}(?:[ \t]|$)|[<>|]|```|~~~|[-_*](?:[ \t]*[-_*]){2})/;
 
 /** The prose of a markdown text, line by line: [{ raw, line, n }] where `n` is the 1-based line number, `raw` the line as written and `line` the same with each inline code span replaced
- * by one backtick; a fenced block is skipped whole. Shared by the reader and by the test's reference reader, so what counts as code is decided in one place.
+ * by one backtick; a fenced block is skipped whole, and so is each line of an indented one (four columns or more past its item, and no paragraph open for it to go on). Shared by the reader and by the test's reference reader, so what counts as code is decided in one place.
  * A fence is read relative to the list item it sits in (CommonMark): its opener and closer sit at most three spaces past the item's content column, so a fenced sample under "1. Install" is
- * code at four spaces in, and a line less indented than that column ends the item and, with it, an unclosed fence. A named approximation: a lazy continuation line (less indented than its item,
- * still part of its paragraph) ends the item here, which only ever leaves a later fence read against a smaller column. */
+ * code at four spaces in, and a line less indented than that column ends the item and, with it, an unclosed fence. A line that goes on with an item's paragraph ends no item, however little it is indented. A named approximation: whatever is no blank line, no heading with a #, no rule and no code
+ * counts as an open paragraph (a table, HTML), so a line behind it is read as prose, never the other way round. */
 export function proseLines(text) {
   const out = [];
   let fence = null; // while inside a fenced block: its character, the length of its opener and the content column of the item it sits in (0 at the top level)
+  let para = -1; // the paragraph the line before left open: how many items it sits in, or -1 for none
+  let words = false; // is that paragraph one of words, which a less indented line may go on with?
   const items = []; // the content columns of the list items the current line sits in, outermost first
   const lines = String(text).split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
@@ -74,25 +79,26 @@ export function proseLines(text) {
       }
       fence = null; // the line is less indented than the item the fence sat in: the item is over, and the fence with it; this line is read below
     }
-    if (!blank) while (items.length && ind < items[items.length - 1]) items.pop();
+    if (!blank && !(para >= 0 && words && !NEW_BLOCK.test(rest))) while (items.length && ind < items[items.length - 1]) items.pop();
     const base = items.length ? items[items.length - 1] : 0;
     let at = ind;
     let body = rest;
-    const mark = !blank && ind - base <= 3 ? LIST_MARK.exec(rest) : null;
+    let mark = !blank && ind - base <= 3 ? LIST_MARK.exec(rest) : null;
+    // only a list that begins with 1 may cut into a paragraph, and only with text behind its mark (CommonMark, list items)
+    if (mark && para === items.length && (mark[2] === undefined || (/^[0-9]/.test(mark[1]) && parseInt(mark[1], 10) !== 1))) mark = null;
     if (mark) {
-      const gap = mark[2] === undefined ? 1 : mark[2].length;
-      const w = gap >= 5 ? 1 : gap; // five spaces or more after the marker: the item starts one space after it and the rest is an indented code block
-      items.push(ind + mark[1].length + w);
-      at = ind + mark[1].length + w;
-      body = rest.slice(mark[1].length + (mark[2] === undefined ? 0 : w));
-      if (gap >= 5) body = ' '.repeat(gap - 1) + body;
-      const inner = leadOf(body);
-      at += inner.ind;
+      const inner = leadOf(rest.slice(mark[1].length), ind + mark[1].length);
+      const gap = inner.rest === '' ? 1 : inner.ind; // an item with nothing behind its mark starts one column after it
+      items.push(ind + mark[1].length + (gap >= 5 ? 1 : gap)); // five columns or more after the marker: the item starts one column after it and the rest is an indented code block
+      at = ind + mark[1].length + gap;
       body = inner.rest;
     }
     const open = !blank && at - (mark ? items[items.length - 1] : base) <= 3 ? FENCE_OPEN.exec(body) : null;
-    if (open && !(open[1][0] === '`' && open[2].includes('`'))) { fence = { ch: open[1][0], len: open[1].length, base: mark ? items[items.length - 1] : base }; continue; }
-    out.push({ raw, line: maskCodeSpans(raw), n: i + 1, deep: !blank && at - (items.length ? items[items.length - 1] : 0) > 3 });
+    if (open && !(open[1][0] === '`' && open[2].includes('`'))) { fence = { ch: open[1][0], len: open[1].length, base: mark ? items[items.length - 1] : base }; para = -1; continue; }
+    if (!blank && (mark || para < 0) && at - (items.length ? items[items.length - 1] : 0) > 3) { para = -1; continue; } // an indented code block
+    para = blank || body === '' || /^#{1,6}(?:[ \t]|$)/.test(body) || RULE.test(body) ? -1 : items.length;
+    words = para >= 0 && !/^[<>|]/.test(body);
+    out.push({ raw, line: maskCodeSpans(raw), n: i + 1 });
   }
   return out;
 }
@@ -104,7 +110,15 @@ export function extractLinks(text, counter) {
   const out = [];
   const prose = proseLines(text), uses = new Map(); // a reference's name -> is every use of it a picture?
   for (const { line } of prose) for (const m of line.matchAll(/(!?)\[([^[\]]*)\](?:\[([^[\]]*)\])?(?![(:])/g)) { const k = nameOf(m[3] || m[2]); uses.set(k, m[1] === '!' && !escaped(line, m.index) && uses.get(k) !== false); }
-  const defined = new Set(prose.flatMap(({ line }) => { const d = DEFINITION.exec(line); return d ? [nameOf(d[1])] : []; }));
+  // a definition may run over the end of a line (its name, its address, its title), so a line that opens like one is read with the three behind it
+  const plain = (i) => prose[i].line.replace(/^(?: {0,4}>)*[ \t]*/, '');
+  const defined = new Set(prose.flatMap(({ n }, i) => {
+    let t = plain(i);
+    if (t[0] !== '[') return [];
+    for (let k = 1; k <= 3 && prose[i + k]?.n === n + k && plain(i + k) !== ''; k++) t += '\n' + plain(i + k);
+    const d = WHOLE_DEFINITION.exec(t);
+    return d && d[1].trim() ? [nameOf(d[1])] : [];
+  }));
   for (const { raw, line, n } of prose) {
     // a markdown link or image destination, an autolink, an HTML href, and an address with no mark around it (a reference definition's among them)
     const images = [];
@@ -115,17 +129,20 @@ export function extractLinks(text, counter) {
 }
 
 // A code span is a run of backticks closed by the next run of the SAME length (CommonMark); each span is replaced by one backtick so the text around it does not join. A run with no closer
-// is literal text. A span is read within one line, as a link is: one that runs over a line break is not seen.
+// is literal text, and so is a backtick behind a backslash, outside a span. A span is read within one line, as a link is: one that runs over a line break is not seen.
 const maskCodeSpans = (line) => {
   let out = '';
   let i = 0;
+  const last = new Map(); // where the last run of each length begins, so that no run is looked for that is not there
+  for (const m of line.matchAll(/`+/g)) last.set(m[0].length, m.index);
   while (i < line.length) {
+    if (line[i] === BACKSLASH) { out += line.slice(i, i + 2); i += 2; continue; }
     if (line[i] !== '`') { out += line[i++]; continue; }
     let n = 0;
     while (line[i + n] === '`') n++;
     let j = i + n;
     let close = -1;
-    while (j < line.length && close < 0) {
+    while ((last.get(n) ?? -1) >= j && j < line.length && close < 0) {
       if (line[j] !== '`') { j++; continue; }
       let m = 0;
       while (line[j + m] === '`') m++;
@@ -155,6 +172,28 @@ const markdownDest = (line, p, opened) => {
 // line (linkUrls) it is text, and an address in it a link: a link whose text began on the line before has the addresses of its title asked too, never the other way round.
 const TITLE = /[ \t]+(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\))[ \t]*/y;
 const titleEnd = (line, p, close) => { TITLE.lastIndex = p; const m = TITLE.exec(line); return m && (close ? line[TITLE.lastIndex] === close : TITLE.lastIndex === line.length) ? TITLE.lastIndex : p; };
+// Is the `(` behind the ] at p the rest of a whole link: an address (any, or none), a title or none, and the parenthesis that closes it? One that is still open where the line ends may be, so it counts as one:
+// a link around it is then none, and its title is read. An address holds at most 32 open parentheses, as GitHub's own reader has it, which also keeps this read short.
+const CLOSES = /[ \t]*\)/y;
+const wholeLink = (line, p) => {
+  let e = p + 2;
+  while (line[e] === ' ' || line[e] === '\t') e++;
+  if (line[e] === '<') {
+    for (e++; e < line.length && line[e] !== '>' && line[e] !== '<'; e++) if (line[e] === BACKSLASH) e++;
+    if (line[e] !== '>') return false;
+    e++;
+  } else {
+    let depth = 0;
+    for (; e < line.length && !/\s/.test(line[e]); e++) {
+      if (line[e] === BACKSLASH) e++;
+      else if (line[e] === '(') { if (++depth > 32) return false; } else if (line[e] === ')' && depth-- === 0) break;
+    }
+    if (depth > 0) return false;
+  }
+  if (e >= line.length) return true;
+  CLOSES.lastIndex = e;
+  return CLOSES.test(line) || titleEnd(line, e, ')') > e;
+};
 const HREF_DEST = /href=["'](https?:\/\/[^"']*)["']/y;
 // An address with no mark around it is a link too on GitHub: at the start of a line, or after a white space or one of `*_~(`, up to a white space or a `<`, without the punctuation that ends
 // the sentence, a closing parenthesis it did not open, or an entity at its end (GFM, extended autolinks). A reference definition's address is one of these.
@@ -175,6 +214,8 @@ const bareAddress = (line, p, counter) => {
 };
 // `[name]: ` at the start of a line: what follows, up to a white space, is the address of a reference, as written
 const DEFINITION = /^(?: {0,4}>)* {0,4}\[(?!\^)((?:[^\]\\]|\\.)+)\]:[ \t]*/;
+// A definition with nothing left out: its name, an address, a title or none, and the end of a line (CommonMark, link reference definitions). What only opens like one defines nothing.
+const WHOLE_DEFINITION = /^\[(?!\^)((?:[^[\]\\]|\\[^])+)\]:[ \t]*\n?[ \t]*(?:<(?:[^<>\n\\]|\\.)*>|[^\s<]\S*)(?:[ \t]+(?:"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|\((?:[^()\\]|\\[^])*\)))?[ \t]*(?:\n|$)/;
 // The label behind a reference's text, `[name]` or `[]`
 const LABEL = /\[((?:[^[\]\\]|\\.)*)\]/y;
 const isStop = (c) => c === undefined || c === '>' || /\s/.test(c);
@@ -204,7 +245,7 @@ export function linkUrls(line, counter, images, defined = new Set()) {
         image = brackets.pop();
         const at = brackets.length;
         if (image || at >= dead) opened = p;
-        dead = !image && line[p + 1] === '(' ? at : Math.min(dead, at);
+        dead = !image && line[p + 1] === '(' && wholeLink(line, p) ? at : Math.min(dead, at);
         const own = line[bracket] === '[' ? line.slice(bracket + 1, p) : ''; // a text with a bracket in it is no name
         if (counter) counter.steps += own.length;
         bracket = p;
@@ -347,8 +388,8 @@ const SWITCHED_PAGES = { discussions: 'has_discussions', issues: 'has_issues', w
  * A path with a tail its route does not cover (`/pull/5/files`, `/security/policy/x`) is another page, so it has no route: a page nobody was asked about is never a page that answers.
  * The page's query and fragment are not the page. A blob or a tree link asks the contents API at its ref: the ref is a query value, decoded once and then percent-encoded, so a plus sign in a
  * branch name reaches the API as %2B (a form decoder reads a bare + as a space) and a ref written with an encoded slash (release%2Fv1) stays one ref. A ref that holds a slash, written
- * plainly (feature/x), cannot be told from the start of the path: it is read as ref `feature` and path `x/...`, so the API answers 404 and the link is a finding: write such a ref encoded. */
-export function apiRouteOf(url) {
+ * plainly (feature/x), cannot be told from the start of the path: `refParts` says how many parts the ref takes, and viaApi asks with more of them where the first answer is a 404. */
+export function apiRouteOf(url, refParts = 1) {
   let u;
   try { u = new URL(url); } catch { return null; }
   // an explicit port other than the scheme's own is another server, and so is a look-alike host; the URL parser drops a default port
@@ -362,10 +403,11 @@ export function apiRouteOf(url) {
   const [, , page, a, ...rest] = segs;
   if (!page) return repo;
   if (page === 'blob' || page === 'tree') {
-    if (!a || (page === 'blob' && !rest.length)) return null;
+    const parts = a ? [a, ...rest] : [];
+    if (parts.length < refParts + (page === 'blob' ? 1 : 0)) return null;
     let ref;
-    try { ref = encodeURIComponent(decodeURIComponent(a)); } catch { return null; }
-    return `${repo}/contents${rest.map((s) => '/' + s).join('')}?ref=${ref}`;
+    try { ref = encodeURIComponent(decodeURIComponent(parts.slice(0, refParts).join('/'))); } catch { return null; }
+    return `${repo}/contents${parts.slice(refParts).map((s) => '/' + s).join('')}?ref=${ref}`;
   }
   if ((page === 'issues' || page === 'pull') && /^[0-9]+$/.test(a ?? '') && !rest.length) return `${repo}/issues/${a}`;
   if (page === 'commit' && /^[0-9a-f]{7,40}$/i.test(a ?? '') && !rest.length) return `${repo}/commits/${a}`;
@@ -374,7 +416,9 @@ export function apiRouteOf(url) {
   if (page === 'releases' && a === 'tag' && rest.length) return `${repo}/git/ref/tags/${rest.join('/')}`;
   if (page === 'actions' && a === 'workflows' && rest.length) return rest.length === 1 || (rest.length === 2 && rest[1] === 'badge.svg') ? `${repo}/actions/workflows/${rest[0]}` : null;
   if (page === 'security' && a === 'advisories' && rest.length === 1 && /^GHSA(-[0-9a-z]{4}){3}$/i.test(rest[0])) return `${repo}/security-advisories/${rest[0]}`;
-  if (page === 'security' && a === 'advisories' && (!rest.length || rest.join() === 'new')) return repo;
+  // the private reporting form is there only while the repository has it switched on, and has a question of its own
+  if (page === 'security' && a === 'advisories' && rest.join('/') === 'new') return `${repo}/private-vulnerability-reporting`;
+  if (page === 'security' && a === 'advisories' && !rest.length) return repo;
   if (page === 'issues' && a === 'new' && (!rest.length || rest.join() === 'choose')) return repo;
   if (!rest.length && ((page === 'network' && ['members', 'dependencies'].includes(a)) || (page === 'graphs' && a === 'contributors') || (page === 'security' && a === 'policy'))) return repo;
   return !a && (REPO_PAGES.has(page) || Object.hasOwn(SWITCHED_PAGES, page)) ? repo : null;
@@ -384,6 +428,8 @@ export function apiRouteOf(url) {
  * any other 403 (the API does not answer for this page to this caller), a redirect (it has moved, and nothing is known of it where it went), and a number of the other kind (the API answers for an
  * issue and for a pull request at one address, and says which it is; what the site does with such a link GitHub's documentation does not say, searched 2026-12-25). Anything else keeps its status, a finding. THREE RAILS HOLD THE TOKEN: it goes to the one fixed API host, in a header and never in a URL, and no redirect is followed with
  * it. With no token the same question is asked without one. A page only the token's owner can see answers here as it does for that owner: the workflow's own token sees its own repository only. */
+const CONTENTS = /^\/repos\/[^/]+\/[^/]+\/contents[/?]/;
+const REF_PARTS_MAX = 4; // the parts of a branch name that are tried, ours
 export async function viaApi(fetchFn, href, token, timeoutMs = DEFAULT_TIMEOUT_MS) {
   const route = apiRouteOf(href);
   if (!route) return { notAsked: NOT_ASKED.route, what: href, finalUrl: href, hops: 0 };
@@ -392,13 +438,27 @@ export async function viaApi(fetchFn, href, token, timeoutMs = DEFAULT_TIMEOUT_M
   let r, body = null;
   const [, , page] = new URL(href).pathname.split('/').filter(Boolean);
   const field = Object.hasOwn(SWITCHED_PAGES, page ?? '') && route.split('/').length === 4 ? SWITCHED_PAGES[page] : null;
-  const kind = route.includes('/issues/') ? page : null; // 'issues' or 'pull', as the link names it
+  const kind = /^\/repos\/[^/]+\/[^/]+\/issues\/[0-9]+$/.test(route) ? page : null; // 'issues' or 'pull', as the link names it
+  const form = /^\/repos\/[^/]+\/[^/]+\/private-vulnerability-reporting$/.test(route);
   try {
     r = await fetchFn(API_HOST + route, { method: 'GET', redirect: 'manual', headers, signal: AbortSignal.timeout(timeoutMs) });
-    if ((field || kind) && r.status === 200) body = await r.json();
+    if ((field || kind || form) && r.status === 200) body = await r.json();
   } catch (e) { return done({ status: 0, error: errorName(e) }); }
   try { await r.body?.cancel(); } catch { /* the body is not the answer, or it was read */ }
+  // a branch may have a slash in its name, and the address does not say where the name ends: a page that is not there is asked again with one part more in the name
+  if (r.status === 404 && CONTENTS.test(route)) {
+    for (let n = 2; n <= REF_PARTS_MAX; n++) {
+      const again = apiRouteOf(href, n);
+      if (!again) break;
+      try {
+        const other = await fetchFn(API_HOST + again, { method: 'GET', redirect: 'manual', headers, signal: AbortSignal.timeout(timeoutMs) });
+        try { await other.body?.cancel(); } catch { /* the body is not the answer */ }
+        if (other.status === 200) return done({ status: 200 });
+      } catch { break; } // the first answer stands
+    }
+  }
   if (field && body?.[field] === false) return done({ status: 404, error: `the repository has its ${page} switched off` });
+  if (form && body?.enabled === false) return done({ status: 404, error: 'the repository has its private reporting form switched off' });
   if (kind && r.status === 200 && Boolean(body?.pull_request) !== (kind === 'pull')) return done({ notAsked: kind === 'pull' ? NOT_ASKED.issue : NOT_ASKED.pull, what: href, asked: true });
   if (r.status === 301 || r.status === 307 || r.status === 308) return done({ notAsked: NOT_ASKED.moved, what: href, asked: true });
   if (r.status === 403) return r.headers.get('x-ratelimit-remaining') === '0' || r.headers.get('retry-after') ? done({ status: 429 }) : done({ notAsked: NOT_ASKED.refused, what: href, asked: true });
