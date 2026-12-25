@@ -2226,6 +2226,15 @@ test('the three places a secret-scan or secret-gate file lives hold the same byt
   assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('0b6d0b15'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
 });
 
+test('the update command the rooms copy asks for the newest version in the one agreed sentence, whole, and names no other way to ask git', () => {
+  const text = readText('templates/overlay-coal-skill/commands/update.md').replace(/\s+/g, ' ');
+  const sentence = "Read the newest published version from the repository's GitHub releases page or API. If only git is at hand, change to your home folder first and, only if that worked, run `git ls-remote --refs --tags --sort=-v:refname https://github.com/TheColliery/{{TOOL}}.git` there, in the same shell call. Never run it from the folder of the project you are working in.";
+  assert.equal(text.split(sentence).length, 2, 'the sentence stands once, letter for letter');
+  assert.doesNotMatch(text.replace(sentence, ''), /\bgit (?:-|[a-z])/, 'no second git command beside it');
+  assert.ok(text.includes("with the `version` in the installed plugin's own `.claude-plugin/plugin.json` (the plugin's folder, never the project's)"), 'the installed version is read in the plugin, never in the project');
+  assert.match(text, /OFFER `claude plugin update/, 'the update itself is offered, never run');
+});
+
 test('the public hooks say what the secret scan does NOT catch, including a token header with a scheme word: the answer to CoalMine LOW-1 -- the scan-limit sentence', () => {
   for (const rel of ['templates/published-code/.githooks/pre-commit', 'templates/published-code/.githooks/pre-push', 'templates/article/.githooks/pre-commit', 'templates/article/.githooks/pre-push']) {
     const text = readText(rel).replace(/\r?\n#\s*/g, ' ');

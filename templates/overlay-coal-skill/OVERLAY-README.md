@@ -130,7 +130,10 @@ The set is derived from the workflow, so the list cannot rot. The files it names
     genericized from `CoalMine/commands/stats.md`. `{{unit}}`/`{{PLACEHOLDER}}` mark
     the per-tool natural metric (savings/findings/fidelity per the umbrella's own
     metric taxonomy)—fill in before shipping.
+  - `commands/update.md`—the `/update` self-update command (5 Standard Systems #3). A room
+    copies the sentence of its step 1 letter for letter, with its own repository name, and
+    keeps its own text for the rest: where its config lives, what its modes do.
 
-These four pieces are real, working code (not prose stubs)—but every one carries a
+These five pieces are real, working code (not prose stubs)—but every one carries a
 `{{PLACEHOLDER}}`/`{{TOOL}}` that must be filled with the new room's own real keys
 before it ships. Do not ship any of them with the placeholder still in.
