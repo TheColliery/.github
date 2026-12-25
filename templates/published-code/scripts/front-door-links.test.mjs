@@ -829,21 +829,27 @@ test('extractLinks: a definition is one only when it is whole, and an inner link
   for (const x of ['[i](rel)', '[i]()', '[i]( rel )', '[i](<a b>)', '[i](rel "t")', '[i](a(b)c)', '[i](a\\)b)']) assert.deepEqual(inner(x), [A, N], x);
   for (const x of ['[i](unfinished', '[i](a b)', '[i](<a b)', '[i](rel "t)', '[i](a(b)', '[i](rel "t" u)', '[i](' + '('.repeat(33) + ')'.repeat(33) + ')']) assert.deepEqual(inner(x), [A], x);
   assert.deepEqual(urls(`${title.slice(1, -1)} [o [i](rel`), [A, N], 'an end of line in an open link hides nothing');
-  const work = (piece) => { const t = performance.now(); extractLinks(piece.repeat(20000)); return performance.now() - t; };
-  for (const piece of ['[i](', '[i](<', '[i](a "', '[i](a (', '[i](a(b', '[i]:', '[i\n']) assert.ok(work(piece) < 8000, piece);
+  const work = (piece) => { const c = { steps: 0 }; extractLinks(piece.repeat(4000), c); return c.steps / (piece.length * 4000); }; // steps for each character
+  for (const piece of ['[i](', '[i](<', '[i](a "', '[i](a (', '[i](a(b', '[i]:', '[i\n']) assert.ok(work(piece) <= 80, piece + ' ' + work(piece));
 });
 
 test('extractLinks: an indented code block is code, and a line that goes on with a paragraph is not', () => {
   const U = 'https://ex.test/a', urls = (text) => extractLinks(text).map((l) => l.url);
-  for (const t of [`    ${U}`, `text\n\n    ${U}`, `# head\n    ${U}`, `- a\n\n      ${U}`, `-     ${U}`, `text\n\n\t${U}`, `\`\`\`\nx\n\`\`\`\n    ${U}`, `---\n    ${U}`, `-   text\n# head\n\n    ${U}`, `-   text\n    \`\`\`\n    x\n    \`\`\`\ntext\n\n    ${U}`, `text\n\n    one\n\n    ${U}`]) assert.deepEqual(urls(t), [], JSON.stringify(t));
+  for (const t of [`    ${U}`, `text\n\n    ${U}`, `text\n\n\t${U}`, `text\n\n    one\n\n    ${U}`]) assert.deepEqual(urls(t), [], JSON.stringify(t));
+  // a sample in an item, and one with no blank line before it, is read as text, so that no link is lost to a paragraph that is still open
+  for (const t of [`# head\n    ${U}`, `- a\n\n      ${U}`, `-     ${U}`, `\`\`\`\nx\n\`\`\`\n    ${U}`, `---\n    ${U}`, `-   text\n# head\n\n    ${U}`, `-   text\n    \`\`\`\n    x\n    \`\`\`\ntext\n\n    ${U}`]) assert.deepEqual(urls(t), [U], JSON.stringify(t));
+  // a link that a reader sees behind a quote, HTML or a footnote in an item -- each lost by one reader or another before 2026-12-25
+  for (const t of [`- a\n<b>bold</b> goes on\n\n  second\n\n    ${U}`, `* a\n<br>\n\n    ${U}`, `- > in\nmore\n\n     ${U}`, `[^1]: note\n\n    ${U}`, `> quote\n- item\n  # Heading\noutside\n\n    ~~~\n\n  ${U}`, `<pre>\n\n    ${U}\n</pre>`, `<pre>\n\n    </pre> ${U}`, `<!-- a\n\nb -->\n    ${U}`]) assert.deepEqual(urls(t), [U], JSON.stringify(t));
+  for (const t of [`- a\n\ntext\n\n    ${U}`, `<pre>\na\n</pre>\n\n    ${U}`, `<!-- a -->\n\n    ${U}`]) assert.deepEqual(urls(t), [], JSON.stringify(t));
   for (const t of [`   ${U}`, `text\n    ${U}`, `text\n    more\n    ${U}`, `- a\n      ${U}`, `- a\n\n    ${U}`, `100. text\n    ${U}`, `10.  \n\t${U}`, `-   text\ngoes on\n\n    ${U}`, `<p>\n    <a href="${U}">x</a>\n</p>`, `| a |\n    ${U}`, `    code\n${U}`]) assert.deepEqual(urls(t), [U], JSON.stringify(t));
 });
 
-test('extractLinks: a tab behind a list mark is as wide as the column it stands in, and a list that cuts into a paragraph begins with 1', () => {
+test('extractLinks: a tab behind a list mark is as wide as the column it stands in, and a line left of an item\'s text ends the item and its fence', () => {
   const U = 'https://ex.test/a', F = '```', urls = (text) => extractLinks(text).map((l) => l.url);
   assert.deepEqual(urls(`-\t${F}\n  ${U}\n`), [U], 'the item starts in column four, so a line two columns in ends it and its fence');
+  assert.deepEqual(urls(`-     ${F}\n      ${U}\n`), [U], 'five columns behind the mark the text is code, and opens no fence'); assert.deepEqual(urls(`-\n  ${F}\n ${U}\n`), [U], 'an empty item starts one column behind its mark');
   assert.deepEqual(urls(`-\t${F}\n    ${U}\n    ${F}\n`), [], 'four columns in, the line is in the fence'); assert.deepEqual(urls(`1.\t${F}\n\t${U}\n\t${F}\n`), []);
-  for (const m of ['10.', '2)', '0.']) { for (const s of ['', '    ']) assert.deepEqual(urls(`text\n${m} ${F}\n${s}${U}\n`), [U], m + s); assert.deepEqual(urls(`text\n\n${m} ${F}\n    ${U}\n`), [], m + ' behind a blank line'); }
+  for (const m of ['10.', '2)', '0.']) { assert.deepEqual(urls(`text\n${m} ${F}\n${U}\n`), [U], m); assert.deepEqual(urls(`text\n\n${m} ${F}\n    ${U}\n`), [], m + ' behind a blank line'); }
   for (const m of ['1.', '1)', '-', '*', '+']) assert.deepEqual(urls(`text\n${m} ${F}\n    ${U}\n`), [], m);
   assert.deepEqual(urls(`1. a\n2. ${F}\n   ${U}\n`), [], 'the next item of a list cuts into nothing'); assert.deepEqual(urls(`- text\n  7. ${F}\n  ${U}\n`), [U], 'inside an item too');
 });
@@ -852,7 +858,7 @@ test('extractLinks: a backtick behind a backslash opens no code span, and inside
   const U = 'https://ex.test/a', B = '\\', T = '`', urls = (text) => extractLinks(text).map((l) => l.url);
   for (const t of [B + T + T + ' [x](' + U + ') ' + T + T, B + T + ' [x](' + U + ') ' + T, B + B + B + T + ' [x](' + U + ') ' + T]) assert.deepEqual(urls(t), [U], t);
   for (const t of [B + B + T + ' [x](' + U + ') ' + T, T + 'a' + B + T + ' [x](' + U + ')' + T + ' b', T + T + ' ' + B + ' [x](' + U + ') ' + T + T]) assert.deepEqual(urls(t), t.startsWith(T + 'a') ? [U] : [], t);
-  const t0 = performance.now(); extractLinks(Array.from({ length: 2800 }, (_, n) => T.repeat(n + 1) + 'a').join('')); assert.ok(performance.now() - t0 < 8000, 'runs of many lengths');
+  const runs = T + 'b' + T + ' ' + Array.from({ length: 2800 }, (_, n) => T.repeat(n + 1) + 'a').join(''), c = { steps: 0, spans: 0 }; extractLinks(runs, c); assert.ok(c.spans > 0 && c.spans <= 2 * runs.length, `runs of many lengths: ${c.spans} characters read for ${runs.length}`);
 });
 
 test('extractLinks: an image destination is marked as one, a link is not, a badge wrapped in a link gives both', () => {
@@ -1333,10 +1339,9 @@ test('extractLinks: a run of three never closes a span of two, and a four-space 
   assert.deepEqual(extractLinks('```\n[a](https://ex.test/a)\n   ```\n[b](https://ex.test/b)\n').map((l) => l.url), ['https://ex.test/b'], 'three spaces in still closes');
 });
 
-test('a paragraph that a heading line has closed, a table and a comment are no paragraph a list has to cut into: a list there begins with any number, and the text under it is no code', () => {
-  for (const before of ['Title\n===', 'Title\n---', 'Title\n--', '| a |\n| - |\n| b |', '<!-- x -->']) assert.deepEqual(extractLinks(`${before}\n2. two\n\n    [t](https://a.io/x)`).map((l) => l.url), ['https://a.io/x'], before);
-  assert.deepEqual(extractLinks('words\n2. two\n\n    [t](https://a.io/x)'), [], 'behind words it goes on with them, and the text under it is code');
-  assert.deepEqual(extractLinks('===\n    [t](https://a.io/x)').map((l) => l.url), ['https://a.io/x'], 'with no paragraph above it the line is words');
+test('a line behind a blank one under a list mark with any number is read as text, whatever stands above the mark', () => {
+  for (const before of ['words', 'Title\n===', 'Title\n---', 'Title\n--', '| a |\n| - |\n| b |', '<!-- x -->']) assert.deepEqual(extractLinks(`${before}\n2. two\n\n    [t](https://a.io/x)`).map((l) => l.url), ['https://a.io/x'], before);
+  assert.deepEqual(extractLinks('===\n    [t](https://a.io/x)').map((l) => l.url), ['https://a.io/x'], 'with no blank line before it the line is text');
 });
 
 test('a branch with a slash: an answer behind the first that is no 404 is what is told, never a page that is gone', async () => {
@@ -1347,8 +1352,7 @@ test('a branch with a slash: an answer behind the first that is no 404 is what i
   assert.equal((await ask(() => new Response('', { status: 200 }))).status, 200);
 });
 
-test('what closes a paragraph is read as its end only where that is sure: behind a quote, a table, HTML or a second list mark a link is never taken for code', () => {
+test('an indented link with no blank line before it, or behind a list item that may hold it, is never taken for code', () => {
   const at = (t) => extractLinks(t.replace('@', '[t](https://a.io/x)')).length;
-  for (const t of ['> quote\nwords\n--\n    @', '| c | w |\n--\n--\n    @', '<b>x</b> y\n--\n--\n    @', '| h |\n2. two\n\n     words\n   --\n        @', '- | h |\n| c |\n\n  more\n  --\n    @', '- | h |\nwords\n\n    more\n\n    @', '> quote\n2. two\n\n    @', '- - a\n  --\nTitle\n\n     @', '- 1. a\n  ==\nwords\n  ==\n     @', '- - a\n\n      @', 'words\n    # no heading\n    @', 'words\n    ---\n    @', '| h |\n2. two\n    ---\n=\n==\n     @', '<b>x</b> y\n10) ten\n-\n  a\n    ==\n      @', 'words\n- \n    code\n   ==\n      @', '- - a\n    ---\n      b\n  --\nw\n  --\n      @']) assert.equal(at(t), 1, t);
-  for (const t of ['Title\n--\n    @', '- Title\n  --\n      @', 'words\nmore\n===\n    @', '| h |\n2. two\n\nTitle\n--\n    @', 'words\n   # heading\n    @', 'words\n\n---\n    @', '| h |\n-\n      @']) assert.equal(at(t), 0, t);
+  for (const t of ['> quote\nwords\n--\n    @', '| c | w |\n--\n--\n    @', '<b>x</b> y\n--\n--\n    @', '| h |\n2. two\n\n     words\n   --\n        @', '- | h |\n| c |\n\n  more\n  --\n    @', '- | h |\nwords\n\n    more\n\n    @', '> quote\n2. two\n\n    @', '- - a\n  --\nTitle\n\n     @', '- 1. a\n  ==\nwords\n  ==\n     @', '- - a\n\n      @', 'words\n    # no heading\n    @', 'words\n    ---\n    @', '| h |\n2. two\n    ---\n=\n==\n     @', '<b>x</b> y\n10) ten\n-\n  a\n    ==\n      @', 'words\n- \n    code\n   ==\n      @', '- - a\n    ---\n      b\n  --\nw\n  --\n      @', 'Title\n--\n    @', '- Title\n  --\n      @', 'words\nmore\n===\n    @', '| h |\n2. two\n\nTitle\n--\n    @', 'words\n   # heading\n    @', 'words\n\n---\n    @', '| h |\n-\n      @']) assert.equal(at(t), 1, t);
 });

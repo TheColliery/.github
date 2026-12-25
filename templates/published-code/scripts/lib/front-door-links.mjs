@@ -50,23 +50,19 @@ const leadOf = (s, from = 0) => {
 const LIST_MARK = /^([-+*]|[0-9]{1,9}[.)])(?:([ \t]+)|$)/;
 const FENCE_OPEN = /^(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE = /^(`{3,}|~{3,})[ \t]*$/;
-const RULE = /^(?:(?:-[ \t]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})$/;
-// What a line opens with when it is no going on with the paragraph before it: a list mark, a heading, a quote, HTML, a table row, a fence, a rule
-const NEW_BLOCK = /^(?:[-+*](?:[ \t]|$)|[0-9]{1,9}[.)](?:[ \t]|$)|#{1,6}(?:[ \t]|$)|[<>]|```|~~~|[-_*](?:[ \t]*[-_*]){2})/;
 
-/** The prose of a markdown text, line by line: [{ raw, line, n }] where `n` is the 1-based line number, `raw` the line as written and `line` the same with each inline code span replaced
- * by one backtick; a fenced block is skipped whole, and so is each line of an indented one (four columns or more past its item, and no paragraph open for it to go on). Shared by the reader and by the test's reference reader, so what counts as code is decided in one place.
+/** The prose of a markdown text, line by line: [{ raw, line, n, deep }] where `deep` says that the line stands four columns or more past its item (it may be code: scripts/lib/link-check.mjs asks), `n` is the 1-based line number, `raw` the line as written and `line` the same with each inline code span replaced
+ * by one backtick; a fenced block is skipped whole, and so is each line of an indented one (four columns in, behind a blank line, where nothing above can make it text). Shared by the reader and by the test's reference reader, so what counts as code is decided in one place.
  * A fence is read relative to the list item it sits in (CommonMark): its opener and closer sit at most three spaces past the item's content column, so a fenced sample under "1. Install" is
- * code at four spaces in, and a line less indented than that column ends the item and, with it, an unclosed fence. A line that goes on with an item's paragraph ends no item, however little it is indented. A named approximation: whatever is no blank line, no heading with a #, no rule and no code
- * counts as an open paragraph (a table, HTML), so a line behind it is read as prose, never the other way round. */
-export function proseLines(text) {
+ * code at four spaces in, and a line less indented than that column ends the item and, with it, an unclosed fence.
+ * Two named approximations, so that no link is lost to them: an indented line behind a list item or a footnote that may still hold it, in a raw HTML block or with no blank line before it is read as text, code or not;
+ * and one list mark is read per line. A list mark opens an item wherever it stands, so a numbered line that goes on with a paragraph and holds a fence opens that fence. */
+export function proseLines(text, counter) {
   const out = [];
   let fence = null; // while inside a fenced block: its character, the length of its opener and the content column of the item it sits in (0 at the top level)
-  let para = -1; // the paragraph the line before left open: how many items it sits in, or -1 for none
-  let words = false; // is that paragraph one of words, which a less indented line may go on with?
-  let doubt = false; // does it hold a line of a quote, of a table or of HTML, or a second list mark? Then what closes it, or cuts into it, is not sure
-  let unsure = 0; // how deep the first list item sits that was opened behind such a doubtful line, or 0 for none
-  let twice = 0; // how deep the first list item sits whose line holds a second list mark: how far in its text begins is not read, so no line in it counts as code; or 0 for none
+  let behindBlank = true; // is the line before blank, the start of the text, or indented code?
+  let held = false; // may a list item or a footnote opened above still hold this line? Then an indented line is read as text
+  let html = null; // the end of the raw HTML block that is open (a blank line does not end it), or null
   const items = []; // the content columns of the list items the current line sits in, outermost first
   const lines = String(text).split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
@@ -82,44 +78,41 @@ export function proseLines(text) {
       }
       fence = null; // the line is less indented than the item the fence sat in: the item is over, and the fence with it; this line is read below
     }
-    if (!blank && !(para >= 0 && words && !NEW_BLOCK.test(rest))) while (items.length && ind < items[items.length - 1]) items.pop();
-    if (items.length < unsure) { unsure = 0; if (para >= 0) { doubt = true; para = items.length; } } // it may have been no item, and then its paragraph goes on
-    if (items.length < twice) twice = 0;
+    if (blank) behindBlank = true;
+    else {
+      if (behindBlank && ind === 0) held = false; // behind a blank line, a line at the margin ends every item
+      if (behindBlank && !held && !html && ind >= 4) continue; // indented code, where nothing above can make it text
+      const opens = /^<(?:(pre|script|style|textarea)\b|!--)/i.exec(rest);
+      if (opens) html = opens[1] ? /<\/(?:pre|script|style|textarea)>/i : /-->/;
+      if (html?.test(rest)) html = null;
+      held ||= LIST_MARK.test(rest) || /^\[\^[^\]]+\]:/.test(rest);
+      behindBlank = false;
+    }
+    if (!blank) while (items.length && ind < items[items.length - 1]) items.pop();
     const base = items.length ? items[items.length - 1] : 0;
     let at = ind;
     let body = rest;
-    let mark = !blank && ind - base <= 3 ? LIST_MARK.exec(rest) : null;
-    // only a list that begins with 1 may cut into a paragraph, and only with text behind its mark (CommonMark, list items)
-    if (mark && !doubt && para === items.length && (mark[0].length === rest.length || (/^[0-9]/.test(mark[1]) && parseInt(mark[1], 10) !== 1))) mark = null;
+    const mark = !blank && ind - base <= 3 ? LIST_MARK.exec(rest) : null;
     if (mark) {
       const inner = leadOf(rest.slice(mark[1].length), ind + mark[1].length);
       const gap = inner.rest === '' ? 1 : inner.ind; // an item with nothing behind its mark starts one column after it
-      if (doubt && para === items.length) unsure ||= items.length + 1;
       items.push(ind + mark[1].length + (gap >= 5 ? 1 : gap)); // five columns or more after the marker: the item starts one column after it and the rest is an indented code block
       at = ind + mark[1].length + gap;
       body = inner.rest;
     }
     const open = !blank && at - (mark ? items[items.length - 1] : base) <= 3 ? FENCE_OPEN.exec(body) : null;
-    if (open && !(open[1][0] === '`' && open[2].includes('`'))) { fence = { ch: open[1][0], len: open[1].length, base: mark ? items[items.length - 1] : base }; para = -1; continue; }
-    if (mark && LIST_MARK.test(body)) twice ||= items.length;
-    const near = at - (items.length ? items[items.length - 1] : 0) <= 3;
-    if (!blank && (mark || para < 0) && !near && !twice) { para = -1; continue; } // an indented code block
-    // it makes the paragraph above it a heading, and only where that is sure; else the paragraph is read on as text, so a link behind it is never lost
-    const underline = !mark && !doubt && !unsure && !twice && para === items.length && ind >= base && ind - base <= 3 && /^(?:=+|-+)[ \t]*$/.test(body);
-    doubt = /^[<>|]/.test(body) || (mark !== null && LIST_MARK.test(body)) || (doubt && !mark && para >= 0);
-    para = blank || underline || body === '' || (near && (!unsure || para < 0) && (/^#{1,6}(?:[ \t]|$)/.test(body) || RULE.test(body))) ? -1 : items.length;
-    words = para >= 0 && !/^[<>]/.test(body);
-    out.push({ raw, line: maskCodeSpans(raw), n: i + 1 });
+    if (open && !(open[1][0] === '`' && open[2].includes('`'))) { fence = { ch: open[1][0], len: open[1].length, base: mark ? items[items.length - 1] : base }; continue; }
+    out.push({ raw, line: maskCodeSpans(raw, counter), n: i + 1, deep: !blank && at - (items.length ? items[items.length - 1] : 0) > 3 });
   }
   return out;
 }
 
 const nameOf = (s) => s.trim().replace(/\s+/g, ' ').toLowerCase(); // a reference's name, as it is compared
 /** The outward links of a markdown text: [{ url, line, lineText }], fenced blocks and inline code spans skipped, fragments kept on `url` for the report.
- * `counter`, when given, receives `steps`: one per position the reader visits and one per character an autolink run reads (the work, not a clock). */
+ * `counter`, when given, receives the work, not a clock: `steps`, one per position the reader visits and one per character that an autolink run, a destination or a definition reads, and `spans`, one per character read to close a code span. */
 export function extractLinks(text, counter) {
   const out = [];
-  const prose = proseLines(text), uses = new Map(); // a reference's name -> is every use of it a picture?
+  const prose = proseLines(text, counter), uses = new Map(); // a reference's name -> is every use of it a picture?
   for (const { line } of prose) for (const m of line.matchAll(/(!?)\[([^[\]]*)\](?:\[([^[\]]*)\])?(?![(:])/g)) { const k = nameOf(m[3] || m[2]); uses.set(k, m[1] === '!' && !escaped(line, m.index) && uses.get(k) !== false); }
   // a definition may run over the end of a line (its name, its address, its title), so a line that opens like one is read with the three behind it
   const plain = (i) => prose[i].line.replace(/^(?: {0,4}>)*[ \t]*/, '');
@@ -127,6 +120,7 @@ export function extractLinks(text, counter) {
     let t = plain(i);
     if (t[0] !== '[') return [];
     for (let k = 1; k <= 3 && prose[i + k]?.n === n + k && plain(i + k) !== ''; k++) t += '\n' + plain(i + k);
+    if (counter) counter.steps += t.length;
     const d = WHOLE_DEFINITION.exec(t);
     return d && d[1].trim() ? [nameOf(d[1])] : [];
   }));
@@ -141,7 +135,7 @@ export function extractLinks(text, counter) {
 
 // A code span is a run of backticks closed by the next run of the SAME length (CommonMark); each span is replaced by one backtick so the text around it does not join. A run with no closer
 // is literal text, and so is a backtick behind a backslash, outside a span. A span is read within one line, as a link is: one that runs over a line break is not seen.
-const maskCodeSpans = (line) => {
+const maskCodeSpans = (line, counter) => {
   let out = '';
   let i = 0;
   const last = new Map(); // where the last run of each length begins, so that no run is looked for that is not there
@@ -154,6 +148,7 @@ const maskCodeSpans = (line) => {
     let j = i + n;
     let close = -1;
     while ((last.get(n) ?? -1) >= j && j < line.length && close < 0) {
+      if (counter) counter.spans = (counter.spans ?? 0) + 1;
       if (line[j] !== '`') { j++; continue; }
       let m = 0;
       while (line[j + m] === '`') m++;
@@ -186,16 +181,17 @@ const titleEnd = (line, p, close) => { TITLE.lastIndex = p; const m = TITLE.exec
 // Is the `(` behind the ] at p the rest of a whole link: an address (any, or none), a title or none, and the parenthesis that closes it? One that is still open where the line ends may be, so it counts as one:
 // a link around it is then none, and its title is read. An address holds at most 32 open parentheses, as GitHub's own reader has it, which also keeps this read short.
 const CLOSES = /[ \t]*\)/y;
-const wholeLink = (line, p) => {
+const wholeLink = (line, p, counter) => {
   let e = p + 2;
   while (line[e] === ' ' || line[e] === '\t') e++;
   if (line[e] === '<') {
-    for (e++; e < line.length && line[e] !== '>' && line[e] !== '<'; e++) if (line[e] === BACKSLASH) e++;
+    for (e++; e < line.length && line[e] !== '>' && line[e] !== '<'; e++) { if (counter) counter.steps++; if (line[e] === BACKSLASH) e++; }
     if (line[e] !== '>') return false;
     e++;
   } else {
     let depth = 0;
     for (; e < line.length && !/\s/.test(line[e]); e++) {
+      if (counter) counter.steps++;
       if (line[e] === BACKSLASH) e++;
       else if (line[e] === '(') { if (++depth > 32) return false; } else if (line[e] === ')' && depth-- === 0) break;
     }
@@ -256,7 +252,7 @@ export function linkUrls(line, counter, images, defined = new Set()) {
         image = brackets.pop();
         const at = brackets.length;
         if (image || at >= dead) opened = p;
-        dead = !image && line[p + 1] === '(' && wholeLink(line, p) ? at : Math.min(dead, at);
+        dead = !image && line[p + 1] === '(' && wholeLink(line, p, counter) ? at : Math.min(dead, at);
         const own = line[bracket] === '[' ? line.slice(bracket + 1, p) : ''; // a text with a bracket in it is no name
         if (counter) counter.steps += own.length;
         bracket = p;
