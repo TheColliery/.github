@@ -83,6 +83,7 @@ test('overlay-llm-deploy publish-pypi.yml carries the signed-annotated-tag gate 
   assert.match(y, /LIGHTWEIGHT tag/, 'a lightweight tag fails the gate');
   assert.match(y, /inputs:\n {6}tag:\n[\s\S]*?required: true/, 'workflow_dispatch takes the tag to publish');
   assert.match(y, /concurrency:\n {2}group: publish-pypi\n {2}cancel-in-progress: false/, 'constant never-cancel group');
+  assert.match(y, /own check \(gpgverify_error, gpgverify_unavailable\), run it again/, 'the refusal says what to do where the check itself failed');
   assert.match(y, /ref: \$\{\{ steps\.gate\.outputs\.commit \}\}/, 'checkout builds the commit the gate verified');
   assert.match(y, /TAG: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.tag \|\| github\.ref_name \}\}/, 'the tag reaches the script through env, never inlined');
   const jobPerms = y.match(/\n {4}permissions:\n((?: {6}.*\n)+)/);
@@ -1231,7 +1232,7 @@ test('publish step: whether the Release is Latest is decided by what the reposit
     r = runPublish(name, { tag: 'v3.0.1', before: '', latest: 'HTTP 404: Not Found (https://api.github.com/repos/o/r/releases/latest)' });
     assert.equal(r.code, 0, r.err); assert.equal(r.log[1], edit('v3.0.1', 'true'), 'the first Release of all');
     r = runPublish(name, { tag: 'v3.0.1', before: 'v2.0.1', latest: 'HTTP 502: Bad Gateway' });
-    assert.equal(r.code, 1); assert.equal(r.log.length, 1, 'an unreadable Latest publishes nothing'); assert.match(r.err, /::error::could not read the current Latest release; v3\.0\.1 stays a draft/);
+    assert.equal(r.code, 1); assert.equal(r.log.length, 1, 'an unreadable Latest publishes nothing'); assert.match(r.err, /::error::could not read the current Latest release; the publish step of v3\.0\.1 did not run, so run it again/);
     // a tag older than its own CHANGELOG entry, posted by a dispatch: the entry comes from the default branch here too
     r = runPublish(name, { tag: 'v2.0.2', before: '', latest: 'v3.0.1', event: 'workflow_dispatch', tagChangelog: false });
     assert.equal(r.code, 0, r.err); assert.equal(r.log[1], edit('v2.0.2', 'false'));

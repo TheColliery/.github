@@ -86,7 +86,7 @@ jobs:
 
           echo "tag=$TAG object=$obj_sha commit=$commit verified=$verified reason=$reason"
           if [ "$verified" != "true" ]; then
-            echo "::error::refusing to publish: $TAG is annotated but its signature does not verify (reason: $reason). If that reads unknown_key, register the signing key on the account as a SIGNING key, or re-sign the tag. The gate is not the thing to soften."
+            echo "::error::refusing to publish: $TAG is annotated but its signature does not verify (reason: $reason). If that reads unknown_key, register the signing key on the account as a SIGNING key, or re-sign the tag; where it names a fault of GitHub's own check (gpgverify_error, gpgverify_unavailable), run it again. The gate is not the thing to soften."
             exit 1
           fi
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
