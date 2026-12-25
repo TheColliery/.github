@@ -2470,7 +2470,7 @@ test('a symmetric key beside a name this reader cannot read stays reported when 
 test('a type read as a name and its value outweighs the words of a note in the same object: the note alone makes no member a symmetric key', () => {
   const v = '"' + pickFrom(B64URL_ALPHA, 43) + '"', q = "'", found = ['jwk-private-key'], quiet = [], k = `"k": ${v}`;
   const both = (text) => [scanText(text, 'k.js'), scanPatch(added('k.js', 1, ...text.split('\n')))].map((hits) => hits.map((h) => h.pattern));
-  for (const note of ['"note": "kty oct"', '"note": "an oct key, by its kty"', `x: "{ ${q}kty${q}: ${q}oct${q} }"`]) {
+  for (const note of ['"note": "kty oct"', '"note": "an oct key, by its kty"', `"x": "{ ${q}kty${q}: ${q}oct${q} }"`]) {
     for (const type of ['EC', 'OKP', 'RSA', 'AKP']) {
       const kty = `"kty": "${type}"`;
       for (const text of [`{${kty}, ${note}, ${k}}`, `{${k}, ${note}, ${kty}}`, `{${note},\n  ${k},\n  ${kty}}`, `{"in": {${kty}, ${note}}, ${k}}`, `{${k}, "in": {${note}, ${kty}}}`]) assert.deepStrictEqual(both(text), [quiet, quiet], text.replace(v, 'v'));
@@ -2481,8 +2481,26 @@ test('a type read as a name and its value outweighs the words of a note in the s
   // what is read as the type's value has to be the name of a type that is not symmetric: a longer string can hold the real one
   assert.deepStrictEqual(both(`{"kty": "EC or kty: ${q}oct${q}", ${k}}`), [found, found]);
   // the last type written is the one that counts: a second one, or what a spread can bring, takes the place of the first
-  for (const more of ['"kty": T', '"kty": "oct"', '...opts', '**opts']) assert.deepStrictEqual(both(`{"kty": "EC", ${more}, "note": "kty oct", ${k}}`), [found, found], more);
+  for (const more of ['"kty": T', '"kty": "oct"', '...opts', '**opts', '"a": 1, ...opts', '"a": 1, **opts']) assert.deepStrictEqual(both(`{"kty": "EC", ${more}, "note": "kty oct", ${k}}`), [found, found], more);
   for (const first of ['"kty": T', '"kty": "oct2"', '...opts', '**opts']) assert.deepStrictEqual(both(`{${first}, "kty": "EC", "note": "kty oct", ${k}}`), [quiet, quiet], first);
+  // a value that is the word "kty" is no name, and a list, an object, a word or a last comma leaves the object read
+  for (const more of ['"use": "kty"', '"key_ops": ["verify", "sign"]', '"a": [1, [b, "c"], {"d2": 1}]', '"in": {"a": 1}', '"a": true', '"a": null']) assert.deepStrictEqual(both(`{"kty": "EC", ${more}, "note": "kty oct", ${k}, }`), [quiet, quiet], more);
+});
+
+test('a type outweighs a note only where its object is read whole, member by member: anything else in it can change the type or hold one that is none', () => {
+  const v = '"' + pickFrom(B64URL_ALPHA, 43) + '"', T = String.fromCharCode(96), found = ['jwk-private-key'], k = `"k": ${v}`, note = '"note": "kty oct"';
+  const both = (text) => [scanText(text, 'k.js'), scanPatch(added('k.js', 1, ...text.split('\n')))].map((hits) => hits.map((h) => h.pattern));
+  for (const more of [
+    '["kt" + "y"]: "oct"', '[name]: "oct"', // a computed name can be the type's own
+    `${T}kty${T}: 1`, "'kty': T", 'kty: T', 'name: "oct"', '"' + String.fromCharCode(92) + '1ty": 1', // and so can one that is not in double quotes
+    '"a": 1 /* b */', '"a": b(1)', '"a": 1.5', '"a": [b(1)]', '"a": ...b', '"a" "b"', '"a", "b"', '...f(1)',
+  ]) for (const text of [`{"kty": "EC", ${more}, ${note}, ${k}}`, `{${k}, ${more}, ${note}, "kty": "EC"}`]) assert.deepStrictEqual(both(text), [found, found], more);
+  // the type's value is more than one string
+  for (const value of ['"EC" && "oct"', '"EC" || "oct"', 'a ? "EC" : "oct"', '"EC".replace(a, "oct")', '"EC" + a', '("EC", "oct")', '["EC", "oct"][1]', '{"a": "EC"}.b', '"EC" "x"', 'f"EC"', '["EC"]', '{"a": "EC"}']) assert.deepStrictEqual(both(`{"kty": ${value}, ${note}, ${k}}`), [found, found], value);
+  // what looks like a type is none: in a comment, in another kind of string, between a question mark and a colon
+  for (const no of ['/* "kty": "EC" */ "a": 1', '// "kty": "EC",\n"a": 1', "'a': '\"kty\": \"EC\"'", `"a": ${T}"kty": "EC"${T}`, '"a": b ? "kty" : "EC"', '"a": /"kty": "EC"/']) assert.deepStrictEqual(both(`{${note}, ${no}, ${k}}`), [found, found], no);
+  assert.deepStrictEqual(both(`{"kty": "EC", ${note}, ${k}`), [found, found], 'an object that is not seen to its end');
+  assert.deepStrictEqual(both(`{"kty": "EC", ${note}, ${k}, "a": [1}`), [found, found], 'a list that is not');
 });
 
 test('a "d" in an object with no "kty" is a private key when another JWK member or a spread stands in that object, or a sign of a JWK around it', () => {

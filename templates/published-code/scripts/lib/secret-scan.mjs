@@ -673,8 +673,11 @@ function markerBodies(lines, found, raw) {
 // (the one escape a bare name can hold), could spell any name, so its object is not seen whole, and its `"k"` is reported too unless a `kty` is read there as a
 // name, with its colon: the word alone (in a string, in a comment) does not say that the type is known. Any other backslash outside double quotes (a regular
 // expression, a path) says nothing. Three limits stay. A private member is read only with its name and its value in double quotes. A `kty` and its
-// `oct` count only where this reader takes them for a name and its value, or for one string; a string's words say nothing of the type where the same object's
-// `kty` is read as a name with `EC`, `RSA`, `OKP` or `AKP` in double quotes for its value. And in an object with no `kty` at all, another member speaks
+// `oct` count only where this reader takes them for a name and its value, or for one string; a string's words say nothing of the type where the same object is
+// read member by member from its brace to its match, every name in double quotes and every value a whole string, one word, a list or an object, and its last
+// `kty` is `EC`, `RSA`, `OKP` or `AKP`, with no spread behind it. Anything else in it (a comment, an expression, a computed or a bare name) can change the
+// type, or hold a type that is none, so there the words count.
+// And in an object with no `kty` at all, another member speaks
 // only in its common spellings: a short name (`x`) in single quotes, in brackets or with no colon says nothing, and neither, inside a string's text, does a
 // name in brackets or in double quotes, or a spread with a space behind it. A real key holds its `kty` (RFC 7517).
 const JWK_NAME = /"(?:\\?[dk]|\\(?:u00|u\{0{0,4}|x)6[4bB]\}?)"[ \t]*(?::|$)/; // "d" or "k" in every spelling the reader decodes: without one there is nothing to judge
@@ -686,6 +689,7 @@ const JWK_LETTER = new Set(['x', 'y', 'n', 'e', 'p', 'q']); // everyday words, s
 const JWK_KTY_IN = /\bkty\b/;
 const JWK_NEAR_IN = /[{,/][ \t]*(?:['`]?(?:crv|dp|dq|qi)\b|['`]?[xynepq]['`]?[ \t]*:|(?:\.{3}|\*\*)\w)/;
 const JWK_MIN = { d: 40, k: 22 };
+const AT_NAME = 0, AT_COLON = 1, AT_VALUE = 2, AT_END = 3, UNREAD = 4; // what an object read member by member holds next
 // The text of a quoted string, or null when it holds an escape this reader does not decode or a NUL byte.
 function unescaped(text) {
   let known = !text.includes(NUL);
@@ -707,13 +711,13 @@ function jwkMembers(lines, found) {
     const sign = o.kty || o.odd || (o.near && o !== stack[0]);
     for (const h of o.d) if (closed && !sign && !o.hasKty) inner.push(h); else report(h);
     if (sign) inner.splice(o.from).forEach(report);
-    const oct = o.oct || o.hasOct || (o.textOct && !(o.typed && o !== stack[0])); // outside every brace two records can stand side by side, so there the words count
+    const oct = o.oct || o.hasOct || (o.textOct && !(closed && o.typed && !o.list && (o.next === AT_NAME || o.next === AT_END)));
     if (oct || (o.odd && !o.named)) o.k.forEach(report);
     // A brace in single quotes or in a comment can open an object that is none and take the "kty" with it, so a member beside such an object is judged with it
     const around = stack[stack.length - 1];
     if (closed) { around.hasKty ||= o.kty || o.hasKty; around.hasOct ||= oct; }
   };
-  const open = () => ({ kty: false, named: false, typed: false, oct: false, textOct: false, odd: false, near: false, hasKty: false, hasOct: false, from: inner.length, d: [], k: [] });
+  const open = () => ({ kty: false, named: false, typed: false, next: AT_NAME, key: '', list: 0, oct: false, textOct: false, odd: false, near: false, hasKty: false, hasOct: false, from: inner.length, d: [], k: [] });
   const stack = [open()]; // the first is what stands outside every object seen to open
   let last = null, name = null; // the string just read, and the name whose value comes next, each { text, i, at }
   let word = ''; // the token before this one, a string by its text
@@ -722,16 +726,30 @@ function jwkMembers(lines, found) {
       const o = stack[stack.length - 1];
       const text = m[1] === undefined ? m[0] : unescaped(m[1]);
       if (JWK_SIGN.has(text) || m[0] === '...' || m[0] === '**' || (m[0] === ':' && JWK_LETTER.has(word))) o.near = true;
-      if (m[0] === '...' || m[0] === '**') o.typed = false; // it can bring in another type, and the last one written is the one that counts
+      const whole = m[1] !== undefined && text !== null && m[0].length === m[1].length + 2; // a string that ends, and that is read
+      if (m[0] !== '}') {
+        const value = whole || m[0] === '{' || /^\w+$/.test(m[0]);
+        if (o.list) { // inside a value's brackets
+          o.list += m[0] === '[' ? 1 : m[0] === ']' ? -1 : 0;
+          if (!value && !/^[[\],]$/.test(m[0])) o.next = UNREAD;
+        } else if (o.next === AT_NAME && whole) { o.key = text; o.next = AT_COLON; }
+        else if (o.next === AT_NAME && (m[0] === '...' || m[0] === '**')) { o.typed = false; o.key = ''; o.next = AT_VALUE; } // it can bring in another type
+        else if (o.next === AT_COLON && m[0] === ':') o.next = AT_VALUE;
+        else if (o.next === AT_VALUE && (value || m[0] === '[')) {
+          if (o.key === 'kty') o.typed = whole && /^(?:EC|RSA|OKP|AKP)$/.test(text); // the last one written is the one that counts
+          if (m[0] === '[') o.list = 1;
+          o.next = AT_END;
+        } else o.next = o.next === AT_END && m[0] === ',' ? AT_NAME : UNREAD;
+      }
       word = text;
       if (m[1] !== undefined || m[0] === 'kty') {
-        if (text === 'kty') { o.kty = true; o.typed = false; } // a later `kty` takes the place of the type read before it
+        if (text === 'kty') o.kty = true;
         else if (m[1] !== undefined) {
           const inside = text ?? m[1];
           if (JWK_KTY_IN.test(inside)) { o.kty = true; o.textOct ||= /\boct\b/.test(inside); }
           o.near ||= JWK_NEAR_IN.test(inside);
         }
-        if (name?.text === 'kty') { o.oct ||= text === 'oct' || text === null; o.typed ||= m[0].endsWith('"') && /^(?:EC|RSA|OKP|AKP)$/.test(text); }
+        if (name?.text === 'kty') o.oct ||= text === 'oct' || text === null;
         else if (JWK_MIN[name?.text] <= text?.length && /^[\w-]+$/.test(text) && m[0].endsWith('"')) {
           const here = name.i === i;
           o[name.text].push({ i, at: here ? name.at : m.index, value: here ? line.slice(name.at, m.index + m[0].length) : `"${name.text}": "${text}"` });
