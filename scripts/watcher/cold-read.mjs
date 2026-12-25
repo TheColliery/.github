@@ -78,7 +78,7 @@ async function main(argv) {
   let state;
   try { state = readState(file); } catch (e) { console.error(`cold-read: the state file ${file} cannot be read (${e.message})`); return 1; }
   const config = (await import(pathToFileURL(path.join(HERE, 'sources', `${instance}.mjs`)).href)).default;
-  const github = process.env[GITHUB_KEY] ? { name: GITHUB_KEY, value: process.env[GITHUB_KEY] } : readTokenFor('TheColliery');
+  const github = process.env[GITHUB_KEY] ? { name: GITHUB_KEY, value: process.env[GITHUB_KEY] } : readTokenFor('TheColliery', { ...process.env, GITHUB_TOKEN: '' }); // the rows are public: the write token is never sent for them
   const r = await coldRead({ config, state, fetchFn: fetch, now: Date.now(), github: { name: github.name || GITHUB_KEY, value: github.value } });
   process.stdout.write(r.text + `GitHub rows asked with: ${github.name || 'no key'}\n`);
   if (!dry) { try { writeState(file, r.next); } catch (e) { console.error(`cold-read: the state could not be written (${e.message})`); return 1; } }

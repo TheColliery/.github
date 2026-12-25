@@ -820,6 +820,7 @@ test('the paragraphs of a card row decide whether its page changed: an edit unde
   assert.strictEqual((await cardDays([PAGE(1, 'one two'), PAGE(1, 'one\ntwo')])).said.length, 0, 'a line break in the source is a space');
   assert.strictEqual(await line(['one', 'two'], ['two', 'one']), 'the page changed: no new paragraph, none gone: the same ones moved');
   assert.strictEqual(await line(['one', 'one'], ['one']), 'the page changed: no new paragraph, 1 gone', 'one of two equal paragraphs left');
+  assert.strictEqual(await line(['one'], ['one', 'one']), 'the page changed: 1 new paragraph', 'an equal one joined');
   assert.strictEqual(await line(['one', 'one', 'two'], ['two', 'one', 'one']), 'the page changed: no new paragraph, none gone: the same ones moved');
   assert.strictEqual(await line(['one'], ['one</p><script>render(2)</script><p class="z">']), undefined);
   // a date that stands in an attribute, where no reader of the text sees it
@@ -861,6 +862,7 @@ test('a card row that keeps headings alone gives away a new heading and no other
   }
   // a heading in a script, a comment or a longer code block is none, and a page named by a line that is no heading is not named by it
   for (const [a, b] of [['<script>t="<h2>Old</h2>"</script>', '<script>t="<h2>New</h2>"</script>'], ['<!-- <h2>Old</h2> -->', '<!-- <h2>New</h2> -->']]) assert.strictEqual((await cardDays([a, b].map((s) => html('One') + s), { kind: 'headings', keyPattern: undefined, card: 'BB-963', keep: 'headings' })).said.length, 0, a);
+  for (const row of [{ kind: 'headings', keyPattern: undefined, card: 'BB-963', keep: 'headings' }, {}]) assert.strictEqual((await cardDays(['Old', 'New'].map((s) => html('One') + `<p>Updated: 1</p><!--><h2>${s}</h2>`), row)).said.length, 1, 'an empty comment ends at its own mark');
   const fenced = (s) => '# Log\n\n````md\n```\n# ' + s + '\n```\n~~~\n# ' + s + '\n````js\n# ' + s + '\n````\n\n## One\n'; const inCode = await cardDays([fenced('secret'), fenced('secret too')], { keyPattern: undefined, keep: 'headings' });
   assert.ok(inCode.said[0].includes('no new heading') && !inCode.said[0].includes('secret'), inCode.said[0]);
   const custom = (s) => '<h2>One</h2><style-box><script-widget>' + s; assert.match((await cardDays([custom(''), custom('<h2>Two</h2>')], { kind: 'headings', keyPattern: undefined, keep: 'headings' })).said[0], /\n\| # Two\n/, 'a custom element whose name starts as a script does hides nothing');
@@ -876,6 +878,7 @@ test('a card row that keeps headings alone gives away a new heading and no other
   const marked = await cardDays([md('One'), md('Two ' + CHANGE_LIST_MARK, 'One')], { keyPattern: undefined, keep: 'headings' }); assert.ok(marked.said[0].includes('\n| # Two (mark)\n') && marked.said[0].split(CHANGE_LIST_MARK).length === 2, 'a heading cannot write a change list');
   // a page with no heading where headings are looked for is read as a challenge
   const none = cardWorld(() => ({ body: '<p>wait</p>' }), { kind: 'headings', keyPattern: undefined, keep: 'headings' }); await none.days(0, 3); assert.strictEqual(none.asked.length, 1); assert.ok(none.state().held);
+  const unseen = cardWorld(() => ({ body: '<p>wait</p><script>t="<h2>Wait</h2>"</script>' }), { kind: 'headings', keyPattern: undefined, keep: 'headings' }); await unseen.days(0, 3); assert.strictEqual(unseen.asked.length, 1); assert.ok(unseen.state().held, 'a heading that stands in a script alone is none');
 });
 
 test('two paragraphs of a page are not taken for one: three hundred thousand near-equal ones each have a hash of their own', async () => {
@@ -932,6 +935,13 @@ test('the value of the GitHub key stands in nothing the Worker writes, mails or 
     for (let n = 0; n < 4; n++) lines.push(await runOnce({ config: { instance: 'kolwen', maxPerRun: 24, sources: [ghRow(), beside] }, kv, fetchFn: async (u, i) => (u === GH ? answer(u, i) : new Response('# p' + n)), send: async (m) => { mails.push(m); }, now: D0 + n * HOURS, to: 't', from: 'f', githubKey: KEY }));
     const all = JSON.stringify([kv.store, mails, lines]); assert.ok(!all.includes(KEY) && !all.includes(KEY.slice(0, 12)), 'the value is written nowhere');
     if (says) { assert.match(all, says); assert.strictEqual(lines[3].errors, 1); } assert.strictEqual(lines[1].changed, 1, 'the other row runs');
+  }
+});
+
+test('the GitHub key goes to a list of the REST API and to no other address, whoever calls the reader', async () => {
+  for (const url of ['https://example.invalid/repos/o/r/releases', GH.replace('api.github.com', 'api.github.com.example.invalid'), GH.replace('https:', 'http:'), 'https://github.com/o/r/releases.atom']) {
+    const asked = []; const r = await fetchSource(ghRow({ url }), undefined, async (u) => { asked.push(u); return new Response('[]'); }, { value: KEY });
+    assert.deepStrictEqual([asked, r.status, r.error], [[], 'error', "no list of GitHub's REST API: not asked"], url);
   }
 });
 

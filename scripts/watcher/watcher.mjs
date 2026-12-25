@@ -248,7 +248,7 @@ export function pageText(body, cap = PAGE_TEXT_CAP) {
     const tag = html ? body.indexOf('<', i) : -1;
     if (tag !== i) { const to = Math.min(tag < 0 ? body.length : tag, i + cap * 2 + 1 - out.length); out += html ? body.slice(i, to).replace(/[\r\n]+/g, ' ') : body.slice(i, to); i = to; continue; }
     const head = body.slice(i, i + 10);
-    if (head.startsWith('<!--')) { const end = body.indexOf('-->', i + 4); if (end < 0) break; i = end + 3; continue; } // a comment is no word of the page
+    if (head.startsWith('<!--')) { const end = body.indexOf('-->', i + 2); if (end < 0) break; i = end + 3; continue; } // a comment is no word of the page
     const mute = /^<(script|style)(?=[\s/>])/i.exec(head);
     const from = mute ? lower.indexOf('</' + mute[1].toLowerCase(), i) : i;
     const close = from < 0 ? -1 : body.indexOf('>', from);
@@ -273,7 +273,7 @@ const paraHash = (s) => {
 };
 // what a reader never sees as a heading: a comment, a script and a style, each to its end or to the end of the page. The first form is a quoted
 // attribute value: it is passed over whole and stays, so a `<script>` or a `<!--` written inside one opens nothing
-const UNSEEN = /(=\s*(?:"[^"]*"|'[^']*'))|<!--[\s\S]*?(?:-->|$)|<(script|style)(?=[\s/>])[\s\S]*?(?:<\/\2\s*>|$)/gi;
+const UNSEEN = /(=\s*(?:"[^"]*"|'[^']*'))|<!(?=--)[\s\S]*?(?:-->|$)|<(script|style)(?=[\s/>])[\s\S]*?(?:<\/\2\s*>|$)/gi;
 const HEADING = /<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi;
 const pageHeadings = (body) => {
   if (/^\s*</.test(body)) return [...body.replace(UNSEEN, (_, value) => value ?? ' ').matchAll(HEADING)].map((m) => clean(m[2])).filter(Boolean);
@@ -301,20 +301,21 @@ async function readCard(source, prev, body, found, cut, cap) {
     return { ...row, status: 'changed', from: '', page: { fresh: null } };
   }
   if (prev.key === row.key) return { ...row, status: 'same' };
-  const was = new Set(prev.paras);
+  const had = new Map(); for (const h of prev.paras) had.set(h, (had.get(h) ?? 0) + 1);
   const left = new Map(); for (const h of paras) left.set(h, (left.get(h) ?? 0) + 1);
-  const gone = prev.paras.filter((h) => { const n = left.get(h) ?? 0; left.set(h, n - 1); return n < 1; }).length; // by count, so one of two equal paragraphs that left is one gone
+  const gone = prev.paras.filter((h) => { const n = left.get(h) ?? 0; left.set(h, n - 1); return n < 1; }).length; // by count, so one of two equal paragraphs that left is one gone, and one that joined is one new
   const hashOf = new Map(all.map((p, i) => [p, paras[i]]));
-  let fresh = [...new Set(shown)].filter((p) => !was.has(hashOf.get(p)));
+  let fresh = shown.filter((p) => { const h = hashOf.get(p), n = had.get(h) ?? 0; had.set(h, n - 1); return n < 1; });
   if (cut && source.keep !== 'headings' && fresh.length > 1 && fresh.at(-1) === all.at(-1)) fresh = fresh.slice(0, -1); // the last paragraph of a cut page ends where the reading did, so it moves when anything above it does
-  const text = fresh.join('\n').split(CHANGE_LIST_MARK).join('(mark)');
-  return { ...row, to: line && fresh.includes(line) ? row.to : '', status: 'changed', from: '', page: { fresh: fresh.length, gone, text: text.slice(0, PAGE_TEXT_CAP), cut: text.length > PAGE_TEXT_CAP } };
+  const told = [...new Set(fresh)]; const text = told.join('\n').split(CHANGE_LIST_MARK).join('(mark)');
+  return { ...row, to: line && fresh.includes(line) ? row.to : '', status: 'changed', from: '', page: { fresh: source.keep === 'headings' ? told.length : fresh.length, gone, text: text.slice(0, PAGE_TEXT_CAP), cut: text.length > PAGE_TEXT_CAP } };
 }
 
 // one source, one conditional GET (a card row: one plain GET). Never throws: a failure is a result. `github` is the name and the value of the key a github row is asked with.
 export async function fetchSource(source, prev, fetchFn, github = {}) {
   const isGithub = source.kind === 'github';
   const keyName = github.name ?? GITHUB_KEY; const keyValue = String(github.value ?? '');
+  if (isGithub && !GITHUB_URL.test(source.url)) return { source, status: 'error', error: 'no list of GitHub\'s REST API: not asked' }; // the key goes to that host alone, whoever calls
   // the shape is asked before the request: a value a header cannot carry comes back quoted in the runtime's own error
   if (isGithub && !/^[\w-]{8,255}$/.test(keyValue)) return { source, status: 'error', error: `${keyName} is not set, or is no key: not asked` };
   const headers = isGithub ? { 'user-agent': 'change-watcher', accept: 'application/vnd.github+json', authorization: 'Bearer ' + keyValue } : { 'user-agent': USER_AGENT };
@@ -332,7 +333,8 @@ export async function fetchSource(source, prev, fetchFn, github = {}) {
     // a challenge is an HTML page whatever was asked for (the same document), and one with no header of its own shows by what it lacks
     if (source.card && source.kind === 'raw' && !source.keyPattern && /^\s*</.test(body)) return { source, status: 'held', error: `HTTP ${r.status}, a web page where a list was expected: read as a challenge` };
     const found = await keyFor(source, body, prev);
-    if (source.card && !found) return { source, status: 'held', error: `HTTP ${r.status}, a page without the line this row looks for${cut ? ` in its first ${cap} bytes` : ''}: read as a challenge` };
+    // a heading in a script or a comment is found by the plain reader and by no reader of the page
+    if (source.card && (!found || (source.kind === 'headings' && !pageHeadings(body).length))) return { source, status: 'held', error: `HTTP ${r.status}, a page without the line this row looks for${cut ? ` in its first ${cap} bytes` : ''}: read as a challenge` };
     // a feed of nothing but ignored entries (an alpha-only run of tags) has no news: quiet, not broken; a body cut before any kept entry is an error
     // that names the cap, so the digest reports it once it repeats (feedIsQuiet)
     if (!found) return feedIsQuiet(source, body, cut) ? { source, status: 'same' } : { source, status: 'error', error: cut ? `no entry found inside bodyCap ${cap} (the body was cut there)` : 'no entry found' };
