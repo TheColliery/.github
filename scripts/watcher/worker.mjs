@@ -9,7 +9,7 @@ async function tick(event, env) {
   try {
     const summary = await runOnce({
       config, kv: env.STATE, fetchFn: (url, init) => fetch(url, init), send: (m) => env.EMAIL.send(m),
-      now: event.scheduledTime, to: env.DIGEST_TO, from: env.DIGEST_FROM,
+      now: event.scheduledTime, to: env.DIGEST_TO, from: env.DIGEST_FROM, githubKey: env.GITHUB_PUBLIC_READ_TOKEN,
     });
     console.log(JSON.stringify({ watcher: config.instance, at: new Date(event.scheduledTime).toISOString(), ...summary }));
   } catch (e) {

@@ -49,6 +49,10 @@ export function buildPayload({ files, name, from, to = null, cron = '17 * * * *'
       { type: 'secret_text', name: 'DIGEST_TO', text: picked.dest.email },
       { type: 'plain_text', name: 'DIGEST_FROM', text: ${JSON.stringify(from)} },
     ],
+    // An upload sets the bindings anew, so a secret the owner set by hand, which this payload cannot name a value for, would be lost with each deploy. "List of binding types to preserve from the most
+    // recently uploaded Worker version without re-supplying their values" (cloudflare/cloudflare-docs, workers/configuration/multipart-upload-metadata.mdx, read 2026-12-25). It keeps every secret of the
+    // running Worker, one that is no longer used too: such a one is deleted by hand.
+    keep_bindings: ['secret_text'],
     // invocation_logs false drops the platform's per-run record and keeps the Worker's one console line; the API requires logs.enabled beside it (schema workers_observability-2)
     observability: { enabled: true, head_sampling_rate: 1, logs: { enabled: true, invocation_logs: false } },
   }, texts);
