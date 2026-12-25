@@ -52,7 +52,7 @@ const FENCE_OPEN = /^(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE = /^(`{3,}|~{3,})[ \t]*$/;
 const RULE = /^(?:(?:-[ \t]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})$/;
 // What a line opens with when it is no going on with the paragraph before it: a list mark, a heading, a quote, HTML, a table row, a fence, a rule
-const NEW_BLOCK = /^(?:[-+*](?:[ \t]|$)|[0-9]{1,9}[.)](?:[ \t]|$)|#{1,6}(?:[ \t]|$)|[<>|]|```|~~~|[-_*](?:[ \t]*[-_*]){2})/;
+const NEW_BLOCK = /^(?:[-+*](?:[ \t]|$)|[0-9]{1,9}[.)](?:[ \t]|$)|#{1,6}(?:[ \t]|$)|[<>]|```|~~~|[-_*](?:[ \t]*[-_*]){2})/;
 
 /** The prose of a markdown text, line by line: [{ raw, line, n }] where `n` is the 1-based line number, `raw` the line as written and `line` the same with each inline code span replaced
  * by one backtick; a fenced block is skipped whole, and so is each line of an indented one (four columns or more past its item, and no paragraph open for it to go on). Shared by the reader and by the test's reference reader, so what counts as code is decided in one place.
@@ -64,6 +64,8 @@ export function proseLines(text) {
   let fence = null; // while inside a fenced block: its character, the length of its opener and the content column of the item it sits in (0 at the top level)
   let para = -1; // the paragraph the line before left open: how many items it sits in, or -1 for none
   let words = false; // is that paragraph one of words, which a less indented line may go on with?
+  let doubt = false; // does it hold a line of a quote, of a table or of HTML, or a second list mark? Then what closes it, or cuts into it, is not sure
+  let unsure = 0; // how deep the first list item sits that was opened behind such a doubtful line, or 0 for none
   const items = []; // the content columns of the list items the current line sits in, outermost first
   const lines = String(text).split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
@@ -80,15 +82,17 @@ export function proseLines(text) {
       fence = null; // the line is less indented than the item the fence sat in: the item is over, and the fence with it; this line is read below
     }
     if (!blank && !(para >= 0 && words && !NEW_BLOCK.test(rest))) while (items.length && ind < items[items.length - 1]) items.pop();
+    if (items.length < unsure) unsure = 0;
     const base = items.length ? items[items.length - 1] : 0;
     let at = ind;
     let body = rest;
     let mark = !blank && ind - base <= 3 ? LIST_MARK.exec(rest) : null;
     // only a list that begins with 1 may cut into a paragraph, and only with text behind its mark (CommonMark, list items)
-    if (mark && para === items.length && (mark[2] === undefined || (/^[0-9]/.test(mark[1]) && parseInt(mark[1], 10) !== 1))) mark = null;
+    if (mark && !doubt && para === items.length && (mark[2] === undefined || (/^[0-9]/.test(mark[1]) && parseInt(mark[1], 10) !== 1))) mark = null;
     if (mark) {
       const inner = leadOf(rest.slice(mark[1].length), ind + mark[1].length);
       const gap = inner.rest === '' ? 1 : inner.ind; // an item with nothing behind its mark starts one column after it
+      if (doubt && para === items.length) unsure ||= items.length + 1;
       items.push(ind + mark[1].length + (gap >= 5 ? 1 : gap)); // five columns or more after the marker: the item starts one column after it and the rest is an indented code block
       at = ind + mark[1].length + gap;
       body = inner.rest;
@@ -96,8 +100,11 @@ export function proseLines(text) {
     const open = !blank && at - (mark ? items[items.length - 1] : base) <= 3 ? FENCE_OPEN.exec(body) : null;
     if (open && !(open[1][0] === '`' && open[2].includes('`'))) { fence = { ch: open[1][0], len: open[1].length, base: mark ? items[items.length - 1] : base }; para = -1; continue; }
     if (!blank && (mark || para < 0) && at - (items.length ? items[items.length - 1] : 0) > 3) { para = -1; continue; } // an indented code block
-    para = blank || body === '' || /^#{1,6}(?:[ \t]|$)/.test(body) || RULE.test(body) ? -1 : items.length;
-    words = para >= 0 && !/^[<>|]/.test(body);
+    // it makes the paragraph above it a heading, and only where that is sure; else the paragraph is read on as text, so a link behind it is never lost
+    const underline = !mark && !doubt && !unsure && para === items.length && ind >= base && ind - base <= 3 && /^(?:=+|-+)[ \t]*$/.test(body);
+    doubt = /^[<>|]/.test(body) || (mark !== null && LIST_MARK.test(body)) || (doubt && !mark && para >= 0);
+    para = blank || underline || body === '' || /^#{1,6}(?:[ \t]|$)/.test(body) || RULE.test(body) ? -1 : items.length;
+    words = para >= 0 && !/^[<>]/.test(body);
     out.push({ raw, line: maskCodeSpans(raw), n: i + 1 });
   }
   return out;
@@ -381,9 +388,9 @@ export const RESERVED_ROUTES = new Set(['about', 'account', 'advisories', 'apps'
   'education', 'enterprise', 'events', 'explore', 'features', 'git-guides', 'github-copilot', 'home', 'issues', 'join', 'login', 'logout', 'marketplace', 'mcp', 'mobile', 'models', 'new', 'notifications', 'orgs',
   'organizations', 'partners', 'premium-support', 'pricing', 'pulls', 'readme', 'resources', 'search', 'security', 'sessions', 'settings', 'signup', 'site', 'sitemap', 'solutions', 'sponsors', 'stars', 'status', 'team',
   'topics', 'trending', 'users', 'watching', 'why-github']);
-// A page of a repository that stands whenever the repository does, and the three a repository can switch off (the page then answers 404), each with the field that says so
+// A page of a repository that stands whenever the repository does, and the four a repository can switch off (the page then answers 404), each with the field that says so
 const REPO_PAGES = new Set(['actions', 'activity', 'branches', 'commits', 'forks', 'graphs', 'labels', 'milestones', 'network', 'pulls', 'pulse', 'releases', 'security', 'stargazers', 'tags', 'watchers']);
-const SWITCHED_PAGES = { discussions: 'has_discussions', issues: 'has_issues', wiki: 'has_wiki' };
+const SWITCHED_PAGES = { discussions: 'has_discussions', issues: 'has_issues', pulls: 'has_pull_requests', wiki: 'has_wiki' };
 /** The REST route that answers for a github.com page, or null for a page the API has no twin for (a product page, one discussion, one wiki page, a compare view).
  * A path with a tail its route does not cover (`/pull/5/files`, `/security/policy/x`) is another page, so it has no route: a page nobody was asked about is never a page that answers.
  * The page's query and fragment are not the page. A blob or a tree link asks the contents API at its ref: the ref is a query value, decoded once and then percent-encoded, so a plus sign in a
@@ -453,8 +460,8 @@ export async function viaApi(fetchFn, href, token, timeoutMs = DEFAULT_TIMEOUT_M
       try {
         const other = await fetchFn(API_HOST + again, { method: 'GET', redirect: 'manual', headers, signal: AbortSignal.timeout(timeoutMs) });
         try { await other.body?.cancel(); } catch { /* the body is not the answer */ }
-        if (other.status === 200) return done({ status: 200 });
-      } catch { break; } // the first answer stands
+        if (other.status !== 404) { r = other; break; } // a refusal, a limit or a fault of the service is no page that is gone
+      } catch (e) { return done({ status: 0, error: errorName(e) }); }
     }
   }
   if (field && body?.[field] === false) return done({ status: 404, error: `the repository has its ${page} switched off` });

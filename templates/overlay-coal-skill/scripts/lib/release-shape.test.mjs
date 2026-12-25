@@ -386,6 +386,15 @@ test('a heading inside a fenced example is literal text: the exact lookup finds 
   assert.ok(top.sectionsBody.includes(fence + 'markdown'), 'and keeps the example as written');
 });
 
+// The entry a date is compared with is found the same way: an older entry written as an example, with a later day, is not the one that follows.
+test('a heading inside a fenced example is not the entry whose day the newest one is compared with', () => {
+  const fence = '`'.repeat(3);
+  const text = (example) => ['## [1.3.0] - 2026-11-21', '', 'It shows an example.', '', '### Changed', '- A heading looks like this:', '', fence, `## [1.2.0] - ${example}`, fence, '', '## [1.2.0] - 2026-10-01', '', 'Old.', ''].join('\n');
+  for (const day of ['2027-01-01', '2026-01-01']) assert.equal(extractChangelogEntry(text(day), '1.3.0').date, '2026-11-21', day);
+  const real = text('2026-01-01').replace('2026-10-01', '2026-12-30');
+  assert.throws(() => extractChangelogEntry(real, '1.3.0'), (e) => e instanceof ChangelogShapeError && e.message.includes('before the entry it follows (2026-12-30)'), 'the real one below the example is');
+});
+
 // The heading's date is typed by hand and derived from no clock, so a slip is caught here: a day that is in no calendar, and an entry dated before
 // the one it follows (the old year on the first release of a new one).
 const dated = (date) => `## [npm 0.0.3] - ${date}\n\nA line.\n\n## [py 0.0.9] - 2027-05-01\n\nThe other package.\n\n## [npm 0.0.2] - 2026-11-03\n\nOld.\n`;

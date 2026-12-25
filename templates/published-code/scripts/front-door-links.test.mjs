@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { USER_AGENT, extractLinks, probe as probeListed, judge, checkFiles as checkListed, apiRouteOf, proseLines } from './lib/front-door-links.mjs';
+import { USER_AGENT, extractLinks, probe as probeListed, judge, checkFiles as checkListed, apiRouteOf, proseLines, viaApi } from './lib/front-door-links.mjs';
 import { LINK_HOSTS, VERDICTS } from './lib/link-hosts.mjs';
 
 // Most rows below are about what the engine does with an answer, so they run with every host open (github.com keeps its REST route); the rows on the list itself hand in their own, or the real one.
@@ -526,7 +526,7 @@ test('a number is the page the link names only when the API says which kind it i
 });
 
 test('a page a repository can switch off is a finding when it is switched off, and stands when it is on or the API does not say', async () => {
-  for (const [page, field] of [['issues', 'has_issues'], ['discussions', 'has_discussions'], ['wiki', 'has_wiki']]) {
+  for (const [page, field] of [['issues', 'has_issues'], ['discussions', 'has_discussions'], ['pulls', 'has_pull_requests'], ['wiki', 'has_wiki']]) {
     const off = await ghCheck(apiAnswer(200, { json: { [field]: false } }), `${REPO}/${page}`);
     assert.match(off.findings[0]?.message ?? '', new RegExp(`the repository has its ${page} switched off`));
     for (const json of [{ [field]: true }, {}, null]) assert.deepEqual((await ghCheck(apiAnswer(200, { json }), `${REPO}/${page}`)).findings, []);
@@ -1331,4 +1331,24 @@ test('extractLinks: a run of three never closes a span of two, and a four-space 
   assert.deepEqual(extractLinks('`` [x](https://ex.test/a) ``` more').map((l) => l.url), ['https://ex.test/a'], 'no closer of the same length: the opener is literal text and the link is read');
   assert.deepEqual(extractLinks('````\n[a](https://ex.test/a)\n    ````\n[b](https://ex.test/b)\n````\n'), [], 'a closer four spaces in is fence content, so the block runs to its real closer');
   assert.deepEqual(extractLinks('```\n[a](https://ex.test/a)\n   ```\n[b](https://ex.test/b)\n').map((l) => l.url), ['https://ex.test/b'], 'three spaces in still closes');
+});
+
+test('a paragraph that a heading line has closed, a table and a comment are no paragraph a list has to cut into: a list there begins with any number, and the text under it is no code', () => {
+  for (const before of ['Title\n===', 'Title\n---', 'Title\n--', '| a |\n| - |\n| b |', '<!-- x -->']) assert.deepEqual(extractLinks(`${before}\n2. two\n\n    [t](https://a.io/x)`).map((l) => l.url), ['https://a.io/x'], before);
+  assert.deepEqual(extractLinks('words\n2. two\n\n    [t](https://a.io/x)'), [], 'behind words it goes on with them, and the text under it is code');
+  assert.deepEqual(extractLinks('===\n    [t](https://a.io/x)').map((l) => l.url), ['https://a.io/x'], 'with no paragraph above it the line is words');
+});
+
+test('a branch with a slash: an answer behind the first that is no 404 is what is told, never a page that is gone', async () => {
+  const ask = (then) => { let n = 0; return viaApi(async () => (++n === 1 ? new Response('', { status: 404 }) : then()), 'https://github.com/o/r/blob/feature/x/a.md', ''); };
+  assert.equal((await ask(() => new Response('', { status: 403, headers: { 'x-ratelimit-remaining': '0' } }))).status, 429);
+  assert.equal((await ask(() => new Response('', { status: 502 }))).status, 502);
+  assert.equal((await ask(() => { throw new Error('x'); })).status, 0);
+  assert.equal((await ask(() => new Response('', { status: 200 }))).status, 200);
+});
+
+test('what closes a paragraph is read as its end only where that is sure: behind a quote, a table, HTML or a second list mark a link is never taken for code', () => {
+  const at = (t) => extractLinks(t.replace('@', '[t](https://a.io/x)')).length;
+  for (const t of ['> quote\nwords\n--\n    @', '| c | w |\n--\n--\n    @', '<b>x</b> y\n--\n--\n    @', '| h |\n2. two\n\n     words\n   --\n        @', '- | h |\n| c |\n\n  more\n  --\n    @', '- | h |\nwords\n\n    more\n\n    @', '> quote\n2. two\n\n    @', '- - a\n  --\nTitle\n\n     @', '- 1. a\n  ==\nwords\n  ==\n     @']) assert.equal(at(t), 1, t);
+  for (const t of ['Title\n--\n    @', '- Title\n  --\n      @', 'words\nmore\n===\n    @', '| h |\n2. two\n\nTitle\n--\n    @']) assert.equal(at(t), 0, t);
 });
