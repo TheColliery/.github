@@ -16,7 +16,7 @@ const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
 // R2 bucket fake: put consumes a stream or buffer, checks {sha256} the way R2 does, list pages by cursor.
 function fakeBucket(initial = {}) {
-  const objects = new Map(Object.entries(initial).map(([k, v]) => [k, { body: Buffer.from(v), meta: {} }]));
+  const objects = new Map(Object.entries(initial).map(([k, v]) => [k, { body: Buffer.from(v), meta: {}, uploaded: new Date(0) }]));
   const calls = { put: [], delete: [] };
   return {
     objects, calls,
@@ -25,7 +25,7 @@ function fakeBucket(initial = {}) {
     async put(key, value, opts = {}) {
       const body = Buffer.from(typeof value === 'string' ? value : await new Response(value).arrayBuffer());
       if (opts.sha256 && sha(body) !== opts.sha256) throw new Error('checksum mismatch');
-      objects.set(key, { body, meta: opts }); calls.put.push(key);
+      objects.set(key, { body, meta: opts, uploaded: new Date() }); calls.put.push(key);
       return { key, size: body.length };
     },
     async delete(keys) { for (const k of [].concat(keys)) { objects.delete(k); calls.delete.push(k); } },
@@ -34,7 +34,7 @@ function fakeBucket(initial = {}) {
       const all = [...objects.keys()].filter((k) => k.startsWith(prefix)).sort();
       const from = cursor ? Number(cursor) : 0;
       const page = all.slice(from, from + limit);
-      return { objects: page.map((key) => ({ key, size: objects.get(key).body.length })), truncated: from + limit < all.length, cursor: String(from + limit) };
+      return { objects: page.map((key) => ({ key, size: objects.get(key).body.length, uploaded: objects.get(key).uploaded })), truncated: from + limit < all.length, cursor: String(from + limit) };
     },
   };
 }
@@ -214,6 +214,27 @@ test('a failed list prunes nothing for that repo and is reported', async () => {
   const out = await run({ bucket, fetchFn: gh.fetchFn });
   assert.ok(bucket.objects.has('alpha/v1/a.zip')); assert.equal(bucket.calls.delete.length, 0);
   assert.ok(out.errors >= 1);
+});
+
+test('a run that still holds the older list does not delete what another run stored after it began, and the next run deletes the release that fell out -- RED before 2026-12-25', async () => {
+  const files = { 'alpha/v3': [{ name: 'a.zip', body: 'C' }], 'alpha/v2': [{ name: 'a.zip', body: 'B' }], 'alpha/v1': [{ name: 'a.zip', body: 'A' }] };
+  const bucket = fakeBucket(); const one = cfg({ repos: ['alpha'] }); const now = Date.now() - 1000;
+  const newer = fakeGitHub({ releases: files, lists: { alpha: tags('v3', 'v2', 'v1') } }); const older = fakeGitHub({ releases: files, lists: { alpha: tags('v2', 'v1') } });
+  let delivered = false;
+  const fetchFn = async (url, init) => { if (/assets/.test(url) && !delivered) { delivered = true; await runOnce({ config: one, bucket, fetchFn: newer.fetchFn, now: now + 500, token: TOKEN }); } return older.fetchFn(url, init); };
+  await runOnce({ config: one, bucket, fetchFn, now, token: TOKEN });
+  assert.ok(bucket.objects.has('alpha/v3/a.zip') && bucket.objects.has('.mirror/alpha/v3.json'), 'the newest release stays');
+  await runOnce({ config: one, bucket, fetchFn: newer.fetchFn, now: Date.now() + 1000, token: TOKEN });
+  assert.deepStrictEqual([...bucket.objects.keys()].filter((k) => k.startsWith('alpha/')).sort(), ['alpha/v2/a.zip', 'alpha/v3/a.zip']);
+});
+
+test('a full page that names fewer releases than are kept deletes nothing; a short page does -- RED before 2026-12-25', async () => {
+  const drafts = (n) => Array.from({ length: n }, (_, i) => ({ tag_name: 'd' + i, draft: true, published_at: null }));
+  for (const [n, kept] of [[9, true], [8, false]]) {
+    const bucket = fakeBucket({ 'alpha/v2/a.zip': 'B', '.mirror/alpha/v2.json': '{}' });
+    await runOnce({ config: cfg({ repos: ['alpha'] }), bucket, fetchFn: fakeGitHub({ releases: { 'alpha/v3': [{ name: 'a.zip', body: 'C' }] }, lists: { alpha: [...drafts(n), ...tags('v3')] } }).fetchFn, now: Date.now(), token: TOKEN });
+    assert.strictEqual(bucket.objects.has('alpha/v2/a.zip'), kept, n + ' drafts');
+  }
 });
 
 test('an empty list prunes nothing either', async () => {

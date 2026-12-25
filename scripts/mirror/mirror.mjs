@@ -80,7 +80,8 @@ async function download(fetchFn, token, url) {
   return fetchFn(to.href, { headers: { 'user-agent': USER_AGENT }, redirect: 'manual', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
 }
 
-async function pruneRepo(bucket, repo, keep) {
+// What was stored after this run began is another run's: a delivery can copy a newer release while this run still holds the older list.
+async function pruneRepo(bucket, repo, keep, began) {
   const doomed = [];
   for (const prefix of [`${repo}/`, `${MARKER_DIR}/${repo}/`]) {
     let cursor;
@@ -89,7 +90,7 @@ async function pruneRepo(bucket, repo, keep) {
       for (const o of page.objects) {
         const seg = o.key.split('/');
         const tag = prefix === `${repo}/` ? seg[1] : (seg[2] ?? '').replace(/\.json$/, '');
-        if (!keep.includes(tag)) doomed.push(o.key);
+        if (!keep.includes(tag) && !(o.uploaded >= began)) doomed.push(o.key);
       }
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);
@@ -140,11 +141,13 @@ export async function runOnce({ config, bucket, fetchFn, now, token }) {
     try {
       const res = await askApi(fetchFn, token, `${API}/repos/${config.org}/${repo}/releases?per_page=${PER_PAGE}`, 'application/vnd.github+json');
       if (!res.ok) { note(repo, '', `release list HTTP ${res.status}${res.status === 401 ? `, the key in ${TOKEN_NAME} is refused` : ''}`); continue; }
-      const releases = parseReleases(await res.json(), { org: config.org, repo }).slice(0, config.keep);
-      if (releases.length) wanted.push({ repo, releases });
+      const page = await res.json();
+      const releases = parseReleases(page, { org: config.org, repo }).slice(0, config.keep);
+      // a full page with too few releases to keep may hide older ones behind it: nothing is deleted on its word
+      if (releases.length) wanted.push({ repo, releases, whole: releases.length === config.keep || page.length < PER_PAGE });
     } catch (e) { note(repo, '', 'release list ' + String(e?.message ?? e).slice(0, 80)); }
   }
-  for (const { repo, releases } of wanted) {
+  for (const { repo, releases, whole } of wanted) {
     for (const { tag, assets } of releases) {
       const marker = `${MARKER_DIR}/${repo}/${tag}.json`;
       if (await isDone(bucket, marker, assets)) continue;
@@ -163,7 +166,7 @@ export async function runOnce({ config, bucket, fetchFn, now, token }) {
       }
       if (complete) { await bucket.put(marker, JSON.stringify({ repo, tag, files, at: out.at })); out.releasesDone++; }
     }
-    out.pruned += await pruneRepo(bucket, repo, releases.map((r) => r.tag));
+    if (whole) out.pruned += await pruneRepo(bucket, repo, releases.map((r) => r.tag), new Date(now));
   }
   await bucket.put(LAST_RUN, JSON.stringify(out));
   return out;
