@@ -605,6 +605,8 @@ test('the list itself: every host is written as a URL parser writes it, with a k
     assert.ok(v.robots === undefined || (v.verdict === 'open' && /^[0-9a-f]{64}$/.test(v.robots)), host + ': the hash of a robots file, on an open line only');
   }
   assert.deepEqual([...LINK_HOSTS].filter(([, v]) => v.verdict === 'api').map(([h]) => h), ['github.com']);
+  for (const h of ['kolwen.com', 'thecolliery.org']) assert.equal(LINK_HOSTS.get(h)?.verdict, 'own', h);
+  for (const [h, v] of LINK_HOSTS) if (v.verdict === 'own') assert.match(h, /^(?:[a-z0-9-]+\.)*(?:kolwen\.com|thecolliery\.org)$/, h + ': the pages of the house stand on its own two names');
   assert.deepEqual([...LINK_HOSTS].filter(([, v]) => v.robots).map(([h]) => h), ['opensource.guide'], 'the one host that is open only while its robots file is the one that was read');
 });
 
