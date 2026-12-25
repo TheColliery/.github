@@ -320,6 +320,13 @@ async function main() {
         return;
       }
     }
+    // a person in a folder that holds nothing tracked would read a pass as this folder's, and the list above is all of the repository around it; a hook starts at the top
+    const here = tree || prePush ? '' : gitIn(['rev-parse', '--show-prefix']).replace(/\n$/, '');
+    if (here && !gitIn(['ls-files', '-z']).length) {
+      console.log(`FAIL SECRETS: git tracks no file in this folder (${esc(here)}), so nothing in it was read; the scan did NOT run. For the repository around it, start the gate at its top. For this folder, stage its files first, or give it a repository of its own if it is a project of its own`);
+      process.exitCode = 1;
+      return;
+    }
   } catch (e) {
     const err = String((e && e.stderr) || '');
     // git words "no repository above here" two ways, each with a parenthetical (the upward walk reached the root, or stopped

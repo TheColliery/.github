@@ -702,6 +702,21 @@ test('started in a subfolder the gate scans the whole repository, never that fol
   assert.match(push.out, /pushed [0-9a-f]{12} "leak\.txt":1/, push.out);
 });
 
+test('started in a folder that holds nothing tracked the gate says that nothing in it was read, and fails', () => {
+  const dir = repo([{ 'a.txt': 'plain\n', 'sub/b.txt': 'plain\n', '.gitignore': 'out/\n' }]);
+  const from = (folder, args, input) => run(dir, args, input, {}, 60000, path.join(dir, folder));
+  for (const folder of ['new', 'out', 'sub/new']) {
+    fs.mkdirSync(path.join(dir, folder)); fs.writeFileSync(path.join(dir, folder, 'leak.txt'), `id = ${KEY}\n`);
+    const r = from(folder);
+    assert.equal(r.code, 1, r.out);
+    assert.ok(r.out.includes(`git tracks no file in this folder ("${folder}/"), so nothing in it was read; the scan did NOT run`), r.out);
+  }
+  assert.equal(from('sub').code, 0, 'a folder that holds a tracked file is no such folder');
+  assert.equal(from('new', ['--commit']).code, 0, 'a commit is judged by its tree, wherever the gate starts');
+  const tip = git(dir, 'rev-parse', 'HEAD');
+  assert.equal(from('new', ['--pre-push'], `refs/heads/main ${tip} refs/heads/main ${ZERO}\n`).code, 0, 'and a push by its range');
+});
+
 test('an empty list of tracked files is a clean scan only before the first commit', () => {
   const dir = repo([{ 'a.txt': 'x' }]);
   git(dir, 'read-tree', '--empty');
