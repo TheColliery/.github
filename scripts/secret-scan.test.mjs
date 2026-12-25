@@ -2435,14 +2435,14 @@ test('a type read as a name and its value outweighs the words of a note in the s
   const v = '"' + pickFrom(B64URL_ALPHA, 43) + '"', q = "'", found = ['jwk-private-key'], quiet = [], k = `"k": ${v}`;
   const both = (text) => [scanText(text, 'k.js'), scanPatch(added('k.js', 1, ...text.split('\n')))].map((hits) => hits.map((h) => h.pattern));
   for (const note of ['"note": "kty oct"', '"note": "an oct key, by its kty"', `x: "{ ${q}kty${q}: ${q}oct${q} }"`]) {
-    for (const type of ['EC', 'OKP', 'octet']) {
+    for (const type of ['EC', 'OKP', 'RSA', 'AKP']) {
       const kty = `"kty": "${type}"`;
       for (const text of [`{${kty}, ${note}, ${k}}`, `{${k}, ${note}, ${kty}}`, `{${note},\n  ${k},\n  ${kty}}`, `{"in": {${kty}, ${note}}, ${k}}`, `{${k}, "in": {${note}, ${kty}}}`]) assert.deepStrictEqual(both(text), [quiet, quiet], text.replace(v, 'v'));
     }
     // the type is not read, is "oct", or stands in another object than the note: the words count as before
-    for (const text of [`{${note}, ${k}}`, `{"kty": "oct", ${note}, ${k}}`, `{"kty": T.EC, ${note}, ${k}}`, `{"kty": kty, ${note}, ${k}}`, `{"kty": "", ${note}, ${k}}`, `{"other": {"kty": "EC"}, ${note}, ${k}}`, `{"in": {${note}}, ${k}}`]) assert.deepStrictEqual(both(text), [found, found], text.replace(v, 'v'));
+    for (const text of [`{${note}, ${k}}`, `{"kty": "oct", ${note}, ${k}}`, `{"kty": T.EC, ${note}, ${k}}`, `{"kty": kty, ${note}, ${k}}`, `{"kty": "", ${note}, ${k}}`, `{"kty": "OCT", ${note}, ${k}}`, `{"kty": "octet", ${note}, ${k}}`, `"kty": "EC"\n${note}\n${k}`, `{"other": {"kty": "EC"}, ${note}, ${k}}`, `{"in": {${note}}, ${k}}`]) assert.deepStrictEqual(both(text), [found, found], text.replace(v, 'v'));
   }
-  // what is read as the type's value has to be one word: a longer string can hold the real type
+  // what is read as the type's value has to be the name of a type that is not symmetric: a longer string can hold the real one
   assert.deepStrictEqual(both(`{"kty": "EC or kty: ${q}oct${q}", ${k}}`), [found, found]);
 });
 

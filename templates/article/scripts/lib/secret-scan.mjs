@@ -649,7 +649,7 @@ function markerBodies(lines, found, raw) {
 // name, with its colon: the word alone (in a string, in a comment) does not say that the type is known. Any other backslash outside double quotes (a regular
 // expression, a path) says nothing. Three limits stay. A private member is read only with its name and its value in double quotes. A `kty` and its
 // `oct` count only where this reader takes them for a name and its value, or for one string; a string's words say nothing of the type where the same object's
-// `kty` is read as a name with one word in double quotes for its value. And in an object with no `kty` at all, another member speaks
+// `kty` is read as a name with `EC`, `RSA`, `OKP` or `AKP` in double quotes for its value. And in an object with no `kty` at all, another member speaks
 // only in its common spellings: a short name (`x`) in single quotes, in brackets or with no colon says nothing, and neither, inside a string's text, does a
 // name in brackets or in double quotes, or a spread with a space behind it. A real key holds its `kty` (RFC 7517).
 const JWK_NAME = /"(?:\\?[dk]|\\(?:u00|u\{0{0,4}|x)6[4bB]\}?)"[ \t]*(?::|$)/; // "d" or "k" in every spelling the reader decodes: without one there is nothing to judge
@@ -682,7 +682,7 @@ function jwkMembers(lines, found) {
     const sign = o.kty || o.odd || (o.near && o !== stack[0]);
     for (const h of o.d) if (closed && !sign && !o.hasKty) inner.push(h); else report(h);
     if (sign) inner.splice(o.from).forEach(report);
-    const oct = o.oct || o.hasOct || (o.textOct && !o.typed);
+    const oct = o.oct || o.hasOct || (o.textOct && !(o.typed && o !== stack[0])); // outside every brace two records can stand side by side, so there the words count
     if (oct || (o.odd && !o.named)) o.k.forEach(report);
     // A brace in single quotes or in a comment can open an object that is none and take the "kty" with it, so a member beside such an object is judged with it
     const around = stack[stack.length - 1];
@@ -705,7 +705,7 @@ function jwkMembers(lines, found) {
           if (JWK_KTY_IN.test(inside)) { o.kty = true; o.textOct ||= /\boct\b/.test(inside); }
           o.near ||= JWK_NEAR_IN.test(inside);
         }
-        if (name?.text === 'kty') { o.oct ||= text === 'oct' || text === null; o.typed ||= m[0].endsWith('"') && /^\w+$/.test(text); }
+        if (name?.text === 'kty') { o.oct ||= text === 'oct' || text === null; o.typed ||= m[0].endsWith('"') && /^(?:EC|RSA|OKP|AKP)$/.test(text); }
         else if (JWK_MIN[name?.text] <= text?.length && /^[\w-]+$/.test(text) && m[0].endsWith('"')) {
           const here = name.i === i;
           o[name.text].push({ i, at: here ? name.at : m.index, value: here ? line.slice(name.at, m.index + m[0].length) : `"${name.text}": "${text}"` });
