@@ -385,3 +385,27 @@ test('a heading inside a fenced example is literal text: the exact lookup finds 
   assert.match(top.sectionsBody, /And the list goes on\./, 'the newer entry runs past its fenced example');
   assert.ok(top.sectionsBody.includes(fence + 'markdown'), 'and keeps the example as written');
 });
+
+// The heading's date is typed by hand and derived from no clock, so a slip is caught here: a day that is in no calendar, and an entry dated before
+// the one it follows (the old year on the first release of a new one).
+const dated = (date) => `## [npm 0.0.3] - ${date}\n\nA line.\n\n## [py 0.0.9] - 2027-05-01\n\nThe other package.\n\n## [npm 0.0.2] - 2026-11-03\n\nOld.\n`;
+const refused = (text) => (e) => e instanceof ChangelogShapeError && e.message.includes(text);
+test('extractChangelogEntry: a heading date that is in no calendar is refused by name', () => {
+  for (const bad of ['2027-02-29', '2027-02-30', '2026-13-01', '2027-00-10', '2027-04-31']) {
+    assert.throws(() => extractChangelogEntry(dated(bad), '0.0.3', { pkg: 'npm' }), refused(`[npm 0.0.3] is dated ${bad}, which is not a day of the calendar`), bad);
+    assert.throws(() => extractChangelogEntry(`## [1.2.3] - ${bad}\n\nA line.\n`, '1.2.3'), refused(`[1.2.3] is dated ${bad}`), bad);
+  }
+  assert.equal(extractChangelogEntry(dated('2028-02-29'), '0.0.3', { pkg: 'npm' }).date, '2028-02-29', 'a leap day is a day');
+});
+test('extractChangelogEntry: the newest entry is refused when it is dated before the entry of its own package that it follows', () => {
+  assert.throws(() => extractChangelogEntry(dated('2026-01-02'), '0.0.3', { pkg: 'npm' }), refused('[npm 0.0.3] is dated 2026-01-02, before the entry it follows (2026-11-03)'));
+  assert.throws(() => extractChangelogEntry('## [1.0.0] - 2026-01-02\n\nA line.\n\n## [1.0.0-rc.1] - 2026-12-30\n\nOld.\n', '1.0.0'), refused('before the entry it follows (2026-12-30)'), 'a pre-release entry below counts');
+  assert.equal(extractChangelogEntry(dated('2027-01-02'), '0.0.3', { pkg: 'npm' }).date, '2027-01-02', 'a later entry of another package is not compared');
+  assert.equal(extractChangelogEntry(dated('2026-11-03'), '0.0.3', { pkg: 'npm' }).date, '2026-11-03', 'two releases on one day');
+  assert.equal(extractChangelogEntry('## [1.0.1] - 2026-11-03\n\nA line.\n\n## [1.0.0]\n\nNo date.\n', '1.0.1').date, '2026-11-03', 'an older entry with no date is not compared');
+});
+test('extractChangelogEntry exact: a re-post reads the entry of a tag that cannot change, so neither its day nor its order is judged', () => {
+  assert.equal(extractChangelogEntry(dated('2026-02-30'), '0.0.3', { pkg: 'npm', exact: true }).date, '2026-02-30');
+  const patched = '## [1.3.0] - 2026-10-02\n\nThe one asked for.\n\n## [1.2.4] - 2026-11-05\n\nA later patch of the older line.\n';
+  assert.equal(extractChangelogEntry(patched, '1.3.0', { exact: true }).summary, 'The one asked for.');
+});
