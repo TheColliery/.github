@@ -243,10 +243,12 @@ export function pageText(body, cap = PAGE_TEXT_CAP) {
   const html = /^\s*</.test(body); const lower = html ? body.toLowerCase() : '';
   let out = ''; let i = 0;
   while (i < body.length && out.length <= cap * 2) {
+    // a line break in the source of a page is a space to its reader
     // a run of words at once, to the next tag or to where the text is long enough: a cron run has 10 ms of CPU, and a letter at a time cost most of it on a long page
     const tag = html ? body.indexOf('<', i) : -1;
-    if (tag !== i) { const to = Math.min(tag < 0 ? body.length : tag, i + cap * 2 + 1 - out.length); out += body.slice(i, to); i = to; continue; }
+    if (tag !== i) { const to = Math.min(tag < 0 ? body.length : tag, i + cap * 2 + 1 - out.length); out += html ? body.slice(i, to).replace(/[\r\n]+/g, ' ') : body.slice(i, to); i = to; continue; }
     const head = body.slice(i, i + 10);
+    if (head.startsWith('<!--')) { const end = body.indexOf('-->', i + 4); if (end < 0) break; i = end + 3; continue; } // a comment is no word of the page
     const mute = /^<(script|style)\b/i.exec(head);
     const from = mute ? lower.indexOf('</' + mute[1].toLowerCase(), i) : i;
     const close = from < 0 ? -1 : body.indexOf('>', from);
@@ -269,15 +271,19 @@ const paraHash = (s) => {
   a ^= a >>> 16; b ^= b >>> 13;
   return (a >>> 0).toString(36).padStart(7, '0') + (b >>> 0).toString(36).padStart(7, '0');
 };
+// what a reader never sees as a heading: a comment, a script and a style, each to its end or to the end of the page. An attribute's value is not looked into
+const UNSEEN = /<!--[\s\S]*?(?:-->|$)|<(script|style)\b[\s\S]*?(?:<\/\1\s*>|$)/gi;
 const HEADING = /<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi;
 const pageHeadings = (body) => {
-  if (/^\s*</.test(body)) return [...body.matchAll(HEADING)].map((m) => clean(m[2])).filter(Boolean);
-  let fence = false;
-  return body.split('\n').flatMap((l) => { if (/^\s*(?:```|~~~)/.test(l)) fence = !fence; const m = fence ? null : /^ {0,3}#{1,6}\s+(\S.*)$/.exec(l); return m ? [oneLine(m[1])] : []; });
+  if (/^\s*</.test(body)) return [...body.replace(UNSEEN, ' ').matchAll(HEADING)].map((m) => clean(m[2])).filter(Boolean);
+  let fence = ''; // the marks that opened a code block: it ends at a line of the same mark, as many or more, and nothing else (CommonMark)
+  return body.split('\n').flatMap((l) => { const mark = /^\s*(`{3,}|~{3,})(.*)$/.exec(l);
+    if (mark && !fence) fence = mark[1]; else if (mark && mark[1].startsWith(fence) && !mark[2].trim()) fence = '';
+    const m = fence ? null : /^ {0,3}#{1,6}\s+(\S.*)$/.exec(l); return m ? [oneLine(m[1])] : []; });
 };
 const cardParts = (source, body, line) => {
   const lines = () => pageText(/^\s*[[{]/.test(body) ? body.replace(/\},\s*\{/g, '},\n{') : body, body.length).text.split('\n');
-  if (source.keep !== 'headings') { const all = [...(line ? [line] : []), ...lines()]; return { all, shown: all }; }
+  if (source.keep !== 'headings') { const text = lines(); const all = line && !text.includes(line) ? [line, ...text] : text; return { all, shown: all }; }
   const marks = source.keyPattern ? [...body.matchAll(new RegExp(source.keyPattern, 'g'))].map((m) => oneLine(m[0]).slice(0, TITLE_CAP)) : [];
   const shown = [...marks, ...pageHeadings(body)].map((h) => '# ' + h); // so a heading is not taken for a line of the text that reads the same
   return { all: source.keyPattern ? shown : [...shown, ...lines()], shown };
@@ -286,19 +292,22 @@ async function readCard(source, prev, body, found, cut, cap) {
   const line = source.keyPattern ? (source.keep === 'headings' ? '# ' : '') + oneLine(found.key) : '';
   const { all, shown } = cardParts(source, body, line);
   const paras = all.map(paraHash);
-  const row = { source, ...(cut ? { readTo: cap } : {}), key: (await rawKey(paras.join(' '))).key, paras, to: found.title.slice(0, TITLE_CAP), link: '' };
+  const title = source.keep === 'headings' && !line ? (shown[0] ?? '').slice(2) : found.title; // the raw reader can name a page by a line that is no heading
+  const row = { source, ...(cut ? { readTo: cap } : {}), key: (await rawKey(paras.join(' '))).key, paras, to: title.slice(0, TITLE_CAP), link: '' };
   if (!prev?.key) return { ...row, status: 'new' };
   if (!prev.paras) { // a state from before the paragraphs: it holds the hash of the row's line or page, or the line itself, and is compared by that once
     if (prev.key === found.key || prev.key === (await rawKey(found.key)).key) return { ...row, status: 'same' };
     return { ...row, status: 'changed', from: '', page: { fresh: null } };
   }
   if (prev.key === row.key) return { ...row, status: 'same' };
-  const [was, is] = [new Set(prev.paras), new Set(paras)];
+  const was = new Set(prev.paras);
+  const left = new Map(); for (const h of paras) left.set(h, (left.get(h) ?? 0) + 1);
+  const gone = prev.paras.filter((h) => { const n = left.get(h) ?? 0; left.set(h, n - 1); return n < 1; }).length; // by count, so one of two equal paragraphs that left is one gone
   const hashOf = new Map(all.map((p, i) => [p, paras[i]]));
   let fresh = [...new Set(shown)].filter((p) => !was.has(hashOf.get(p)));
   if (cut && source.keep !== 'headings' && fresh.length > 1 && fresh.at(-1) === all.at(-1)) fresh = fresh.slice(0, -1); // the last paragraph of a cut page ends where the reading did, so it moves when anything above it does
   const text = fresh.join('\n').split(CHANGE_LIST_MARK).join('(mark)');
-  return { ...row, to: line && fresh.includes(line) ? row.to : '', status: 'changed', from: '', page: { fresh: fresh.length, gone: [...was].filter((h) => !is.has(h)).length, text: text.slice(0, PAGE_TEXT_CAP), cut: text.length > PAGE_TEXT_CAP } };
+  return { ...row, to: line && fresh.includes(line) ? row.to : '', status: 'changed', from: '', page: { fresh: fresh.length, gone, text: text.slice(0, PAGE_TEXT_CAP), cut: text.length > PAGE_TEXT_CAP } };
 }
 
 // one source, one conditional GET (a card row: one plain GET). Never throws: a failure is a result. `github` is the name and the value of the key a github row is asked with.

@@ -761,7 +761,7 @@ test('two runs that overlap report one hold between them', async () => {
 test('of a card row the state keeps hashes and the day and nothing else, no validator is kept or sent, and a state of the older form reads as the same page', async () => {
   const headers = { etag: '"e1"', 'last-modified': 'Mon, 28 Dec 2026 00:00:00 GMT' };
   const w = cardWorld(() => ({ body: PAGE(1), headers })); await w.days(0, 2);
-  assert.deepStrictEqual(Object.keys(w.state()), ['key', 'paras']); assert.match(w.state().key, /^[0-9a-f]{64}$/); assert.ok(w.state().paras.length === 4 && w.state().paras.every((h) => /^[0-9a-z]{14}$/.test(h))); assert.strictEqual(w.day(), '2026-12-29');
+  assert.deepStrictEqual(Object.keys(w.state()), ['key', 'paras']); assert.match(w.state().key, /^[0-9a-f]{64}$/); assert.ok(w.state().paras.length === 3 && w.state().paras.every((h) => /^[0-9a-z]{14}$/.test(h))); assert.strictEqual(w.day(), '2026-12-29');
   assert.deepStrictEqual(Object.keys(w.kv.store).sort(), ['card-days', 'digest:last', 'state']);
   assert.strictEqual(w.kv.writes.filter((k) => k === 'state').length, 1, 'a day with no news writes the day alone');
   assert.ok(w.asked.every((a) => Object.keys(a.init.headers).join() === 'user-agent'));
@@ -815,8 +815,10 @@ test('the paragraphs of a card row decide whether its page changed: an edit unde
   const line = async (a, b) => { const { said } = await cardDays([page(...a), page(...b)]); assert.ok(said.length <= 1); return /Terms: (.*)/.exec(said[0] ?? '')?.[1]; };
   assert.strictEqual(await line(['one', 'two'], ['one', 'two, edited']), 'the page changed: 1 new paragraph, 1 gone', 'the date line held still: unseen before BB-962');
   assert.strictEqual(await line(['one', 'two'], ['one']), 'the page changed: no new paragraph, 1 gone');
+  assert.strictEqual((await cardDays([PAGE(1, 'one two'), PAGE(1, 'one\ntwo')])).said.length, 0, 'a line break in the source is a space');
   assert.strictEqual(await line(['one', 'two'], ['two', 'one']), 'the page changed: no new paragraph, none gone: the same ones moved');
-  assert.strictEqual(await line(['one', 'one'], ['one']), 'the page changed: no new paragraph, none gone: the same ones moved', 'one of two equal paragraphs left');
+  assert.strictEqual(await line(['one', 'one'], ['one']), 'the page changed: no new paragraph, 1 gone', 'one of two equal paragraphs left');
+  assert.strictEqual(await line(['one', 'one', 'two'], ['two', 'one', 'one']), 'the page changed: no new paragraph, none gone: the same ones moved');
   assert.strictEqual(await line(['one'], ['one</p><script>render(2)</script><p class="z">']), undefined);
   // a date that stands in an attribute, where no reader of the text sees it
   const hidden = (d) => `<time dateTime="${d}"></time><p>same words</p>`;
@@ -855,6 +857,12 @@ test('a card row that keeps headings alone gives away a new heading and no other
     assert.strictEqual(said.length, 1); assert.match(said[0], /the page changed(, it now says "Two")?: 1 new heading\n/); assert.ok(said[0].includes(`New headings of Terms (${CARD_U}):\n| # Two\n`), said[0]);
     assert.ok(!JSON.stringify(w.kv.store).includes('secret') && !JSON.stringify(w.sent).includes('secret') && !said[0].includes('comment in code'));
   }
+  // a heading in a script, a comment or a longer code block is none, and a page named by a line that is no heading is not named by it
+  for (const [a, b] of [['<script>t="<h2>Old</h2>"</script>', '<script>t="<h2>New</h2>"</script>'], ['<!-- <h2>Old</h2> -->', '<!-- <h2>New</h2> -->']]) assert.strictEqual((await cardDays([a, b].map((s) => html('One') + s), { kind: 'headings', keyPattern: undefined, card: 'BB-963', keep: 'headings' })).said.length, 0, a);
+  const fenced = (s) => '# Log\n\n````md\n```\n# ' + s + '\n```\n~~~\n# ' + s + '\n````js\n# ' + s + '\n````\n\n## One\n'; const inCode = await cardDays([fenced('secret'), fenced('secret too')], { keyPattern: undefined, keep: 'headings' });
+  assert.ok(inCode.said[0].includes('no new heading') && !inCode.said[0].includes('secret'), inCode.said[0]);
+  const first = cardWorld(() => ({ body: '## [2.0.0] secret words\n\nv9.9.9 secret\n' }), { keyPattern: undefined, keep: 'headings' }); await first.days(0, 1); assert.ok(first.sent[0].text.includes('Terms ([2.0.0] secret words)'), first.sent[0].text);
+  const bare = cardWorld(() => ({ body: '{"version":"9.9.9-secret"}' }), { keyPattern: undefined, keep: 'headings' }); await bare.days(0, 1); assert.ok(bare.sent[0].text.includes('Terms (seen)') && !JSON.stringify(bare.kv.store).includes('secret') && !JSON.stringify(bare.sent).includes('secret'), 'a line that is no heading names nothing');
   const text = await cardDays([md('One'), md('One').replace('words', 'lines')], { keyPattern: undefined, keep: 'headings' });
   assert.ok(text.said[0].includes('the page changed: no new heading') && !text.said[0].includes('secret') && !text.said[0].includes('\n| '), 'an edit under a heading that held still is said, never shown');
   // a row with a keyPattern is one whose text moves on every render: its headings and release lines alone decide
