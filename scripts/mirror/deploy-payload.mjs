@@ -2,7 +2,8 @@
 // Prints the body of the Cloudflare MCP `execute` call that deploys the Release mirror. Same shape as scripts/watcher/deploy-payload.mjs: the modules travel
 // INSIDE the payload (the MCP sandbox cannot fetch from GitHub) behind a git blob guard that refuses to write when any module differs from the id embedded
 // here. It finds or creates the R2 bucket, uploads the Worker with the bucket binding (no R2 token exists: the binding is the grant), sets the schedule,
-// switches workers.dev off (the Worker has no fetch handler), attaches the bucket's custom domain on the zone you name, and reads it all back.
+// switches workers.dev on (the address GitHub's webhook posts to), attaches the bucket's custom domain on the zone you name, and reads it all back.
+// The two secrets a person sets by hand, GITHUB_PUBLIC_READ_TOKEN and GITHUB_WEBHOOK_SECRET, are kept by an upload and never named with a value here; the answer says which of them are not set.
 // Only the custom domain's own DNS record is created by the attach; no other record of the zone is read for writing or touched.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,15 +12,15 @@ import { ADDRESS_SHAPE, gitBlobId, payloadHead } from '../lib/worker-payload.mjs
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const lf = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
-export const loadFiles = (dir = HERE) => Object.fromEntries(['worker.mjs', 'mirror.mjs', 'config.mjs'].map((f) => [f, lf(path.join(dir, f))]));
+export const loadFiles = (dir = HERE) => Object.fromEntries(['worker.mjs', 'mirror.mjs', 'hook.mjs', 'config.mjs'].map((f) => [f, lf(path.join(dir, f))]));
 
-export function buildPayload({ files, name, bucket, domain, zone, from, to = null, cron = '23 * * * *', server = 'claude-ai' }) {
+export function buildPayload({ files, name, bucket, domain, zone, from, to = null, cron = '23 3 * * *', server = 'claude-ai' }) {
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(name ?? '')) throw new Error('name must be a lowercase worker name (letters, digits, hyphens)');
   if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket ?? '')) throw new Error('bucket must be a lowercase R2 bucket name (3-63 letters, digits, hyphens)');
   if (!/^([a-z0-9-]+\.)+[a-z]{2,}$/.test(domain ?? '') || !/^([a-z0-9-]+\.)+[a-z]{2,}$/.test(zone ?? '') || !(domain === zone || domain.endsWith('.' + zone))) throw new Error('domain must be a hostname inside the zone, for example dl.thecolliery.org in thecolliery.org');
   if (!ADDRESS_SHAPE.test(from ?? '')) throw new Error('from must be a sender address such as antenna-coal@your-domain');
   if (to !== null && !ADDRESS_SHAPE.test(to)) throw new Error('to must be a destination address such as security@your-domain');
-  if (!/^(\S+\s+){4}\S+$/.test(cron ?? '') || /[^0-9*/,\-\sA-Za-z]/.test(cron)) throw new Error('cron must be five fields, for example "23 * * * *"');
+  if (!/^(\S+\s+){4}\S+$/.test(cron ?? '') || /[^0-9*/,\-\sA-Za-z]/.test(cron)) throw new Error('cron must be five fields, for example "23 3 * * *"');
   return `${payloadHead({ files, name, to, server })}
   const BUCKET = ${JSON.stringify(bucket)};
   const DOMAIN = ${JSON.stringify(domain)};
@@ -46,23 +47,30 @@ export function buildPayload({ files, name, bucket, domain, zone, from, to = nul
     { type: 'send_email', name: 'EMAIL', destination_address: picked.dest.email },
     { type: 'secret_text', name: 'DIGEST_TO', text: picked.dest.email },
     { type: 'plain_text', name: 'DIGEST_FROM', text: ${JSON.stringify(from)} },
-  ], observability: { enabled: true } }, texts);
+  ],
+  // An upload sets the bindings anew. This keeps every secret of the running Worker, one that is no longer used too (cloudflare/cloudflare-docs, workers/configuration/multipart-upload-metadata.mdx, read 2026-12-25).
+  keep_bindings: ['secret_text'],
+  // invocation_logs false: the platform's own record of a request holds its headers, and the redaction it does (header names with auth, key, secret, token, jwt) leaves the signature in it
+  observability: { enabled: true, logs: { enabled: true, invocation_logs: false } } }, texts);
   if (!out.upload.ok) return out;
   await kit.schedule(out, ${JSON.stringify(cron)});
-  await kit.workersDev(out, false);
+  await kit.workersDev(out, true);
+  await kit.step(out, 'url', { method: 'GET', path: acct + '/workers/subdomain' }, r => r.subdomain ? 'https://' + NAME + '.' + r.subdomain + '.workers.dev/' : undefined);
   const custom = acct + '/r2/buckets/' + BUCKET + '/domains/custom';
   const domain = await kit.step(out, 'domain', { method: 'GET', path: custom }, r => ({ name: DOMAIN, alreadyAttached: r.domains.some(d => d.domain === DOMAIN) }));
   if (domain && !domain.alreadyAttached) await kit.step(out, 'domainAttach', { method: 'POST', path: custom, body: { domain: DOMAIN, zoneId: zoneRow.id, enabled: true, minTLS: '1.2' } }, () => true);
   await kit.readBack(out);
+  out.secretsNotSet = Array.isArray(out.bindings) ? ['GITHUB_PUBLIC_READ_TOKEN', 'GITHUB_WEBHOOK_SECRET'].filter(s => !out.bindings.includes(s + ':secret_text')) : 'unknown, the bindings were not read';
   return out;
 }`;
 }
 
 const USAGE = `usage: node scripts/mirror/deploy-payload.mjs --bucket <name> --domain <host> --zone <zone> --from <sender> [--to <destination>] [--name <worker>] [--cron "<5 fields>"] [--server claude-ai|cloudflare-api] [--out <file>]
   Prints the body of the Cloudflare MCP execute call that deploys the Release mirror (modules embedded behind a git blob guard, R2 bucket found or created,
-  Worker with the BUCKET binding, schedule, workers.dev off, the bucket's custom domain attached, everything read back).
+  Worker with the BUCKET binding, schedule, workers.dev on, the bucket's custom domain attached, everything read back).
   --from is the sender of the failure mail (the beat's antenna address, for example antenna-coal@thecolliery.org); the destination is the verified Email Routing address named with --to; without it the running Worker's own destination is kept, and where there is none the account's only verified one is taken (more than one writes nothing). It is read in the sandbox and never returned.
-  --name defaults to thecolliery-release-mirror; --cron to "23 * * * *" (hourly).
+  --name defaults to thecolliery-release-mirror; --cron to "23 3 * * *" (the daily catch-up; a release itself is copied when GitHub's webhook tells it).
+  Two secrets are set by hand on the Worker and kept by every deploy: GITHUB_PUBLIC_READ_TOKEN and GITHUB_WEBHOOK_SECRET. The answer lists the ones that are not set.
   --server names the MCP server that runs it: claude-ai (default, the claude.ai Cloudflare connector, which takes the upload as a FormData) or cloudflare-api (the
   Cloudflare API MCP server, which takes it as a string-built body with its Content-Type in headers).
   example: node scripts/mirror/deploy-payload.mjs --bucket thecolliery-releases --domain dl.thecolliery.org --zone thecolliery.org --from antenna-coal@thecolliery.org --out payload.js
