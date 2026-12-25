@@ -66,7 +66,9 @@
 // hump). Random keys do not read as code: of 100,000 per named generator, none did.
 // A value also stops at a closing tag, `</name>`, that is followed by the end of the line, whitespace or `<`;
 // what follows such a tag is not judged as part of the value. A tag followed by any other character
-// does not stop it.
+// does not stop it. A value that such a tag ends is measured, for its length and its entropy, with the tag and up to three more right behind it as
+// well as alone, so a mixed value shorter than ENTROPY_MIN_LENGTH can be a hit there, from TAGGED_MIN_LENGTH characters on;
+// one of digits only, or a short hex one, is not.
 //
 // Also for the generic rule only (2026-10-28): a BARE value that opens with `/` and whose regex literal, read forward from that
 // slash, is followed by a terminator or the end of the line AND holds one of `\ [ ] ( ) { } | ? * ^ $`, is a regex literal, not a secret, and
@@ -310,6 +312,16 @@ const NAME_OP = new RegExp(String.raw`(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)["']?\
 // line, whitespace or the next `<`, so a `<`, a `</`, or a tag-shaped piece with more value after
 // it stays in the value (2 of 100,000 random printable-ASCII passwords held a tag-shaped piece).
 const VALUE_END = new RegExp(String.raw`[\s"'\x60,;)&]|<\/[A-Za-z][\w.:-]*>(?=$|[\s<])`, 'g');
+// The value itself still has to hold a digit and a letter and not be hex only. The tags lend it length and entropy, nothing else (LIMITS above). Four
+// tags at most are read, so a line of many costs a constant a value.
+const TAGS_BEHIND = /(?:<\/[A-Za-z][\w.:-]*>){1,4}/y;
+const TAGGED_MIN_LENGTH = 8; // a shorter one is a version or a word in a table cell (`token=v1</td>`)
+function strongWithTags(line, start, end) {
+  TAGS_BEHIND.lastIndex = end;
+  if (!TAGS_BEHIND.test(line)) return false;
+  const text = line.slice(start, TAGS_BEHIND.lastIndex);
+  return text.length >= ENTROPY_MIN_LENGTH && shannon(text) >= ENTROPY_THRESHOLD;
+}
 // A BARE (unquoted) value that READS AS CODE is not judged: `path_key = str(load_state_file_v2(`,
 // `let pad_token_id = f(0)`, `token_ids: ids[1..]`. It reads as code only if ALL five hold:
 // (1) it opens with an identifier path followed at once by `(` or `[`;
@@ -399,7 +411,10 @@ const NAME_RE = new RegExp(NAME, 'i');
 // `auth` as a WHOLE segment of the name (split as HEX KEYS splits it) also names a secret: Docker's config.json member `"auth"` (base64 of
 // user:password), `basic_auth`, `AUTH_VALUE`, `proxyAuth`. A segment, never a substring: `author`, `oauth_state` and `authorization` are other words
 // (an `oauth_token` is named by `token`). Its value is judged like any other: a bare value with no digit, or one that reads as code, stays quiet.
-const namesSecret = (name, runStart) => NAME_RE.test(runStart === 0 ? name : ` ${name}`) || nameSegments(name).includes('auth');
+// Unlike a name of NAME_RE it often holds a call, an address or a list with names of its own (`auth = Basic(password=...)`), so its value is judged and then
+// walked inside too; an account id's likewise.
+const namesSecret = (name, runStart) => NAME_RE.test(runStart === 0 ? name : ` ${name}`);
+const namesAuth = (name) => nameSegments(name).includes('auth');
 
 // AN ACCOUNT ID is judged only when it has the shape of one that opens part of a credential: exactly 32 hex characters (a Cloudflare account id, half of
 // an R2 endpoint) under a name with `account id` in it (`R2_ACCOUNT_ID`, `accountId`). It opens nothing alone, and any other value under such a name
@@ -474,24 +489,34 @@ function genericValues(line) {
   // Judge the value of a secret name that starts at `start`: its end when it was judged on content (consumed, hit or not), or -1 to walk on inside it.
   const judge = (name, start) => {
     const end = endOf(start);
-    if (end - start < ENTROPY_MIN_LENGTH || /^[$<%{[]/.test(line[start])) return -1; // cheap skip
+    const short = end - start < ENTROPY_MIN_LENGTH;
+    const tagged = line[end] === '<'; // a closing tag ended it
+    if ((short && !(tagged && end - start >= TAGGED_MIN_LENGTH)) || /^[$<%{[]/.test(line[start])) return -1; // cheap skip
+    const quiet = short ? -1 : end; // a short value that is no hit is walked again from its first character
     const quoted = /["'\x60]/.test(line[start - 1]);
     if (!quoted && (readsAsCode(line, start, end) || isRegexLiteralAt(line, start))) return -1; // a bare code or regex value
     const v = line.slice(start, end);
-    if (!/[0-9]/.test(v) || !/[A-Za-z]/.test(v)) return end;
+    if (!/[0-9]/.test(v) || !/[A-Za-z]/.test(v)) return quiet;
     const hex = /^[0-9a-f-]+$/i.test(v);
-    if (hex && !isHexKey(v, name)) return end;
-    if (isEnvName(v) && isPointerName(name) && NAME_RE.test(v)) return end; // a constant that names a secret's environment variable holds a name
-    if (shannon(v) >= (hex ? HEX_ENTROPY_MIN : ENTROPY_THRESHOLD)) out.push({ value: v, start, end });
+    if (hex && !isHexKey(v, name)) return quiet;
+    if (isEnvName(v) && isPointerName(name) && NAME_RE.test(v)) return quiet; // a constant that names a secret's environment variable holds a name
+    const strong = (!short && shannon(v) >= (hex ? HEX_ENTROPY_MIN : ENTROPY_THRESHOLD)) || (tagged && !hex && strongWithTags(line, start, end));
+    if (!strong) return quiet;
+    out.push({ value: v, start, end });
     return end;
   };
   const walk = (re, atStart) => {
     runEnd = -1;
+    const judgedTo = [-1, -1]; // under auth, under an account id: the end of the last run judged. Each judges a run once, so a line of them stays linear
     for (let m = re.exec(line); m; m = re.exec(line)) {
       const name = m[1] ?? m[2];
-      // a name that is no secret's: walk on inside its value
-      const end = namesSecret(name, atStart ? 0 : m.index) || holdsAccountId(line, re.lastIndex, name) ? judge(name, re.lastIndex) : -1;
-      if (end >= 0) re.lastIndex = end;
+      const start = re.lastIndex;
+      if (namesSecret(name, atStart ? 0 : m.index)) { const end = judge(name, start); if (end >= 0) re.lastIndex = end; }
+      else {
+        const kind = namesAuth(name) ? 0 : holdsAccountId(line, start, name) ? 1 : -1;
+        if (kind >= 0 && endOf(start) > judgedTo[kind]) judgedTo[kind] = Math.max(judgedTo[kind], judge(name, start));
+      }
+      // any other name: walk on inside its value
     }
   };
   walk(new RegExp(NAME_OP), false);
@@ -648,7 +673,8 @@ function markerBodies(lines, found, raw) {
 // (the one escape a bare name can hold), could spell any name, so its object is not seen whole, and its `"k"` is reported too unless a `kty` is read there as a
 // name, with its colon: the word alone (in a string, in a comment) does not say that the type is known. Any other backslash outside double quotes (a regular
 // expression, a path) says nothing. Three limits stay. A private member is read only with its name and its value in double quotes. A `kty` and its
-// `oct` count only where this reader takes them for a name and its value, or for one string. And in an object with no `kty` at all, another member speaks
+// `oct` count only where this reader takes them for a name and its value, or for one string; a string's words say nothing of the type where the same object's
+// `kty` is read as a name with `EC`, `RSA`, `OKP` or `AKP` in double quotes for its value. And in an object with no `kty` at all, another member speaks
 // only in its common spellings: a short name (`x`) in single quotes, in brackets or with no colon says nothing, and neither, inside a string's text, does a
 // name in brackets or in double quotes, or a spread with a space behind it. A real key holds its `kty` (RFC 7517).
 const JWK_NAME = /"(?:\\?[dk]|\\(?:u00|u\{0{0,4}|x)6[4bB]\}?)"[ \t]*(?::|$)/; // "d" or "k" in every spelling the reader decodes: without one there is nothing to judge
@@ -681,12 +707,13 @@ function jwkMembers(lines, found) {
     const sign = o.kty || o.odd || (o.near && o !== stack[0]);
     for (const h of o.d) if (closed && !sign && !o.hasKty) inner.push(h); else report(h);
     if (sign) inner.splice(o.from).forEach(report);
-    if (o.oct || o.hasOct || (o.odd && !o.named)) o.k.forEach(report);
+    const oct = o.oct || o.hasOct || (o.textOct && !(o.typed && o !== stack[0])); // outside every brace two records can stand side by side, so there the words count
+    if (oct || (o.odd && !o.named)) o.k.forEach(report);
     // A brace in single quotes or in a comment can open an object that is none and take the "kty" with it, so a member beside such an object is judged with it
     const around = stack[stack.length - 1];
-    if (closed) { around.hasKty ||= o.kty || o.hasKty; around.hasOct ||= o.oct || o.hasOct; }
+    if (closed) { around.hasKty ||= o.kty || o.hasKty; around.hasOct ||= oct; }
   };
-  const open = () => ({ kty: false, named: false, oct: false, odd: false, near: false, hasKty: false, hasOct: false, from: inner.length, d: [], k: [] });
+  const open = () => ({ kty: false, named: false, typed: false, oct: false, textOct: false, odd: false, near: false, hasKty: false, hasOct: false, from: inner.length, d: [], k: [] });
   const stack = [open()]; // the first is what stands outside every object seen to open
   let last = null, name = null; // the string just read, and the name whose value comes next, each { text, i, at }
   let word = ''; // the token before this one, a string by its text
@@ -695,15 +722,16 @@ function jwkMembers(lines, found) {
       const o = stack[stack.length - 1];
       const text = m[1] === undefined ? m[0] : unescaped(m[1]);
       if (JWK_SIGN.has(text) || m[0] === '...' || m[0] === '**' || (m[0] === ':' && JWK_LETTER.has(word))) o.near = true;
+      if (m[0] === '...' || m[0] === '**') o.typed = false; // it can bring in another type, and the last one written is the one that counts
       word = text;
       if (m[1] !== undefined || m[0] === 'kty') {
-        if (text === 'kty') o.kty = true;
+        if (text === 'kty') { o.kty = true; o.typed = false; } // a later `kty` takes the place of the type read before it
         else if (m[1] !== undefined) {
           const inside = text ?? m[1];
-          if (JWK_KTY_IN.test(inside)) { o.kty = true; o.oct ||= /\boct\b/.test(inside); }
+          if (JWK_KTY_IN.test(inside)) { o.kty = true; o.textOct ||= /\boct\b/.test(inside); }
           o.near ||= JWK_NEAR_IN.test(inside);
         }
-        if (name?.text === 'kty') o.oct ||= text === 'oct' || text === null;
+        if (name?.text === 'kty') { o.oct ||= text === 'oct' || text === null; o.typed ||= m[0].endsWith('"') && /^(?:EC|RSA|OKP|AKP)$/.test(text); }
         else if (JWK_MIN[name?.text] <= text?.length && /^[\w-]+$/.test(text) && m[0].endsWith('"')) {
           const here = name.i === i;
           o[name.text].push({ i, at: here ? name.at : m.index, value: here ? line.slice(name.at, m.index + m[0].length) : `"${name.text}": "${text}"` });

@@ -157,6 +157,28 @@ test('a .NET ResX file reference: the closing </value> tag is not part of the pu
   assert.deepStrictEqual(scanLine(head + RAND264), G264, 'a real value with nothing after it');
 });
 
+test('a value that a closing tag ends is measured with the tags behind it as well as alone', () => {
+  const mixed = 'aB3dE5gH7jK9mN2pQ4r'; // 19 made-up characters, one under the floor
+  const at = (name, value, tail) => scanText(['<value>Server=h;User=u;', name, 'word=', value, tail].join(''), 'x.config').map((h) => [h.pattern, h.fp]);
+  const found = (v) => [[...G264, fingerprint('x.config', G264[0], v)]];
+  // the last row: four tags are read, and all fifty would water the entropy down
+  for (const [length, tail] of [[12, '</value>'], [19, '</value>'], [14, '</add>'], [16, '</b> '], [8, '</connectionString>'], [10, '</b></add><c>'], [8, '</b></i></td>'], [12, '</b>'.repeat(50)]]) {
+    const v = mixed.slice(0, length);
+    assert.deepStrictEqual(at('Pass', v, tail), found(v), length + ' characters before ' + tail);
+  }
+  // too short even with its tags, and the same values with no closing tag behind them: quiet, as before
+  for (const [v, tail] of [[mixed.slice(0, 11), '</value>'], [mixed, ''], [mixed, ' </value>'], [mixed, '"</value>'], [mixed.slice(0, 5), '</b>'.repeat(3)]]) assert.deepStrictEqual(at('Pass', v, tail), [], v.length + ' ' + tail);
+  // a word or a version in a table cell, however many tags close behind it, and a plain value whose tags lend it length and no entropy
+  for (const [v, tail] of [['v1', '</b></td></tr></table>'], ['oauth2', '</code></li></ul></div>'], [mixed.slice(0, 7), '</connectionString>'], ['x7k2m9qa', `</${'a'.repeat(40)}>`]]) assert.deepStrictEqual(at('Pass', v, tail), [], v + ' ' + tail);
+  // what the content gates keep quiet stays quiet: the tag's letters never make a value look mixed
+  for (const v of ['314159265358979323846264', '4f1c9ae27b3d5086', 'correcthorsebattery', '$aB3dE5gH7jK9mN', '{aB3dE5gH7jK9mN', 'aaaaaaaaaaa1']) assert.deepStrictEqual(at('Pass', v, '</value>'), [], v);
+  // a value of full length whose own entropy is low is read with its tag, as a short one is
+  assert.deepStrictEqual(at('Pass', 'aabbccdd11aabbccdd11x', '</connectionString>').length, 1);
+  // a short value that is no hit is still walked inside, and one that is a hit is reported once
+  assert.deepStrictEqual(at('Pass', 'x;Token=' + mixed, '</value>'), found(mixed));
+  assert.deepStrictEqual(at('Pass', 'k:token=' + mixed.slice(0, 11), '</value>').length, 1);
+});
+
 test('a long identifier on the right of a secret-named left side is code, not a literal', () => {
   const id = 'resolveLocalStateFileForBrowserProfileV2'; // 40 characters, a digit, letters of both cases: past every content gate
   for (const [label, line] of [
@@ -2256,6 +2278,20 @@ test('a value under a name with auth as a whole segment is judged, Docker\'s "au
   ]) assert.deepStrictEqual(scanLine(line), [], line.slice(0, 24));
 });
 
+test('a value under a name with auth as a segment, or an account id, is read as one value and for the names inside it too', () => {
+  const key = mixed(24), url = 'https://a.example/login?', one = ['generic-high-entropy-assignment'], a = 'au' + 'th', print = fingerprint('a.py', one[0], key);
+  for (const line of [
+    a + ' = HTTPBasicAuth(pass' + `word="${key}")`, 'requests.get(url, ' + a + '=HTTPBearerAuth(tok' + `en="${key}"))`, a + ' = requests.auth.HTTPBasicAuth(pass' + `word="${key}")`,
+    a + '_url=' + url + 'client_sec' + `ret="${key}"`, a + ': my-service.production.api_' + `key: ${key}`, a + ' = process.env.SERVICE_API_TOK' + `EN = "${key}"`, a + '=' + 'a'.repeat(60) + '/tok' + `en=${key}`,
+    'account_id=' + hexOf(32) + '/api_tok' + `en="${key}"`,
+  ]) assert.ok(scanText(line, 'a.py').some((h) => h.fp === print), line.replace(key, '...'));
+  // the value as a whole is still judged, once for a run that names auth more than once
+  assert.deepStrictEqual(scanLine(a + '=' + key), one);
+  assert.deepStrictEqual(scanLine((a + '=').repeat(3) + key), one);
+  assert.ok(scanText('account_id=' + hexOf(32) + '/' + a + '=' + key, 'a.py').some((h) => h.fp === print), 'an account id before it');
+  assert.deepStrictEqual(scanLine(a + '="' + url + 'tok' + `en=${key}"`), [...one, ...one], 'the address and the value in it');
+});
+
 const added = (file, start, ...lines) => ['\0COMMIT ' + 'c'.repeat(40), `diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, `@@ -0,0 +${start},${lines.length} @@`, ...lines.map((l) => '+' + l), ''].join('\n');
 
 test('a secret set by a command that takes a name and a value as two words is found, whatever its shell; another name, a reference or prose is not', () => {
@@ -2429,6 +2465,24 @@ test('a symmetric key beside a name this reader cannot read stays reported when 
     const d = repoIn(root, 'unread'), base = commitIn(d, { 'seed.txt': 'seed\n' }, 'seed'), top = commitIn(d, files, 'files');
     assert.deepStrictEqual(where(scanPushed(refLine(top, base), gitBytesAt(d), { remote: null }).hits), Object.keys(files).sort().map((name) => `diff:${name}:jwk-private-key`), 'the whole push reports each of them');
   });
+});
+
+test('a type read as a name and its value outweighs the words of a note in the same object: the note alone makes no member a symmetric key', () => {
+  const v = '"' + pickFrom(B64URL_ALPHA, 43) + '"', q = "'", found = ['jwk-private-key'], quiet = [], k = `"k": ${v}`;
+  const both = (text) => [scanText(text, 'k.js'), scanPatch(added('k.js', 1, ...text.split('\n')))].map((hits) => hits.map((h) => h.pattern));
+  for (const note of ['"note": "kty oct"', '"note": "an oct key, by its kty"', `x: "{ ${q}kty${q}: ${q}oct${q} }"`]) {
+    for (const type of ['EC', 'OKP', 'RSA', 'AKP']) {
+      const kty = `"kty": "${type}"`;
+      for (const text of [`{${kty}, ${note}, ${k}}`, `{${k}, ${note}, ${kty}}`, `{${note},\n  ${k},\n  ${kty}}`, `{"in": {${kty}, ${note}}, ${k}}`, `{${k}, "in": {${note}, ${kty}}}`]) assert.deepStrictEqual(both(text), [quiet, quiet], text.replace(v, 'v'));
+    }
+    // the type is not read, is "oct", or stands in another object than the note: the words count as before
+    for (const text of [`{${note}, ${k}}`, `{"kty": "oct", ${note}, ${k}}`, `{"kty": T.EC, ${note}, ${k}}`, `{"kty": kty, ${note}, ${k}}`, `{"kty": "", ${note}, ${k}}`, `{"kty": "OCT", ${note}, ${k}}`, `{"kty": "octet", ${note}, ${k}}`, `"kty": "EC"\n${note}\n${k}`, `{"other": {"kty": "EC"}, ${note}, ${k}}`, `{"in": {${note}}, ${k}}`]) assert.deepStrictEqual(both(text), [found, found], text.replace(v, 'v'));
+  }
+  // what is read as the type's value has to be the name of a type that is not symmetric: a longer string can hold the real one
+  assert.deepStrictEqual(both(`{"kty": "EC or kty: ${q}oct${q}", ${k}}`), [found, found]);
+  // the last type written is the one that counts: a second one, or what a spread can bring, takes the place of the first
+  for (const more of ['"kty": T', '"kty": "oct"', '...opts', '**opts']) assert.deepStrictEqual(both(`{"kty": "EC", ${more}, "note": "kty oct", ${k}}`), [found, found], more);
+  for (const first of ['"kty": T', '"kty": "oct2"', '...opts', '**opts']) assert.deepStrictEqual(both(`{${first}, "kty": "EC", "note": "kty oct", ${k}}`), [quiet, quiet], first);
 });
 
 test('a "d" in an object with no "kty" is a private key when another JWK member or a spread stands in that object, or a sign of a JWK around it', () => {
