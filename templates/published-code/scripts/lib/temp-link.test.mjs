@@ -62,3 +62,10 @@ test('a test behind the link sees no git variable of the hook, and a commit that
   const r = push(commit()); assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /1 changed test file/);
   assert.equal(push('1'.repeat(40)).status, 1);
 });
+
+test('a program beside the files is not taken for git', (t) => {
+  write('last.test.mjs', reads("test('last', () => {});")); const sha = commit(), git2 = path.join(repo, 'git.exe');
+  try { fs.copyFileSync(path.join(process.env.SystemRoot ?? '', 'System32', 'whoami.exe'), git2); } catch (e) { t.skip(`no whoami.exe here to stand in for git (${e.code}); Windows alone looks beside the files first`); return; }
+  t.after(() => fs.rmSync(git2, { force: true }));
+  const r = push(sha); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /[1-9] changed test file\(s\).*, 0 failed/);
+});

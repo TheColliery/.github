@@ -12,6 +12,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1'; // as in secret-gate.mjs: git is looked for on PATH, never beside the files
+
 const TEST_FILE = /\.test\.[cm]?js$/;
 const FILE_LIMIT_MS = 15 * 60 * 1000; // one file; ours, and long: a test that hangs ends here
 const HEAP_MB = 2048;
