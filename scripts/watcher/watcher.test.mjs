@@ -982,6 +982,8 @@ test('listEntries reads what stands directly in an entry, and a body made to be 
   assert.deepStrictEqual(listEntries('atom', '<feed><entry><id>1</id><content>words</content></entry></feed>'), [{ id: '1', title: '' }]);
   assert.deepStrictEqual(listEntries('incidents', '{"incidents":[{"id":"1","name":"p99 < 5 ms \\"x\\""},{"id":"2","na'), [{ id: '1', title: 'p99 < 5 ms "x"' }]);
   assert.deepStrictEqual(listEntries('rss', '<rss><item a="x > y"><link title="a > b" href=\'c > d\'/><title data-x=">"><![CDATA[Raw <b>B</b>, 5 < 6]]></title><guid>1</guid></item></rss>'), [{ id: '1', title: 'Raw B, 5 < 6' }], 'a > in a quoted value ends no tag, and a title in CDATA loses its mark-up');
+  // no tag is left behind, also not one that stands there only once another is taken out; and no word is lost to one that never ends -- RED before 2026-12-25q
+  for (const [text, said] of [['A <<b>script>B', 'A B'], ['A <<i></i>/script>B', 'A B'], ['A <!-- no --> B', 'A B'], ['A <b B', 'A b B'], ['1 < 2 <b>3</b> > 2', '1 < 2 3 > 2'], ['a <', 'a <'], ['a <<b B', 'a b B']]) assert.deepStrictEqual(listEntries('rss', `<rss><item><title><![CDATA[${text}]]></title><guid>1</guid></item></rss>`), [{ id: '1', title: said }], text);
   assert.deepStrictEqual(listEntries('rss', '<!-- a > b --><rss><item><guid>1</guid><title>first</title><title>second</title></item></rss>'), [{ id: '1', title: 'first' }]);
   assert.deepStrictEqual(listEntries('incidents', '{"incidents":[{"id":"1","components":[{"id":"no","name":"no"}],"name":"yes"}]}'), [{ id: '1', title: 'yes' }]);
   const n = 40000;

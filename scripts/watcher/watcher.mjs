@@ -290,8 +290,26 @@ const isFeed = (body) => {
   while (/^<[?!]/.test(b)) { const end = b.startsWith('<!--') ? '-->' : '>'; const i = b.indexOf(end); if (i < 0) return false; b = b.slice(i + end.length).trimStart(); }
   return /^<(?:rss|feed|rdf:RDF)[\s>]/i.test(b);
 };
-// A CDATA block is text: written as escaped text, without the tags of its own mark-up, it opens no tag and closes none. A comment says nothing. One the cap cut runs to the end of the body.
-const plainXml = (body) => body.replace(/<!\[CDATA\[([\s\S]*?)(?:\]\]>|$)|<!--[\s\S]*?(?:-->|$)/g, (_, words) => (words ?? '').replace(/<\/?[a-z][^<>]*>/gi, '').replace(/&/g, '&amp;').replace(/</g, '&lt;'));
+// The mark-up of a text taken out in one pass: a "<" opens a tag where the letter, slash or mark behind it says so, also where the two meet only once a tag between them is gone, so none is left behind.
+// A tag that never ends takes no word with it: its text stays, without a "<".
+const stripMarkup = (s) => {
+  let out = ''; let brackets = 0; // how many "<" the text ends with so far
+  for (let i = 0; i < s.length;) {
+    if (s[i] === '<') { brackets++; i++; continue; }
+    if (brackets && /[a-z/!?]/i.test(s[i])) {
+      const end = s.indexOf('>', i);
+      if (end < 0) return out + s.slice(i).replaceAll('<', '');
+      brackets--; i = end + 1; continue;
+    }
+    const next = s.indexOf('<', i); const to = next < 0 ? s.length : next;
+    if (brackets) { out += '<'.repeat(brackets); brackets = 0; }
+    out += s.slice(i, to); i = to;
+  }
+  return out + '<'.repeat(brackets);
+};
+const inTitle = (body, at) => { const before = body.slice(Math.max(0, at - 1000), at); return before.lastIndexOf('<title') > before.lastIndexOf('</title'); };
+// A CDATA block is text: written as escaped text it opens no tag and closes none, and in a title (one that opens in the 1000 characters before it) its own mark-up is taken out. A comment says nothing. One the cap cut runs to the end of the body.
+const plainXml = (body) => body.replace(/<!\[CDATA\[([\s\S]*?)(?:\]\]>|$)|<!--[\s\S]*?(?:-->|$)/g, (_, words = '', at) => (inTitle(body, at) ? stripMarkup(words) : words).replace(/&/g, '&amp;').replace(/</g, '&lt;'));
 // a > inside a quoted value ends no tag
 const ATTRS = String.raw`[^<>"']*(?:(?:"[^"]*"|'[^']*')[^<>"']*)*`;
 const ENTRY_OPEN = new RegExp(String.raw`<(entry|item)(?:\s${ATTRS})?>`, 'g');
