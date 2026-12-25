@@ -22,7 +22,7 @@ git config gpg.ssh.allowedSignersFile ./{{REPO_NAME}}_signers
 git tag -v "$(git describe --tags --abbrev=0)"
 ```
 
-When the signing key changes, the older key stays listed here beside the new one, as a second `echo` line that ends in `>> {{REPO_NAME}}_signers`: a tag signed before the change verifies only against the key that signed it. A key that was replaced because somebody else may hold it is taken out instead, and this section says from which date.
+When the signing key changes, the older key stays listed here beside the new one, as a second `echo` line that ends in `>> {{REPO_NAME}}_signers`: a tag signed before the change verifies only against the key that signed it. A key that was replaced because somebody else may hold it is taken out instead, and this section says from which date. The check above then refuses every tag that key signed; go by it and not by GitHub's badge, which may still read Verified.
 
 ## Dist Integrity
 
