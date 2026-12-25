@@ -39,7 +39,8 @@ export function workerKit({ cloudflare, acct, NAME, TO, SERVER }) {
         .replace(/&(?:amp;)+/gi, '&').replace(/(\\u\{|&#x)0+/gi, '$1').replace(/\\{2,}/g, '\\'); // a form that can be written at any length is made short, so a part of an address is never longer than an address
     }
     for (const [value, label] of hidden) t = t.replace(value, label);
-    t = t.replace(/\s+/g, ' ').replace(/(?:"(?:[^"]|\\")*?"\\*|[^\s"<>,;]*) ?@ ?[^\s"<>,;]*/g, '<address>');
+    t = t.replace(/\s+/g, ' ').replace(/(?:"(?:[^"]|\\")*?"|[^\s"<>,;]*) ?@ ?[^\s"<>,;]*/g, '<address>')
+      .replace(/"(?:[^"]|\\")*?"<address>/g, '<address>'); // a quoted text whose @ stood behind a backslash: the first pass took the backslash with the @. A second pass, so that it only ever takes away more than the first
     if (whole.length > 10000) { t = t.slice(0, -320); t = t.slice(0, t.lastIndexOf(' ') + 1); }
     return t.slice(0, 300);
   };

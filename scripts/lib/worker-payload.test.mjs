@@ -199,6 +199,14 @@ test('a quoted name with a space, before an @ written in a long form, leaves not
     const s = `${name}${at}example.invalid`; assert.ok(!/pla|nted|owner/i.test(say(`to ${s} ref`)), say(`to ${s} ref`));
     for (let n = 1; n <= s.length; n++) { const out = say(' '.repeat(9996 - n) + 'ref ' + s + ' ref'); assert.ok(!/pla|nted|owner/i.test(out), `${name}${at.slice(-8)} cut after ${n}: ${out}`); }
   }
+  // a quoted name that holds an @, a backslash or an escaped quote of its own: nothing is left that the one-pass rule (the module's until 2026-12-25) took away
+  assert.equal(say(`to "Planted ${B}"${B}@@ Owner"@example.invalid ref`), 'to <address> ref');
+  const piece = ['Planted', 'Owner', ' ', '@', `${B}@`, `${B}"`, B + B, `${B}"${B}@`, ` ${B}@ `, ',', '"'];
+  const before = (t) => t.replace(/(?:"(?:[^"]|\\")*?"|[^\s"<>,;]*) ?@ ?[^\s"<>,;]*/g, '<address>'); const left = (t) => (t.match(/Planted|Owner/g) ?? []).length; let less = 0;
+  for (const x of piece) for (const y of piece) for (const z of piece) for (const end of ['"', `${B}"`, `"${B}`]) {
+    const s = `to "Planted ${x}${y}${z}Owner${end}@example.invalid ref`; const [was, is] = [left(before(s.replace(/\\{2,}/g, '\\').replace(/\s+/g, ' '))), left(say(s))]; assert.ok(is <= was, `${s}: ${say(s)}`); if (is < was) less++;
+  }
+  assert.ok(less > 0, 'the second pass takes away more somewhere');
   // a text with no address in it comes back as the words it says
   assert.equal(say('R&amp;amp;D at 100 &#x00025; of &#0007 and A&B'), 'R&D at 100 % of and A&B');
 });
