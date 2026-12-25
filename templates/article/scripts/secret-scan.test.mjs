@@ -2522,6 +2522,33 @@ test('a type outweighs a note only where its object is read whole, member by mem
   assert.deepStrictEqual(both(`{"kty": "EC", ${note}, ${k}, "a": [1}`), [found, found], 'a list that is not');
 });
 
+test('a "k" in an object that is not read whole is judged with the object around it too: a brace that is none can part it from its type', () => {
+  const v = '"' + pickFrom(B64URL_ALPHA, 43) + '"', q = "'", found = ['jwk-private-key'], k = `"k": ${v}`, oct = '"kty": "oct"';
+  const both = (text) => [scanText(text, 'k.js'), scanPatch(added('k.js', 1, ...text.split('\n')))].map((hits) => hits.map((h) => h.pattern));
+  for (const text of [
+    `{${oct}, // {\n${k}}`, `{${oct}, # {\n${k}}`, `{${oct}, /* { */ ${k}}`, `{${oct}, /*\n see {\n*/ ${k}}`, // in a comment
+    `{${oct}, ${q}a${q}: ${q}{${q}, ${k}}`, `{${oct}, "a": /{/, ${k}}`, // in a string of another kind, in a regular expression
+    `{${k}, // }\n${oct}}`, `{${oct}, // { {\n${k}}`, `{${oct}, // {\n${k}`, // one that closes, two, and an object that does not end
+  ]) assert.deepStrictEqual(both(text), [found, found], text.replace(v, 'v'));
+  for (const text of [`[{${oct}, "alg": "x"}, {"kty": "EC", ${k}}]`, `{"a": 1, ${k}}`, `{${oct}, "in": {"a": 1, ${k}}}`, `{"a": 1, // {\n${k}}`]) assert.deepStrictEqual(both(text), [[], []], text.replace(v, 'v'));
+});
+
+test('a long list of "k" in an object that is not read whole is read, and does not end the scan', () => {
+  const k = `"k": "${pickFrom(B64URL_ALPHA, 43)}",`;
+  assert.deepStrictEqual(scanText(`{x ${k.repeat(130000)} }`, 'k.js'), []);
+});
+
+test('the words of an inner object count for the object around it, unless that one is read whole and is public or has no type', () => {
+  const v = '"' + pickFrom(B64URL_ALPHA, 43) + '"', q = "'", found = ['jwk-private-key'], k = `"k": ${v}`, note = '{"kty": "EC", "note": "kty oct"}';
+  const both = (text) => [scanText(text, 'k.js'), scanPatch(added('k.js', 1, ...text.split('\n')))].map((hits) => hits.map((h) => h.pattern));
+  for (const text of [
+    `{"kty": T, ${k}, "in": ${note}}`, `{"in": ${note}, "kty": T, ${k}}`, `{"kty": "o" + "ct", ${k}, "in": ${note}}`, // a type that is a name, or an expression
+    `{"kty": ${q}oct${q}, ${k}, "in": ${note}}`, `{"kty": // a\n"oct", ${k}, "in": ${note}}`, // in single quotes, behind a comment
+    `{"kty": ${q}oct${q}, ${k}, "in": {"kty": "EC", "note": "kty oct", "use": "kty"}}`, `{"kty": T, ${k}, "in": {"a": 1, "b": ${note}}}`, // the type's word as a value too; two objects in
+  ]) assert.deepStrictEqual(both(text), [found, found], text.replace(v, 'v'));
+  for (const text of [`{"kty": "EC", ${k}, "in": ${note}}`, `{${k}, "in": ${note}}`, `{"kty": T, ${k}, "in": {"kty": "EC"}}`]) assert.deepStrictEqual(both(text), [[], []], text.replace(v, 'v'));
+});
+
 test('a "d" in an object with no "kty" is a private key when another JWK member or a spread stands in that object, or a sign of a JWK around it', () => {
   const v = (n) => pickFrom(B64URL_ALPHA, n), d = '"d": "' + v(43) + '"', E = String.fromCharCode(92);
   const both = (text) => [scanText(text, 'a.json'), scanPatch(added('a.json', 1, ...text.split('\n')))].map((hits) => hits.map((h) => h.pattern));

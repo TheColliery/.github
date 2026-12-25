@@ -695,6 +695,11 @@ function markerBodies(lines, found, raw) {
 // `kty` is `EC`, `RSA`, `OKP` or `AKP`, with no spread behind it. Anything else in it (a comment, an expression, a computed or a bare name) can change the
 // type, hold a type that is none, or hold a brace that is none and so give a member to the wrong object, so there the words count.
 // So they do in an object that opens behind a mark of a comment on its line: a line comment ends with no mark, and the half object in it would take the members of the lines below.
+// The other way round, a brace that is none opens an object that is none, and a `"k"` behind it lands there, away from its type: the `"k"` of an object that is not read
+// whole is judged with the object around it too. One limit more: a type that the text does not name is told by no rule, as in `{"kty": "EC", ...base, "k": "<key>"}` where
+// `base` is a symmetric key: only the source of the spread says so.
+// The words in an object's strings count for the object around it too, unless that one is read whole and is `EC`, `RSA`, `OKP` or `AKP`, or is read whole and has no type: words
+// further in say nothing against a type that is read, and may name the one that is not.
 // And in an object with no `kty` at all, another member speaks
 // only in its common spellings: a short name (`x`) in single quotes, in brackets or with no colon says nothing, and neither, inside a string's text, does a
 // name in brackets or in double quotes, or a spread with a space behind it. A real key holds its `kty` (RFC 7517).
@@ -725,18 +730,23 @@ function jwkMembers(lines, found) {
   const quiet = new Set();
   const report = ({ i, at, value }) => { if (!seen.has(`${i} ${at}`)) found[i].push({ pattern: 'jwk-private-key', value, at }); };
   const inner = []; // the "d" of every closed object with no sign of its own: an object around it may still hold one
-  const settle = (o, closed) => {
+  const settle = (o, closed, around) => {
     const sign = o.kty || o.odd || (o.near && o !== stack[0]);
     for (const h of o.d) if (closed && !sign && !o.hasKty) inner.push(h); else report(h);
     if (sign) inner.splice(o.from).forEach(report);
     const read = closed && !o.list && (o.next === AT_NAME || o.next === AT_END);
-    const oct = o.oct || o.hasOct || (o.textOct && !(read && o.typed));
-    if (oct || (o.odd && !o.named)) o.k.forEach(report);
+    const oct = o.oct || o.hasOct || (o.textOct && !(read && o.typed)) || (o.inText && !(read && (o.typed || !o.named)));
+    const told = oct || (o.odd && !o.named);
+    if (told) o.k.forEach(report);
+    else if (!read && around) { // the shorter list moves into the longer one, so a deep nest costs no copy a level
+      if (o.k.length > around.k.length) [o.k, around.k] = [around.k, o.k];
+      for (const h of o.k) around.k.push(h);
+      o.k = [];
+    }
     // A brace in single quotes or in a comment can open an object that is none and take the "kty" with it, so a member beside such an object is judged with it
-    const around = stack[stack.length - 1];
-    if (closed) { around.hasKty ||= o.kty || o.hasKty; around.hasOct ||= oct; if (!read) around.next = UNREAD; }
+    if (closed) { around.hasKty ||= o.kty || o.hasKty; around.hasOct ||= oct; around.inText ||= o.textOct || o.inText; if (!read) around.next = UNREAD; }
   };
-  const open = () => ({ kty: false, named: false, typed: false, next: AT_NAME, key: '', list: 0, item: false, oct: false, textOct: false, odd: false, near: false, hasKty: false, hasOct: false, from: inner.length, d: [], k: [] });
+  const open = () => ({ kty: false, named: false, typed: false, next: AT_NAME, key: '', list: 0, item: false, oct: false, textOct: false, inText: false, odd: false, near: false, hasKty: false, hasOct: false, from: inner.length, d: [], k: [] });
   const stack = [open()]; // the first is what stands outside every object seen to open
   let last = null, name = null; // the string just read, and the name whose value comes next, each { text, i, at }
   let word = ''; // the token before this one, a string by its text
@@ -787,12 +797,12 @@ function jwkMembers(lines, found) {
         last = null;
         continue;
       } else if (m[0] === '{') { stack.push(open()); if (remark) stack[stack.length - 1].next = UNREAD; }
-      else if (m[0] === '}') { if (stack.length > 1) settle(stack.pop(), true); }
+      else if (m[0] === '}') { if (stack.length > 1) settle(stack.pop(), true, stack[stack.length - 1]); }
       else if (/^\\u./.test(m[0])) o.odd = true;
       last = name = null;
     }
   });
-  for (const o of stack) settle(o, false);
+  for (let i = stack.length - 1; i >= 0; i--) settle(stack[i], false, stack[i - 1]);
   for (const h of inner) quiet.add(`${h.i} ${h.at}`);
   found.forEach((list, i) => {
     const kept = list.filter((h) => h.pattern !== 'jwk-private-key' || !quiet.has(`${i} ${h.at}`));
