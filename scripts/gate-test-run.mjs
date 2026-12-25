@@ -47,6 +47,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { defaultRead } from '../templates/overlay-coal-skill/scripts/lib/wave-run.mjs';
 import { owedTests } from './lib/owed-tests.mjs';
 
+if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1'; // a program is looked for on PATH, never beside the files
+
 // A harness child carries a heap cap and a kill-timeout (testing.md; AGENTS.md, the runaway test child): the heap cap goes to the runner and
 // to every test file it starts (the runner passes its own flags on), and a run past a time limit is killed with its whole process trees.
 // TWO CLOCKS, both finite (UMB4-250). FILE_TIMEOUT_MS bounds each file's own running time, from its start: it is what ends a hung file, and it

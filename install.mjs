@@ -13,6 +13,8 @@
 // and the `claude` CLI (every tool here ships as a Claude Code plugin).
 import { spawnSync } from 'node:child_process';
 
+if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1'; // a program is looked for on PATH, never beside the files
+
 const sh = process.platform === 'win32';
 function run(cmd, args) {
   process.stdout.write(`\n$ ${cmd} ${args.join(' ')}\n`);
