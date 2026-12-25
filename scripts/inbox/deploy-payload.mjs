@@ -52,7 +52,7 @@ export function buildPayload({ files, name, from, org, to = null, cron = '41 * *
     secretBinding = { type: 'secret_text', name: 'WEBHOOK_SECRET', text: secret };
     putSecret = (k) => ({ method: 'PUT', path: valueAt(k), query: { expiration_ttl: ${SECRET_TTL} }, contentType: 'text/plain', body: secret, rawBody: true });
     const put = await kit.ask(putSecret(PENDING));
-    if (!put.ok) return { ...out, stage: 'the new webhook secret could not be written to its pending key, so no Worker was uploaded and the key the owner reads was not touched: run the same command again', errors: put.errors };
+    if (!put.ok) return { ...out, stage: 'the write of the new webhook secret to its pending key was not confirmed, so no Worker was uploaded and the key the owner reads was not touched: run the same command again', errors: put.errors };
   }
   out.upload = await kit.upload({
     main_module: 'worker.mjs',
@@ -76,7 +76,7 @@ export function buildPayload({ files, name, from, org, to = null, cron = '41 * *
   if (drawn) {
     out.secret.kvWritten = await kit.step(out, 'secretKey', putSecret(KEY), () => true) === true;
     if (out.secret.kvWritten) await kit.step(out, 'secretPendingGone', { method: 'DELETE', path: valueAt(PENDING) }, () => true);
-    else out.secret.next = 'the Worker holds the new value, and the key the owner reads was not written: copy the value from ' + PENDING;
+    else out.secret.next = 'the Worker holds the new value, and the write of the key the owner reads was not confirmed: copy the value from ' + PENDING;
   }
   await kit.schedule(out, ${JSON.stringify(cron)});
   await kit.workersDev(out, true);
