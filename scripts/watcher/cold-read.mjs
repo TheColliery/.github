@@ -16,19 +16,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { fetchSource, buildDigest } from './watcher.mjs';
+import { fetchSource, buildDigest, datedOut } from './watcher.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const INSTANCES = fs.readdirSync(path.join(HERE, 'sources')).filter((f) => f.endsWith('.mjs')).map((f) => f.slice(0, -4)).sort();
 const USAGE = `usage: node scripts/watcher/cold-read.mjs <instance> [--state=<file>] [--dry-run] | -h\n  instances: ${INSTANCES.join(', ')}\n  example: node scripts/watcher/cold-read.mjs thecolliery`;
 
-/** Read every cold source of `config` once, in order. Returns { results, next, text } and changes nothing: `next` is the state to write. Never throws for a source (a failure is a result). */
+/** Read every cold source of `config` that its `until` still lets be asked once, in order. Returns { results, next, text } and changes nothing: `next` is the state to write. Never throws for a source (a failure is a result). */
 export async function coldRead({ config, state, fetchFn, now }) {
   const at = new Date(now).toISOString();
   const next = { v: 1, sources: { ...(state?.sources ?? {}) } };
   const results = [];
   const failing = [];
-  for (const s of config.sources.filter((x) => x.tier === 'cold')) {
+  const cold = config.sources.filter((x) => x.tier === 'cold'), asked = cold.filter((x) => !datedOut(x, now)), out = cold.filter((x) => datedOut(x, now));
+  for (const s of asked) {
     const prev = next.sources[s.id];
     const r = await fetchSource(s, prev, fetchFn);
     if (r.status === 'changed' || r.status === 'new') {
@@ -43,8 +44,8 @@ export async function coldRead({ config, state, fetchFn, now }) {
   if (failing.length) {
     lines.push('', `Failing (${failing.length}):`, ...failing.map((r) => `  ${r.source.name} - ${r.error} (${r.source.url})`));
   }
-  const cold = config.sources.filter((x) => x.tier === 'cold').length;
-  lines.push('', `${cold} cold source(s) read, ${results.filter((r) => r.status === 'changed').length} changed, ${results.filter((r) => r.status === 'new').length} baselined, ${failing.length} failing`);
+  if (out.length) lines.push('', `Not asked, by their \`until\`: ${out.map((x) => x.id).join(', ')}`);
+  lines.push('', `${asked.length} cold source(s) read, ${results.filter((r) => r.status === 'changed').length} changed, ${results.filter((r) => r.status === 'new').length} baselined, ${failing.length} failing`);
   return { results, failing, next, text: lines.join('\n') + '\n' };
 }
 

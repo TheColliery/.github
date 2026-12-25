@@ -334,6 +334,9 @@ import { newestRun, quoteUrl, quoteWarning, frontDoorRoom, frontDoorSection, COU
 const quotedLines = (text) => text.split('\n').filter((l) => l.startsWith('  - ' + String.fromCharCode(96))).length;
 const FD_NOW = Date.parse('2026-11-30T02:30:00Z'); // a Monday read; the check ran on the Monday before at 06:17
 const fdRun = (over = {}) => ({ id: 501, status: 'completed', conclusion: 'success', created_at: '2026-11-23T06:17:00Z', html_url: 'https://github.com/TheColliery/CoalFace/actions/runs/501', ...over });
+test('COUNT_SHAPE reads the count of a checker that says how many links were not checked, and of one that does not yet', () => {
+  for (const [t, want] of [['1 finding(s), 2 warning(s)', ['1', '2', undefined]], ['1 finding(s), 2 warning(s), 13 not checked', ['1', '2', '13']], ['1 finding(s), 2 warning(s), 13 not checked!', null], ['1 finding(s), 2 warning(s), x not checked', null], ['1 finding(s)', null]]) assert.deepEqual(COUNT_SHAPE.exec(t)?.slice(1) ?? null, want, t);
+});
 const NOTE = (message = '0 finding(s), 2 warning(s)') => ({ annotation_level: 'notice', title: 'front-door-links-count', message, path: '.github', start_line: 1 });
 const WARN = (url = 'https://img.shields.io/badge/x-y-blue', reason = 'no answer (timeout)', p = 'README.md', line = 3) => ({
   annotation_level: 'warning', title: 'front-door-links', path: p, start_line: line,

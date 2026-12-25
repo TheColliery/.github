@@ -13,7 +13,7 @@
 //          never fails the run: an image says nothing about the repository), one `NOTE not checked: ...` line per host that was not asked, then the summary line. Under GitHub Actions
 //          (GITHUB_ACTIONS=true) each WARN line is also printed as a `::warning file=<file>,line=<line>::` workflow command, so a warning shows on the
 //          run page and the pull request of a green run; before the warnings it prints ONE `::notice title=front-door-links-count::N finding(s),
-//          M warning(s)` with both numbers always, the count the weekly watcher reads. Report a problem: the repository's issues.
+//          M warning(s), K not checked` with the three numbers always, the count the weekly watcher reads. Report a problem: the repository's issues.
 // Node builtins only at the top level (node/runtime.md section 1): the engine is imported inside the try, so a missing engine is a FAIL line, never a stack.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -113,9 +113,9 @@ async function main(argv) {
   let warned = 0;
   try {
     const r = await lib.checkFiles(texts, { timeoutMs: env('FRONT_DOOR_LINKS_TIMEOUT_MS', lib.DEFAULT_TIMEOUT_MS), retryMs: env('FRONT_DOOR_LINKS_RETRY_MS', lib.DEFAULT_RETRY_MS), skipHosts, token: process.env.GITHUB_TOKEN || '' });
-    // The count as ONE notice of its own, before any warning, both numbers always: the weekly watcher reads it from the run's annotations (a
+    // The count as ONE notice of its own, before any warning, its three numbers always: the weekly watcher reads it from the run's annotations (a
     // warning past the runner's ten per step never becomes an annotation; notices have their own ten)
-    if (process.env.GITHUB_ACTIONS === 'true') console.log(`::notice title=front-door-links-count::${fails + r.findings.length} finding(s), ${r.warnings.length} warning(s)`);
+    if (process.env.GITHUB_ACTIONS === 'true') console.log(`::notice title=front-door-links-count::${fails + r.findings.length} finding(s), ${r.warnings.length} warning(s), ${r.notChecked.length} not checked`);
     for (const x of r.findings) console.log(`FAIL ${printable(x.file)}:${x.line}: ${printable(x.url)}: ${printable(x.message)}`);
     fails += r.findings.length;
     const why = ' (an image: its host\'s answer says nothing about this repository, so it does not fail the run)';
@@ -126,7 +126,7 @@ async function main(argv) {
     }
     // One line per host, so a front door full of badges is one line; a page the REST API has no answer for is a line of its own
     const groups = new Map();
-    for (const x of r.notChecked) { const k = `${x.what}: ${x.why}`; groups.set(k, [...(groups.get(k) || []), x]); }
+    for (const x of r.notChecked) { const k = `${x.what}: ${x.why}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(x); }
     for (const [what, list] of groups) console.log(`NOTE not checked: ${printable(what)} (${list.length} link(s), the first at ${printable(list[0].file)}:${list[0].line}: ${printable(list[0].url)})`);
     warned = r.warnings.length;
     summary = `${r.links} link(s) in ${texts.length} file(s), ${r.fetched} fetched${r.skipped.length ? `, ${r.skipped.length} skipped by host` : ''}${r.notChecked.length ? `, ${r.notChecked.length} not checked` : ''}`;

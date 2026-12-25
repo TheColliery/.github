@@ -5,10 +5,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { extractLinks, probe as probeListed, judge, checkFiles as checkListed, apiRouteOf, proseLines } from './lib/front-door-links.mjs';
+import { USER_AGENT, extractLinks, probe as probeListed, judge, checkFiles as checkListed, apiRouteOf, proseLines } from './lib/front-door-links.mjs';
 import { LINK_HOSTS, VERDICTS } from './lib/link-hosts.mjs';
 
 // Most rows below are about what the engine does with an answer, so they run with every host open (github.com keeps its REST route); the rows on the list itself hand in their own, or the real one.
@@ -485,9 +486,9 @@ test('a github.com link is answered by the REST API and its page is never fetche
 });
 
 test('the token goes to the one API host only, in a header and never in an address, and no redirect is followed with it', async () => {
-  const m = apiAnswer(301, { headers: { location: 'https://elsewhere.example/' } });
+  const m = apiAnswer(301, { headers: { location: 'https://elsewhere.example/' }, json: { has_issues: false } });
   const r = await checkFiles([{ name: 'R.md', text: [REPO, 'https://github.com.evil.example/a/b', 'https://api.github.com/repos/a/b', 'https://github.com:8443/a/b', 'https://gist.github.com/a'].map((u) => `[x](${u})\n`).join('') }], { fetchFn: async (u, i) => (String(u).startsWith('https://api.github.com/repos/TheColliery') ? m.fetchFn(u, i) : (m.calls.push({ u: String(u), auth: i.headers.authorization }), new Response('x'))), retryMs: 0, token: 'fake-token' });
-  assert.deepEqual(r.findings, [], 'a repository that has moved still answers');
+  assert.deepEqual([r.findings, r.notChecked.map((x) => [x.what, x.why])], [[], [[REPO, 'the REST API names another address for this page (it has moved), and that one is not asked']]]);
   const held = m.calls.filter((c) => c.auth);
   assert.deepEqual(held, [{ u: 'https://api.github.com/repos/TheColliery/CoalMine', redirect: 'manual', auth: 'Bearer fake-token' }]);
   assert.ok(m.calls.length === 5 && m.calls.every((c) => !c.u.includes('fake-token')), JSON.stringify(m.calls));
@@ -506,6 +507,24 @@ test('what the REST API says is what the link gets: a 404, a refused token, a ra
   assert.deepEqual([image.findings, image.warnings.length], [[], 1], 'an image keeps its own rule');
 });
 
+test('a page that has moved is not checked, whatever kind of page it is: the API did not answer for it', async () => {
+  for (const status of [301, 302, 307, 308]) for (const page of ['', '/issues', '/wiki', '/blob/main/gone.md', '/pull/5', '/releases/tag/v9']) {
+    const m = apiAnswer(status, { headers: { location: 'https://api.github.com/repositories/1' }, json: { has_issues: false, has_wiki: false } }); const r = await ghCheck(m, REPO + page);
+    if (status === 302) { assert.match(r.findings[0]?.message ?? '', /^HTTP 302$/, page); continue; } // no answer the API documents for a move
+    assert.deepEqual([r.findings, r.fetched, r.notChecked.map((x) => x.what), m.calls.length], [[], 1, [REPO + page], 1], status + page);
+  }
+});
+
+test('a number is the page the link names only when the API says which kind it is: a pull link to an issue, and an issue link to a pull request, are not checked', async () => {
+  const pr = { number: 5, pull_request: { url: 'x' } }, issue = { number: 5 };
+  for (const [page, json, why] of [['/pull/5', pr, null], ['/issues/5', issue, null], ['/pull/5', issue, 'the REST API says this number is an issue, not a pull request'], ['/issues/5', pr, 'the REST API says this number is a pull request, not an issue'], ['/pull/5', null, 'the REST API says this number is an issue, not a pull request']]) {
+    const m = apiAnswer(200, { json }); const r = await ghCheck(m, REPO + page);
+    assert.deepEqual([r.findings, r.fetched, r.notChecked.map((x) => [x.what, x.why])], [[], 1, why ? [[REPO + page, why]] : []], page + JSON.stringify(json)); assert.deepEqual(m.calls.map((c) => c.u), ['https://api.github.com/repos/TheColliery/CoalMine/issues/5']);
+  }
+  assert.equal((await ghCheck(apiAnswer(404, { json: {} }), REPO + '/pull/5')).findings[0].message, 'HTTP 404', 'a number that is not there is a finding still');
+  const refused = await ghCheck(apiAnswer(403), REPO + '/pull/5'); assert.deepEqual([refused.fetched, refused.notChecked.length], [1, 1], 'a question that was refused was asked');
+});
+
 test('a page a repository can switch off is a finding when it is switched off, and stands when it is on or the API does not say', async () => {
   for (const [page, field] of [['issues', 'has_issues'], ['discussions', 'has_discussions'], ['wiki', 'has_wiki']]) {
     const off = await ghCheck(apiAnswer(200, { json: { [field]: false } }), `${REPO}/${page}`);
@@ -518,10 +537,13 @@ test('a page a repository can switch off is a finding when it is switched off, a
 test('apiRouteOf: each kind of github.com page has the route that answers for it, and a page with no twin has none and is not checked', async () => {
   const R = '/repos/TheColliery/CoalMine';
   for (const [page, route] of [['', R], ['/', R], ['/issues', R], ['/issues/new/choose', R], ['/discussions', R], ['/wiki', R], ['/pulls', R], ['/actions', R], ['/releases', R], ['/security', R], ['/security/policy', R], ['/security/advisories', R], ['/security/advisories/new', R],
-    ['/network/members', R], ['/stargazers', R], ['/graphs/contributors', R], ['/issues/42', R + '/issues/42'], ['/pull/42', R + '/issues/42'], ['/pull/42/files', R + '/issues/42'], ['/releases/latest', R + '/releases/latest'], ['/releases/tag/v1.0.0', R + '/git/ref/tags/v1.0.0'],
+    ['/network/members', R], ['/stargazers', R], ['/graphs/contributors', R], ['/issues/new', R], ['/network/dependencies', R], ['/issues/42', R + '/issues/42'], ['/issues/42/', R + '/issues/42'], ['/pull/42', R + '/issues/42'], ['/releases/latest', R + '/releases/latest'], ['/releases/tag/v1.0.0', R + '/git/ref/tags/v1.0.0'],
     ['/tree/main', R + '/contents?ref=main'], ['/tree/main/docs/a', R + '/contents/docs/a?ref=main'], ['/blob/main/docs/My%20File.md?plain=1#L3', R + '/contents/docs/My%20File.md?ref=main'], ['/commit/0123abc', R + '/commits/0123abc'],
     ['/actions/workflows/ci.yml', R + '/actions/workflows/ci.yml'], ['/actions/workflows/ci.yml/badge.svg?branch=main', R + '/actions/workflows/ci.yml'], ['/security/advisories/GHSA-abcd-1234-efgh', R + '/security-advisories/GHSA-abcd-1234-efgh']]) assert.strictEqual(apiRouteOf(REPO + page), route, page);
-  const none = [...['/discussions/7', '/wiki/Home', '/compare/a...b', '/releases/download/v1/x.zip', '/blob/main', '/blob', '/tree', '/commit/xyz', '/constructor', '/settings/x', '/security/dependabot'].map((p) => REPO + p),
+  const none = [...['/discussions/7', '/wiki/Home', '/compare/a...b', '/releases/download/v1/x.zip', '/blob/main', '/blob', '/tree', '/commit/xyz', '/constructor', '/settings/x', '/security/dependabot',
+    // a tail behind a page the API answers for is another page: nobody was asked about it
+    '/pull/42/files', '/pull/42/not-a-tab', '/issues/42/this-page-does-not-exist', '/issues/new/x', '/issues/new/choose/x', '/network/members/x', '/network/dependencies/x', '/graphs/contributors/x', '/security/policy/x', '/security/advisories/new/x',
+    '/security/advisories/GHSA-abcd-1234-efgh/x', '/releases/latest/x', '/commit/0123abc/x', '/actions/workflows/ci.yml/x', '/actions/workflows/ci.yml/badge.svg/x', '/issues/x', '/wiki/x/y', '/pulls/x', '/stargazers/x'].map((p) => REPO + p),
     'https://github.com/', 'https://github.com/pricing', 'https://github.com/sponsors/someone', 'https://github.com/orgs/TheColliery', 'https://github.com/topics/ai', 'https://github.com/Settings', 'https://github.com/a/...', 'https://github.com/a_b',
     'https://gist.github.com/a/b', 'https://github.com.evil.example/a/b', 'https://example.com/a/b', 'https://api.github.com/repos/a/b', 'https://raw.githubusercontent.com/a/b'];
   for (const u of none) assert.strictEqual(apiRouteOf(u), null, u);
@@ -560,13 +582,39 @@ test('a redirect into a github.com page the REST API has no answer for is one fe
   assert.deepEqual([r.findings, r.fetched, r.notChecked.map((x) => x.what)], [[], 1, [REPO + '/discussions/7']]);
 });
 
+const robotsHash = (text) => createHash('sha256').update(text).digest('hex');
+test('a host whose line keeps the hash of a robots file is asked only while the file is that one, read once a run before the first question', async () => {
+  const FILE = 'Sitemap: https://kept.example/sitemap.xml\n'; const row = { verdict: 'open', read: '2026-01-01', robots: robotsHash(FILE) };
+  const go = async (robots, text = '[a](https://kept.example/a) [b](https://kept.example/b) [c](https://open.example/c)', o = {}) => { const asked = []; const r = await checkListed([{ name: 'R.md', text }], { hosts: new Map([['kept.example', row], ['open.example', { verdict: 'open', read: '2026-01-01' }]]), retryMs: 0, fetchFn: async (u, init) => {
+    asked.push([String(u), init.redirect, init.headers['user-agent'] === USER_AGENT]); if (String(u).endsWith('/robots.txt')) return robots(); return o.answer ? o.answer(String(u)) : new Response('x'); } }); return { asked: asked.map(([u]) => u), manual: asked.every(([, r, a]) => r === 'manual' && a), r }; };
+  const ROBOTS = 'https://kept.example/robots.txt', NOTE = 'the robots file of this host is not the one it was read with, or did not answer';
+  const same = await go(() => new Response(FILE)); assert.deepEqual([same.asked, same.manual, same.r.notChecked, same.r.findings, same.r.fetched], [[ROBOTS, 'https://kept.example/a', 'https://kept.example/b', 'https://open.example/c'], true, [], [], 3]);
+  for (const [name, robots] of Object.entries({ longer: () => new Response(FILE + '\n'), 'a rule': () => new Response('User-agent: *\nDisallow: /\n'), empty: () => new Response(''), gone: () => new Response(FILE, { status: 404 }), moved: () => new Response(null, { status: 301, headers: { location: '/r.txt' } }), 'an error': () => new Response(FILE, { status: 503 }), 'no answer': () => { throw new TypeError('fetch failed'); },
+    'a body that breaks off': () => new Response(new ReadableStream({ pull(c) { c.error(new Error('cut')); } })), 'a body with no end': () => new Response(new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(65536)); } })) })) {
+    const x = await go(robots); assert.deepEqual([x.asked, x.r.findings, x.r.notChecked.map((n) => [n.what, n.why])], [[ROBOTS, 'https://open.example/c'], [], [['kept.example', NOTE], ['kept.example', NOTE]]], name);
+  }
+  // a redirect into the host meets the same question
+  const hop = await go(() => new Response('other'), '[c](https://open.example/c)', { answer: () => new Response(null, { status: 302, headers: { location: 'https://kept.example/a' } }) });
+  assert.deepEqual([hop.asked, hop.r.notChecked.map((n) => n.what)], [['https://open.example/c', ROBOTS], ['kept.example']]);
+});
+
 test('the list itself: every host is written as a URL parser writes it, with a known verdict and the day it was read; the REST API answers for github.com and for nothing else', () => {
   for (const [host, v] of LINK_HOSTS) {
     assert.equal(new URL(`https://${host}/`).host, host); assert.ok(VERDICTS.includes(v.verdict), host);
     assert.match(v.read, /^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/); assert.equal(new Date(v.read + 'T00:00:00Z').toISOString().slice(0, 10), v.read, host);
+    assert.ok(v.robots === undefined || (v.verdict === 'open' && /^[0-9a-f]{64}$/.test(v.robots)), host + ': the hash of a robots file, on an open line only');
   }
   assert.deepEqual([...LINK_HOSTS].filter(([, v]) => v.verdict === 'api').map(([h]) => h), ['github.com']);
+  for (const h of ['kolwen.com', 'thecolliery.org']) assert.equal(LINK_HOSTS.get(h)?.verdict, 'own', h);
+  for (const [h, v] of LINK_HOSTS) if (v.verdict === 'own') assert.match(h, /^(?:[a-z0-9-]+\.)*(?:kolwen\.com|thecolliery\.org)$/, h + ': the pages of the house stand on its own two names');
+  assert.deepEqual([...LINK_HOSTS].filter(([, v]) => v.robots).map(([h]) => h), ['opensource.guide'], 'the one host that is open only while its robots file is the one that was read');
 });
+
+// The hosts a reading closed, by name: one word changed in the list would open one of them with every other row green. A host leaves this row only with the reading that opened it.
+test('the list holds each host that a reading closed as closed', () => {
+  for (const h of ['developers.cloudflare.com', 'docs.github.com', 'img.shields.io', 'www.bestpractices.dev', 'www.gitbook.com']) assert.equal(LINK_HOSTS.get(h)?.verdict, 'closed', h);
+});
+
 
 test('the engine and the command line use the list beside them when they are handed no other', async () => {
   const r = await checkListed(oneLink('https://not-a-listed-host.example/'), { fetchFn: () => assert.fail('asked') });
@@ -575,18 +623,28 @@ test('the engine and the command line use the list beside them when they are han
   assert.equal(p.notAsked, 'this host has not been read');
 });
 
-test('CLI: a link that is not checked is one NOTE line per host, counted in the summary, and leaves the exit 0; the count notice stays as it was', async () => {
+test('CLI: a link that is not checked is one NOTE line per host, counted in the summary and in the count notice, and leaves the exit 0', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
   try {
     const f = path.join(dir, 'README.md');
     fs.writeFileSync(f, `[a](${base}/ok)\n![b](https://closed.example/b.svg) ![c](https://closed.example/c.svg)\n[d](https://unread.example/)\n`);
     const r = await run([f], { GITHUB_ACTIONS: 'true' });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.deepEqual(r.stdout.trim().split(/\r?\n/), ['::notice title=front-door-links-count::0 finding(s), 0 warning(s)',
+    assert.deepEqual(r.stdout.trim().split(/\r?\n/), ['::notice title=front-door-links-count::0 finding(s), 0 warning(s), 3 not checked',
       `NOTE not checked: closed.example: this check does not ask this host (2 link(s), the first at ${f}:2: https://closed.example/b.svg)`,
       `NOTE not checked: unread.example: this host has not been read (1 link(s), the first at ${f}:3: https://unread.example/)`,
       '0 finding(s); 4 link(s) in 1 file(s), 1 fetched, 3 not checked']);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('CLI: many links into one host are grouped in work that grows with them, not with their square', async () => {
+  const src = fs.readFileSync(new URL('./front-door-links.mjs', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const step = /    for \(const x of r\.notChecked\) ([^\n]+)\n/.exec(src); assert.ok(step, 'the grouping step is one line of the command');
+  // the step itself, over a list whose copies are counted: a copy of a group reads each link in it again
+  let reads = 0; class Counted extends Array { *[Symbol.iterator]() { for (let i = 0; i < this.length; i++) { reads++; yield this[i]; } } }
+  const groups = new Map(); const set = groups.set.bind(groups); groups.set = (k, v) => set(k, Counted.from({ length: v.length }, (_, i) => v[i]));
+  const group = new Function('groups', 'x', step[1]); for (let i = 0; i < 300; i++) group(groups, { what: 'h.example', why: 'w', i });
+  assert.deepEqual([groups.size, [...groups.values()][0].length, reads <= 601], [1, 300, true], `${reads} reads for 300 links`);
 });
 
 // 2026-11-17 (the m5 review): the list is ours and incomplete, a real organisation called community must keep its REST fallback, and the four routes the review named are reserved. Red-first: against the
@@ -700,6 +758,35 @@ test('checkFiles: a 429 is asked once and never retried, an image of that host a
 test('extractLinks: the address of a reference is an image when every use of it is a picture', () => {
   const kind = (text) => extractLinks(`${text}\n\n[r A]: https://a.example/x.png`).map((l) => l.image);
   assert.deepEqual(['![alt][r a]', '![R  a][]', '![r a]', '[![alt][r a]](#top)', '[text][r a]', '![alt][r a] and [r a]', '[r a] and ![alt][r a]', 'no use'].map(kind), [[true], [true], [true], [true], [false], [false], [false], [false]]);
+});
+
+test('extractLinks: an escaped bang before a use of a reference is text, so the use is a link', () => {
+  const B = String.fromCharCode(92); const kind = (text) => extractLinks(`${text}\n\n[r a]: https://a.example/x.png`).map((l) => l.image);
+  assert.deepEqual([B + '![alt][r a]', B + B + '![alt][r a]', B + '![r a]', B + B + B + '![r a][]'].map(kind), [[false], [true], [false], [false]]);
+});
+
+test('extractLinks: an address inside the title of a link, a picture or a definition is part of the title, and the links after it are read', () => {
+  const urls = (text) => extractLinks(text).map((l) => l.url); const A = 'https://a.example/x', N = 'https://b.example/next';
+  for (const t of ['"see https://t.example/gone"', "'see https://t.example/gone'", '(see https://t.example/gone)', '"a \\" b https://t.example/gone"', '"[x](https://t.example/gone)"', '"<https://t.example/gone>"']) {
+    assert.deepEqual(urls(`[x](${A} ${t}) and [y](${N})`), [A, N], t); assert.deepEqual(urls(`![x](${A}  ${t} )\n${N}`), [A, N], t); assert.deepEqual(urls(`[r]: ${A} ${t}`), [A], t);
+    assert.deepEqual(urls(`[x](<${A}> ${t}) and [y](${N})`), [A, N], t); assert.deepEqual(urls(`[r]: <${A}> ${t}`), [A], t);
+  }
+  // a title belongs to a link or a picture that is one: behind a ] that closes nothing, an escaped bracket, a link around a link, or an address no link can have, its words are text
+  for (const t of [`](${A} "see ${N}")`, `a](<${A}> "see ${N}")`, `\\[x](${A} "see ${N}")`, `[x\\](${A} "see ${N}")`, `[x\\](<${A}> "see ${N}")`, `[x](${A}( "see ${N}")`, `[o [i](rel) o](${A} "see ${N}")`, `[o [i](rel) o](<${A}> "see ${N}")`, `([x] <${A}> "see ${N}")`]) assert.deepEqual(urls(t), [t.includes('( ') ? A + '(' : A, N], t);
+  // and these are links and pictures still
+  for (const t of [`[o ![i](rel) o](${A} "see ${N}")`, `![o [i](rel) o](${A} "see ${N}")`, `[i](rel) [x](${A} "see ${N}")`, `[o [i] o](${A} "see ${N}")`, `\\\\[x](${A} "see ${N}")`, `[x\\]](${A} "see ${N}")`, `[a [b](rel)] [x](${A} "see ${N}")`]) assert.deepEqual(urls(t), [A], t);
+  // a reference that is defined on the page is a link too, in its three forms, so a link around it is none; one that is not defined is text
+  const page = (t, name = 'i') => urls(`${t}\n\n[${name}]: rel`);
+  for (const t of ['[i][r]', '[i][]', '[i]', '[I]', '[a [b] c][r]', '[![x](rel)][r]', '[ i ]'].flatMap((x) => [`[o ${x} o](${A} "see ${N}")`, `[o ${x} o](<${A}> "see ${N}")`, `[o ${x}](${A} "see ${N}")`])) assert.deepEqual(page(t, /\[r\]/.test(t) ? 'r' : 'i'), [A, N], t);
+  assert.deepEqual(page(`[a][i](${A} "see ${N}")`), [A, N], 'the parenthesis behind a reference is text'); assert.deepEqual(page(`[o [a  B][] o](${A} "see ${N}")`, 'A b'), [A, N], 'a name in other letters and spaces');
+  for (const t of ['[i][s]', '[s]', '![i][r]', '![i]', '\\[i\\]', '[i\\]', '[a]', '[]'].map((x) => `[o ${x} o](${A} "see ${N}")`)) assert.deepEqual(page(t, /\[r\]/.test(t) ? 'r' : 'i'), [A], t);
+  assert.deepEqual(page(`[i] and [x](${A} "see ${N}")`), [A], 'a reference beside a link is not in it'); assert.deepEqual(page(`[z [o [q] i] o](${A} "see ${N}")`), [A], 'what stands behind a bracket is no name'); assert.deepEqual(page(`![o [i] o](${A} "see ${N}")`), [A], 'a picture may hold one'); assert.deepEqual(page(`[a][s](${A} "see ${N}")`), [A], 'a name that is not defined');
+  const work = (n) => { const c = { steps: 0 }; extractLinks('['.repeat(n) + 'i' + ']'.repeat(n), c); return c.steps; };
+  assert.ok(work(4000) < 5 * 4000, 'brackets in brackets are read in one pass');
+  // what is no title hides nothing
+  assert.deepEqual(urls(`<${A}> "see ${N}"`), [A, N]); assert.deepEqual(urls(`as in (<${A}> "see ${N}")`), [A, N]);
+  assert.deepEqual(urls(`[x](${A} "see ${N}" two)`), [A, N], 'words behind the title: no link, so its text is text'); assert.deepEqual(urls(`[r]: ${A} "see ${N}" two`), [A, N], 'the same behind a definition');
+  assert.deepEqual(urls(`[x](${A}) "see ${N}"`), [A, N]); assert.deepEqual(urls(`[x](${A} "never closed ${N}`), [A, N]); assert.deepEqual(urls(`[x](${A} "one" two ${N})`), [A, N]); assert.deepEqual(urls(`[r]: ${A} "one" ${N}`), [A, N]);
 });
 
 test('extractLinks: an image destination is marked as one, a link is not, a badge wrapped in a link gives both', () => {
@@ -868,13 +955,13 @@ test('annotationFile: printable runs before the property escape: a newline in a 
   assert.equal(annotationData(`u${NL}##[error]v%`), `u${BS}u{a}#${BS}u{23}[error]v%25`, 'the data: printable first, then %, CR and LF');
 });
 // Under GitHub Actions the CLI prints its count as ONE notice of its own,
-// `::notice title=front-door-links-count::N finding(s), M warning(s)`, before any warning, with BOTH numbers always (the summary line leaves the warnings
+// `::notice title=front-door-links-count::N finding(s), M warning(s), K not checked`, before any warning, with ALL THREE numbers always (the summary line leaves a
 // part out at zero). Notices have their own budget of ten per step (actions/runner ExecutionContext.cs), so the count survives ten warnings, and the weekly
 // watcher reads it from the run's annotations, never from the log.
-test('CLI under GitHub Actions: exactly one count notice, both numbers always, printed before the first warning; outside Actions none', async () => {
+test('CLI under GitHub Actions: exactly one count notice, its three numbers always, printed before the first warning; outside Actions none', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
   try {
-    const NOTICE = /^::notice title=front-door-links-count::(\d+) finding\(s\), (\d+) warning\(s\)$/;
+    const NOTICE = /^::notice title=front-door-links-count::(\d+) finding\(s\), (\d+) warning\(s\), (\d+) not checked$/;
     const mixed = path.join(dir, 'README.md');
     fs.writeFileSync(mixed, `![b](${base}/always-503)\n[m](${base}/missing)\n[o](${base}/ok)\n`);
     const r = await run([mixed], { GITHUB_ACTIONS: 'true' });
@@ -882,15 +969,15 @@ test('CLI under GitHub Actions: exactly one count notice, both numbers always, p
     const lines = r.stdout.split(/\r?\n/);
     const notes = lines.filter((l) => l.startsWith('::notice '));
     assert.equal(notes.length, 1, r.stdout);
-    assert.deepEqual(notes[0].match(NOTICE)?.slice(1), ['1', '1'], notes[0]);
+    assert.deepEqual(notes[0].match(NOTICE)?.slice(1), ['1', '1', '0'], notes[0]);
     assert.ok(lines.indexOf(notes[0]) < lines.findIndex((l) => l.startsWith('::warning ')), 'the count comes before the warnings');
-    // zero warnings: both numbers still printed; an unreadable file counts as a finding, as it does in the summary line
+    // zero warnings: every number still printed; an unreadable file counts as a finding, as it does in the summary line
     const clean = path.join(dir, 'SECURITY.md');
     fs.writeFileSync(clean, `[o](${base}/ok)\n`);
     const z = await run([clean, path.join(dir, 'absent.md')], { GITHUB_ACTIONS: 'true' });
     assert.equal(z.status, 1, z.stdout + z.stderr);
     const zn = z.stdout.split(/\r?\n/).filter((l) => l.startsWith('::notice '));
-    assert.deepEqual(zn.map((l) => l.match(NOTICE)?.slice(1)), [['1', '0']], z.stdout);
+    assert.deepEqual(zn.map((l) => l.match(NOTICE)?.slice(1)), [['1', '0', '0']], z.stdout);
     const plain = await run([mixed]);
     assert.ok(!plain.stdout.includes('::notice'), 'outside GitHub Actions no workflow command is printed');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }

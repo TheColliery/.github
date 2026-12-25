@@ -5,7 +5,8 @@
 // scrolled away, a retry overwrote what little was saved, and the failing child's own stderr (which the test runner prints into its
 // output) was gone before anyone read it. A file's output goes to the hook and into a log under the git directory as the file ends: a
 // green run deletes the log and prints nothing extra; a failing run keeps it and names its path on stderr. The git directory is never
-// tracked, so no `git add` can publish the log.
+// tracked, so no `git add` can publish the log. Every line of this runner that says something is wrong, `FAIL <file>: <reason>` too, goes to stderr: stdout stays the report of the tests that ran, and the log
+// holds both.
 //
 // WHY WAVES (UMB4-181 (1)): one `node --test <all files>` starts as many files at once as Node allows (one per logical core, less one) and
 // reads nothing, which held the machine at full CPU for minutes. Here each file is its own `node --test <file>`, with the same flags, and a

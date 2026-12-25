@@ -83,6 +83,7 @@ test('overlay-llm-deploy publish-pypi.yml carries the signed-annotated-tag gate 
   assert.match(y, /LIGHTWEIGHT tag/, 'a lightweight tag fails the gate');
   assert.match(y, /inputs:\n {6}tag:\n[\s\S]*?required: true/, 'workflow_dispatch takes the tag to publish');
   assert.match(y, /concurrency:\n {2}group: publish-pypi\n {2}cancel-in-progress: false/, 'constant never-cancel group');
+  assert.match(y, /own check \(gpgverify_error, gpgverify_unavailable\), run it again/, 'the refusal says what to do where the check itself failed');
   assert.match(y, /ref: \$\{\{ steps\.gate\.outputs\.commit \}\}/, 'checkout builds the commit the gate verified');
   assert.match(y, /TAG: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.tag \|\| github\.ref_name \}\}/, 'the tag reaches the script through env, never inlined');
   const jobPerms = y.match(/\n {4}permissions:\n((?: {6}.*\n)+)/);
@@ -747,9 +748,9 @@ test('create-release.yml exists in the overlay and carries every UMB-182 part --
 test('both overlay workflows pass --latest and --prerelease where the Release is finalized, and share the read / derive / re-read steps line for line', () => {
   const a = wfLines('create-release.yml');
   const b = wfLines('claude-ai-zips.yml');
-  // both files: a draft create has no --latest; the edit fallback and the publish step do (UMB-182 D2: create-release.yml drafts too).
-  assert.equal(a.filter((l) => l.includes('--latest="$(cat release-latest.txt)"')).length, 2, 'create-release.yml: --latest on the edit fallback and the publish step');
-  assert.equal(b.filter((l) => l.includes('--latest="$(cat release-latest.txt)"')).length, 2, 'claude-ai-zips.yml: --latest on the edit fallback and the publish step');
+  // both files: nothing before the publish step passes --latest: the Release it writes may be a draft (UMB-182 D2: create-release.yml drafts too).
+  assert.equal(a.filter((l) => l.includes('--latest="$(cat release-latest.txt)"')).length, 1, 'create-release.yml: --latest on the publish step alone');
+  assert.equal(b.filter((l) => l.includes('--latest="$(cat release-latest.txt)"')).length, 1, 'claude-ai-zips.yml: --latest on the publish step alone');
   for (const [name, lines] of [['create-release.yml', a], ['claude-ai-zips.yml', b]]) {
     assert.ok(lines.some((l) => /^ {10}fetch-depth: 0 /.test(l)), `${name}: fetch-depth 0`);
     // the re-point step edits the OLD tag's Release (draft, move its tag) and publishes nothing, so it carries no --prerelease
@@ -1172,22 +1173,69 @@ function runEnsure(wfName, env) {
   const calls = path.join(dir, 'calls.txt');
   fs.writeFileSync(calls, '');
   for (const [f, text] of [['release-title.txt', 'v0.1.0-beta.2 - summary'], ['release-body.md', 'body'], ['release-prerelease.txt', 'true'], ['release-latest.txt', 'false']]) fs.writeFileSync(path.join(dir, f), text);
-  const gh = ['gh() {', '  echo "gh $*" >> "$CALLS"', '  [[ "$1 $2" == "release create" && "${FAKE_CREATE_FAIL:-no}" == "yes" ]] && return 1', '  return 0', '}'].join('\n');
-  const r = spawnSync('bash', ['-c', `${gh}\n${body}`], { encoding: 'utf8', timeout: 30000, cwd: dir, env: sandboxEnv(dir, { CALLS: calls, RELEASE_TAG: 'v0.1.0-beta.2', REPOINTED: '', ...env }) });
+  // what gh 2.108.0 answers to this `release view`: the tag's name, or "release not found" on stderr with exit 1; anything else is trouble (run against the real API with a read token, 2026-12-25)
+  const gh = ['gh() {', '  echo "gh $*" >> "$CALLS"', '  if [[ "$1 $2" == "release view" ]]; then', '    [[ "${FAKE_VIEW:-none}" == "there" ]] && { echo "${RELEASE_TAG}"; return 0; }', '    [[ "${FAKE_VIEW:-none}" == "none" ]] && echo "release not found" >&2 || echo "${FAKE_VIEW}" >&2', '    return 1', '  fi',
+    '  [[ "$1 $2" == "release create" && "${FAKE_CREATE_FAIL:-no}" == "yes" ]] && return 1', '  return 0', '}'].join('\n');
+  const r = spawnSync('bash', ['-e', '-c', `${gh}\n${body}`], { encoding: 'utf8', timeout: 30000, cwd: dir, env: sandboxEnv(dir, { CALLS: calls, RELEASE_TAG: 'v0.1.0-beta.2', REPOINTED: '', ...env }) });
   const log = fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean);
   fs.rmSync(dir, { recursive: true, force: true });
   return { code: r.status, log, err: r.stderr + r.stdout };
 }
 
-test('ensure step: a first run creates the draft (and falls back to an edit); a RE-POINTED Release is only edited, never created a second time, and never given --latest', { skip: !HAS_BASH && 'no bash on this machine' }, () => {
+test('ensure step: it looks for the Release first; a first run creates the draft, a repeated run edits the one that is there and creates none, an answer that is not "release not found" stops it, and nothing here passes --latest', { skip: !HAS_BASH && 'no bash on this machine' }, () => {
+  const VIEW = /^gh release view v0\.1\.0-beta\.2 --json tagName --jq \.tagName$/, EDIT = /^gh release edit v0\.1\.0-beta\.2 --title v0\.1\.0-beta\.2 - summary --notes-file release-body\.md --prerelease=true$/;
   for (const name of BOTH) {
     let r = runEnsure(name, {});
-    assert.equal(r.code, 0, r.err); assert.equal(r.log.length, 1, name); assert.match(r.log[0], /^gh release create v0\.1\.0-beta\.2 --verify-tag --draft /);
+    assert.equal(r.code, 0, r.err); assert.equal(r.log.length, 2, name); assert.match(r.log[0], VIEW); assert.match(r.log[1], /^gh release create v0\.1\.0-beta\.2 --verify-tag --draft .*--prerelease=true$/); assert.ok(!r.log[1].includes('--latest'));
+    r = runEnsure(name, { FAKE_VIEW: 'there' }); // a repeated run
+    assert.equal(r.code, 0, r.err); assert.equal(r.log.length, 2, name); assert.match(r.log[0], VIEW); assert.match(r.log[1], EDIT);
+    for (const trouble of ['HTTP 502: Bad Gateway', 'HTTP 401: Bad credentials', 'release not found in the cache of a proxy']) {
+      r = runEnsure(name, { FAKE_VIEW: trouble });
+      assert.equal(r.code, 1, trouble); assert.equal(r.log.length, 1, 'nothing is written on an answer nobody can read'); assert.ok(r.err.includes('::error::could not read whether v0.1.0-beta.2 has a Release: ' + trouble), r.err);
+    }
     r = runEnsure(name, { FAKE_CREATE_FAIL: 'yes' });
-    assert.equal(r.code, 0, r.err); assert.equal(r.log.length, 2, name); assert.match(r.log[1], /^gh release edit v0\.1\.0-beta\.2 .*--latest=false --prerelease=true$/);
+    assert.equal(r.code, 1, 'a create that fails is a red run, never an edit of something else'); assert.equal(r.log.length, 2, name); assert.match(r.err, /::error::could not create the draft Release of v0\.1\.0-beta\.2/);
     r = runEnsure(name, { REPOINTED: 'v0.1.0-beta.1' });
-    assert.equal(r.code, 0, r.err); assert.equal(r.log.length, 1, `${name}: exactly one call`); assert.match(r.log[0], /^gh release edit v0\.1\.0-beta\.2 /);
-    assert.ok(!r.log[0].includes('--latest') && !r.log[0].includes('--draft') && r.log[0].includes('--prerelease=true'), `${name}: a draft carries neither Latest nor a second draft flag`);
+    assert.equal(r.code, 0, r.err); assert.equal(r.log.length, 1, `${name}: exactly one call`); assert.match(r.log[0], EDIT);
+  }
+});
+
+// The publish step, with the real release-notes.mjs beside it: `latest` is what the repository answers at that moment, `before` what the run read some steps ago.
+function runPublish(wfName, { tag = 'v3.0.1', before, latest, event = 'push', tagChangelog = true }) {
+  const step = stepBySubstr(wfLines(wfName), 'Publish the Release last'); const body = runBody(step);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-run-'));
+  MADE.push(dir);
+  const calls = path.join(dir, 'calls.txt'), src = path.join(dir, 'tag-src'), canon = path.join(dir, 'canon');
+  fs.writeFileSync(calls, ''); fs.mkdirSync(src); fs.cpSync(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts'), path.join(canon, 'scripts'), { recursive: true });
+  const log = '# Changelog\n\n## [3.0.1] - 2026-01-02\n\nA fix.\n\n### Fixed\n\n- One.\n\n## [2.0.2] - 2026-01-01\n\nAn older fix.\n\n### Fixed\n\n- Two.\n';
+  fs.writeFileSync(path.join(canon, 'CHANGELOG.md'), log); if (tagChangelog) fs.writeFileSync(path.join(src, 'CHANGELOG.md'), '# Changelog\n\n' + log.slice(log.indexOf(`## [${tag.slice(1)}]`)));
+  for (const [f, text] of [['release-latest.txt', 'stale'], ['release-prerelease.txt', 'false']]) fs.writeFileSync(path.join(src, f), text);
+  const gh = ['gh() {', '  echo "gh $*" >> "$CALLS"', '  case "$*" in', '    "api repos/o/r/releases/latest --jq .tag_name") [[ "${FAKE_LATEST}" == HTTP* ]] && { echo "gh: ${FAKE_LATEST}" >&2; return 1; }; echo "${FAKE_LATEST}" ;;', '    "release view "*) echo false ;;', '  esac', '}'].join('\n');
+  // the expression of the step's own env, answered as the runner answers it
+  const fallback = /^ {10}CHANGELOG_FALLBACK: \$\{\{ github\.event_name == 'workflow_dispatch' && '([^']+)' \|\| '' \}\}$/m.exec(step.join ? step.join('\n') : step)?.[1];
+  const r = spawnSync('bash', ['-e', '-c', `${gh}\n${body}`], { encoding: 'utf8', timeout: 30000, cwd: src, env: sandboxEnv(dir, { CALLS: calls, GITHUB_REPOSITORY: 'o/r', RELEASE_TAG: tag, LAUNCH_FORM: 'false', PREVIOUS_STABLE_TAG: '', LATEST_TAG: before, FAKE_LATEST: latest, CHANGELOG_FALLBACK: event === 'workflow_dispatch' ? fallback ?? '' : '' }) });
+  const out = fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean);
+  fs.rmSync(dir, { recursive: true, force: true });
+  return { code: r.status, log: out, err: r.stderr + r.stdout };
+}
+
+test('publish step: whether the Release is Latest is decided by what the repository answers at that moment, never by what the run read some steps before', { skip: !HAS_BASH && 'no bash on this machine' }, () => {
+  const edit = (tag, flag) => `gh release edit ${tag} --draft=false --latest=${flag} --prerelease=false`;
+  for (const name of BOTH) {
+    // two tags: v3.0.1 came out after the older one's run had read v2.0.1
+    let r = runPublish(name, { tag: 'v2.0.2', before: 'v2.0.1', latest: 'v3.0.1' });
+    assert.equal(r.code, 0, r.err); assert.deepEqual(r.log.slice(0, 2), ['gh api repos/o/r/releases/latest --jq .tag_name', edit('v2.0.2', 'false')], name);
+    r = runPublish(name, { tag: 'v3.0.1', before: 'v2.0.1', latest: 'v2.0.2' });
+    assert.equal(r.code, 0, r.err); assert.equal(r.log[1], edit('v3.0.1', 'true'), 'the ordinary order, the older one first: the newer one takes Latest');
+    r = runPublish(name, { tag: 'v3.0.1', before: 'v3.0.1', latest: 'v3.0.1' });
+    assert.equal(r.code, 0, r.err); assert.equal(r.log[1], edit('v3.0.1', 'true'), 'a repeated run of the newest tag keeps Latest');
+    r = runPublish(name, { tag: 'v3.0.1', before: '', latest: 'HTTP 404: Not Found (https://api.github.com/repos/o/r/releases/latest)' });
+    assert.equal(r.code, 0, r.err); assert.equal(r.log[1], edit('v3.0.1', 'true'), 'the first Release of all');
+    r = runPublish(name, { tag: 'v3.0.1', before: 'v2.0.1', latest: 'HTTP 502: Bad Gateway' });
+    assert.equal(r.code, 1); assert.equal(r.log.length, 1, 'an unreadable Latest publishes nothing'); assert.match(r.err, /::error::could not read the current Latest release; the publish step of v3\.0\.1 did not run, so run it again/);
+    // a tag older than its own CHANGELOG entry, posted by a dispatch: the entry comes from the default branch here too
+    r = runPublish(name, { tag: 'v2.0.2', before: '', latest: 'v3.0.1', event: 'workflow_dispatch', tagChangelog: false });
+    assert.equal(r.code, 0, r.err); assert.equal(r.log[1], edit('v2.0.2', 'false'));
   }
 });
 
@@ -2196,12 +2244,12 @@ test('the canon release-notes.mjs and its test (the list\'s P1 and P2) read clea
   }
 });
 
-test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob 55c613ba; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
+test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob 8875181c; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
   for (const name of ['secret-scan.test.mjs', 'secret-gate.test.mjs', 'secret-gate.mjs', 'secret-gate-2.test.mjs', 'secret-gate-3.test.mjs', 'secret-gate-4.test.mjs', 'secret-gate-5.test.mjs', 'secret-scan-2.test.mjs', 'secret-scan-3.test.mjs']) {
     const blobs = CARRIER_DIRS.map((d) => gitBlobId(readText(`${d}/${name}`)));
     assert.equal(new Set(blobs).size, 1, `${name} differs between the three places: ${blobs.join(' ')}`);
   }
-  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('55c613ba'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
+  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('0b6d0b15'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
 });
 
 test('the public hooks say what the secret scan does NOT catch, including a token header with a scheme word: the answer to CoalMine LOW-1 -- the scan-limit sentence', () => {
@@ -2660,9 +2708,12 @@ test('gate behaviour (UMB3-193 round 4): a kind that cannot be read stops the ru
 // Only the value `true` turns it on. On, a tag whose signature GitHub does not report as verified is refused by name. Off, nothing about the tag's signature is read.
 test('gate behaviour (UMB3-193 round 4): with the switch on, a tag GitHub does not report as verified is refused naming the reason; a verified one posts; off (unset, false, any other value) reads nothing and posts as today -- RED before the round', { skip: !HAS_BASH && 'no bash on this machine' }, () => {
   let r = runGate({ EVENT: 'push', REF_TYPE: 'tag', REF_NAME: 'py-v0.0.1', FAKE_TAGS: 'py-v0.0.1', REQUIRE_SIGNED: 'true', FAKE_SIG: 'false unsigned' });
-  assert.equal(r.code, 1, r.err); assert.match(r.err, /::error::py-v0\.0\.1 is not signed: GitHub reports its signature as 'unsigned'.*RELEASE_REQUIRE_SIGNED_TAG/); assert.ok(!r.out.includes('post=true'));
+  assert.equal(r.code, 1, r.err); assert.match(r.err, /::error::GitHub reports no verified signature for py-v0\.0\.1 \(its reason: 'unsigned'\).*RELEASE_REQUIRE_SIGNED_TAG/); assert.ok(!r.out.includes('post=true'));
+  // GitHub's own service was down: refused as well, and no word says that the tag is not signed
+  r = runGate({ EVENT: 'push', REF_TYPE: 'tag', REF_NAME: 'py-v0.0.1', FAKE_TAGS: 'py-v0.0.1', REQUIRE_SIGNED: 'true', FAKE_SIG: 'false gpgverify_unavailable' });
+  assert.equal(r.code, 1, r.err); assert.match(r.err, /\(its reason: 'gpgverify_unavailable'\).*run it again/); assert.ok(!/not signed/.test(r.err) && !r.out.includes('post=true'), r.err);
   r = runGate({ INPUT_TAG: 'v2.6.0', REQUIRE_SIGNED: 'true', FAKE_SIG: 'false unknown_key' });
-  assert.equal(r.code, 1, r.err); assert.match(r.err, /as 'unknown_key'/);
+  assert.equal(r.code, 1, r.err); assert.match(r.err, /reason: 'unknown_key'/);
   r = runGate({ INPUT_TAG: 'v2.6.0', REQUIRE_SIGNED: 'true', FAKE_SIG: 'true valid' });
   assert.equal(r.code, 0, r.err); assert.match(r.out, /post=true\ntag=v2\.6\.0\n/);
   for (const off of ['', 'false', 'yes', 'TRUE', '1']) {
@@ -2704,7 +2755,8 @@ test('CLAUDE-AI-INSTALL.md says which ZIP a claude.ai user starts with: rot-cana
   assert.ok(t.includes('Each ZIP is named after its canary (`rot-canary.zip` holds `rot-canary`)'), 'the naming rule');
   assert.ok(t.includes('`rot-canary.zip` (the v3.22.2 asset, one of nine ZIPs built the same way)') && t.includes('in two accounts: accepted, security scan passed, listed under "Created by you"'), 'the recorded upload, verbatim');
   assert.ok(t.includes('Not tested: a lower-case `skill.md`, the 201-byte description case (`telemetry-canary`), and the other eight ZIPs'), 'the untested cases, verbatim');
-  assert.ok(t.includes('no upload of a ZIP of that layout is on record yet') && t.includes('Nor is an upload on record of a ZIP that holds a `LICENSE` and a `NOTICE`'), 'both places say it of the ZIPs that hold the licence files; they change when an upload is on record');
+  assert.strictEqual(t.split('accepted for a ZIP of this layout, packed on Windows').length, 3, 'both places record the one upload of a ZIP that holds the licence files, and how that ZIP was packed');
+  assert.ok(t.includes('no upload of a ZIP that the workflow itself packed is on record yet') && t.includes('The ZIPs that the workflow packs on its runner have not been uploaded yet'), 'and what it does not answer for; they change when such an upload is on record');
   assert.ok(t.includes('Manual invocation only'), 'manual invocation');
   // where the ZIP is: asserted as the markdown link the page uses, anchored on its text and its closing parenthesis, so the URL standing in prose or inside a longer link does not pass (CodeQL #32)
   assert.match(t, /\[CoalMine's Releases\]\(https:\/\/github\.com\/TheColliery\/CoalMine\/releases\)/, 'the ZIP is linked from CoalMine\'s Releases');
@@ -2786,7 +2838,7 @@ const CHILD_ENV_UNREAD = {
   'scripts/gate-test-run.test.mjs': 9,
   'scripts/new-repo.test.mjs': 1,
   'scripts/overlay-entry-guards.test.mjs': 2,
-  'scripts/owed-tests.test.mjs': 2,
+  'scripts/owed-tests.test.mjs': 3, // the third starts the suite again with a home and a repository planted on purpose, both in its own folder
   'scripts/secret-gate.test.mjs': 26,
   'scripts/secret-scan-copies.test.mjs': 4,
   'scripts/secret-scan.test.mjs': 10,
@@ -2805,7 +2857,7 @@ const CHILD_ENV_UNREAD = {
   'templates/published-code/scripts/front-door-links.test.mjs': 9,
   'templates/published-code/scripts/lib/link-check.test.mjs': 1,
   'templates/published-code/scripts/macos-legs.test.mjs': 1, // its one runner, for git and for the command: the five keys are its own folder
-  'templates/published-code/scripts/owed-tests.test.mjs': 2,
+  'templates/published-code/scripts/owed-tests.test.mjs': 3, // the third starts the suite again with a home and a repository planted on purpose, both in its own folder
   'templates/published-code/scripts/secret-gate.test.mjs': 26,
   'templates/published-code/scripts/secret-scan.test.mjs': 10,
 };

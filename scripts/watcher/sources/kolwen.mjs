@@ -5,6 +5,7 @@
 // The busiest hour of the week asks for the number the test prints in its failure message, against maxPerRun and the Free plan's 50 subrequests. No source count is written here: a test refuses one.
 // NOT ASKED SINCE 2026-12-24, by `until: '2026-12-23'`: every row of a host under cloudflare.com, and the rows `openai-news`, `openai-status`, `openrouter-blog` and `xai-news`.
 // Each row stays, with its slot. It is asked again when its `until` is deleted, and that is the house's decision for each row. cloudflarestatus.com is another host.
+// NOT ASKED SINCE 2026-12-25, by `until: '2026-12-24'`: every row of github.com, and the row `terms-thaillm`. Each row stays, with its slot. A row of github.com comes back as a row of the REST API.
 // ASKED BY CARD BB-915 (2026-12-24), the owner's named exception, not a passed check: `openrouter-models`, `terms-openrouter`, `terms-openrouter-privacy`, `terms-openrouter-dpa`,
 // `terms-openai-usage` and `terms-openai-services`. The five terms pages are asked once a week and the model list once a day, one request each and no redirect followed.
 // A row that is refused, challenged or redirected is asked no more until its `cleared` names the day it was held, which main writes after the owner has answered. watcher.mjs holds these bounds
@@ -69,10 +70,10 @@ export default {
     // changelog (a monorepo's tags are filtered to the package the commercial hub runs: Wrangler, the Agents SDK); the seven pages are the Free-plan facts the
     // deployed Workers are sized on, hashed from their .md form (a change to a number, a date or a sentence moves the hash; the title is the page's first heading).
     { id: 'cloudflare-one-client', name: 'Cloudflare · One Client (WARP) changelog', url: 'https://developers.cloudflare.com/changelog/rss/cloudflare-one-client.xml', kind: 'rss', everyHours: 6, until: '2026-12-23' },
-    { id: 'cloudflare-wrangler', name: 'Cloudflare · Wrangler releases (workers-sdk)', url: 'https://github.com/cloudflare/workers-sdk/releases.atom', kind: 'atom', everyHours: 6, ignoreTitle: '^(?!wrangler@)|-(?:alpha|beta|rc)' },
-    { id: 'cloudflare-mcp-servers', name: 'Cloudflare · MCP servers releases', url: 'https://github.com/cloudflare/mcp-server-cloudflare/releases.atom', kind: 'atom', everyHours: 6 },
-    { id: 'cloudflare-agents-sdk', name: 'Cloudflare · Agents SDK releases', url: 'https://github.com/cloudflare/agents/releases.atom', kind: 'atom', everyHours: 6, ignoreTitle: '^(?!agents@)|-(?:alpha|beta|rc)' },
-    { id: 'cloudflare-sandbox-sdk', name: 'Cloudflare · Sandbox SDK releases', url: 'https://github.com/cloudflare/sandbox-sdk/releases.atom', kind: 'atom', everyHours: 6, ignoreTitle: '-(?:alpha|beta|rc)' },
+    { id: 'cloudflare-wrangler', name: 'Cloudflare · Wrangler releases (workers-sdk)', url: 'https://github.com/cloudflare/workers-sdk/releases.atom', kind: 'atom', everyHours: 6, ignoreTitle: '^(?!wrangler@)|-(?:alpha|beta|rc)', until: '2026-12-24' },
+    { id: 'cloudflare-mcp-servers', name: 'Cloudflare · MCP servers releases', url: 'https://github.com/cloudflare/mcp-server-cloudflare/releases.atom', kind: 'atom', everyHours: 6, until: '2026-12-24' },
+    { id: 'cloudflare-agents-sdk', name: 'Cloudflare · Agents SDK releases', url: 'https://github.com/cloudflare/agents/releases.atom', kind: 'atom', everyHours: 6, ignoreTitle: '^(?!agents@)|-(?:alpha|beta|rc)', until: '2026-12-24' },
+    { id: 'cloudflare-sandbox-sdk', name: 'Cloudflare · Sandbox SDK releases', url: 'https://github.com/cloudflare/sandbox-sdk/releases.atom', kind: 'atom', everyHours: 6, ignoreTitle: '-(?:alpha|beta|rc)', until: '2026-12-24' },
     { id: 'cloudflare-doc-workers-limits', name: 'Cloudflare docs · Workers limits', url: 'https://developers.cloudflare.com/workers/platform/limits/index.md', kind: 'raw', everyHours: 24, until: '2026-12-23' },
     { id: 'cloudflare-doc-workers-pricing', name: 'Cloudflare docs · Workers pricing', url: 'https://developers.cloudflare.com/workers/platform/pricing/index.md', kind: 'raw', everyHours: 24, until: '2026-12-23' },
     { id: 'cloudflare-doc-kv-limits', name: 'Cloudflare docs · KV limits', url: 'https://developers.cloudflare.com/kv/platform/limits/index.md', kind: 'raw', everyHours: 24, until: '2026-12-23' },
@@ -85,9 +86,9 @@ export default {
     // signal, every 24 hours. The Commission's page has no feed: its HTML is hashed (the timeline and its "Last update" line sit inside the first 64 KB, two reads gave the same
     // bytes). The C2PA specification and its reference implementation publish GitHub releases; c2pa-rs tags each crate, so only the main crate's (c2pa-v...) count.
     { id: 'eu-code-ai-generated-content', name: 'European Commission · Code of Practice on Transparency of AI-generated Content', url: 'https://digital-strategy.ec.europa.eu/en/policies/code-practice-ai-generated-content', kind: 'raw', everyHours: 24 },
-    { id: 'c2pa-specification', name: 'C2PA · specification releases', url: 'https://github.com/c2pa-org/specifications/releases.atom', kind: 'atom', everyHours: 24 },
-    { id: 'c2pa-rs', name: 'C2PA · c2pa-rs reference implementation releases', url: 'https://github.com/contentauth/c2pa-rs/releases.atom', kind: 'atom', everyHours: 24, ignoreTitle: '^(?!c2pa-v)' },
-    { id: 'synthid-text', name: 'Google DeepMind · SynthID Text releases', url: 'https://github.com/google-deepmind/synthid-text/releases.atom', kind: 'atom', everyHours: 24 },
+    { id: 'c2pa-specification', name: 'C2PA · specification releases', url: 'https://github.com/c2pa-org/specifications/releases.atom', kind: 'atom', everyHours: 24, until: '2026-12-24' },
+    { id: 'c2pa-rs', name: 'C2PA · c2pa-rs reference implementation releases', url: 'https://github.com/contentauth/c2pa-rs/releases.atom', kind: 'atom', everyHours: 24, ignoreTitle: '^(?!c2pa-v)', until: '2026-12-24' },
+    { id: 'synthid-text', name: 'Google DeepMind · SynthID Text releases', url: 'https://github.com/google-deepmind/synthid-text/releases.atom', kind: 'atom', everyHours: 24, until: '2026-12-24' },
     { id: 'claude-dev-blog', name: 'Claude builder blog (claude.dev)', url: 'https://claude.dev/rss.xml', kind: 'rss', everyHours: 12 },
     { id: 'supabase-changelog', name: 'Supabase changelog', url: 'https://supabase.com/changelog-rss.xml', kind: 'rss', everyHours: 12 },
     { id: 'anthropic-engineering', name: 'Anthropic engineering', url: 'https://www.anthropic.com/engineering', kind: 'headings', everyHours: 24, tier: 'cold' },
@@ -108,7 +109,7 @@ export default {
     { id: 'hfapi-huggingfacetb', name: 'Hugging Face TB (SmolLM) · newest model on the Hub', url: 'https://huggingface.co/api/models?author=HuggingFaceTB&sort=createdAt&direction=-1&limit=2&expand[]=createdAt', kind: 'raw', everyHours: 24 },
     { id: 'hfapi-eleutherai', name: 'EleutherAI · newest model on the Hub', url: 'https://huggingface.co/api/models?author=EleutherAI&sort=createdAt&direction=-1&limit=2&expand[]=createdAt', kind: 'raw', everyHours: 24 },
     { id: 'hfapi-marin', name: 'Marin · newest model on the Hub', url: 'https://huggingface.co/api/models?author=marin-community&sort=createdAt&direction=-1&limit=2&expand[]=createdAt', kind: 'raw', everyHours: 24 },
-    { id: 'marin-releases', name: 'Marin · releases', url: 'https://github.com/marin-community/marin/releases.atom', kind: 'atom', everyHours: 24 },
+    { id: 'marin-releases', name: 'Marin · releases', url: 'https://github.com/marin-community/marin/releases.atom', kind: 'atom', everyHours: 24, until: '2026-12-24' },
     // UMB4-383 (the owner 2026-12-20: "ทำเลย"): provider legal pages, each read on 2026-12-20, so a change to a provider's terms
     // reaches the digest as an event. A row keys on the page's own date where the raw HTML carries one (a bodyCap where it stands past 64 KB, with
     // about 32 KB to spare); a page with no date is a plain hash only where two reads minutes apart were byte-equal (Cloudflare's Terms, the Antigravity terms, NVIDIA's PDF).
@@ -149,7 +150,7 @@ export default {
     { id: 'terms-gemma', name: 'Google · Gemma Terms', url: 'https://gemma.ai/resources/terms/', kind: 'raw', keyPattern: 'Last modified: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 131072, everyHours: 24 },
     { id: 'terms-openai-usage', name: 'OpenAI · Usage Policies', url: 'https://openai.com/policies/usage-policies/', kind: 'raw', keyPattern: 'Effective: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 131072, everyHours: 168, card: 'BB-915' },
     { id: 'terms-openai-services', name: 'OpenAI · Services Agreement (Business Terms redirect here)', url: 'https://openai.com/policies/services-agreement/', kind: 'raw', keyPattern: 'Effective: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 131072, everyHours: 168, card: 'BB-915' },
-    { id: 'terms-thaillm', name: 'ThaiLLM · Terms', url: 'https://playground.thaillm.or.th/terms/', kind: 'raw', keyPattern: '(?<=วันที่แก้ไขล่าสุด )\\d{1,2} \\S+ \\S+ \\d{4}', everyHours: 24 },
-    { id: 'terms-github-site-policy', name: 'GitHub · Site policy (commits)', url: 'https://github.com/github/site-policy/commits/main.atom', kind: 'atom', everyHours: 24 },
+    { id: 'terms-thaillm', name: 'ThaiLLM · Terms', url: 'https://playground.thaillm.or.th/terms/', kind: 'raw', keyPattern: '(?<=วันที่แก้ไขล่าสุด )\\d{1,2} \\S+ \\S+ \\d{4}', everyHours: 24, until: '2026-12-24' },
+    { id: 'terms-github-site-policy', name: 'GitHub · Site policy (commits)', url: 'https://github.com/github/site-policy/commits/main.atom', kind: 'atom', everyHours: 24, until: '2026-12-24' },
   ],
 };

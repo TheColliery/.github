@@ -213,9 +213,9 @@ export function buildReport(findings, counts, budget = Infinity) {
 export const FRONT_DOOR_WORKFLOW = '.github/workflows/front-door-links.yml';
 const WARN_TITLE = 'front-door-links';
 const COUNT_TITLE = 'front-door-links-count';
-// A: the ONE place the CLI's count notice shape lives (scripts/front-door-links.mjs prints `::notice title=front-door-links-count::N finding(s), M warning(s)`);
-// if that shape changes, this line is the only one that moves.
-export const COUNT_SHAPE = /^(\d{1,6}) finding\(s\), (\d{1,6}) warning\(s\)$/;
+// A: the ONE place the CLI's count notice shape lives (scripts/front-door-links.mjs prints `::notice title=front-door-links-count::N finding(s), M warning(s), K not checked`;
+// a room whose copy is older leaves the third number out); if that shape changes, this line is the only one that moves.
+export const COUNT_SHAPE = /^(\d{1,6}) finding\(s\), (\d{1,6}) warning\(s\)(?:, (\d{1,6}) not checked)?$/;
 // B: the watcher's OWN declared variable, a number of ours (the weekly cadence plus a day): a newest run older than this is stale, never current.
 export const STALE_AFTER_DAYS = 8;
 // The cap is the runner's, not ours: ten annotations per type per step (actions/runner, ExecutionContext.cs, _maxCountPerIssueType).
