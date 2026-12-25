@@ -722,9 +722,10 @@ function jwkMembers(lines, found) {
       const o = stack[stack.length - 1];
       const text = m[1] === undefined ? m[0] : unescaped(m[1]);
       if (JWK_SIGN.has(text) || m[0] === '...' || m[0] === '**' || (m[0] === ':' && JWK_LETTER.has(word))) o.near = true;
+      if (m[0] === '...' || m[0] === '**') o.typed = false; // it can bring in another type, and the last one written is the one that counts
       word = text;
       if (m[1] !== undefined || m[0] === 'kty') {
-        if (text === 'kty') o.kty = true;
+        if (text === 'kty') { o.kty = true; o.typed = false; } // a later `kty` takes the place of the type read before it
         else if (m[1] !== undefined) {
           const inside = text ?? m[1];
           if (JWK_KTY_IN.test(inside)) { o.kty = true; o.textOct ||= /\boct\b/.test(inside); }

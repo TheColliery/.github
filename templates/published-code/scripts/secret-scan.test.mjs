@@ -2480,6 +2480,9 @@ test('a type read as a name and its value outweighs the words of a note in the s
   }
   // what is read as the type's value has to be the name of a type that is not symmetric: a longer string can hold the real one
   assert.deepStrictEqual(both(`{"kty": "EC or kty: ${q}oct${q}", ${k}}`), [found, found]);
+  // the last type written is the one that counts: a second one, or what a spread can bring, takes the place of the first
+  for (const more of ['"kty": T', '"kty": "oct"', '...opts', '**opts']) assert.deepStrictEqual(both(`{"kty": "EC", ${more}, "note": "kty oct", ${k}}`), [found, found], more);
+  for (const first of ['"kty": T', '"kty": "oct2"', '...opts', '**opts']) assert.deepStrictEqual(both(`{${first}, "kty": "EC", "note": "kty oct", ${k}}`), [quiet, quiet], first);
 });
 
 test('a "d" in an object with no "kty" is a private key when another JWK member or a spread stands in that object, or a sign of a JWK around it', () => {
