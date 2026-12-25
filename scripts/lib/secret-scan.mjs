@@ -66,7 +66,8 @@
 // hump). Random keys do not read as code: of 100,000 per named generator, none did.
 // A value also stops at a closing tag, `</name>`, that is followed by the end of the line, whitespace or `<`;
 // what follows such a tag is not judged as part of the value. A tag followed by any other character
-// does not stop it.
+// does not stop it. A value that such a tag ends is measured, for its length and its entropy, with the tag and up to three more right behind it as
+// well as alone, so a mixed value shorter than ENTROPY_MIN_LENGTH can be a hit there; one of digits only, or a short hex one, is not.
 //
 // Also for the generic rule only (2026-10-28): a BARE value that opens with `/` and whose regex literal, read forward from that
 // slash, is followed by a terminator or the end of the line AND holds one of `\ [ ] ( ) { } | ? * ^ $`, is a regex literal, not a secret, and
@@ -310,6 +311,15 @@ const NAME_OP = new RegExp(String.raw`(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)["']?\
 // line, whitespace or the next `<`, so a `<`, a `</`, or a tag-shaped piece with more value after
 // it stays in the value (2 of 100,000 random printable-ASCII passwords held a tag-shaped piece).
 const VALUE_END = new RegExp(String.raw`[\s"'\x60,;)&]|<\/[A-Za-z][\w.:-]*>(?=$|[\s<])`, 'g');
+// The value itself still has to hold a digit and a letter and not be hex only. The tags lend it length and entropy, nothing else (LIMITS above). Four
+// tags at most are read, so a line of many costs a constant a value.
+const TAGS_BEHIND = /(?:<\/[A-Za-z][\w.:-]*>){1,4}/y;
+function strongWithTags(line, start, end) {
+  TAGS_BEHIND.lastIndex = end;
+  if (!TAGS_BEHIND.test(line)) return false;
+  const text = line.slice(start, TAGS_BEHIND.lastIndex);
+  return text.length >= ENTROPY_MIN_LENGTH && shannon(text) >= ENTROPY_THRESHOLD;
+}
 // A BARE (unquoted) value that READS AS CODE is not judged: `path_key = str(load_state_file_v2(`,
 // `let pad_token_id = f(0)`, `token_ids: ids[1..]`. It reads as code only if ALL five hold:
 // (1) it opens with an identifier path followed at once by `(` or `[`;
@@ -477,15 +487,20 @@ function genericValues(line) {
   // Judge the value of a secret name that starts at `start`: its end when it was judged on content (consumed, hit or not), or -1 to walk on inside it.
   const judge = (name, start) => {
     const end = endOf(start);
-    if (end - start < ENTROPY_MIN_LENGTH || /^[$<%{[]/.test(line[start])) return -1; // cheap skip
+    const short = end - start < ENTROPY_MIN_LENGTH;
+    const tagged = line[end] === '<'; // a closing tag ended it
+    if ((short && !tagged) || /^[$<%{[]/.test(line[start])) return -1; // cheap skip
+    const quiet = short ? -1 : end; // a short value that is no hit is walked again from its first character
     const quoted = /["'\x60]/.test(line[start - 1]);
     if (!quoted && (readsAsCode(line, start, end) || isRegexLiteralAt(line, start))) return -1; // a bare code or regex value
     const v = line.slice(start, end);
-    if (!/[0-9]/.test(v) || !/[A-Za-z]/.test(v)) return end;
+    if (!/[0-9]/.test(v) || !/[A-Za-z]/.test(v)) return quiet;
     const hex = /^[0-9a-f-]+$/i.test(v);
-    if (hex && !isHexKey(v, name)) return end;
-    if (isEnvName(v) && isPointerName(name) && NAME_RE.test(v)) return end; // a constant that names a secret's environment variable holds a name
-    if (shannon(v) >= (hex ? HEX_ENTROPY_MIN : ENTROPY_THRESHOLD)) out.push({ value: v, start, end });
+    if (hex && !isHexKey(v, name)) return quiet;
+    if (isEnvName(v) && isPointerName(name) && NAME_RE.test(v)) return quiet; // a constant that names a secret's environment variable holds a name
+    const strong = (!short && shannon(v) >= (hex ? HEX_ENTROPY_MIN : ENTROPY_THRESHOLD)) || (tagged && !hex && strongWithTags(line, start, end));
+    if (!strong) return quiet;
+    out.push({ value: v, start, end });
     return end;
   };
   const walk = (re, atStart) => {

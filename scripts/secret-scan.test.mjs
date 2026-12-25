@@ -157,6 +157,26 @@ test('a .NET ResX file reference: the closing </value> tag is not part of the pu
   assert.deepStrictEqual(scanLine(head + RAND264), G264, 'a real value with nothing after it');
 });
 
+test('a value that a closing tag ends is measured with the tags behind it as well as alone', () => {
+  const mixed = 'aB3dE5gH7jK9mN2pQ4r'; // 19 made-up characters, one under the floor
+  const at = (name, value, tail) => scanText(['<value>Server=h;User=u;', name, 'word=', value, tail].join(''), 'x.config').map((h) => [h.pattern, h.fp]);
+  const found = (v) => [[...G264, fingerprint('x.config', G264[0], v)]];
+  // the last row: four tags are read, and all fifty would water the entropy down
+  for (const [length, tail] of [[12, '</value>'], [19, '</value>'], [14, '</add>'], [16, '</b> '], [8, '</connectionString>'], [10, '</b></add><c>'], [8, '</b></i></td>'], [12, '</b>'.repeat(50)]]) {
+    const v = mixed.slice(0, length);
+    assert.deepStrictEqual(at('Pass', v, tail), found(v), length + ' characters before ' + tail);
+  }
+  // too short even with its tags, and the same values with no closing tag behind them: quiet, as before
+  for (const [v, tail] of [[mixed.slice(0, 11), '</value>'], [mixed, ''], [mixed, ' </value>'], [mixed, '"</value>'], [mixed.slice(0, 5), '</b>'.repeat(3)]]) assert.deepStrictEqual(at('Pass', v, tail), [], v.length + ' ' + tail);
+  // what the content gates keep quiet stays quiet: the tag's letters never make a value look mixed
+  for (const v of ['314159265358979323846264', '4f1c9ae27b3d5086', 'correcthorsebattery', '$aB3dE5gH7jK9mN', '{aB3dE5gH7jK9mN', 'aaaaaaaaaaa1']) assert.deepStrictEqual(at('Pass', v, '</value>'), [], v);
+  // a value of full length whose own entropy is low is read with its tag, as a short one is
+  assert.deepStrictEqual(at('Pass', 'aabbccdd11aabbccdd11x', '</connectionString>').length, 1);
+  // a short value that is no hit is still walked inside, and one that is a hit is reported once
+  assert.deepStrictEqual(at('Pass', 'x;Token=' + mixed, '</value>'), found(mixed));
+  assert.deepStrictEqual(at('Pass', 'k:token=' + mixed.slice(0, 11), '</value>').length, 1);
+});
+
 test('a long identifier on the right of a secret-named left side is code, not a literal', () => {
   const id = 'resolveLocalStateFileForBrowserProfileV2'; // 40 characters, a digit, letters of both cases: past every content gate
   for (const [label, line] of [
