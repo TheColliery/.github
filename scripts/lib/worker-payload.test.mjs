@@ -189,9 +189,15 @@ test('an error text is read to its first 10,000 characters, its runs of white sp
 
 test('a quoted name with a space, before an @ written in a long form, leaves nothing of itself wherever the first 10,000 characters end', () => {
   const { say } = workerKit({ cloudflare: {}, acct: '/a', NAME, TO: null, SERVER: 'claude-ai' }); const zeros = '0'.repeat(400);
-  for (const name of ['"Planted Owner"', '"Pla\\"nted Owner"']) for (const at of ['&' + 'amp;'.repeat(100) + '#64;', `\\u{${zeros}40}`, `&#x${zeros}40;`, `&#${zeros}64;`]) {
+  for (const name of ['"Planted Owner"', '"Pla\\"nted Owner"']) for (const at of ['&' + 'amp;'.repeat(100) + '#64;', '&' + 'AMP;'.repeat(100) + '#64;', `&#X${zeros}40;`, `\\u{${zeros}40}`, `&#x${zeros}40;`, `&#${zeros}64;`]) {
     const s = `${name}${at}example.invalid`; assert.equal(say(`to ${s} ref`), 'to <address> ref');
     for (let n = 1; n <= s.length; n++) { const out = say(' '.repeat(9996 - n) + 'ref ' + s + ' ref'); assert.ok(!/pla|nted|owner/i.test(out), `${name}${at.slice(0, 8)} cut after ${n}: ${out}`); }
+  }
+  // an @ behind backslashes, as in a JSON text that stands inside another one: the quoted name still belongs to it, in a short text too
+  const B = '\\';
+  for (const name of ['"Planted Owner"', '"Pla\\"nted Owner"', '\\"Planted Owner\\"']) for (const at of [...[1, 2, 400].map((n) => B.repeat(n) + 'u0040'), B.repeat(2) + 'x40', B + '@', B.repeat(2) + '@']) {
+    const s = `${name}${at}example.invalid`; assert.ok(!/pla|nted|owner/i.test(say(`to ${s} ref`)), say(`to ${s} ref`));
+    for (let n = 1; n <= s.length; n++) { const out = say(' '.repeat(9996 - n) + 'ref ' + s + ' ref'); assert.ok(!/pla|nted|owner/i.test(out), `${name}${at.slice(-8)} cut after ${n}: ${out}`); }
   }
   // a text with no address in it comes back as the words it says
   assert.equal(say('R&amp;amp;D at 100 &#x00025; of &#0007 and A&B'), 'R&D at 100 % of and A&B');
@@ -323,6 +329,19 @@ each('after a confirmed upload, a new value that cannot be moved stays under the
   assert.ok(out.secret.next.includes(SECRET_PENDING_KEY)); assert.ok(!JSON.stringify(out).includes(drawn(w)));
   const left = world({ on: { [PENDING_GONE]: no('busy') } }); const o2 = await run(build({ rotate: true }), left);
   assert.deepStrictEqual([o2.failed, o2.secret.kvWritten, o2.secret.next], [['secretPendingGone'], true, undefined]);
+}, ['inbox']);
+
+each('a write that was stored and whose answer was lost is told as not confirmed, never as not written', async (build) => {
+  for (const [key, told] of [[SECRET_KEY, (o) => o.secret.next], [SECRET_PENDING_KEY, (o) => o.stage]]) {
+    const kv = new Map(); const w = world({ on: { '*': (o) => {
+      const k = decodeURIComponent(o.path.split('/values/')[1]); if (o.method === 'DELETE') { kv.delete(k); return ok(null); }
+      kv.set(k, o.body); return k === key || (key !== SECRET_KEY && k !== SECRET_KEY) ? new Error('socket closed') : ok(null);
+    } } });
+    const out = await run(build({ rotate: true }), w); const pending = [...kv.keys()].find((k) => k !== SECRET_KEY);
+    assert.ok(kv.get(pending), 'the pending key holds the value'); assert.match(told(out), /was not confirmed/); assert.doesNotMatch(told(out), /not written|could not be written/);
+    if (key === SECRET_KEY) assert.deepStrictEqual([kv.get(SECRET_KEY) === kv.get(pending), out.secret.next.endsWith('copy the value from ' + pending)], [true, true], 'the value stands under both, so the advice is right either way');
+    else assert.ok(!w.keys().includes(UPLOAD) && !kv.has(SECRET_KEY), 'no Worker was uploaded and the key the owner reads was not touched');
+  }
 }, ['inbox']);
 
 // One account over several runs: its KV store and the secret its Worker holds.

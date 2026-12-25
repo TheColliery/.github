@@ -63,7 +63,7 @@ Going back to an older payload (one without `--to`) needs the queue sent first. 
 
 On a first deploy the sandbox draws the secret (32 random bytes), writes it to a pending KV key of that run's own, `setup:webhook-secret-pending-<id>`, and only then uploads the Worker that is bound to it. Once that upload is confirmed, the value moves to the key the owner reads, `setup:webhook-secret`, and the run deletes its own pending key. The id is drawn apart from the secret, and a run touches no other run's key. Every key lives three days. The payload returns the mode and the lifetime, never the value. The owner copies the value from the Cloudflare dashboard (Storage & databases > KV > the namespace) into the GitHub webhook form's Secret field; the key expires on its own. A redeploy keeps the secret; `--rotate` draws a new one.
 
-So `setup:webhook-secret` only ever holds a value that a Worker was confirmed to hold, and a rotation that stops half way leaves it as it was:
+So `setup:webhook-secret` only ever holds a value that a Worker was confirmed to hold, and a rotation that stops half way leaves it as it was, or already holding the new value where only the answer to that last write was lost:
 
 - **The pending key cannot be written:** no Worker is uploaded. Run the same command again.
 - **The upload is refused, is cut, or the run ends with no answer:** the Worker may hold either value. Copy neither, and run again with `--rotate`.

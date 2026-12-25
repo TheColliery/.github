@@ -36,10 +36,10 @@ export function workerKit({ cloudflare, acct, NAME, TO, SERVER }) {
       t = t.normalize('NFKC')
         .replace(/%([2-7][0-9a-f])|\\u([0-9a-f]{4})|\\u\{0*([0-9a-f]{1,6})\}|\\x([0-9a-f]{2})|&(?:amp;)*#x0*([0-9a-f]{1,6});|&(?:amp;)*#0*([0-9]{1,7});?|&(?:amp;)*#x0*(40|22)/gi, (_, a, b, c, d, e, dec, bare) => char(dec ? Number(dec) : parseInt(a ?? b ?? c ?? d ?? e ?? bare, 16)))
         .replace(/&(?:amp;)*commat;/gi, '@').replace(/&(?:amp;)*plus;/gi, '+').replace(/&(?:amp;)*quot;/gi, '"')
-        .replace(/&(?:amp;)+/gi, '&').replace(/(\\u\{|&#x)0+/gi, '$1'); // a form that can be written at any length is made short, so a part of an address is never longer than an address
+        .replace(/&(?:amp;)+/gi, '&').replace(/(\\u\{|&#x)0+/gi, '$1').replace(/\\{2,}/g, '\\'); // a form that can be written at any length is made short, so a part of an address is never longer than an address
     }
     for (const [value, label] of hidden) t = t.replace(value, label);
-    t = t.replace(/\s+/g, ' ').replace(/(?:"(?:[^"]|\\")*?"|[^\s"<>,;]*) ?@ ?[^\s"<>,;]*/g, '<address>');
+    t = t.replace(/\s+/g, ' ').replace(/(?:"(?:[^"]|\\")*?"\\*|[^\s"<>,;]*) ?@ ?[^\s"<>,;]*/g, '<address>');
     if (whole.length > 10000) { t = t.slice(0, -320); t = t.slice(0, t.lastIndexOf(' ') + 1); }
     return t.slice(0, 300);
   };
