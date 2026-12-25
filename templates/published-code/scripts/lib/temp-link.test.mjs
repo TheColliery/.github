@@ -57,7 +57,7 @@ test('what a push brings: nothing for a deletion, for a push with no test file a
 test('a push to an address the clone has no name for brings every test file there is', { skip: noLink }, () => {
   write('named.test.mjs', reads("test('named', () => {});")); const sha = commit();
   const names = git('ls-files', '*.test.mjs').split('\n').length, all = push(sha, 'https://example.invalid/x.git');
-  assert.match(all.stdout, new RegExp(`: ${names} changed test file`), all.stderr);
+  assert.equal(all.status, 0, all.stdout + all.stderr); assert.match(all.stdout, new RegExp(`: ${names} changed test file`), all.stderr);
 });
 
 test('a pushed tree that brings a test file and is not the tree on the disk is refused: another checkout, a change not staged; one that brings none passes', () => {
@@ -85,6 +85,28 @@ test('a checkout that changes while the tests run is refused', { skip: noLink },
   git('checkout', '-q', '--', '.'); fs.rmSync(path.join(repo, 'moves.test.mjs')); commit();
 });
 
+test('a checkout that changes while a fetch brings the pushed commit is refused too', { skip: noLink }, () => {
+  write('moves.test.mjs', reads("import { execFileSync } from 'node:child_process';\ntest('moves', () => { fs.appendFileSync('tool.mjs', '// moved'); execFileSync('git', ['update-ref', 'refs/remotes/to/main', 'HEAD'], { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }, timeout: 60000 }); });"));
+  const r = push(commit()); assert.equal(r.status, 1, r.stdout); assert.match(r.stderr, /REFUSED, the checkout changed while these tests ran/);
+  git('checkout', '-q', '--', '.'); fs.rmSync(path.join(repo, 'moves.test.mjs')); commit();
+});
+
+for (const name of ['[a].test.mjs', '{a,b}.test.mjs', 'a+(b).test.mjs', '-a.test.mjs']) {
+  test(`a name that reads as a pattern or an option is run as the file it is: ${JSON.stringify(name)}`, { skip: noLink }, (t) => {
+    write('a.test.mjs', reads(`test('a', () => {}); // beside ${JSON.stringify(name)}`)); commit(); git('update-ref', 'refs/remotes/to/main', 'HEAD');
+    try { write(name, reads("test('it', () => assert.fail('it ran'));")); } catch (e) { t.skip(`this disk takes no such name (${e.code})`); return; }
+    const red = push(commit()); assert.equal(red.status, 1, red.stdout + red.stderr); assert.match(red.stderr, /it ran/);
+    write(name, reads("test('it', () => {});")); const green = push(commit()); assert.equal(green.status, 0, green.stdout + green.stderr); assert.match(green.stdout, /: 1 changed test file/);
+    fs.rmSync(path.join(repo, name)); commit();
+  });
+}
+
+test('a test file whose name begins with a line break is asked like any other', () => { // made of git objects: not every disk takes the name
+  const blob = run('x', 'git', 'hash-object', '-w', '--stdin').stdout.trim(), name = '\nline.test.mjs';
+  const tree = run('100644 blob ' + blob + '\t' + name + '\0', 'git', 'mktree', '-z').stdout.trim();
+  const r = push(git('commit-tree', tree, '-p', 'HEAD', '-m', 'x')); assert.equal(r.status, 1, r.stdout); assert.ok(r.stderr.includes(JSON.stringify(name)), r.stderr);
+});
+
 test('a test behind the link sees no git variable of the hook', { skip: noLink }, () => {
   write('env.test.mjs', reads("test('env', () => { assert.deepEqual(Object.keys(process.env).filter((k) => k.startsWith('GIT_')), []); });"));
   const r = push(commit()); assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /1 changed test file/);
@@ -96,7 +118,7 @@ test('what a push brings does not hang on a git setting of the person who pushes
   const signed = run(git('cat-file', 'commit', 'HEAD').replace('\n\n', '\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n AAAA\n -----END PGP SIGNATURE-----\n\n') + '\n', 'git', 'hash-object', '-t', 'commit', '-w', '--stdin').stdout.trim();
   git('update-ref', 'refs/heads/main', signed); set(true);
   try {
-    const r = push(signed); assert.match(r.stdout, /: 1 changed test file/, 'a signed commit: ' + r.stderr);
+    const r = push(signed); assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /: 1 changed test file/, 'a signed commit: ' + r.stderr);
     const root = push(first, 'https://example.invalid/x.git'); assert.equal(root.status, 1); assert.match(root.stderr, /REFUSED.*"old\.test\.mjs"/, 'a first commit');
     write('set.test.mjs', reads("test('set', () => assert.fail());"));
     const other = push(signed); assert.equal(other.status, 1); assert.match(other.stderr, /REFUSED.*"set\.test\.mjs"/, 'a file on the disk that is not the pushed one');
