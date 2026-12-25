@@ -5,10 +5,9 @@
 // buries its stable releases under alpha or nightly tags (Codex, Gemini CLI, Qwen Code), the npm registry's `latest` manifest, which only a stable publish moves. ignoreTitle drops
 // pre-release noise (nightly, alpha, SDK or desktop tags that share a repository with the platform itself).
 // NOT ASKED SINCE 2026-12-24, by `until: '2026-12-23'`: `github-changelog`, the one row of github.blog.
-// NOT ASKED SINCE 2026-12-25, by `until: '2026-12-24'`: the row `kiro`.
-// Each row stays, with its slot. It is asked again when its `until` is deleted, and that is the house's decision for each row.
+// It stays, with its slot. It is asked again when its `until` is deleted, and that is the house's decision.
 // GITHUB, since 2026-12-25 (card BB-947): the rows that read feeds of github.com, the cold ones too, read GitHub's REST API, kind `github`, with the Worker secret GITHUB_PUBLIC_READ_TOKEN.
-// ASKED BY CARD BB-963 (2026-12-25), the owner's named exception, not a passed check: `windsurf`, `devin`, `coderabbit-changelog` and `claude-changelog`, once a day each; only headings are kept (`keep`).
+// ASKED BY CARD BB-963 (2026-12-25), the owner's named exception, not a passed check: `windsurf`, `devin`, `coderabbit-changelog` and `claude-changelog`, once a day each; only headings are kept (`keep`). By card BB-968, in the same way: `kiro`.
 export default {
   instance: 'thecolliery',
   maxPerRun: 24,
@@ -22,7 +21,7 @@ export default {
     { id: 'cline', name: 'Cline', url: 'https://api.github.com/repos/cline/cline/releases?per_page=10', kind: 'github', everyHours: 2, ignoreTitle: '^sdk/|^SDK|^Desktop|^CLI|^archive/' },
     { id: 'windsurf', name: 'Windsurf (Devin Desktop)', url: 'https://docs.devin.ai/desktop/changelog.md', kind: 'raw', keyPattern: '\\*\\*v\\d+\\.\\d+\\.\\d+\\*\\*', everyHours: 24, card: 'BB-963', keep: 'headings' },
     { id: 'devin', name: 'Devin', url: 'https://docs.devin.ai/release-notes/overview.md', kind: 'raw', everyHours: 24, card: 'BB-963', keep: 'headings' },
-    { id: 'kiro', name: 'Kiro', url: 'https://kiro.dev/changelog/', kind: 'headings', everyHours: 6, until: '2026-12-24' },
+    { id: 'kiro', name: 'Kiro', url: 'https://kiro.dev/changelog/', kind: 'headings', everyHours: 24, card: 'BB-968', keep: 'headings' },
     { id: 'augment', name: 'Augment Code', url: 'https://www.augmentcode.com/changelog', kind: 'headings', everyHours: 6 },
     { id: 'goose', name: 'Goose', url: 'https://api.github.com/repos/aaif-goose/goose/releases?per_page=10', kind: 'github', everyHours: 6, ignoreTitle: '^gdk-|^windows-installer-test', bodyCap: 196608 },
     { id: 'amp', name: 'Amp', url: 'https://ampcode.com/news.rss', kind: 'rss', everyHours: 6 },

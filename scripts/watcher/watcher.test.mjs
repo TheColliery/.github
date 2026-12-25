@@ -9,7 +9,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { sandboxEnv } from '../lib/sandbox-env.mjs';
-import {
+import { listEntries,
   USER_AGENT, BODY_CAP, CHANGE_LIST_MARK, parseFeed, headingsKey, rawKey, incidentsKey, keyFor, isDue, datedOut, pickRun, fetchSource, buildDigest, runOnce, validateConfig,
 } from './watcher.mjs';
 
@@ -625,11 +625,10 @@ test('the rows with an `until` are these and no others, in each instance', async
   const dated = {
     'kolwen.mjs': {
       '2026-12-23': ['cloudflare-changelog', 'cloudflare-blog', 'openai-news', 'openai-status', 'openrouter-blog', 'cloudflare-workers-ai', 'xai-news', 'cloudflare-one-client', 'cloudflare-doc-workers-limits', 'cloudflare-doc-workers-pricing', 'cloudflare-doc-kv-limits', 'cloudflare-doc-kv-pricing', 'cloudflare-doc-observability-pricing', 'cloudflare-doc-r2-pricing', 'cloudflare-doc-email-service-limits', 'terms-cloudflare', 'terms-cloudflare-devplatform'],
-      '2026-12-24': ['deepseek-updates', 'groq-status', 'terms-thaillm'],
+      '2026-12-24': ['terms-thaillm'],
     },
     'thecolliery.mjs': {
       '2026-12-23': ['github-changelog'],
-      '2026-12-24': ['kiro'],
       '2026-12-31': ['jules'],
     },
   };
@@ -644,6 +643,8 @@ test('the rows with an `until` are these and no others, in each instance', async
 // The owner's named exceptions, each row with its card and its pace: a row that leaves the list, joins it, stops, changes its card or is asked more often is red here.
 const CARD_ROWS = {
   'kolwen.mjs': [
+    [2, 'anthropic-api-notes', 'https://platform.claude.com/docs/en/release-notes/feed.xml', 'BB-968', 7], [7, 'anthropic-status', 'https://status.claude.com/history.atom', 'BB-968', 7], [35, 'deepseek-updates', 'https://api-docs.deepseek.com/updates/', 'BB-968', 7],
+    [44, 'groq-status', 'https://groqstatus.com/api/v2/incidents.json', 'BB-968', 7], [61, 'claude-dev-blog', 'https://claude.dev/rss.xml', 'BB-968', 7],
     [6, 'anthropic-news', 'https://www.anthropic.com/news', 'BB-963', 7], [18, 'openrouter-models', 'https://openrouter.ai/api/v1/models', 'BB-915', 7], [63, 'anthropic-engineering', 'https://www.anthropic.com/engineering', 'BB-963', 7],
     [76, 'terms-anthropic-consumer', 'https://www.anthropic.com/legal/consumer-terms', 'BB-915', 1], [77, 'terms-anthropic-commercial', 'https://www.anthropic.com/legal/commercial-terms', 'BB-915', 1],
     [78, 'terms-anthropic-aup', 'https://www.anthropic.com/legal/aup', 'BB-915', 1], [79, 'terms-anthropic-credit', 'https://www.anthropic.com/legal/credit-terms', 'BB-915', 1],
@@ -654,23 +655,25 @@ const CARD_ROWS = {
     [106, 'terms-openai-usage', 'https://openai.com/policies/usage-policies/', 'BB-915', 1], [107, 'terms-openai-services', 'https://openai.com/policies/services-agreement/', 'BB-915', 1],
   ],
   'thecolliery.mjs': [
+    [9, 'kiro', 'https://kiro.dev/changelog/', 'BB-968', 7],
     [7, 'windsurf', 'https://docs.devin.ai/desktop/changelog.md', 'BB-963', 7], [8, 'devin', 'https://docs.devin.ai/release-notes/overview.md', 'BB-963', 7],
     [25, 'coderabbit-changelog', 'https://docs.coderabbit.ai/changelog.md', 'BB-963', 7], [35, 'claude-changelog', 'https://claude.com/changelog', 'BB-963', 7],
   ],
 };
-test('the card rows are these and no others, each in its slot with its card: a terms page once in seven days, any other once a day -- by one request each; of a row of BB-963 only headings are kept', async () => {
+test('the card rows are these and no others, each in its slot with its card: a terms page once in seven days, any other once a day -- by one request each; of a row of BB-963 or BB-968 only headings or entry titles are kept', async () => {
   for (const file of INSTANCES) {
     const { sources } = await load(file);
-    assert.deepStrictEqual(sources.flatMap((s, i) => (s.card ? [[i, s.id, s.url, s.card]] : [])), CARD_ROWS[file].map((r) => r.slice(0, 4)), file);
+    assert.deepStrictEqual(sources.flatMap((s, i) => (s.card ? [[i, s.id, s.url, s.card]] : [])), CARD_ROWS[file].toSorted((a, b) => a[0] - b[0]).map((r) => r.slice(0, 4)), file);
     for (const [slot, id, url, card, perWeek] of CARD_ROWS[file]) {
-      assert.strictEqual(sources[slot].keep, card === 'BB-963' ? 'headings' : undefined, id);
+      assert.strictEqual(sources[slot].keep, card === 'BB-915' ? undefined : 'headings', id);
       // two weeks, so the week's own seam is in it
       const hours = Array.from({ length: 336 }, (_, h) => FROM_24 + h).filter((h) => pickRun(sources, h, 1e9).run.some((s) => s.url === url));
       assert.strictEqual(hours.length, 2 * perWeek, url);
       for (const h of hours) assert.strictEqual((h + slot) % (168 / perWeek), 0, url + ' keeps its slot');
       assert.strictEqual(new Set(hours.map((h) => Math.floor(h / 24))).size, hours.length, url + ': never twice in a day');
     }
-    // the hosts of BB-963 and of the terms pages are asked by a card row or not at all
+    // an address of BB-963 or BB-968 stands in no second row, and the hosts of BB-963 and of the terms pages are asked by a card row or not at all
+    for (const [, id, url] of CARD_ROWS[file]) assert.deepStrictEqual(sources.filter((s) => s.url === url).map((s) => s.id), [id]);
     for (const s of sources.filter((x) => /(^|\.)(anthropic\.com|devin\.ai|coderabbit\.ai|openai\.com|openrouter\.ai)$|^((support|code)\.)?claude\.com$/.test(new URL(x.url).host))) assert.ok(s.card || s.until, s.id);
   }
 });
@@ -881,6 +884,73 @@ test('a card row that keeps headings alone gives away a new heading and no other
   const unseen = cardWorld(() => ({ body: '<p>wait</p><script>t="<h2>Wait</h2>"</script>' }), { kind: 'headings', keyPattern: undefined, keep: 'headings' }); await unseen.days(0, 3); assert.strictEqual(unseen.asked.length, 1); assert.ok(unseen.state().held, 'a heading that stands in a script alone is none');
 });
 
+// ---- card BB-968: a feed or a list of incidents as a card row gives away the titles of its new entries and nothing else ----
+const LISTS = {
+  rss: (...es) => '<?xml version="1.0"?>\n<!-- made up -->\n<rss version="2.0"><channel><title>The feed</title><link>https://example.invalid/</link>' + es.map(([id, title, body]) => `<item><description><![CDATA[<p>${body}</p><title>secret title</title></description>]]></description><guid isPermaLink="false">${id}</guid><title>${title}</title><link>https://example.invalid/${id}</link><content:encoded>secret ${body}</content:encoded></item>`).join('\n') + '</channel></rss>',
+  atom: (...es) => '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>The feed</title><updated>2026-12-25</updated>' + es.map(([id, title, body]) => `<entry><id>${id}</id><link rel="alternate" href="https://example.invalid/${id}"/><content type="html">&lt;title&gt;secret&lt;/title&gt; ${body}</content><title type="html">${title}</title></entry>`).join('') + '</feed>',
+  incidents: (...es) => '{"page":{"id":"p","name":"secret page"},"incidents":[' + es.map(([id, title, body]) => JSON.stringify({ id, name: title, status: 'resolved', created_at: '2026-12-25T00:00:00Z', incident_updates: [{ id: 'u' + id, body: 'secret ' + body }], components: [{ id: 'c' + id, name: 'secret part' }] })).join(',') + ']}',
+};
+const LIST_ROW = (kind) => ({ kind, keyPattern: undefined, card: 'BB-968', keep: 'headings' });
+const A = ['aaaaaa1', 'Title one', 'secret words one']; const B = ['aaaaaa2', 'Title two', 'secret words two'];
+
+test('a card row of a feed or a list: a new entry gives its title and no word of its text, no link and no id, in the mail and in the store alike -- RED before BB-968', async () => {
+  for (const kind of Object.keys(LISTS)) {
+    const { said, w } = await cardDays([LISTS[kind](A), LISTS[kind](B, A)], LIST_ROW(kind));
+    assert.strictEqual(said.length, 1, kind); assert.ok(said[0].includes('Terms: the page changed: 1 new entry\n') || said[0].includes('Terms: 1 new entry\n'), said[0]);
+    assert.ok(said[0].includes(`New entries of Terms (${CARD_U}):\n| # Title two\n\n`), said[0]);
+    for (const word of ['secret', 'Title one', 'aaaaaa', 'The feed']) assert.ok(!(said[0] + JSON.stringify(w.kv.store)).includes(word), kind + ': ' + word);
+    assert.deepStrictEqual(Object.keys(w.state()).toSorted(), ['key', 'paras'], kind);
+  }
+});
+
+test('a card row of a feed or a list: a new entry with an old title is told, two of one title are two; an old entry whose text was edited, one that left and one that moved are quiet -- RED before BB-968', async () => {
+  for (const kind of Object.keys(LISTS)) {
+    const after = async (...es) => (await cardDays([LISTS[kind](A, B), LISTS[kind](...es)], LIST_ROW(kind))).said.map((t) => t.split('\n').filter((l) => l.startsWith('| ')).join(' '));
+    assert.deepStrictEqual(await after(['aaaaaa3', 'Title one', 'x'], A, B), ['| # Title one'], kind);
+    assert.deepStrictEqual(await after(['aaaaaa4', 'Down', 'x'], ['aaaaaa3', 'Down', 'x'], A, B), ['| # Down | # Down'], kind);
+    assert.deepStrictEqual(await after(['aaaaaa1', 'Title 1', 'x'], B), ['| # Title 1'], kind + ': an entry with a new title');
+    for (const es of [[['aaaaaa1', 'Title one', 'edited'], B], [A], [B, A], []]) assert.deepStrictEqual(await after(...es), [], kind + JSON.stringify(es));
+  }
+});
+
+test('a card row of a feed or a list that answers with a web page is held as a challenge; a list with no entry is no challenge -- RED before BB-968', async () => {
+  for (const kind of Object.keys(LISTS)) {
+    for (const body of ['<!doctype html><html><head><title>Just a moment</title></head><body><h2>Wait</h2></body></html>', '<html><rss><item><title>x</title></item></rss></html>', '{"error":"no"}', '', '<?xml', LISTS[kind === 'incidents' ? 'rss' : 'incidents'](A)]) {
+      const w = cardWorld((day) => ({ body: day ? body : LISTS[kind](A) }), LIST_ROW(kind)); await w.days(0, 4);
+      assert.deepStrictEqual(w.asked.map((a) => a.day), [0, 1], kind + body); assert.match(w.sent.at(-1).text, /Terms - HTTP 200, a page where a feed or a list was expected: read as a challenge/);
+    }
+    const { said, w } = await cardDays([LISTS[kind](), LISTS[kind](A)], LIST_ROW(kind)); assert.ok(w.state().paras); assert.ok(said[0].includes('| # Title one'), kind);
+  }
+});
+
+test('a card row of a feed that is cut by its cap: an old entry that moves up into the reading is no news, a new one is, and a feed cut inside its first entry is trouble, not a hold', async () => {
+  const big = (n, size) => [n, 'Old ' + n, 'x'.repeat(size)]; const old = (first) => [big('aaaaa1', first), ...Array.from({ length: 9 }, (_, i) => big('bbbbb' + i, 9000))];
+  for (const kind of ['rss', 'atom']) {
+    const { said } = await cardDays([LISTS[kind](...old(30000)), LISTS[kind](...old(100)), LISTS[kind](B, ...old(30000)), LISTS[kind](...old(100))], LIST_ROW(kind));
+    assert.strictEqual(said.length, 1); assert.deepStrictEqual(said[0].split('\n').filter((l) => l.startsWith('| ')), ['| # Title two']); assert.match(said[0], /only its first 65536 bytes are read/);
+    const w = cardWorld(() => ({ body: LISTS[kind](big('aaaaa1', 90000)) }), LIST_ROW(kind)); await w.days(0, 2);
+    assert.strictEqual(w.asked.length, 2); assert.match(w.sent[0].text, /no entry found inside bodyCap 65536/);
+  }
+});
+
+test('the first read of a row that was a plain feed: the newest entry it knew is quiet, another says that the page changed and names the newest title alone', async () => {
+  for (const [key, quiet] of [['aaaaaa1', true], ['aaaaaa0', false]]) {
+    const w = cardWorld(() => ({ body: LISTS.rss(A) }), LIST_ROW('rss'), fakeKv({ state: JSON.stringify({ v: 1, sources: { tm: { key, title: 'T', link: 'https://example.invalid/x', etag: 'e' } } }) })); await w.days(0, 2);
+    assert.strictEqual(w.sent.length, quiet ? 0 : 1, key); assert.deepStrictEqual(Object.keys(w.state()).toSorted(), ['key', 'paras']);
+    if (!quiet) assert.ok(w.sent[0].text.includes('which ones are new cannot be told') && !/secret|aaaaaa|\n\| /.test(w.sent[0].text) && w.sent[0].text.includes('"to":"Title one"'), w.sent[0].text);
+  }
+});
+
+test('listEntries reads what stands directly in an entry, and a body made to be slow is read in one pass', () => {
+  assert.deepStrictEqual(listEntries('rss', '<rss><item><media:title>no</media:title><category/><title>a &lt;b&gt; <![CDATA[</title> & c]]></title><link>https://example.invalid/1</link></item></rss>'), [{ id: 'https://example.invalid/1', title: 'a <b> & c' }]);
+  assert.deepStrictEqual(listEntries('atom', '<feed><entry><id>1</id><content>words</content></entry></feed>'), [{ id: '1', title: '(an entry without a title)' }]);
+  assert.deepStrictEqual(listEntries('incidents', '{"incidents":[{"id":"1","name":"p99 < 5 ms \\"x\\""},{"id":"2","na'), [{ id: '1', title: 'p99 < 5 ms "x"' }]);
+  const n = 40000;
+  for (const [kind, body] of [['rss', '<rss><item>' + '<a>'.repeat(n) + '</item></rss>'], ['rss', '<rss><item>' + '<a></a>'.repeat(n) + '</item></rss>'], ['rss', '<rss><item><title>' + '<![CDATA[]]>'.repeat(n) + '</title></item></rss>'], ['rss', '<?a?>'.repeat(n)], ['incidents', '{"incidents":[' + '{"id":"1",'.repeat(n)]]) {
+    const cpu = process.cpuUsage(); listEntries(kind, body); const { user } = process.cpuUsage(cpu); assert.ok(user < 2e6, `${body.slice(0, 30)}: ${user} us of CPU`);
+  }
+});
+
 test('two paragraphs of a page are not taken for one: three hundred thousand near-equal ones each have a hash of their own', async () => {
   const lines = Array.from({ length: 300000 }, (_, i) => `Section ${i}. The parties agree.`);
   const r = await fetchSource({ id: 'a', url: CARD_U, kind: 'raw', keyPattern: 'Section', card: 'BB-915', bodyCap: 2e7 }, undefined, async () => new Response(lines.join('\n')));
@@ -967,11 +1037,13 @@ test('validateConfig: a github row is a releases, tags or commits list of api.gi
   assert.strictEqual(bad(cardRow({ keep: 'headings' })), null); assert.match(bad(cardRow({ keep: 'text' })), /keep belongs/); assert.match(bad(ghRow({ keep: 'headings' })), /keep belongs/);
 });
 
-test('validateConfig: a week is the longest clock, and a card row is a raw or a headings page of the cron, asked at most daily, whose `cleared` is a day', () => {
+test('validateConfig: a week is the longest clock, and a card row is a page, a feed or a list of incidents of the cron, asked at most daily, whose `cleared` is a day', () => {
   const bad = (o) => validateConfig({ instance: 'kolwen', maxPerRun: 5, sources: [cardRow(o)] });
   for (const o of [{}, { everyHours: 168 }, { cleared: '2026-12-28' }]) assert.strictEqual(bad(o), null);
   assert.match(bad({ everyHours: 169 }), /1-168/); assert.match(bad({ everyHours: 23 }), /at most once a day/); assert.match(bad({ everyHours: undefined }), /at most once a day/);
-  assert.match(bad({ card: 'yes' }), /BB-<number>/); assert.match(bad({ kind: 'atom', keyPattern: undefined }), /raw page/); assert.strictEqual(bad({ kind: 'headings', keyPattern: undefined }), null); assert.match(bad({ tier: 'cold' }), /cron alone/);
+  assert.match(bad({ card: 'yes' }), /BB-<number>/); assert.match(bad({ kind: 'github', keyPattern: undefined }), /never a github row/); assert.match(bad({ ignoreTitle: 'x' }), /no ignoreTitle/);
+  for (const kind of ['atom', 'rss', 'incidents']) { assert.match(bad({ kind, keyPattern: undefined }), /titles alone/, kind); assert.strictEqual(bad({ kind, keyPattern: undefined, keep: 'headings' }), null, kind); }
+  assert.strictEqual(bad({ kind: 'headings', keyPattern: undefined }), null); assert.match(bad({ tier: 'cold' }), /cron alone/);
   assert.match(bad({ cleared: 'today' }), /cleared/); assert.match(bad({ card: undefined, cleared: '2026-12-28' }), /cleared/);
 });
 
@@ -1010,7 +1082,7 @@ test('kolwen.mjs: the beat\'s rows and the two status watches stand after the al
   const tail = c.sources.slice(at, at + 2);
   assert.deepStrictEqual(tail.map((s) => [s.id, s.kind, s.url]), [
     ['cloudflare-status', 'incidents', 'https://www.cloudflarestatus.com/api/v2/incidents.json'],
-    ['groq-status', 'raw', 'https://groqstatus.com/api/v2/incidents.json'],
+    ['groq-status', 'incidents', 'https://groqstatus.com/api/v2/incidents.json'],
   ]);
   assert.strictEqual(tail[0].everyHours, 1, 'the platform the zone runs on is read every hour');
   assert.ok(!c.sources.some((s) => /history\.atom$/.test(s.url) && /cloudflarestatus/.test(s.url)), 'not history.atom: its newest entries are scheduled maintenance dated in the future');
@@ -1157,7 +1229,7 @@ test('kolwen.mjs, BB-112 / Issues 41-42: the status row reads the incident histo
   assert.ok(i > 0, 'the status row is in the list');
   assert.deepStrictEqual([c.sources[i].kind, c.sources[i].url, c.sources[i].everyHours], ['incidents', 'https://www.cloudflarestatus.com/api/v2/incidents.json', 1]);
   assert.strictEqual(c.sources[i + 1].id, 'groq-status');
-  assert.strictEqual(c.sources[i + 1].kind, 'raw', 'Groq lists its history newest first and was never blind to a closed incident: left as it was');
+  assert.deepStrictEqual([c.sources[i + 1].kind, c.sources[i + 1].card], ['incidents', 'BB-968'], 'a card row gives away titles alone, so it is read as a list of incidents and not as a raw body');
   assert.deepStrictEqual(idsOf(c).slice(i + 2, i + 14), [
     'cloudflare-one-client', 'cloudflare-wrangler', 'cloudflare-mcp-servers', 'cloudflare-agents-sdk', 'cloudflare-sandbox-sdk',
     'cloudflare-doc-workers-limits', 'cloudflare-doc-workers-pricing', 'cloudflare-doc-kv-limits', 'cloudflare-doc-kv-pricing',
@@ -1557,7 +1629,7 @@ test('the ledger\'s registry list (WHATSNEW-LEDGER.md line 770): Goose and OpenC
 test('the eight readable sources of the nine of 2026-11-10 (Adobe refuses a bot and is dropped) are in the registries, each on one account, and the cold ones are cold; a program the daily updater installs is cold, its changelog is read at a day -- 16l', async () => {
   const k = await load('kolwen.mjs'); const t = await load('thecolliery.mjs');
   const K = Object.fromEntries(k.sources.map((s) => [s.id, s])); const T = Object.fromEntries(t.sources.map((s) => [s.id, s]));
-  for (const id of ['claude-dev-blog', 'supabase-changelog']) assert.ok(K[id] && K[id].tier !== 'cold' && K[id].everyHours === 12, id);
+  for (const [id, hours] of [['claude-dev-blog', 24], ['supabase-changelog', 12]]) assert.ok(K[id] && K[id].tier !== 'cold' && K[id].everyHours === hours, id);
   assert.deepStrictEqual([K['anthropic-engineering'].card, K['anthropic-engineering'].tier], ['BB-963', undefined], 'the watcher alone reads a card row, so it left the cold read on 2026-12-25');
   for (const id of ['skillspector', 'git-for-windows', 'mcp-spec', 'nodejs-security', 'gitbook-changelog']) assert.strictEqual(T[id].tier, 'cold', id);
   for (const id of ['claude-code', 'codex', 'copilot-cli', 'mistral-vibe']) assert.strictEqual(T[id].tier, 'cold', id + ': the updater installs it');

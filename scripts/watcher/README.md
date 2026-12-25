@@ -31,10 +31,21 @@ A source that fails three runs in a row, or four times within its last eight run
 
 ### Card rows
 
-A row with `card: 'BB-<number>'` is a page read under the owner's named exception, which is not a passed check. Two cards stand today, and `watcher.test.mjs` names each row with its card:
+A row with `card: 'BB-<number>'` is a page read under the owner's named exception, which is not a passed check. Three cards stand today, and `watcher.test.mjs` names each row with its card:
 
 - **BB-915:** the terms pages of OpenRouter, OpenAI, Anthropic and CodeRabbit, once a week each, and one public model list, once a day.
 - **BB-963:** news and changelog pages of Anthropic, CodeRabbit and Devin, once a day each. These rows carry `keep: 'headings'`: only headings are kept and mailed.
+- **BB-968:** six more, once a day each: the release notes of the Claude Platform, Claude's status, the `claude.dev` feed, DeepSeek's change log, Groq's incidents and Kiro's change log. They carry `keep: 'headings'` too.
+
+What a card row keeps, and what it can mail, by its kind:
+
+| Kind | Compared by | Mailed when it changed |
+|---|---|---|
+| `raw` or `headings` | a hash of each paragraph | the paragraphs that are new |
+| the same, with `keep: 'headings'` | a hash of each heading and of each paragraph (with a `keyPattern`: of each heading and each match) | the headings and matches that are new, no other word |
+| `rss`, `atom`, `incidents` (`keep: 'headings'` is required) | a hash of each entry's id and title together | the titles of the entries that are new: no text, no link and no id |
+
+Of a feed or a list of incidents: a new entry that bears an old title is told, and so is an old entry whose title changed. An edit of an entry's text, an entry that left and one that moved are quiet. The list is taken as newest first: where the cap cut it, an entry that stands after the last one known is an old one and is quiet, so a new entry that a feed puts at its end can be missed there. The three feeds are read to 256 KB, because a whole day of entries is owed at one read.
 
 The watcher holds these bounds for such a row alone:
 
@@ -44,7 +55,7 @@ The watcher holds these bounds for such a row alone:
 - **What the digest carries.** Only the paragraphs that are new, up to 60,000 characters, or with `keep: 'headings'` only the headings that are new. The line says how many are new and, for paragraphs, how many are gone. That mail, and the copy of the last digest in `digest:last`, are the text's only homes.
 - **How far.** A terms page is read to the ceiling of `bodyCap`, 256 KB. Where a page is longer, the digest says that a change after that is not seen.
 - **The first read after the paragraphs came** (2026-12-25) compares the older hash once: a page that held still is quiet, and one that moved is reported without its text, since no paragraph of it was kept. That hash is of the row's date line where the row has one, so an edit beside a date that held still is not told by this read; the paragraphs it keeps show every later one.
-- **A refusal, a challenge or a redirect holds the row.** The digest names it at the first one, and the row is asked no more. Any 4xx but 404, 408 and 410 is a refusal. A challenge is an answer with `cf-mitigated: challenge`, a web page in place of the list, or a page without its date line.
+- **A refusal, a challenge or a redirect holds the row.** The digest names it at the first one, and the row is asked no more. Any 4xx but 404, 408 and 410 is a refusal. A challenge is an answer with `cf-mitigated: challenge`, a web page in place of a list or a feed, or a page without its date line.
 - **Going back to an older version.** A version from before 2026-12-25 does not know the paragraphs, so it reports each card page once more, and it asks a row that became a card row on that day as a plain one, held or not. Date such a row out before going back.
 - **Trouble is no refusal.** A 404, a 408, a 410, any 5xx or no answer at all holds nothing: the digest names the row at its first failure, once until the page answers again, and the row is asked at its next slot. So a challenge that answers 5xx without the `cf-mitigated` header is read as an outage, and is asked again, one request a slot.
 - **To ask a held row again,** once the owner has been told and has answered, put `cleared: '<the day it was held>'` on the row and deploy. The digest prints that line. It clears that one hold: a later refusal holds the row again.

@@ -30,7 +30,7 @@ const KINDS = ['atom', 'rss', 'headings', 'raw', 'incidents', 'github'];
 const SOURCE_FIELDS = ['id', 'name', 'url', 'kind', 'everyHours', 'ignoreTitle', 'tier', 'keyPattern', 'until', 'bodyCap', 'card', 'cleared', 'keep'];
 // A CARD ROW (`card: 'BB-<n>'`) is a page read under the owner's named exception, never a passed check, and the exception's bounds are held here, for such a row alone:
 // one request a read and one a UTC day, whatever the answer · no redirect followed · of a read the state keeps hashes and the day, so no validator is kept or sent · the page is hashed by paragraph, the
-// paragraph hashes decide whether it changed, and only the paragraphs that are new go into the digest, from that one request (card BB-962); with `keep: 'headings'` only its new headings do · a refusal, a challenge or a redirect HOLDS the row: it is named in the digest at once and asked no more, until `cleared` on the row names the
+// paragraph hashes decide whether it changed, and only the paragraphs that are new go into the digest, from that one request (card BB-962); with `keep: 'headings'` only its new headings do, and of a feed or a list of incidents the titles of its new entries · a refusal, a challenge or a redirect HOLDS the row: it is named in the digest at once and asked no more, until `cleared` on the row names the
 // day it was held (the owner has been told and has answered).
 export const PAGE_TEXT_CAP = 60000; // characters of one changed page's new paragraphs in the digest (ours)
 // What holds a row. A 4xx is a no to this request (RFC 9110 section 15.5: 401 and 403; RFC 6585 section 4: 429; RFC 7725: 451; 402 is Cloudflare's pay per crawl, asking an agent to pay), so every
@@ -282,7 +282,57 @@ const pageHeadings = (body) => {
     if (mark && !fence) fence = mark[1]; else if (mark && mark[1].startsWith(fence) && !mark[2].trim()) fence = '';
     const m = fence ? null : /^ {0,3}#{1,6}\s+(\S.*)$/.exec(l); return m ? [oneLine(m[1])] : []; });
 };
+// The entries of a feed or of a list of incidents, in its own order, each by its id and its title and no other word: null when the body is no such list (a web page, a challenge). Only what stands
+// directly in an entry is read, so a <title> or a "name" inside its text names nothing. An entry the cap cut counts in a feed not at all, in a list of incidents once both were read.
+const LIST_KINDS = new Set(['atom', 'rss', 'incidents']);
+const isFeed = (body) => {
+  let b = body.trimStart();
+  while (/^<[?!]/.test(b)) { const end = b.startsWith('<!--') ? '-->' : '>'; const i = b.indexOf(end); if (i < 0) return false; b = b.slice(i + end.length).trimStart(); }
+  return /^<(?:rss|feed|rdf:RDF)[\s>]/i.test(b);
+};
+// the fields that stand directly in an entry, read in one pass: each child is passed over whole, to its own closing tag, and a CDATA block closes nothing
+const FIELDS = new Set(['id', 'guid', 'link', 'title']);
+const CHILD_OPEN = /<([\w:-]+)([^>]*)>/g;
+const entryFields = (entry) => {
+  const at = {}; let cdata = -2;
+  CHILD_OPEN.lastIndex = entry.indexOf('>') + 1;
+  for (let m; (m = CHILD_OPEN.exec(entry));) {
+    if (m[2].endsWith('/')) continue;
+    const from = CHILD_OPEN.lastIndex; let to = entry.indexOf('</' + m[1], from);
+    for (let i = from; to >= 0;) {
+      if (cdata !== -1 && cdata < i) cdata = entry.indexOf('<![CDATA[', i);
+      if (cdata < 0 || cdata > to) break;
+      i = entry.indexOf(']]>', cdata); if (i < 0) return at;
+      if (to < i) to = entry.indexOf('</' + m[1], i);
+    }
+    if (to < 0) return at;
+    if (FIELDS.has(m[1])) at[m[1]] ??= clean(entry.slice(from, to));
+    CHILD_OPEN.lastIndex = to;
+  }
+  return at;
+};
+export function listEntries(kind, body) {
+  const found = [];
+  const add = (id, title) => found.push({ id, title: oneLine(title).slice(0, TITLE_CAP) || '(an entry without a title)' });
+  if (kind !== 'incidents') {
+    if (!isFeed(body)) return null;
+    for (const [entry] of body.matchAll(FEED_ENTRY)) { const at = entryFields(entry); add(at.id || at.guid || at.link || '', at.title ?? ''); }
+    return found;
+  }
+  const start = /^\s*\{[\s\S]*?"incidents"\s*:\s*\[/.exec(body);
+  if (!start) return null;
+  JSON_TOKEN.lastIndex = start[0].length;
+  let depth = 0; let field = ''; let e = {};
+  for (let t; (t = JSON_TOKEN.exec(body)?.[0]) !== undefined;) {
+    if (t === '{' || t === '[') { if (++depth === 1) e = {}; } else if (t === '}' || t === ']') { if (--depth < 0) break; } else if (depth === 1) {
+      if (/^\s*:/.test(body.slice(JSON_TOKEN.lastIndex, JSON_TOKEN.lastIndex + 8))) field = t.slice(1, -1);
+      else if ((field === 'id' || field === 'name') && !(field in e)) { try { e[field] = String(JSON.parse(t) ?? ''); } catch { /* cut by the cap */ } if ('id' in e && 'name' in e) add(e.id, e.name); }
+    }
+  }
+  return found;
+}
 const cardParts = (source, body, line) => {
+  if (LIST_KINDS.has(source.kind)) { const all = listEntries(source.kind, body).map((x) => x.id + '\n' + x.title); return { all, shown: all }; } // two incidents can bear one title, so the id decides with it
   const lines = () => pageText(/^\s*[[{]/.test(body) ? body.replace(/\},\s*\{/g, '},\n{') : body, body.length).text.split('\n');
   if (source.keep !== 'headings') { const text = lines(); const all = line && !text.includes(line) ? [line, ...text] : text; return { all, shown: all }; }
   const marks = source.keyPattern ? [...body.matchAll(new RegExp(source.keyPattern, 'g'))].map((m) => oneLine(m[0]).slice(0, TITLE_CAP)) : [];
@@ -293,10 +343,12 @@ async function readCard(source, prev, body, found, cut, cap) {
   const line = source.keyPattern ? (source.keep === 'headings' ? '# ' : '') + oneLine(found.key) : '';
   const { all, shown } = cardParts(source, body, line);
   const paras = all.map(paraHash);
-  const title = source.keep === 'headings' && !line ? (shown[0] ?? '').slice(2) : found.title; // the raw reader can name a page by a line that is no heading
+  const isList = LIST_KINDS.has(source.kind); const say = (p) => (isList ? '# ' + p.slice(p.indexOf('\n') + 1) : p);
+  const title = source.keep === 'headings' && !line ? say(shown[0] ?? '').slice(2) : found?.title ?? ''; // the raw reader can name a page by a line that is no heading
   const row = { source, ...(cut ? { readTo: cap } : {}), key: (await rawKey(paras.join(' '))).key, paras, to: title.slice(0, TITLE_CAP), link: '' };
   if (!prev?.key) return { ...row, status: 'new' };
   if (!prev.paras) { // a state from before the paragraphs: it holds the hash of the row's line or page, or the line itself, and is compared by that once
+    if (!found) return { ...row, status: 'same' };
     if (prev.key === found.key || prev.key === (await rawKey(found.key)).key) return { ...row, status: 'same' };
     return { ...row, status: 'changed', from: '', page: { fresh: null } };
   }
@@ -306,8 +358,14 @@ async function readCard(source, prev, body, found, cut, cap) {
   const gone = prev.paras.filter((h) => { const n = left.get(h) ?? 0; left.set(h, n - 1); return n < 1; }).length; // by count, so one of two equal paragraphs that left is one gone, and one that joined is one new
   const hashOf = new Map(all.map((p, i) => [p, paras[i]]));
   let fresh = shown.filter((p) => { const h = hashOf.get(p), n = had.get(h) ?? 0; had.set(h, n - 1); return n < 1; });
+  if (isList) {
+    // newest first: past the last entry known before, a cut list shows an old one that moved up into the reading
+    const known = cut ? paras.findLastIndex((h) => prev.paras.includes(h)) : -1;
+    if (known >= 0) { const upTo = new Set(all.slice(0, known)); fresh = fresh.filter((p) => upTo.has(p)); }
+    if (!fresh.length) return { ...row, status: 'same' }; // an entry that left or moved is no news
+  }
   if (cut && source.keep !== 'headings' && fresh.length > 1 && fresh.at(-1) === all.at(-1)) fresh = fresh.slice(0, -1); // the last paragraph of a cut page ends where the reading did, so it moves when anything above it does
-  const told = [...new Set(fresh)]; const text = told.join('\n').split(CHANGE_LIST_MARK).join('(mark)');
+  const told = [...new Set(fresh)]; const text = told.map(say).join('\n').split(CHANGE_LIST_MARK).join('(mark)');
   return { ...row, to: line && fresh.includes(line) ? row.to : '', status: 'changed', from: '', page: { fresh: source.keep === 'headings' ? told.length : fresh.length, gone, text: text.slice(0, PAGE_TEXT_CAP), cut: text.length > PAGE_TEXT_CAP } };
 }
 
@@ -333,6 +391,12 @@ export async function fetchSource(source, prev, fetchFn, github = {}) {
     // a challenge is an HTML page whatever was asked for (the same document), and one with no header of its own shows by what it lacks
     if (source.card && source.kind === 'raw' && !source.keyPattern && /^\s*</.test(body)) return { source, status: 'held', error: `HTTP ${r.status}, a web page where a list was expected: read as a challenge` };
     const found = await keyFor(source, body, prev);
+    if (source.card && LIST_KINDS.has(source.kind)) {
+      const list = listEntries(source.kind, body);
+      if (!list) return { source, status: 'held', error: `HTTP ${r.status}, a page where a feed or a list was expected: read as a challenge` };
+      if (!list.length && cut) return { source, status: 'error', error: `no entry found inside bodyCap ${cap} (the body was cut there)` };
+      return await readCard(source, prev, body, found, cut, cap);
+    }
     // a heading in a script or a comment is found by the plain reader and by no reader of the page
     if (source.card && (!found || (source.kind === 'headings' && !pageHeadings(body).length))) return { source, status: 'held', error: `HTTP ${r.status}, a page without the line this row looks for${cut ? ` in its first ${cap} bytes` : ''}: read as a challenge` };
     // a feed of nothing but ignored entries (an alpha-only run of tags) has no news: quiet, not broken; a body cut before any kept entry is an error
@@ -361,6 +425,7 @@ export async function fetchSource(source, prev, fetchFn, github = {}) {
 const cardLine = ({ source, to, page }) => {
   if (page.fresh === null) return 'the page changed since the last read, which kept no paragraphs: which ones are new cannot be told';
   const what = source.keep === 'headings' ? 'heading' : 'paragraph';
+  if (LIST_KINDS.has(source.kind)) return `${page.fresh} new ${page.fresh === 1 ? 'entry' : 'entries'}`;
   const count = page.fresh ? `${page.fresh} new ${what}${page.fresh === 1 ? '' : 's'}` : `no new ${what}`;
   return `the page changed${to ? `, it now says "${to}"` : ''}: ${count}${what === 'heading' ? '' : page.gone ? `, ${page.gone} gone` : page.fresh ? '' : ', none gone: the same ones moved'}`;
 };
@@ -405,7 +470,7 @@ export function buildDigest({ at, instance, results }) {
   };
   const changes = [...changed.map((r) => record('changed', r)), ...baselined.map((r) => record('baselined', r)), ...[...held, ...failing].map((r) => record('failing', r))];
   // every line of a page is marked as the page's, so none reads as the digest's own
-  for (const r of changed.filter((x) => x.page?.fresh)) lines.push(`New ${r.source.keep === 'headings' ? 'headings' : 'paragraphs'} of ${r.source.name} (${r.source.url})${r.source.keep === 'headings' ? '' : ', for the legal seat'}${r.page.cut ? `, its first ${r.page.text.length} characters` : ''}:`, ...r.page.text.split('\n').map((l) => '| ' + l), '');
+  for (const r of changed.filter((x) => x.page?.fresh)) lines.push(`New ${LIST_KINDS.has(r.source.kind) ? 'entries' : r.source.keep === 'headings' ? 'headings' : 'paragraphs'} of ${r.source.name} (${r.source.url})${r.source.keep === 'headings' ? '' : ', for the legal seat'}${r.page.cut ? `, its first ${r.page.text.length} characters` : ''}:`, ...r.page.text.split('\n').map((l) => '| ' + l), '');
   lines.push(CHANGE_LIST_MARK, ...changes.map((c) => JSON.stringify(c)));
   return {
     subject: `[${instance} watcher] ${parts.join(', ')}`,
@@ -555,7 +620,9 @@ export function validateConfig(config) {
     if (s.everyHours !== undefined && (!Number.isInteger(s.everyHours) || s.everyHours < 1 || s.everyHours > 168)) return `${s.id}: everyHours must be an integer 1-168 (168 is a week)`;
     if (s.card !== undefined) {
       if (typeof s.card !== 'string' || !/^BB-\d+$/.test(s.card)) return `${s.id}: card must name the owner's card, BB-<number>`;
-      if (s.kind !== 'raw' && s.kind !== 'headings') return `${s.id}: a card row is a raw page or a headings page`;
+      if (s.kind === 'github') return `${s.id}: a card row is a page, a feed or a list of incidents, never a github row`;
+      if (LIST_KINDS.has(s.kind) && s.keep !== 'headings') return `${s.id}: a card row of a feed or a list keeps its titles alone: keep: 'headings'`;
+      if (s.ignoreTitle !== undefined) return `${s.id}: a card row is read whole, so it carries no ignoreTitle`;
       if (!(s.everyHours >= 24)) return `${s.id}: a card row is asked at most once a day, so everyHours must be 24 or more`;
       if (s.tier !== undefined) return `${s.id}: a card row is read by the cron alone, so it carries no tier`;
     }

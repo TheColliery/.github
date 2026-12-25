@@ -5,9 +5,10 @@
 // The busiest hour of the week asks for the number the test prints in its failure message, against maxPerRun and the Free plan's 50 subrequests. No source count is written here: a test refuses one.
 // NOT ASKED SINCE 2026-12-24, by `until: '2026-12-23'`: every row of a host under cloudflare.com, and the rows `openai-news`, `openai-status`, `openrouter-blog` and `xai-news`.
 // Each row stays, with its slot. It is asked again when its `until` is deleted, and that is the house's decision for each row. cloudflarestatus.com is another host.
-// NOT ASKED SINCE 2026-12-25, by `until: '2026-12-24'`: the rows `deepseek-updates`, `groq-status` and `terms-thaillm`. Each row stays, with its slot.
+// NOT ASKED SINCE 2026-12-25, by `until: '2026-12-24'`: the row `terms-thaillm`. It stays, with its slot.
 // GITHUB, since 2026-12-25 (card BB-947): the rows that read feeds of github.com read GitHub's REST API, kind `github`, with the Worker secret GITHUB_PUBLIC_READ_TOKEN.
 // ASKED BY A CARD, each the owner's named exception, not a passed check. BB-915 (2026-12-24): `openrouter-models` and the terms pages of OpenRouter, OpenAI, Anthropic and CodeRabbit that carry it.
+// BB-968 (2026-12-25): `anthropic-api-notes`, `anthropic-status`, `deepseek-updates`, `groq-status` and `claude-dev-blog`, of which only headings or the titles of entries are kept.
 // BB-963 (2026-12-25): `anthropic-news` and `anthropic-engineering`, of which only headings are kept (`keep`). The terms pages are asked once a week and every other card row once a day,
 // one request each and no redirect followed. A terms page is read to the ceiling (`bodyCap`), because its paragraphs decide whether it changed (card BB-962).
 // A row that is refused, challenged or redirected is asked no more until its `cleared` names the day it was held, which main writes after the owner has answered. watcher.mjs holds these bounds
@@ -19,12 +20,12 @@ export default {
     { id: 'cloudflare-changelog', name: 'Cloudflare changelog', url: 'https://developers.cloudflare.com/changelog/rss/index.xml', kind: 'rss', everyHours: 2, until: '2026-12-23' },
     { id: 'cloudflare-blog', name: 'Cloudflare blog', url: 'https://blog.cloudflare.com/rss/', kind: 'rss', everyHours: 6, until: '2026-12-23' },
     // UMB-460 (1): the beat's rows, in the order of LLMWorks/warehouse/antenna-beat-2026-10.md section 2 (row 1 first), each read once on 2026-10-05.
-    { id: 'anthropic-api-notes', name: 'Anthropic · Claude Platform release notes', url: 'https://platform.claude.com/docs/en/release-notes/feed.xml', kind: 'rss', everyHours: 2 },
+    { id: 'anthropic-api-notes', name: 'Anthropic · Claude Platform release notes', url: 'https://platform.claude.com/docs/en/release-notes/feed.xml', kind: 'rss', bodyCap: 262144, everyHours: 24, card: 'BB-968', keep: 'headings' },
     { id: 'anthropic-deprecations', name: 'Anthropic · model deprecations', url: 'https://platform.claude.com/docs/en/about-claude/model-deprecations.md', kind: 'raw', everyHours: 6 },
     { id: 'anthropic-pricing', name: 'Anthropic · API pricing', url: 'https://platform.claude.com/docs/en/about-claude/pricing.md', kind: 'raw', everyHours: 6 },
     { id: 'anthropic-models', name: 'Anthropic · models overview', url: 'https://platform.claude.com/docs/en/models/overview.md', kind: 'raw', everyHours: 6 },
     { id: 'anthropic-news', name: 'Anthropic · newsroom', url: 'https://www.anthropic.com/news', kind: 'headings', everyHours: 24, card: 'BB-963', keep: 'headings' },
-    { id: 'anthropic-status', name: 'Anthropic · Claude status', url: 'https://status.claude.com/history.atom', kind: 'atom', everyHours: 2 },
+    { id: 'anthropic-status', name: 'Anthropic · Claude status', url: 'https://status.claude.com/history.atom', kind: 'atom', bodyCap: 262144, everyHours: 24, card: 'BB-968', keep: 'headings' },
     { id: 'openai-news', name: 'OpenAI · news', url: 'https://openai.com/news/rss.xml', kind: 'rss', everyHours: 2, until: '2026-12-23' },
     { id: 'openai-status', name: 'OpenAI · status', url: 'https://status.openai.com/history.atom', kind: 'atom', everyHours: 2, until: '2026-12-23' },
     { id: 'gemini-api-changelog', name: 'Google · Gemini API changelog', url: 'https://aistudio.google.com/docs/changelog.md', kind: 'raw', everyHours: 2 },
@@ -52,7 +53,7 @@ export default {
     { id: 'hfapi-minimax', name: 'MiniMax · newest model on the Hub', url: 'https://huggingface.co/api/models?author=MiniMaxAI&sort=createdAt&direction=-1&limit=2&expand[]=createdAt', kind: 'raw', everyHours: 12 },
     { id: 'cloudflare-workers-ai', name: 'Cloudflare · Workers AI changelog', url: 'https://developers.cloudflare.com/changelog/rss/workers-ai.xml', kind: 'rss', everyHours: 2, until: '2026-12-23' },
     { id: 'sealion-blog', name: 'AI Singapore · SEA-LION blog', url: 'https://sea-lion.ai/feed/', kind: 'rss', everyHours: 12 },
-    { id: 'deepseek-updates', name: 'DeepSeek · API change log', url: 'https://api-docs.deepseek.com/updates/', kind: 'headings', everyHours: 6, until: '2026-12-24' },
+    { id: 'deepseek-updates', name: 'DeepSeek · API change log', url: 'https://api-docs.deepseek.com/updates/', kind: 'headings', everyHours: 24, card: 'BB-968', keep: 'headings' },
     { id: 'deepseek-status', name: 'DeepSeek · status', url: 'https://status.deepseek.com/history.atom', kind: 'atom', everyHours: 6 },
     { id: 'xai-news', name: 'xAI · news', url: 'https://x.ai/news', kind: 'headings', everyHours: 6, until: '2026-12-23' },
     { id: 'perplexity-changelog', name: 'Perplexity · API changelog', url: 'https://docs.perplexity.ai/docs/resources/changelog/rss.xml', kind: 'rss', everyHours: 6 },
@@ -66,7 +67,7 @@ export default {
     // first version) never saw: an 11-minute CDN incident of 2026-10-02 fell through it (Issue 39). Not history.atom: Cloudflare's history feed holds scheduled maintenance dated in the future.
     { id: 'cloudflare-status', name: 'Cloudflare status (incident history)', url: 'https://www.cloudflarestatus.com/api/v2/incidents.json', kind: 'incidents', everyHours: 1 },
     // incidents.json, not summary.json: the history keeps an incident that opened and closed between two reads, the summary forgets it.
-    { id: 'groq-status', name: 'Groq status (incidents)', url: 'https://groqstatus.com/api/v2/incidents.json', kind: 'raw', everyHours: 2, until: '2026-12-24' },
+    { id: 'groq-status', name: 'Groq status (incidents)', url: 'https://groqstatus.com/api/v2/incidents.json', kind: 'incidents', everyHours: 24, card: 'BB-968', keep: 'headings' },
     // BB-112 sweep gaps (Issues 39, 41, 42 of the .github repo, read 2026-10-08): the Cloudflare beat's holes, appended at the END so every earlier slot keeps its hour.
     // The One Client (WARP) release notes arrive only through the changelog's per-product feed; the four GitHub feeds carry the releases that never reach the
     // changelog (a monorepo's tags are filtered to the package the commercial hub runs: Wrangler, the Agents SDK); the seven pages are the Free-plan facts the
@@ -91,7 +92,7 @@ export default {
     { id: 'c2pa-specification', name: 'C2PA · specification releases', url: 'https://api.github.com/repos/c2pa-org/specifications/releases?per_page=10', kind: 'github', everyHours: 24 },
     { id: 'c2pa-rs', name: 'C2PA · c2pa-rs reference implementation releases', url: 'https://api.github.com/repos/contentauth/c2pa-rs/releases?per_page=10', kind: 'github', everyHours: 24, ignoreTitle: '^(?!c2pa-v)', bodyCap: 196608 },
     { id: 'synthid-text', name: 'Google DeepMind · SynthID Text releases', url: 'https://api.github.com/repos/google-deepmind/synthid-text/releases?per_page=10', kind: 'github', everyHours: 24 },
-    { id: 'claude-dev-blog', name: 'Claude builder blog (claude.dev)', url: 'https://claude.dev/rss.xml', kind: 'rss', everyHours: 12 },
+    { id: 'claude-dev-blog', name: 'Claude builder blog (claude.dev)', url: 'https://claude.dev/rss.xml', kind: 'rss', bodyCap: 262144, everyHours: 24, card: 'BB-968', keep: 'headings' },
     { id: 'supabase-changelog', name: 'Supabase changelog', url: 'https://supabase.com/changelog-rss.xml', kind: 'rss', everyHours: 12 },
     { id: 'anthropic-engineering', name: 'Anthropic engineering', url: 'https://www.anthropic.com/engineering', kind: 'headings', everyHours: 24, card: 'BB-963', keep: 'headings' },
     // The house's new ground (the owner 2026-11-23: "ดูเรื่องข่าวสารด้วยนะ (Cloudflare cron) เพิ่มสถานที่ใหม่ที่ตอบโจทย์เรา"): Google Cloud (Compute Engine, Cloud Run, BigQuery),
