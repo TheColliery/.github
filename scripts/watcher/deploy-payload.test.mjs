@@ -13,7 +13,8 @@ import { fileURLToPath } from 'node:url';
 // the folder a child of these tests takes for its home and temp folder when a test has none of its own
 const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'watcher-deploy-box-'));
 test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
-import { buildPayload, gitBlobId, loadInstance, INSTANCES } from './deploy-payload.mjs';
+import { buildPayload, loadInstance, INSTANCES } from './deploy-payload.mjs';
+import { gitBlobId } from '../lib/worker-payload.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, 'deploy-payload.mjs');

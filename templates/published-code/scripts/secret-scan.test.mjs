@@ -10,6 +10,7 @@ import { test as register, after } from 'node:test';
 const PARTS = 3;
 const PART = Number(new URL(import.meta.url).searchParams.get('part') ?? 1);
 const ONE_BY_NAME = process.execArgv.some((a) => a.startsWith('--test-name-pattern'));
+if (ONE_BY_NAME && PART > 1) console.error(`no test was looked for here: ask secret-scan.test.mjs, the first file, for a test by name (this is part ${PART} of it)`);
 let nth = 0;
 const test = (...args) => { if (ONE_BY_NAME ? PART === 1 : nth++ % PARTS === PART - 1) register(...args); };
 if (PART === 1) register('every other part of this file is beside it', () => {
@@ -2377,6 +2378,57 @@ test('a "kty" that a brace in single quotes or in a comment moved into an object
   // the member next to it only: a value in another object of the file is none of its business, nor is an object around one with a public key
   assert.deepStrictEqual(of(`{"jwk": {"kty": "EC", "x": "a"}, "other": {"d": ${v}}}`), []);
   assert.deepStrictEqual(of(`{"jwk": {"kty": "EC", "x": "a"}}\n{"d": ${v}}`), []);
+});
+
+test('a sign of a JWK counts inside what this reader takes for one string, in the tree, in a hunk and in a whole push', () => {
+  const v = '"' + pickFrom(B64URL_ALPHA, 43) + '"', q = "'", t = cc(96);
+  // the pairs that hold one double quote each: a quoted string, a template string, a comment, a regular expression
+  const pairs = [[`a: ${q}"${q}`, `b: ${q}"${q}`], [`a: ${t}"${t}`, `b: ${t}"${t}`], ['/* 5" */ a: 1', '/* 6" */ b: 2'], ['a: /"/', 'b: /"/'], ['a: 1 /* " */', '/* " */ b: 2'], [`a: /"${cc(92)}1/`, 'b: /"/']];
+  inTemp((root) => {
+    const d = repoIn(root, 'pairs'), found = ['jwk-private-key'], quiet = [];
+    const files = {};
+    const both = (text) => [scanText(text, 'k.js'), scanPatch(added('k.js', 1, ...text.split('\n')))].map((hits) => hits.map((h) => h.pattern));
+    pairs.forEach(([a, b], n) => {
+      const of = (between, member = `"d": ${v}`) => `const o = { ${a}, ${between}, ${b}, ${member} };`;
+      const forms = {
+        'a kty': of('kty: "EC"'.replaceAll('"', q)), 'a quoted kty': of(`${q}kty${q}: ${q}EC${q}`), 'a kty and the member on the next line': of('kty: 1', `\n"d": ${v}`),
+        'one lone quote, and the member on the next line': `const o = { ${a}, kty: ${q}EC${q},\n"d": ${v} };`,
+        'a symmetric key': of(`kty: ${q}oct${q}`, `"k": ${v}`), 'a curve and no kty': of(`crv: ${q}Ed25519${q}`), 'a quoted curve': of(`${q}crv${q}: ${q}Ed25519${q}`), 'a curve right behind a comment': `const o = { /* " */ crv: ${q}Ed25519${q}, a: 1, /* " */ "d": ${v} };`, 'a short name and no kty': of(`${q}x${q}: ${q}a${q}`), 'a spread': of('...pub'), 'a curve right behind a brace': of(`in: {crv: ${q}Ed25519${q}}`),
+        'an object around it': `const o = { ${a}, kty: ${q}EC${q}, ${b}, in: { "d": ${v} } };`,
+      };
+      for (const [what, text] of Object.entries(forms)) assert.deepStrictEqual(both(text), [found, found], `${what}: ${text.replace(v, 'v')}`);
+      files[`key${n}.js`] = forms['a kty'] + '\n';
+      files[`none${n}.js`] = of('id: 1') + '\n';
+      // the same object with no sign of a JWK stays quiet
+      for (const between of ['id: 1', `note: ${q}kitty${q}`, 'sekty: 1', 'dpi: 1', 'crvs: 1']) assert.deepStrictEqual(both(of(between)), [quiet, quiet], `${between}: ${a}`);
+      for (const type of ['EC', 'octet']) assert.deepStrictEqual(both(of(`kty: ${q}${type}${q}`, `"k": ${v}`)), [quiet, quiet], `a "k" beside a type that is not "oct": ${type}: ${a}`);
+    });
+    const base = commitIn(d, { 'seed.txt': 'seed\n' }, 'seed'), top = commitIn(d, files, 'files');
+    assert.deepStrictEqual(where(scanPushed(refLine(top, base), gitBytesAt(d), { remote: null }).hits), pairs.map((p, n) => `diff:key${n}.js:jwk-private-key`), 'the whole push reports each of them and none of the others');
+    // a word inside an ordinary string is not a name: only a "kty" is a sign wherever it stands
+    for (const text of ['wait... done', 'a **bold** word', 'the x axis: y', '16dp and 8 dp']) assert.deepStrictEqual(both(`{"note": "${text}", "d": ${v}}`), [quiet, quiet], text);
+    assert.deepStrictEqual(both(`{"note": "no kty here", "d": ${v}}`), [found, found]);
+    assert.deepStrictEqual(both(`{"note": "a sekty word", "d": ${v}}`), [quiet, quiet]);
+  });
+});
+
+test('a symmetric key beside a name this reader cannot read stays reported when the word "kty" stands beside it: only a "kty" read as a name says the type is known', () => {
+  const v = '"' + pickFrom(B64URL_ALPHA, 43) + '"', E = cc(92), q = "'", found = ['jwk-private-key'], quiet = [];
+  const both = (text) => [scanText(text, 'k.js'), scanPatch(added('k.js', 1, ...text.split('\n')))].map((hits) => hits.map((h) => h.pattern));
+  const names = [`${E}u006bty: ${q}oct${q}`, `k${E}u0074y: ${q}oct${q}`, `"${E}N{X}ty": "oct"`];
+  const words = ['note: "no kty here"', '"note": "no kty here"', '"note": "kty"', `note: "it's a kty"`, '/* no kty here */ a: 1', 'note: "an oct key, by its kty"'];
+  inTemp((root) => {
+    const files = {};
+    names.forEach((name, n) => words.forEach((word, w) => {
+      const text = `const key = { ${name}, ${word}, "k": ${v} };`;
+      assert.deepStrictEqual(both(text), [found, found], text.replace(v, 'v'));
+      files[`key${n}${w}.js`] = text + '\n';
+    }));
+    // the type is read, so the object is a key of that type and its "k" is not one
+    for (const type of ['"kty": "EC"', `kty: ${q}EC${q}`, '"kty": "octet"']) assert.deepStrictEqual(both(`{ "${E}N{X}": 1, note: "no kty here", ${type}, "k": ${v} }`), [quiet, quiet], type);
+    const d = repoIn(root, 'unread'), base = commitIn(d, { 'seed.txt': 'seed\n' }, 'seed'), top = commitIn(d, files, 'files');
+    assert.deepStrictEqual(where(scanPushed(refLine(top, base), gitBytesAt(d), { remote: null }).hits), Object.keys(files).sort().map((name) => `diff:${name}:jwk-private-key`), 'the whole push reports each of them');
+  });
 });
 
 test('a "d" in an object with no "kty" is a private key when another JWK member or a spread stands in that object, or a sign of a JWK around it', () => {

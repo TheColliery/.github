@@ -43,12 +43,14 @@ GitHub documents `installation` and `installation_repositories` (app installatio
 ## Deploy
 
 ```text
-node scripts/inbox/deploy-payload.mjs --from <sender address> --org <github org> [--to <destination address>] [--name <worker>] [--cron "<5 fields>"] [--rotate] [--out <file>]
+node scripts/inbox/deploy-payload.mjs --from <sender address> --org <github org> [--to <destination address>] [--name <worker>] [--cron "<5 fields>"] [--rotate] [--server claude-ai|cloudflare-api] [--out <file>]
 ```
 
 The output is the body of a Cloudflare MCP `execute` call: the modules embedded (the MCP sandbox cannot fetch from GitHub) behind a git blob guard, the KV namespace `<name>-state` found or created, the Worker uploaded, the schedule set, workers.dev switched on (the Worker has a `fetch` handler), and the bindings, schedule and two probes read back. Bindings: `STATE` (KV), `EMAIL` (`send_email`, restricted to the verified destination address), `DIGEST_TO` (secret), `DIGEST_FROM` and `ORG` (plain text), `WEBHOOK_SECRET` (secret).
 
-The digest goes to a verified Email Routing destination address of the Cloudflare account, read inside the sandbox (every page of the account's address list, before anything is matched or counted) and never returned. `--to` names it, matched without regard to case; if no verified address matches, the payload returns `destination <address> is not a verified Email Routing address, nothing written` and writes nothing. Without `--to`, an account with one verified address uses it, and an account with more than one returns `<N> verified destination addresses, name one with --to, nothing written` and writes nothing.
+The digest goes to a verified Email Routing destination address of the Cloudflare account, read inside the sandbox (every page of the account's address list, before anything is matched or counted) and never returned. `--to` names it, matched without regard to case; if no verified address matches, the payload returns `destination <address> is not a verified Email Routing address, nothing written` and writes nothing. Without `--to` a redeploy keeps the destination in the running Worker's own `EMAIL` binding; if that address is no longer verified, or the Worker's settings cannot be read, the payload says so without naming the address and writes nothing. Without `--to` and with no such binding (a first deploy), an account with one verified address uses it, and an account with more than one returns `<N> verified destination addresses, name one with --to, nothing written` and writes nothing. The inbox reads those settings with `--to` as well, because they also say whether a webhook secret is in use.
+
+`--server` names the MCP server that runs the payload, `claude-ai` (the default) or `cloudflare-api`; the two take the upload in different shapes ([the watcher's README](../watcher/README.md#deploy-an-instance) says which). Every request after the upload has its own line in the answer: a step that fails is named in `failed` and the steps behind it still run, so the answer always says what is up. An error's text comes back without the addresses it quotes.
 
 Going back to an older payload (one without `--to`) needs the queue sent first. The records the current Worker has kept wait in KV as `ev:` keys, and the next scheduled run of whichever Worker is deployed mails them and deletes them. An older payload sends to the first verified destination address of the account, not the one chosen with `--to`, and its digest does not check an event against its own, shorter list. The webhook keeps delivering while you work, and any event it delivers, of any of the subscribed types, is a record the older Worker would mail to that first address. So the procedure is:
 
@@ -59,11 +61,21 @@ Going back to an older payload (one without `--to`) needs the queue sent first. 
 
 ## The webhook secret never passes through chat
 
-On a first deploy the sandbox draws the secret (32 random bytes), binds it to the Worker, and writes the same value to one KV key, `setup:webhook-secret`, with a three-day lifetime. The payload returns the mode and the lifetime, never the value. The owner copies the value from the Cloudflare dashboard (Storage & databases > KV > the namespace) into the GitHub webhook form's Secret field; the key expires on its own. A redeploy keeps the secret; `--rotate` draws a new one.
+On a first deploy the sandbox draws the secret (32 random bytes), writes it to a pending KV key of that run's own, `setup:webhook-secret-pending-<id>`, and only then uploads the Worker that is bound to it. Once that upload is confirmed, the value moves to the key the owner reads, `setup:webhook-secret`, and the run deletes its own pending key. The id is drawn apart from the secret, and a run touches no other run's key. Every key lives three days. The payload returns the mode and the lifetime, never the value. The owner copies the value from the Cloudflare dashboard (Storage & databases > KV > the namespace) into the GitHub webhook form's Secret field; the key expires on its own. A redeploy keeps the secret; `--rotate` draws a new one.
+
+So `setup:webhook-secret` only ever holds a value that a Worker was confirmed to hold, and a rotation that stops half way leaves it as it was:
+
+- **The pending key cannot be written:** no Worker is uploaded. Run the same command again.
+- **The upload is refused, is cut, or the run ends with no answer:** the Worker may hold either value. Copy neither, and run again with `--rotate`.
+- **The value cannot be moved after a confirmed upload:** `failed` names `secretKey`, and `secret.next` names the pending key to copy the value from. A later run that fails does not touch that key.
+
+**One rotation at a time.** Two runs at once are not held apart: the owner's key can end with one run's value while the Worker holds the other's. If two ran together, run once more with `--rotate`.
+
+Settings that could not be read stop the deploy; they are never taken for "no secret yet", which would replace the one GitHub signs with.
 
 ### The window, and who can read the key in it
 
-For those three days the value sits in KV in the clear. Anyone who holds a read token for the account's KV, an all-accounts read token included, can read it, and nothing deletes it once the owner has copied it: it expires on its own at the end of the three days (a redeploy that keeps the secret writes no key at all). The owner's trade is therefore to copy the value into the GitHub webhook form soon after a first deploy or a `--rotate`. To end the window early, delete that one key, `setup:webhook-secret`, from the namespace in the dashboard; it is the only key of that name and nothing else reads it. (Auditor's pass 18, B-4.)
+For those three days the value sits in KV in the clear. Anyone who holds a read token for the account's KV, an all-accounts read token included, can read it, and nothing deletes it once the owner has copied it: it expires on its own at the end of the three days (a redeploy that keeps the secret writes no key at all). The owner's trade is therefore to copy the value into the GitHub webhook form soon after a first deploy or a `--rotate`. To end the window early, delete `setup:webhook-secret` from the namespace in the dashboard, and any `setup:webhook-secret-pending-<id>` a run left there; nothing else reads them. (Auditor's pass 18, B-4.)
 
 ## Limits
 
@@ -75,5 +87,5 @@ For those three days the value sits in KV in the clear. Anyone who holds a read 
 ## Tests
 
 ```text
-node --test scripts/inbox/inbox.test.mjs scripts/inbox/deploy-payload.test.mjs
+node --test scripts/inbox/inbox.test.mjs scripts/inbox/deploy-payload.test.mjs scripts/lib/worker-payload.test.mjs
 ```

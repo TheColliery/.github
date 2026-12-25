@@ -10,6 +10,7 @@ import { test as register, after } from 'node:test';
 const PARTS = 5;
 const PART = Number(new URL(import.meta.url).searchParams.get('part') ?? 1);
 const ONE_BY_NAME = process.execArgv.some((a) => a.startsWith('--test-name-pattern'));
+if (ONE_BY_NAME && PART > 1) console.error(`no test was looked for here: ask secret-gate.test.mjs, the first file, for a test by name (this is part ${PART} of it)`);
 let nth = 0;
 const test = (...args) => { if (ONE_BY_NAME ? PART === 1 : nth++ % PARTS === PART - 1) register(...args); };
 if (PART === 1) register('every other part of this file is beside it', () => {

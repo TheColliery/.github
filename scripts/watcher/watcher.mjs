@@ -44,6 +44,7 @@ const holdOf = (r) => {
 const DAY_MS = 86400000;
 // until: 'YYYY-MM-DD', the last UTC day the cron reads a source (a dated drop, 19c): the row stays in the registry and pickRun leaves it from the next day on
 const untilEnd = (s) => Date.parse(s.until + 'T00:00:00Z') + DAY_MS;
+export const datedOut = (s, ms) => Boolean(s.until) && ms >= untilEnd(s); // cold-read asks it too
 const isCalendarDate = (v) => { if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false; const ms = Date.parse(v + 'T00:00:00Z'); return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === v; };
 export const TIERS = ['hot', 'cold']; // a COLD source stays in the registry and leaves the cron: scripts/watcher/cold-read.mjs reads it by hand (the owner 2026-11-10: hot data and cold data)
 
@@ -159,7 +160,7 @@ const remember = (prev, key) => {
 export const isDue = (source, index, hourNumber) => (hourNumber + index) % (source.everyHours || 1) === 0;
 // `waits` leaves out a card row that has had its request of the day or is held; the row keeps its slot.
 export function pickRun(sources, hourNumber, max, waits = () => false) {
-  const due = sources.filter((s, i) => !waits(s) && s.tier !== 'cold' && !(s.until && hourNumber * 3600000 >= untilEnd(s)) && isDue(s, i, hourNumber)); // the list index stays the stagger slot, cold, dated out or not
+  const due = sources.filter((s, i) => !waits(s) && s.tier !== 'cold' && !datedOut(s, hourNumber * 3600000) && isDue(s, i, hourNumber)); // the list index stays the stagger slot, cold, dated out or not
   return { run: due.slice(0, max), deferred: due.slice(max) };
 }
 

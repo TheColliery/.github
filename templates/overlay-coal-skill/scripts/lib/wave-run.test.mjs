@@ -254,7 +254,11 @@ test('refuses a run with no finite clock, a duplicate file or an empty roster: t
   const base = { files: fx('pass'), cwd: SANDBOX, env: SANDBOX_ENV, ...LIMITS, read: scripted('BREATHE') };
   await assert.rejects(runWaves({ ...base, deadlineMs: undefined }), /deadlineMs/);
   // a timer set past its ceiling fires at once
-  for (const k of ['fileTimeoutMs', 'deadlineMs', 'fileClockMs']) await assert.rejects(runWaves({ ...base, [k]: 2147483648 }), new RegExp(`${k} must be at most 2147483647`));
+  for (const k of ['fileTimeoutMs', 'deadlineMs', 'fileClockMs']) for (const ms of [2147483647, 2147483648]) {
+    const go = runWaves({ ...base, [k]: ms });
+    if (ms === 2147483647) assert.deepEqual((await go).results.map((x) => x.status), [STATUS.PASS], k + ': the ceiling itself is a clock');
+    else await assert.rejects(go, new RegExp(`${k} must be at most 2147483647`));
+  }
   await assert.rejects(runWaves({ ...base, fileTimeoutMs: 0 }), /fileTimeoutMs/);
   await assert.rejects(runWaves({ ...base, heapMb: -1 }), /heapMb/);
   await assert.rejects(runWaves({ ...base, files: [...fx('pass'), ...fx('pass')] }), /twice/);

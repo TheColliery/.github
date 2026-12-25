@@ -76,7 +76,8 @@ export function makeLatestFlag(tagVersion, latestTag, pkg = '') {
 // With `pkg` (the multi-package form) the entry is the FIRST heading of THAT package (`## [<pkg> ...]`), other packages' entries above it are
 // skipped, the label compared is `<pkg> X.Y.Z`, and the continuity check reads the next stable heading of the same package only.
 // With `exact` the entry is found by its own label wherever it sits (the back-fill of a tag cut before its entry reads the default
-// branch's CHANGELOG, which has newer entries above that version); without it the top (or the package's first) entry must be the one.
+// branch's CHANGELOG, which has newer entries above that version); without it the top (or the package's first) entry must be the one, and its date
+// is judged too: a day of the calendar, not before the entry (of the same package) it follows. No clock is read, so a day in the future is not caught.
 const headingLabel = (line) => line.match(/^##\s*\[([^\]]+)\]/)?.[1];
 // The lines with every fenced code block blanked, the fence lines too (CommonMark: a fence of 3 or more backticks or tildes, indented up to 3 spaces, closed
 // by a fence of the same character at least as long with nothing after it). Every heading search reads these; the entry's text is still cut from the lines as written.
@@ -121,6 +122,12 @@ export function extractChangelogEntry(changelogText, tagVersion, { previousStabl
 
   const rest = lines.slice(headingIdx + 1);
   const restBare = bare.slice(headingIdx + 1);
+  if (!exact) {
+    const day = new Date(`${date}T00:00:00Z`);
+    if (Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== date) throw new ChangelogShapeError(`[${label}] is dated ${date}, which is not a day of the calendar`);
+    const follows = restBare.find((l) => headingRe.test(l))?.match(/\]\s*-\s*(\d{4}-\d{2}-\d{2})\s*$/)?.[1];
+    if (follows && date < follows) throw new ChangelogShapeError(`[${label}] is dated ${date}, before the entry it follows (${follows}) -- write the day of this release`);
+  }
   if (previousStable) {
     const stableRe = pkg ? new RegExp(`^##\\s*\\[${pkg} (\\d+\\.\\d+\\.\\d+)\\]`) : /^##\s*\[(\d+\.\d+\.\d+)\]/;
     const nextStable = restBare.map((l) => l.match(stableRe)).find(Boolean)?.[1];

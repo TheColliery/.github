@@ -26,6 +26,7 @@ export const LINK_HOSTS = new Map([
   ['www.cve.org', { verdict: 'open', read: '2026-12-24' }],
   ['www.w3.org', { verdict: 'open', read: '2026-12-25' }],
   ['docs.thecolliery.org', { verdict: 'own', read: '2026-12-24' }],
+  ['kolwen.com', { verdict: 'own', read: '2026-12-25' }],
   ['thecolliery.org', { verdict: 'own', read: '2026-12-24' }],
   ['github.com', { verdict: 'api', read: '2026-12-24' }],
   ['developers.cloudflare.com', { verdict: 'closed', read: '2026-12-24' }],
