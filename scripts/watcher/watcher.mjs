@@ -290,10 +290,12 @@ const isFeed = (body) => {
   while (/^<[?!]/.test(b)) { const end = b.startsWith('<!--') ? '-->' : '>'; const i = b.indexOf(end); if (i < 0) return false; b = b.slice(i + end.length).trimStart(); }
   return /^<(?:rss|feed|rdf:RDF)[\s>]/i.test(b);
 };
-// A CDATA block is text: written as escaped text it opens no tag and closes none. A comment says nothing. One the cap cut runs to the end of the body.
-const plainXml = (body) => body.replace(/<!\[CDATA\[([\s\S]*?)(?:\]\]>|$)|<!--[\s\S]*?(?:-->|$)/g, (_, words) => (words ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;'));
-const ENTRY_OPEN = /<(entry|item)(?:\s[^>]*)?>/g;
-const CHILD_OPEN = /<([\w:-]+)([^>]*)>/g;
+// A CDATA block is text: written as escaped text, without the tags of its own mark-up, it opens no tag and closes none. A comment says nothing. One the cap cut runs to the end of the body.
+const plainXml = (body) => body.replace(/<!\[CDATA\[([\s\S]*?)(?:\]\]>|$)|<!--[\s\S]*?(?:-->|$)/g, (_, words) => (words ?? '').replace(/<\/?[a-z][^<>]*>/gi, '').replace(/&/g, '&amp;').replace(/</g, '&lt;'));
+// a > inside a quoted value ends no tag
+const ATTRS = String.raw`[^<>"']*(?:(?:"[^"]*"|'[^']*')[^<>"']*)*`;
+const ENTRY_OPEN = new RegExp(String.raw`<(entry|item)(?:\s${ATTRS})?>`, 'g');
+const CHILD_OPEN = new RegExp(String.raw`<([\w:-]+)(${ATTRS})>`, 'g');
 const FIELDS = new Set(['id', 'guid', 'link', 'title']);
 // the fields that stand directly in each whole entry, in one pass: each child is passed over to its own closing tag
 function* feedEntries(xml) {
@@ -571,7 +573,8 @@ export async function runOnce({ config, kv, fetchFn, send, now, to, from, github
   const held = results.filter((r) => r.status === 'held').length;
   if (held) summary.held = held;
   if (!report.length) {
-    if (dirty) await kv.put('state', JSON.stringify(next));
+    // what another run wrote while this one fetched stays: a hold written then is the owner's to end
+    if (dirty) { const stored = (await kv.get('state', 'json'))?.sources; await kv.put('state', JSON.stringify({ v: 1, sources: { ...stored, ...Object.fromEntries(changedIds.map((id) => [id, next.sources[id]])) } })); }
     return summary;
   }
   // case 1, a slow run: what another run committed while this one fetched is theirs to report; this run keeps only what it alone found

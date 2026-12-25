@@ -690,6 +690,19 @@ const cardWorld = (answer, o = {}, kv = fakeKv()) => {
   return { config, kv, asked, sent, tick, days: async (from, to) => { for (let n = from * 24; n < to * 24; n++) await tick(n); }, state: () => JSON.parse(kv.store.state).sources.tm, day: () => JSON.parse(kv.store['card-days']).tm };
 };
 
+test('two runs of one hour that overlap: the hold that one writes stays when the other ends last with nothing to report, and the page is not asked again -- RED before 2026-12-25p', async () => {
+  const w = cardWorld((day) => (day ? { status: 403 } : { body: PAGE(1) }), {}); const plain = { id: 'pl', name: 'Plain', url: 'https://example.invalid/plain', kind: 'raw', everyHours: 1 }; w.config.sources.push(plain);
+  let etag = 0; const asked = []; let gate = null;
+  const run = (who, n) => runOnce({ config: w.config, kv: w.kv, now: D0 + n * HOURS, to: 't', from: 'f', send: async () => {}, fetchFn: async (url) => { asked.push(who + ' ' + url); if (gate?.[who]) await gate[who]; return url === CARD_U ? new Response(n < 24 ? PAGE(1) : 'no', { status: n < 24 ? 200 : 403 }) : new Response('same', { headers: { etag: String(++etag) } }); } });
+  for (let n = 0; n < 24; n++) await run('0', n);
+  // the first run takes the card row's day and waits in its request; the second reads the state meanwhile, asks the plain row alone, and ends last
+  const open = {}; gate = { B: new Promise((r) => { open.B = r; }), A: new Promise((r) => { open.A = r; }) }; const turn = () => new Promise((r) => { setTimeout(r, 5); });
+  const B = run('B', 24); await turn(); const A = run('A', 24); await turn(); open.B(); await B; const held = JSON.parse(w.kv.store.state).sources.tm.held; assert.strictEqual(held.day, '2026-12-29'); open.A(); await A; gate = null;
+  assert.ok(asked.includes('B ' + CARD_U) && !asked.includes('A ' + CARD_U)); assert.deepStrictEqual(JSON.parse(w.kv.store.state).sources.tm.held, held);
+  for (let n = 25; n < 72; n++) await run('later', n);
+  assert.ok(!asked.includes('later ' + CARD_U));
+});
+
 test('a card row that is refused is named at the first refusal and asked no more, on that day or later, until `cleared` names the day it was held', async () => {
   for (const status of [401, 402, 403, 429, 451, 400, 405, 406, 418]) {
     const w = cardWorld(() => ({ status, body: 'no' })); await w.days(0, 4);
@@ -965,13 +978,14 @@ test('the first read of a row that was a plain feed: the newest entry it knew is
 });
 
 test('listEntries reads what stands directly in an entry, and a body made to be slow is read in one pass', () => {
-  assert.deepStrictEqual(listEntries('rss', '<rss><item><media:title>no</media:title><category/><title>a &lt;b&gt; <![CDATA[</title> & c]]></title><link>https://example.invalid/1</link></item></rss>'), [{ id: 'https://example.invalid/1', title: 'a <b> </title> & c' }]);
+  assert.deepStrictEqual(listEntries('rss', '<rss><item><media:title>no</media:title><category/><title>a &lt;b&gt; <![CDATA[</title> & c]]></title><link>https://example.invalid/1</link></item></rss>'), [{ id: 'https://example.invalid/1', title: 'a <b> & c' }]);
   assert.deepStrictEqual(listEntries('atom', '<feed><entry><id>1</id><content>words</content></entry></feed>'), [{ id: '1', title: '' }]);
   assert.deepStrictEqual(listEntries('incidents', '{"incidents":[{"id":"1","name":"p99 < 5 ms \\"x\\""},{"id":"2","na'), [{ id: '1', title: 'p99 < 5 ms "x"' }]);
+  assert.deepStrictEqual(listEntries('rss', '<rss><item a="x > y"><link title="a > b" href=\'c > d\'/><title data-x=">"><![CDATA[Raw <b>B</b>, 5 < 6]]></title><guid>1</guid></item></rss>'), [{ id: '1', title: 'Raw B, 5 < 6' }], 'a > in a quoted value ends no tag, and a title in CDATA loses its mark-up');
   assert.deepStrictEqual(listEntries('rss', '<!-- a > b --><rss><item><guid>1</guid><title>first</title><title>second</title></item></rss>'), [{ id: '1', title: 'first' }]);
   assert.deepStrictEqual(listEntries('incidents', '{"incidents":[{"id":"1","components":[{"id":"no","name":"no"}],"name":"yes"}]}'), [{ id: '1', title: 'yes' }]);
   const n = 40000;
-  for (const [kind, body] of [['rss', '<rss><item>' + '<a>'.repeat(n) + '</item></rss>'], ['rss', '<rss><item>' + '<a></a>'.repeat(n) + '</item></rss>'], ['rss', '<rss>' + '<item>'.repeat(n)], ['rss', '<rss>' + '<item></item>'.repeat(n)], ['rss', '<rss>' + '<!--'.repeat(n)], ['rss', '<rss>' + '<![CDATA['.repeat(n)], ['rss', '<rss><item><title>' + '<![CDATA[]]>'.repeat(n) + '</title></item></rss>'], ['rss', '<?a?>'.repeat(n)], ['incidents', '{"incidents":[' + '{"id":"1",'.repeat(n)]]) {
+  for (const [kind, body] of [['rss', '<rss><item>' + '<a>'.repeat(n) + '</item></rss>'], ['rss', '<rss><item>' + '<a></a>'.repeat(n) + '</item></rss>'], ['rss', '<rss>' + '<item>'.repeat(n)], ['rss', '<rss>' + '<item '.repeat(n)], ['rss', '<rss><item>' + '<a "'.repeat(n) + '</item></rss>'], ['rss', '<rss><item>' + '<a '.repeat(n) + '</item></rss>'], ['rss', '<rss>' + '<item></item>'.repeat(n)], ['rss', '<rss>' + '<!--'.repeat(n)], ['rss', '<rss>' + '<![CDATA['.repeat(n)], ['rss', '<rss><item><title>' + '<![CDATA[]]>'.repeat(n) + '</title></item></rss>'], ['rss', '<?a?>'.repeat(n)], ['incidents', '{"incidents":[' + '{"id":"1",'.repeat(n)]]) {
     const cpu = process.cpuUsage(); listEntries(kind, body); const { user } = process.cpuUsage(cpu); assert.ok(user < 2e6, `${body.slice(0, 30)}: ${user} us of CPU`);
   }
 });
