@@ -93,7 +93,7 @@ test('another tree owes the repository\'s own tests again, and leaves out the ca
   assert.equal(due(root).due, 'nothing');
 });
 
-for (const [what, make] of [['an unstaged change', (r) => change(r, OTHER)], ['a file git does not track', (r) => fs.writeFileSync(path.join(r, 'new.txt'), '')]]) {
+for (const [what, make] of [['an unstaged change', (r) => change(r, OTHER)], ['an unstaged change that a git setting hides', (r) => { git(r, 'config', 'diff.x.textconv', 'echo same #'); fs.mkdirSync(path.join(r, '.git', 'info'), { recursive: true }); fs.writeFileSync(path.join(r, '.git', 'info', 'attributes'), '*.mjs diff=x\n'); change(r, OTHER); }], ['a file git does not track', (r) => fs.writeFileSync(path.join(r, 'new.txt'), '')]]) {
   test(`a checkout that is not one tree has no receipt for the whole gate, and earns none: ${what}`, () => {
     const root = clone();
     make(root);

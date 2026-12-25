@@ -21,11 +21,11 @@ const HEAP_MB = 2048;
 
 /** The test files a push brings: those to be run, and those of a pushed tree that is not the one on the disk. */
 export function changedTests(root, refLines, remote) {
-  const git = (...a) => execFileSync('git', ['-c', 'core.useReplaceRefs=false', ...a], { cwd: root, encoding: 'utf8', timeout: 60000, maxBuffer: 256 << 20, stdio: ['ignore', 'pipe', 'pipe'] });
+  const git = (...a) => execFileSync('git', ['-c', 'core.useReplaceRefs=false', '-c', 'log.showSignature=false', '-c', 'log.showRoot=true', ...a], { cwd: root, encoding: 'utf8', timeout: 60000, maxBuffer: 256 << 20, stdio: ['ignore', 'pipe', 'pipe'] });
   const tips = refLines.split(/\r?\n/).filter((l) => l.trim()).map((l) => l.trim().split(/\s+/)[1]).filter((sha) => !/^0+$/.test(sha));
   const tree = (of) => git('rev-parse', '--verify', `${of}^{tree}`).trim();
   // the tree the tracked files on the disk are, or '' when they are not one tree, as owed-tests.mjs asks it
-  const onDisk = () => { try { if (/^[a-zS] /m.test(git('ls-files', '-v'))) return ''; git('diff', '--quiet'); return git('write-tree').trim(); } catch { return ''; } };
+  const onDisk = () => { try { if (/^[a-zS] /m.test(git('ls-files', '-v'))) return ''; git('diff', '--quiet', '--no-ext-diff', '--no-textconv'); return git('write-tree').trim(); } catch { return ''; } };
   const brings = (tip) => {
     const names = git('log', '-c', '--name-only', '--format=', '-z', tip, '--not', `--remotes=${remote || '*'}`, '--').split('\0').map((f) => f.replace(/^\n+/, '')).filter((f) => TEST_FILE.test(f));
     const has = names.length ? new Set(git('ls-tree', '-r', '-z', '--name-only', tip).split('\0')) : names;

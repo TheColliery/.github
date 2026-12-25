@@ -90,6 +90,19 @@ test('a test behind the link sees no git variable of the hook', { skip: noLink }
   const r = push(commit()); assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /1 changed test file/);
 });
 
+test('what a push brings does not hang on a git setting of the person who pushes', { skip: noLink }, () => {
+  const set = (on) => { for (const [k, v] of [['log.showSignature', 'true'], ['log.showRoot', 'false'], ['diff.x.textconv', 'echo same #']]) git('config', ...(on ? [k, v] : ['--unset', k])); };
+  git('update-ref', 'refs/remotes/to/main', 'HEAD'); write('set.test.mjs', reads("test('set', () => {});")); write('.git/info/attributes', '*.mjs diff=x\n'); commit();
+  const signed = run(git('cat-file', 'commit', 'HEAD').replace('\n\n', '\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n AAAA\n -----END PGP SIGNATURE-----\n\n') + '\n', 'git', 'hash-object', '-t', 'commit', '-w', '--stdin').stdout.trim();
+  git('update-ref', 'refs/heads/main', signed); set(true);
+  try {
+    const r = push(signed); assert.match(r.stdout, /: 1 changed test file/, 'a signed commit: ' + r.stderr);
+    const root = push(first, 'https://example.invalid/x.git'); assert.equal(root.status, 1); assert.match(root.stderr, /REFUSED.*"old\.test\.mjs"/, 'a first commit');
+    write('set.test.mjs', reads("test('set', () => assert.fail());"));
+    const other = push(signed); assert.equal(other.status, 1); assert.match(other.stderr, /REFUSED.*"set\.test\.mjs"/, 'a file on the disk that is not the pushed one');
+  } finally { set(false); fs.rmSync(path.join(repo, '.git', 'info', 'attributes')); git('checkout', '-q', '--', '.'); }
+});
+
 test('a program beside the files is not taken for git', { skip: noLink }, (t) => {
   write('last.test.mjs', reads("test('last', () => {});")); const sha = commit(), git2 = path.join(repo, 'git.exe');
   try { fs.copyFileSync(path.join(process.env.SystemRoot ?? '', 'System32', 'whoami.exe'), git2); } catch (e) { t.skip(`no whoami.exe here to stand in for git (${e.code}); Windows alone looks beside the files first`); return; }
