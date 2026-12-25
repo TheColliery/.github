@@ -313,7 +313,7 @@ const plainXml = (body) => body.replace(/<!\[CDATA\[([\s\S]*?)(?:\]\]>|$)|<!--[\
 // a > inside a quoted value ends no tag
 const ATTRS = String.raw`[^<>"']*(?:(?:"[^"]*"|'[^']*')[^<>"']*)*`;
 const ENTRY_OPEN = new RegExp(String.raw`<(entry|item)(?:\s${ATTRS})?>`, 'g');
-const CHILD_OPEN = new RegExp(String.raw`<([\w:-]+)(${ATTRS})>`, 'g');
+const CHILD_OPEN = new RegExp(String.raw`<([^\s<>"'/!?][^\s<>"'/]*)(?=[\s/>])(${ATTRS})>`, 'g');
 const FIELDS = new Set(['id', 'guid', 'link', 'title']);
 // the fields that stand directly in each whole entry, in one pass: each child is passed over to its own closing tag
 function* feedEntries(xml) {
@@ -519,6 +519,9 @@ const answered = (e) => {
 const CARD_DAYS = 'card-days'; // { <row id>: the UTC day of its last request }, a key of its own: KV takes one write a second to one key (kv/platform/limits), and a run may write 'state' right after
 const cardEntry = ({ key, paras, part, fails, hist, rep, held } = {}) => JSON.parse(JSON.stringify(tidy({ key, paras, part, fails, hist, rep, held }))); // part: the list of entries was cut by its cap
 
+// KV can answer a second read with an older value, or with none: what this run saw at its start then stands, a hold above all (the owner ends one, by `cleared`, and no stale read does)
+const keepSeen = (rows, seen, stored) => { const all = { ...seen, ...stored }; for (const [id, e] of Object.entries(seen)) if (e?.held && !all[id].held && rows.find((s) => s.id === id)?.cleared !== e.held.day) all[id] = { ...all[id], held: e.held }; return all; };
+
 // Another run committed this item while this one was fetching: the source already holds the key this run found, or the failure spell this run was about to report has been reported.
 function committedElsewhere(r, prev, fresh) {
   if (!fresh) return false;
@@ -592,13 +595,13 @@ export async function runOnce({ config, kv, fetchFn, send, now, to, from, github
   if (held) summary.held = held;
   if (!report.length) {
     // what another run wrote while this one fetched stays: a hold written then is the owner's to end
-    if (dirty) { const stored = (await kv.get('state', 'json'))?.sources; await kv.put('state', JSON.stringify({ v: 1, sources: { ...stored, ...Object.fromEntries(changedIds.map((id) => [id, next.sources[id]])) } })); }
+    if (dirty) { const stored = (await kv.get('state', 'json'))?.sources; await kv.put('state', JSON.stringify({ v: 1, sources: { ...keepSeen(config.sources, state.sources, stored), ...Object.fromEntries(changedIds.map((id) => [id, next.sources[id]])) } })); }
     return summary;
   }
   // case 1, a slow run: what another run committed while this one fetched is theirs to report; this run keeps only what it alone found
   const fresh = (await kv.get('state', 'json')) ?? { v: 1, sources: {} };
   const gone = new Set(report.filter((r) => committedElsewhere(r, state.sources[r.source.id], fresh.sources?.[r.source.id])).map((r) => r.source.id));
-  const merged = { ...fresh.sources };
+  const merged = keepSeen(config.sources, state.sources, fresh.sources);
   for (const id of changedIds) if (!gone.has(id)) merged[id] = next.sources[id];
   next.sources = merged;
   const mine = report.filter((r) => !gone.has(r.source.id));

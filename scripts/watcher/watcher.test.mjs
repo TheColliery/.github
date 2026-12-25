@@ -767,6 +767,20 @@ test('a card row is asked once a day whatever a second run, a dead run or a fail
   const down = cardWorld(() => { seen.push(1); return { body: PAGE(1) }; }, {}, kv); await assert.rejects(down.tick(slot)); assert.strictEqual(seen.length, 0);
 });
 
+test('a second read of the state that comes back older, or empty, ends no hold and drops no row this run saw -- RED before 2026-12-26e', async () => {
+  const hold = { key: 'k', paras: ['p'], held: { day: '2026-12-01', why: 'HTTP 403, a refusal' } }, config = { instance: 't', maxPerRun: 5, sources: [{ id: 'tm', name: 'Terms', url: CARD_U, kind: 'raw', card: 'BB-915' }, { id: 'pl', name: 'Plain', url: 'https://example.invalid/pl', kind: 'raw' }] };
+  const fetchFn = async () => new Response('same', { headers: { etag: 'new' } }), { key, to } = await fetchSource(config.sources[1], undefined, fetchFn);
+  for (const pl of [{ key, title: to, etag: 'old' }, { key: 'other', title: to, etag: 'old' }]) for (const second of [null, { v: 1, sources: { pl } }, { v: 1, sources: { pl, tm: { key: 'k', paras: ['p'] } } }]) {
+    let reads = 0, last; const kv = { get: async (k) => (k !== 'state' ? {} : reads++ ? last ?? second : { v: 1, sources: { tm: hold, pl } }), put: async (k, v) => { if (k === 'state') last = JSON.parse(v); } };
+    await runOnce({ config, kv, now: D0, to: 't', from: 'f', send: async () => {}, fetchFn });
+    assert.deepStrictEqual(last.sources.tm, hold); assert.strictEqual(last.sources.pl.etag, 'new');
+  }
+  // a hold the owner has ended is not put back over what another run read since
+  let reads = 0, last; const done = { key: 'k2', paras: ['q'] }, pl = { key, title: to, etag: 'old' }, rows = { ...config, sources: [{ ...config.sources[0], cleared: '2026-12-01' }, config.sources[1]] };
+  await runOnce({ config: rows, kv: { get: async (k) => (k !== 'state' ? { tm: new Date(D0).toISOString().slice(0, 10) } : { v: 1, sources: { pl, tm: reads++ ? done : hold } }), put: async (k, v) => { if (k === 'state') last = JSON.parse(v); } }, now: D0, to: 't', from: 'f', send: async () => {}, fetchFn });
+  assert.deepStrictEqual(last.sources.tm, done);
+});
+
 test('two runs that overlap report one hold between them', async () => {
   const kv = fakeKv(); const mails = []; let second;
   const w = cardWorld(() => ({ status: 403 }), {}, kv); const config = w.config;
@@ -986,8 +1000,10 @@ test('listEntries reads what stands directly in an entry, and a body made to be 
   for (const [text, said] of [['A <<b>script>B', 'A B'], ['A <<i></i>/script>B', 'A B'], ['A <!-- no --> B', 'A B'], ['A <b B', 'A b B'], ['1 < 2 <b>3</b> > 2', '1 < 2 3 > 2'], ['a <', 'a <'], ['a <<b B', 'a b B']]) assert.deepStrictEqual(listEntries('rss', `<rss><item><title><![CDATA[${text}]]></title><guid>1</guid></item></rss>`), [{ id: '1', title: said }], text);
   assert.deepStrictEqual(listEntries('rss', '<!-- a > b --><rss><item><guid>1</guid><title>first</title><title>second</title></item></rss>'), [{ id: '1', title: 'first' }]);
   assert.deepStrictEqual(listEntries('incidents', '{"incidents":[{"id":"1","components":[{"id":"no","name":"no"}],"name":"yes"}]}'), [{ id: '1', title: 'yes' }]);
+  // a name runs to its first space, slash or >: one with a point or a letter beyond ASCII hides what stands in it, and a processing instruction is no child
+  assert.deepStrictEqual(listEntries('rss', '<rss><item><?a b?><a.b><title>no</title></a.b><té><title>no</title></té><guid>1</guid><title>yes</title></item></rss>'), [{ id: '1', title: 'yes' }]);
   const n = 40000;
-  for (const [kind, body] of [['rss', '<rss><item>' + '<a>'.repeat(n) + '</item></rss>'], ['rss', '<rss><item>' + '<a></a>'.repeat(n) + '</item></rss>'], ['rss', '<rss>' + '<item>'.repeat(n)], ['rss', '<rss>' + '<item '.repeat(n)], ['rss', '<rss><item>' + '<a "'.repeat(n) + '</item></rss>'], ['rss', '<rss><item>' + '<a '.repeat(n) + '</item></rss>'], ['rss', '<rss>' + '<item></item>'.repeat(n)], ['rss', '<rss>' + '<!--'.repeat(n)], ['rss', '<rss>' + '<![CDATA['.repeat(n)], ['rss', '<rss><item><title>' + '<![CDATA[]]>'.repeat(n) + '</title></item></rss>'], ['rss', '<?a?>'.repeat(n)], ['incidents', '{"incidents":[' + '{"id":"1",'.repeat(n)]]) {
+  for (const [kind, body] of [['rss', '<rss><item>' + '<a>'.repeat(n) + '</item></rss>'], ['rss', '<rss><item>' + '<a></a>'.repeat(n) + '</item></rss>'], ['rss', '<rss>' + '<item>'.repeat(n)], ['rss', '<rss>' + '<item '.repeat(n)], ['rss', '<rss><item>' + '<a "'.repeat(n) + '</item></rss>'], ['rss', '<rss><item><' + 'a'.repeat(n) + '</item></rss>'], ['rss', '<rss><item>' + '<a '.repeat(n) + '</item></rss>'], ['rss', '<rss>' + '<item></item>'.repeat(n)], ['rss', '<rss>' + '<!--'.repeat(n)], ['rss', '<rss>' + '<![CDATA['.repeat(n)], ['rss', '<rss><item><title>' + '<![CDATA[]]>'.repeat(n) + '</title></item></rss>'], ['rss', '<?a?>'.repeat(n)], ['incidents', '{"incidents":[' + '{"id":"1",'.repeat(n)]]) {
     const cpu = process.cpuUsage(); listEntries(kind, body); const { user } = process.cpuUsage(cpu); assert.ok(user < 2e6, `${body.slice(0, 30)}: ${user} us of CPU`);
   }
 });
