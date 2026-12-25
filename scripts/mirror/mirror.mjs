@@ -118,14 +118,16 @@ async function copyAsset({ bucket, fetchFn, token, key, asset }) {
   return { ok: true, copied: true, size: stored.size, cost: DOWNLOAD_COST };
 }
 
-// does the marker name the same files the release holds now? A file added, taken away or put in another's place after the copy makes the release one to copy again
-async function isDone(bucket, key, assets) {
+// does the marker name the same files the release holds now, and does the bucket still hold each? A file added, taken away or put in another's place after the copy, or one that another run deleted, makes the release one to copy again
+async function isDone(bucket, key, assets, folder) {
   const file = await bucket.get(key);
   if (!file) return false;
   let files;
   try { ({ files } = JSON.parse(await file.text())); } catch { return false; }
   // a marker from before the REST reader holds no checksum: its name and size decide
-  return Array.isArray(files) && files.length === assets.length && assets.every((a) => files.some((f) => f?.name === a.name && f.size === a.size && (!f.sha256 || f.sha256 === a.digest)));
+  if (!Array.isArray(files) || files.length !== assets.length || !assets.every((a) => files.some((f) => f?.name === a.name && f.size === a.size && (!f.sha256 || f.sha256 === a.digest)))) return false;
+  for (const a of assets) if (!(await bucket.head(folder + a.name))) return false;
+  return true;
 }
 
 export async function runOnce({ config, bucket, fetchFn, now, token }) {
@@ -150,7 +152,7 @@ export async function runOnce({ config, bucket, fetchFn, now, token }) {
   for (const { repo, releases, whole } of wanted) {
     for (const { tag, assets } of releases) {
       const marker = `${MARKER_DIR}/${repo}/${tag}.json`;
-      if (await isDone(bucket, marker, assets)) continue;
+      if (await isDone(bucket, marker, assets, `${repo}/${tag}/`)) continue;
       let complete = true; const files = [];
       for (const asset of assets) {
         let key;
