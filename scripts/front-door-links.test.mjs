@@ -1349,6 +1349,6 @@ test('a branch with a slash: an answer behind the first that is no 404 is what i
 
 test('what closes a paragraph is read as its end only where that is sure: behind a quote, a table, HTML or a second list mark a link is never taken for code', () => {
   const at = (t) => extractLinks(t.replace('@', '[t](https://a.io/x)')).length;
-  for (const t of ['> quote\nwords\n--\n    @', '| c | w |\n--\n--\n    @', '<b>x</b> y\n--\n--\n    @', '| h |\n2. two\n\n     words\n   --\n        @', '- | h |\n| c |\n\n  more\n  --\n    @', '- | h |\nwords\n\n    more\n\n    @', '> quote\n2. two\n\n    @', '- - a\n  --\nTitle\n\n     @', '- 1. a\n  ==\nwords\n  ==\n     @']) assert.equal(at(t), 1, t);
-  for (const t of ['Title\n--\n    @', '- Title\n  --\n      @', 'words\nmore\n===\n    @', '| h |\n2. two\n\nTitle\n--\n    @']) assert.equal(at(t), 0, t);
+  for (const t of ['> quote\nwords\n--\n    @', '| c | w |\n--\n--\n    @', '<b>x</b> y\n--\n--\n    @', '| h |\n2. two\n\n     words\n   --\n        @', '- | h |\n| c |\n\n  more\n  --\n    @', '- | h |\nwords\n\n    more\n\n    @', '> quote\n2. two\n\n    @', '- - a\n  --\nTitle\n\n     @', '- 1. a\n  ==\nwords\n  ==\n     @', '- - a\n\n      @', 'words\n    # no heading\n    @', 'words\n    ---\n    @', '| h |\n2. two\n    ---\n=\n==\n     @', '<b>x</b> y\n10) ten\n-\n  a\n    ==\n      @', 'words\n- \n    code\n   ==\n      @', '- - a\n    ---\n      b\n  --\nw\n  --\n      @']) assert.equal(at(t), 1, t);
+  for (const t of ['Title\n--\n    @', '- Title\n  --\n      @', 'words\nmore\n===\n    @', '| h |\n2. two\n\nTitle\n--\n    @', 'words\n   # heading\n    @', 'words\n\n---\n    @', '| h |\n-\n      @']) assert.equal(at(t), 0, t);
 });

@@ -66,6 +66,7 @@ export function proseLines(text) {
   let words = false; // is that paragraph one of words, which a less indented line may go on with?
   let doubt = false; // does it hold a line of a quote, of a table or of HTML, or a second list mark? Then what closes it, or cuts into it, is not sure
   let unsure = 0; // how deep the first list item sits that was opened behind such a doubtful line, or 0 for none
+  let twice = 0; // how deep the first list item sits whose line holds a second list mark: how far in its text begins is not read, so no line in it counts as code; or 0 for none
   const items = []; // the content columns of the list items the current line sits in, outermost first
   const lines = String(text).split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
@@ -82,13 +83,14 @@ export function proseLines(text) {
       fence = null; // the line is less indented than the item the fence sat in: the item is over, and the fence with it; this line is read below
     }
     if (!blank && !(para >= 0 && words && !NEW_BLOCK.test(rest))) while (items.length && ind < items[items.length - 1]) items.pop();
-    if (items.length < unsure) unsure = 0;
+    if (items.length < unsure) { unsure = 0; if (para >= 0) { doubt = true; para = items.length; } } // it may have been no item, and then its paragraph goes on
+    if (items.length < twice) twice = 0;
     const base = items.length ? items[items.length - 1] : 0;
     let at = ind;
     let body = rest;
     let mark = !blank && ind - base <= 3 ? LIST_MARK.exec(rest) : null;
     // only a list that begins with 1 may cut into a paragraph, and only with text behind its mark (CommonMark, list items)
-    if (mark && !doubt && para === items.length && (mark[2] === undefined || (/^[0-9]/.test(mark[1]) && parseInt(mark[1], 10) !== 1))) mark = null;
+    if (mark && !doubt && para === items.length && (mark[0].length === rest.length || (/^[0-9]/.test(mark[1]) && parseInt(mark[1], 10) !== 1))) mark = null;
     if (mark) {
       const inner = leadOf(rest.slice(mark[1].length), ind + mark[1].length);
       const gap = inner.rest === '' ? 1 : inner.ind; // an item with nothing behind its mark starts one column after it
@@ -99,11 +101,13 @@ export function proseLines(text) {
     }
     const open = !blank && at - (mark ? items[items.length - 1] : base) <= 3 ? FENCE_OPEN.exec(body) : null;
     if (open && !(open[1][0] === '`' && open[2].includes('`'))) { fence = { ch: open[1][0], len: open[1].length, base: mark ? items[items.length - 1] : base }; para = -1; continue; }
-    if (!blank && (mark || para < 0) && at - (items.length ? items[items.length - 1] : 0) > 3) { para = -1; continue; } // an indented code block
+    if (mark && LIST_MARK.test(body)) twice ||= items.length;
+    const near = at - (items.length ? items[items.length - 1] : 0) <= 3;
+    if (!blank && (mark || para < 0) && !near && !twice) { para = -1; continue; } // an indented code block
     // it makes the paragraph above it a heading, and only where that is sure; else the paragraph is read on as text, so a link behind it is never lost
-    const underline = !mark && !doubt && !unsure && para === items.length && ind >= base && ind - base <= 3 && /^(?:=+|-+)[ \t]*$/.test(body);
+    const underline = !mark && !doubt && !unsure && !twice && para === items.length && ind >= base && ind - base <= 3 && /^(?:=+|-+)[ \t]*$/.test(body);
     doubt = /^[<>|]/.test(body) || (mark !== null && LIST_MARK.test(body)) || (doubt && !mark && para >= 0);
-    para = blank || underline || body === '' || /^#{1,6}(?:[ \t]|$)/.test(body) || RULE.test(body) ? -1 : items.length;
+    para = blank || underline || body === '' || (near && (!unsure || para < 0) && (/^#{1,6}(?:[ \t]|$)/.test(body) || RULE.test(body))) ? -1 : items.length;
     words = para >= 0 && !/^[<>]/.test(body);
     out.push({ raw, line: maskCodeSpans(raw), n: i + 1 });
   }
