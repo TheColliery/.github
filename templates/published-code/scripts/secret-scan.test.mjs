@@ -2484,7 +2484,7 @@ test('a type read as a name and its value outweighs the words of a note in the s
   for (const more of ['"kty": T', '"kty": "oct"', '...opts', '**opts', '"a": 1, ...opts', '"a": 1, **opts']) assert.deepStrictEqual(both(`{"kty": "EC", ${more}, "note": "kty oct", ${k}}`), [found, found], more);
   for (const first of ['"kty": T', '"kty": "oct2"', '...opts', '**opts']) assert.deepStrictEqual(both(`{${first}, "kty": "EC", "note": "kty oct", ${k}}`), [quiet, quiet], first);
   // a value that is the word "kty" is no name, and a list, an object, a word or a last comma leaves the object read
-  for (const more of ['"use": "kty"', '"key_ops": ["verify", "sign"]', '"a": [1, [b, "c"], {"d2": 1}]', '"in": {"a": 1}', '"a": true', '"a": null']) assert.deepStrictEqual(both(`{"kty": "EC", ${more}, "note": "kty oct", ${k}, }`), [quiet, quiet], more);
+  for (const more of ['"use": "kty"', '"key_ops": ["verify", "sign"]', '"a": [1, [b, "c"], {"d2": 1}]', '"in": {"a": 1}', '"a": ["b"], "c": ["d"]', '"a": true', '"a": null']) assert.deepStrictEqual(both(`{"kty": "EC", ${more}, "note": "kty oct", ${k}, }`), [quiet, quiet], more);
 });
 
 test('a type outweighs a note only where its object is read whole, member by member: anything else in it can change the type or hold one that is none', () => {
@@ -2493,13 +2493,15 @@ test('a type outweighs a note only where its object is read whole, member by mem
   for (const more of [
     '["kt" + "y"]: "oct"', '[name]: "oct"', // a computed name can be the type's own
     `${T}kty${T}: 1`, "'kty': T", 'kty: T', 'name: "oct"', '"' + String.fromCharCode(92) + '1ty": 1', // and so can one that is not in double quotes
-    '"a": 1 /* b */', '"a": b(1)', '"a": 1.5', '"a": [b(1)]', '"a": ...b', '"a" "b"', '"a", "b"', '...f(1)',
+    '"a": 1 /* b */', '"a": b(1)', '"a": 1.5', '"a": [b(1)]', '"a": [typeof "b"]', '"a": [b[0]]', '"a": [[1] b]', '"a": {"b": c(1)}', '"a": [{"b": [c(1)]}]', '"a": "b\n', '"a": ...b', '"a" "b"', '"a", "b"', '...f(1)',
   ]) for (const text of [`{"kty": "EC", ${more}, ${note}, ${k}}`, `{${k}, ${more}, ${note}, "kty": "EC"}`]) assert.deepStrictEqual(both(text), [found, found], more);
   // the type's value is more than one string
-  for (const value of ['"EC" && "oct"', '"EC" || "oct"', 'a ? "EC" : "oct"', '"EC".replace(a, "oct")', '"EC" + a', '("EC", "oct")', '["EC", "oct"][1]', '{"a": "EC"}.b', '"EC" "x"', 'f"EC"', '["EC"]', '{"a": "EC"}']) assert.deepStrictEqual(both(`{"kty": ${value}, ${note}, ${k}}`), [found, found], value);
+  for (const value of ['"EC" && "oct"', '"EC" || "oct"', 'a ? "EC" : "oct"', '"EC".replace(a, "oct")', '"EC" + a', '("EC", "oct")', '["EC", "oct"][1]', '{"a": "EC"}.b', '"EC" "x"', 'f"EC"', '["EC"]', '{"a": "EC"}', 'EC', 'T, ..."EC"']) assert.deepStrictEqual(both(`{"kty": ${value}, ${note}, ${k}}`), [found, found], value);
   // what looks like a type is none: in a comment, in another kind of string, between a question mark and a colon
   for (const no of ['/* "kty": "EC" */ "a": 1', '// "kty": "EC",\n"a": 1', "'a': '\"kty\": \"EC\"'", `"a": ${T}"kty": "EC"${T}`, '"a": b ? "kty" : "EC"', '"a": /"kty": "EC"/']) assert.deepStrictEqual(both(`{${note}, ${no}, ${k}}`), [found, found], no);
   assert.deepStrictEqual(both(`{"kty": "EC", ${note}, ${k}`), [found, found], 'an object that is not seen to its end');
+  // a brace in a comment closes an inner object early, and the member after it is read in the outer one
+  assert.deepStrictEqual(both(`{"kty": "EC", "in": {'kty': "oct", "a": {/* } */ "b": 1}, ${note}, ${k}}}`), [found, found], 'a brace that is none, two objects down');
   assert.deepStrictEqual(both(`{"kty": "EC", ${note}, ${k}, "a": [1}`), [found, found], 'a list that is not');
 });
 

@@ -674,9 +674,9 @@ function markerBodies(lines, found, raw) {
 // name, with its colon: the word alone (in a string, in a comment) does not say that the type is known. Any other backslash outside double quotes (a regular
 // expression, a path) says nothing. Three limits stay. A private member is read only with its name and its value in double quotes. A `kty` and its
 // `oct` count only where this reader takes them for a name and its value, or for one string; a string's words say nothing of the type where the same object is
-// read member by member from its brace to its match, every name in double quotes and every value a whole string, one word, a list or an object, and its last
+// read member by member from its brace to its match, and each object in it too, every name in double quotes and every value a whole string, one word, a list or an object, and its last
 // `kty` is `EC`, `RSA`, `OKP` or `AKP`, with no spread behind it. Anything else in it (a comment, an expression, a computed or a bare name) can change the
-// type, or hold a type that is none, so there the words count.
+// type, hold a type that is none, or hold a brace that is none and so give a member to the wrong object, so there the words count.
 // And in an object with no `kty` at all, another member speaks
 // only in its common spellings: a short name (`x`) in single quotes, in brackets or with no colon says nothing, and neither, inside a string's text, does a
 // name in brackets or in double quotes, or a spread with a space behind it. A real key holds its `kty` (RFC 7517).
@@ -711,13 +711,14 @@ function jwkMembers(lines, found) {
     const sign = o.kty || o.odd || (o.near && o !== stack[0]);
     for (const h of o.d) if (closed && !sign && !o.hasKty) inner.push(h); else report(h);
     if (sign) inner.splice(o.from).forEach(report);
-    const oct = o.oct || o.hasOct || (o.textOct && !(closed && o.typed && !o.list && (o.next === AT_NAME || o.next === AT_END)));
+    const read = closed && !o.list && (o.next === AT_NAME || o.next === AT_END);
+    const oct = o.oct || o.hasOct || (o.textOct && !(read && o.typed));
     if (oct || (o.odd && !o.named)) o.k.forEach(report);
     // A brace in single quotes or in a comment can open an object that is none and take the "kty" with it, so a member beside such an object is judged with it
     const around = stack[stack.length - 1];
-    if (closed) { around.hasKty ||= o.kty || o.hasKty; around.hasOct ||= oct; }
+    if (closed) { around.hasKty ||= o.kty || o.hasKty; around.hasOct ||= oct; if (!read) around.next = UNREAD; }
   };
-  const open = () => ({ kty: false, named: false, typed: false, next: AT_NAME, key: '', list: 0, oct: false, textOct: false, odd: false, near: false, hasKty: false, hasOct: false, from: inner.length, d: [], k: [] });
+  const open = () => ({ kty: false, named: false, typed: false, next: AT_NAME, key: '', list: 0, item: false, oct: false, textOct: false, odd: false, near: false, hasKty: false, hasOct: false, from: inner.length, d: [], k: [] });
   const stack = [open()]; // the first is what stands outside every object seen to open
   let last = null, name = null; // the string just read, and the name whose value comes next, each { text, i, at }
   let word = ''; // the token before this one, a string by its text
@@ -731,13 +732,14 @@ function jwkMembers(lines, found) {
         const value = whole || m[0] === '{' || /^\w+$/.test(m[0]);
         if (o.list) { // inside a value's brackets
           o.list += m[0] === '[' ? 1 : m[0] === ']' ? -1 : 0;
-          if (!value && !/^[[\],]$/.test(m[0])) o.next = UNREAD;
+          if (value || m[0] === '[' ? o.item : !/^[\],]$/.test(m[0])) o.next = UNREAD; // two side by side are an expression
+          o.item = value || m[0] === ']';
         } else if (o.next === AT_NAME && whole) { o.key = text; o.next = AT_COLON; }
         else if (o.next === AT_NAME && (m[0] === '...' || m[0] === '**')) { o.typed = false; o.key = ''; o.next = AT_VALUE; } // it can bring in another type
         else if (o.next === AT_COLON && m[0] === ':') o.next = AT_VALUE;
         else if (o.next === AT_VALUE && (value || m[0] === '[')) {
           if (o.key === 'kty') o.typed = whole && /^(?:EC|RSA|OKP|AKP)$/.test(text); // the last one written is the one that counts
-          if (m[0] === '[') o.list = 1;
+          if (m[0] === '[') { o.list = 1; o.item = false; }
           o.next = AT_END;
         } else o.next = o.next === AT_END && m[0] === ',' ? AT_NAME : UNREAD;
       }
