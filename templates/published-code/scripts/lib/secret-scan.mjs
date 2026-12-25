@@ -677,6 +677,7 @@ function markerBodies(lines, found, raw) {
 // read member by member from its brace to its match, and each object in it too, every name in double quotes and every value a whole string, one word, a list or an object, and its last
 // `kty` is `EC`, `RSA`, `OKP` or `AKP`, with no spread behind it. Anything else in it (a comment, an expression, a computed or a bare name) can change the
 // type, hold a type that is none, or hold a brace that is none and so give a member to the wrong object, so there the words count.
+// So they do in an object that opens behind a mark of a comment on its line: a line comment ends with no mark, and the half object in it would take the members of the lines below.
 // And in an object with no `kty` at all, another member speaks
 // only in its common spellings: a short name (`x`) in single quotes, in brackets or with no colon says nothing, and neither, inside a string's text, does a
 // name in brackets or in double quotes, or a spread with a space behind it. A real key holds its `kty` (RFC 7517).
@@ -723,8 +724,10 @@ function jwkMembers(lines, found) {
   let last = null, name = null; // the string just read, and the name whose value comes next, each { text, i, at }
   let word = ''; // the token before this one, a string by its text
   lines.forEach((line, i) => {
+    let remark = false; // has a mark that can open a comment (`//`, `#`, `<!--`) been read on this line?
     for (const m of line.matchAll(JWK_TOKEN)) {
       const o = stack[stack.length - 1];
+      remark ||= /^[/#<]$/.test(m[0]);
       const text = m[1] === undefined ? m[0] : unescaped(m[1]);
       if (JWK_SIGN.has(text) || m[0] === '...' || m[0] === '**' || (m[0] === ':' && JWK_LETTER.has(word))) o.near = true;
       const whole = m[1] !== undefined && text !== null && m[0].length === m[1].length + 2; // a string that ends, and that is read
@@ -766,7 +769,7 @@ function jwkMembers(lines, found) {
         name = last;
         last = null;
         continue;
-      } else if (m[0] === '{') stack.push(open());
+      } else if (m[0] === '{') { stack.push(open()); if (remark) stack[stack.length - 1].next = UNREAD; }
       else if (m[0] === '}') { if (stack.length > 1) settle(stack.pop(), true); }
       else if (/^\\u./.test(m[0])) o.odd = true;
       last = name = null;
