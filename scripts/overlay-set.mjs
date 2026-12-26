@@ -16,10 +16,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WORKFLOWS, overlaySet, blobId } from './lib/overlay-set.mjs';
 
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
+
 const OVERLAY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'overlay-coal-skill');
-const USAGE = `usage: node scripts/overlay-set.mjs [${WORKFLOWS.join(' | ')}] | -h\n`
+const USAGE = `usage: ${SELF} [${WORKFLOWS.join(' | ')}] | -h\n`
   + '  prints each file of the overlay set for that workflow with its blob id (no argument: both workflows)\n'
-  + '  example: node scripts/overlay-set.mjs create-release.yml\n'
+  + '  example: ' + SELF + ' create-release.yml\n'
   + '  exit 0 done · 1 the overlay is not closed · 64 usage error';
 
 function main(args) {

@@ -11,10 +11,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
 
 const [task, file] = process.argv.slice(2);
-const need = (f) => { if (!f) { console.error(`usage: node score.mjs ${task} <file>`); process.exit(1); } return f; };
+const need = (f) => { if (!f) { console.error(`usage: ${SELF} ${task} <file>`); process.exit(1); } return f; };
 const readOrDie = (f) => { try { return fs.readFileSync(need(f), 'utf8'); } catch (e) { console.error(`cannot read ${f}: ${e.message}`); process.exit(1); } };
 
 // Import the candidate + run the three HMAC vectors in a SEPARATE node process,
@@ -287,4 +290,4 @@ if (task === 'T1') await scoreT1(file);
 else if (task === 'T5') scoreT5(file);
 else if (task === 'M1') await scoreM1(file);
 else if (RUBRICS[task]) console.log(RUBRICS[task]);
-else { console.error('usage: node score.mjs <T1 file | T2 | T3 | T4 | T5 file | M1 file>'); process.exit(1); }
+else { console.error('usage: ' + SELF + ' <T1 file | T2 | T3 | T4 | T5 file | M1 file>'); process.exit(1); }

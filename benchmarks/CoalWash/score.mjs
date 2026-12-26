@@ -18,6 +18,10 @@
 // 1 = usage/IO error only.
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
 
 function die(msg) { console.error(`score: ${msg}`); process.exit(1); }
 
@@ -55,7 +59,7 @@ if (args[0] === '--size') {
 const positional = args.filter((a) => !a.startsWith('--'));
 const flag = (name) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : undefined; };
 const [fixtureDir, storeDir] = positional;
-if (!fixtureDir || !storeDir) die('usage: node score.mjs <fixtureDir> <storeDir> [--round N] [--model NAME] [--phase p] [--json]');
+if (!fixtureDir || !storeDir) die('usage: ' + SELF + ' <fixtureDir> <storeDir> [--round N] [--model NAME] [--phase p] [--json]');
 
 let expected;
 try { expected = JSON.parse(fs.readFileSync(path.join(fixtureDir, 'expected.json'), 'utf8')); }

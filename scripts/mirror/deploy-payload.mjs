@@ -10,6 +10,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ADDRESS_SHAPE, gitBlobId, payloadHead } from '../lib/worker-payload.mjs';
 
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const lf = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
 export const loadFiles = (dir = HERE) => Object.fromEntries(['worker.mjs', 'mirror.mjs', 'hook.mjs', 'config.mjs'].map((f) => [f, lf(path.join(dir, f))]));
@@ -65,7 +68,7 @@ export function buildPayload({ files, name, bucket, domain, zone, from, to = nul
 }`;
 }
 
-const USAGE = `usage: node scripts/mirror/deploy-payload.mjs --bucket <name> --domain <host> --zone <zone> --from <sender> [--to <destination>] [--name <worker>] [--cron "<5 fields>"] [--server claude-ai|cloudflare-api] [--out <file>]
+const USAGE = `usage: ${SELF} --bucket <name> --domain <host> --zone <zone> --from <sender> [--to <destination>] [--name <worker>] [--cron "<5 fields>"] [--server claude-ai|cloudflare-api] [--out <file>]
   Prints the body of the Cloudflare MCP execute call that deploys the Release mirror (modules embedded behind a git blob guard, R2 bucket found or created,
   Worker with the BUCKET binding, schedule, workers.dev on, the bucket's custom domain attached, everything read back).
   --from is the sender of the failure mail (the beat's antenna address, for example antenna-coal@thecolliery.org); the destination is the verified Email Routing address named with --to; without it the running Worker's own destination is kept, and where there is none the account's only verified one is taken (more than one writes nothing). It is read in the sandbox and never returned.
@@ -73,7 +76,7 @@ const USAGE = `usage: node scripts/mirror/deploy-payload.mjs --bucket <name> --d
   Two secrets are set by hand on the Worker and kept by every deploy: GITHUB_PUBLIC_READ_TOKEN and GITHUB_WEBHOOK_SECRET. The answer lists the ones that are not set.
   --server names the MCP server that runs it: claude-ai (default, the claude.ai Cloudflare connector, which takes the upload as a FormData) or cloudflare-api (the
   Cloudflare API MCP server, which takes it as a string-built body with its Content-Type in headers).
-  example: node scripts/mirror/deploy-payload.mjs --bucket thecolliery-releases --domain dl.thecolliery.org --zone thecolliery.org --from antenna-coal@thecolliery.org --out payload.js
+  example: ${SELF} --bucket thecolliery-releases --domain dl.thecolliery.org --zone thecolliery.org --from antenna-coal@thecolliery.org --out payload.js
   exit 0 done · 1 refused`;
 
 function main() {

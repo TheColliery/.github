@@ -14,6 +14,10 @@
 // SHA256SUMS.txt", never "the lookup failed" (a failed lookup fails that step before this script runs).
 import fs from 'node:fs';
 import { decideUpload } from './lib/asset-upload-mode.mjs';
+import { fileURLToPath } from 'node:url';
+
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
 
 function main() {
   const argv = process.argv.slice(2);
@@ -22,7 +26,7 @@ function main() {
   if (at >= 0) { statePath = argv[at + 1] ?? ''; argv.splice(at, 2); }
   const [freshPath, existingPath] = argv;
   if (!freshPath) {
-    console.error('decide-upload: usage: node decide-upload.mjs <fresh-sums-path> [existing-sums-path]');
+    console.error('decide-upload: usage: ' + SELF + ' <fresh-sums-path> [existing-sums-path]');
     process.exitCode = 2;
     return;
   }

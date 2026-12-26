@@ -20,9 +20,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fetchSource, buildDigest, datedOut, GITHUB_KEY } from './watcher.mjs';
 import { readTokenFor } from '../lib/read-token.mjs';
 
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const INSTANCES = fs.readdirSync(path.join(HERE, 'sources')).filter((f) => f.endsWith('.mjs')).map((f) => f.slice(0, -4)).sort();
-const USAGE = `usage: node scripts/watcher/cold-read.mjs <instance> [--state=<file>] [--dry-run] | -h\n  instances: ${INSTANCES.join(', ')}\n  example: node scripts/watcher/cold-read.mjs thecolliery`;
+const USAGE = `usage: ${SELF} <instance> [--state=<file>] [--dry-run] | -h\n  instances: ${INSTANCES.join(', ')}\n  example: ${SELF} thecolliery`;
 
 /** Read every cold source of `config` that its `until` still lets be asked once, in order. Returns { results, next, text } and changes nothing: `next` is the state to write. Never throws for a source (a failure is a result). */
 export async function coldRead({ config, state, fetchFn, now, github }) {
