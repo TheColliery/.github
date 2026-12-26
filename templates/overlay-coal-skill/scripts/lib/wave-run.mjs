@@ -37,7 +37,7 @@
 // NAMED OPEN (canon TODO, not built): the TAP of a PASS file is kept nowhere, so no room can compare test NAMES after the run.
 // A `not ok ... # TODO` is a known gap, not a failure: Node counts it under `# todo`, reads `# fail 0` and exits 0, and classifyFile agrees.
 //
-// Pure functions (parseTap, classifyFile, summarize, nodeOptionsWithHeap) plus runWaves(); node builtins only (Phoenix #2). Exit: 0 green, 1 red, 64 usage, 128 plus the signal's number when stopped.
+// Pure functions (parseTap, classifyFile, summarize, nodeOptionsWithHeap) plus runWaves(); node builtins only (Phoenix #2). Exit: 0 green, 1 red, 2 the runner itself could not run, 64 usage, 128 plus the signal's number when stopped.
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -159,7 +159,7 @@ export function nodeOptionsWithHeap(caller, heapMb) {
 }
 
 // ---- the reading: the byte-equal core, called as a child -------------------------------------------------------------------------------
-// Exit 0 BREATHE, 1 WAIT, 2 or anything unreadable UNMEASURED (never blocks, counted), 64 the core refused its arguments (a bug of ours, thrown).
+// Exit 0 BREATHE, 1 WAIT, 2 or anything unreadable UNMEASURED (never blocks, counted), 64 the core refused its arguments (thrown as a usage error).
 // env: the reader child's environment (a test hands it the sandbox's); with none the child inherits the runner's, as it always did
 export function defaultRead({ readerPath = path.join(HERE, 'machine-reading.mjs'), timeoutMs, cpuMax, memMin, env } = {}) {
   return ({ running }) => new Promise((resolve, reject) => {
@@ -168,7 +168,7 @@ export function defaultRead({ readerPath = path.join(HERE, 'machine-reading.mjs'
     if (memMin !== undefined) args.push('--mem-min', String(memMin));
     execFile(process.execPath, args, { timeout: timeoutMs, encoding: 'utf8', windowsHide: true, ...(env ? { env } : {}) }, (err, stdout) => {
       const code = err ? (typeof err.code === 'number' ? err.code : null) : 0;
-      if (code === EXIT_USAGE) { reject(new Error(`machine-reading refused its arguments (usage error ${EXIT_USAGE}): ${args.slice(1).join(' ')}`)); return; }
+      if (code === EXIT_USAGE) { reject(new UsageError(`machine-reading refused its arguments (usage error ${EXIT_USAGE}): ${args.slice(1).join(' ')}`)); return; }
       let raw = null;
       try { raw = JSON.parse(String(stdout).trim().split('\n').pop()); } catch { raw = null; }
       if ((code === 0 || code === 1) && raw && typeof raw === 'object') resolve({ verdict: code === 0 ? 'BREATHE' : 'WAIT', raw });
@@ -197,6 +197,8 @@ export async function runWaves(opts) {
   }
   if (fileClockMs !== undefined && !posInt(fileClockMs)) throw new UsageError('fileClockMs must be a positive integer when given: it is the wall clock of one file, in milliseconds');
   for (const [k, v] of [['fileTimeoutMs', fileTimeoutMs], ['deadlineMs', deadlineMs], ['fileClockMs', fileClockMs]]) if (v > MAX_TIMER_MS) throw new UsageError(`${k} must be at most ${MAX_TIMER_MS} milliseconds (got ${v})`);
+  // the reader's own ranges, asked before any file starts: it is called only when a second file waits, and by then a refusal would leave a run with no summary
+  for (const [k, v, min, max] of [['cpuMax', opts.cpuMax, 1, 100], ['memMin', opts.memMin, 0, 99]]) if (v !== undefined && !(Number.isInteger(v) && v >= min && v <= max)) throw new UsageError(`${k} must be a whole percentage from ${min} to ${max} (got ${v})`);
   const dupe = files.find((f, i) => files.indexOf(f) !== i);
   if (dupe) throw new UsageError(`${dupe} is listed twice`);
   const read = opts.read ?? defaultRead({ timeoutMs: fileTimeoutMs, cpuMax: opts.cpuMax, memMin: opts.memMin });
@@ -342,7 +344,7 @@ const USAGE = `usage: ${SELF} --heap-mb N --file-timeout-ms N --deadline-ms N [-
   --cpu-max N          WAIT when CPU busy is at or above N percent (passed to the core only when given)
   --mem-min N          WAIT when free memory is below N percent (passed to the core only when given)
   --serial             one file at a time, no reading
-  Prints FAIL/VACUOUS/NOT-RUN lines, one SKIPPED line per skipped test (its name as a JSON string) and ONE summary line, last, on stdout; the diagnostics of a red file go to stderr. Exit 0 green, 1 red, 64 usage, 128 plus the signal's number when stopped (Ctrl-C: 130).
+  Prints FAIL/VACUOUS/NOT-RUN lines, one SKIPPED line per skipped test (its name as a JSON string) and ONE summary line, last, on stdout; the diagnostics of a red file go to stderr. Exit 0 green, 1 red, 2 the runner itself could not run (stderr says why, and there is no summary line), 64 usage, 128 plus the signal's number when stopped (Ctrl-C: 130).
   Example: ${SELF} --heap-mb 2048 --file-timeout-ms 240000 --deadline-ms 600000 -- ${startOf(new URL('wave-run.test.mjs', import.meta.url)).replace(/^node /, '')}
 `;
 

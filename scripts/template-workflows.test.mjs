@@ -2831,7 +2831,7 @@ const CHILD_ENV_UNREAD = {
   'templates/overlay-coal-skill/scripts/build-claude-ai-zips.test.mjs': 14,
   'templates/overlay-coal-skill/scripts/configure.test.mjs': 6,
   'templates/overlay-coal-skill/scripts/decide-upload.test.mjs': 1,
-  'templates/overlay-coal-skill/scripts/lib/wave-run.test.mjs': 41, // the 41st is refused for its clock before any child starts
+  'templates/overlay-coal-skill/scripts/lib/wave-run.test.mjs': 42, // the 41st is refused for its clock before any child starts; the 42nd asks the reader for its own ranges, in the sandbox's environment
   'templates/overlay-coal-skill/scripts/prune-release-zips.test.mjs': 1,
   'templates/overlay-coal-skill/scripts/release-notes.test.mjs': 5, // the fifth asks git, with no home on purpose, whether it still answers; its temp folder is its own
   'templates/overlay-coal-skill/scripts/verify-release-shape.test.mjs': 1,
