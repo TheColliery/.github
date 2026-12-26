@@ -187,10 +187,10 @@ test('CLI: FAIL lines name file, line, url and why, the summary line always prin
     assert.equal(r.status, 1, r.stdout + r.stderr);
     assert.ok(r.stdout.split(/\r?\n/).includes(`FAIL ${bad}:2: ${base}/missing: HTTP 404`), r.stdout);
     assert.match(r.stdout, /:3: .*dropped "x"/);
-    assert.match(r.stdout, /^2 finding\(s\); 5 link\(s\) in 2 file\(s\), 5 fetched$/m);
+    assert.match(r.stdout, /^2 finding\(s\); 5 link\(s\) in 2 of 2 file\(s\), 5 fetched$/m);
     const ok = await run([good]);
     assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-    assert.match(ok.stdout, /^0 finding\(s\); 3 link\(s\) in 1 file\(s\), 3 fetched$/m);
+    assert.match(ok.stdout, /^0 finding\(s\); 3 link\(s\) in 1 of 1 file\(s\), 3 fetched$/m);
     const skip = await run(['--skip-host=127.0.0.1', good]);
     assert.equal(skip.status, 0); assert.match(skip.stdout, /0 fetched, 3 skipped by host/);
     const missing = await run([path.join(dir, 'nope.md')]);
@@ -652,6 +652,17 @@ test('the engine and the command line use the list beside them when they are han
   assert.equal(p.notAsked, 'this host has not been read');
 });
 
+test('CLI: the summary counts a named file that cannot be read among the files it was given', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
+  try {
+    const f = path.join(dir, 'README.md');
+    fs.writeFileSync(f, 'words only\n');
+    const r = await run([f, path.join(dir, 'nope.md')]);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(r.stdout.trim().split(/\r?\n/).at(-1), '1 finding(s); 0 link(s) in 1 of 2 file(s), 0 fetched');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('CLI: a link that is not checked is one NOTE line per host, counted in the summary and in the count notice, and leaves the exit 0', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
   try {
@@ -662,7 +673,7 @@ test('CLI: a link that is not checked is one NOTE line per host, counted in the 
     assert.deepEqual(r.stdout.trim().split(/\r?\n/), ['::notice title=front-door-links-count::0 finding(s), 0 warning(s), 3 not checked',
       `NOTE not checked: closed.example: this check does not ask this host (2 link(s), the first at ${f}:2: https://closed.example/b.svg)`,
       `NOTE not checked: unread.example: this host has not been read (1 link(s), the first at ${f}:3: https://unread.example/)`,
-      '0 finding(s); 4 link(s) in 1 file(s), 1 fetched, 3 not checked']);
+      '0 finding(s); 4 link(s) in 1 of 1 file(s), 1 fetched, 3 not checked']);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -909,7 +920,7 @@ test('CLI: an image warning is a WARN line, counted in the summary, and leaves t
     const r = await run([img]);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.ok(r.stdout.split(/\r?\n/).includes(`WARN ${img}:1: ${base}/always-503: HTTP 503 (an image: its host's answer says nothing about this repository, so it does not fail the run)`), r.stdout);
-    assert.match(r.stdout, /^0 finding\(s\), 1 warning\(s\); 2 link\(s\) in 1 file\(s\), 2 fetched$/m);
+    assert.match(r.stdout, /^0 finding\(s\), 1 warning\(s\); 2 link\(s\) in 1 of 1 file\(s\), 2 fetched$/m);
     const link = path.join(dir, 'SECURITY.md');
     fs.writeFileSync(link, `[page](${base}/always-503)\n`);
     const l = await run([link]);
@@ -1080,7 +1091,7 @@ test('CLI: when fs.realpathSync.native throws, the check still runs: it prints i
     fs.writeFileSync(doc, `[m](${base}/missing)\n`);
     const r = await run([doc], { NODE_OPTIONS: '--import ' + pathToFileURL(preload).href });
     assert.equal(r.status, 1, r.stdout + r.stderr);
-    assert.match(r.stdout, /^1 finding\(s\); 1 link\(s\) in 1 file\(s\), 1 fetched$/m, r.stdout + r.stderr);
+    assert.match(r.stdout, /^1 finding\(s\); 1 link\(s\) in 1 of 1 file\(s\), 1 fetched$/m, r.stdout + r.stderr);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 test('CLI: run through a folder link (a junction on Windows, a directory symlink elsewhere) without the preserve flags, the check still runs and prints its summary -- pins the realpath half (finding 2, the auditor\'s g2)', async (t) => {
@@ -1092,7 +1103,7 @@ test('CLI: run through a folder link (a junction on Windows, a directory symlink
     fs.writeFileSync(doc, `[m](${base}/missing)\n`);
     const r = await runAt(path.join(link, 'front-door-links.mjs'), [doc]);
     assert.equal(r.status, 1, r.stdout + r.stderr);
-    assert.match(r.stdout, /^1 finding\(s\); 1 link\(s\) in 1 file\(s\), 1 fetched$/m, r.stdout + r.stderr);
+    assert.match(r.stdout, /^1 finding\(s\); 1 link\(s\) in 1 of 1 file\(s\), 1 fetched$/m, r.stdout + r.stderr);
   } finally { unlinkFolderLink(link); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 // The guard takes the shape six scripts here already carry
@@ -1140,7 +1151,7 @@ test('CLI run through a folder link WITH --preserve-symlinks-main still runs: bo
       child.on('close', (status) => resolve({ status, stdout, stderr }));
     });
     assert.equal(r.status, 1, r.stdout + r.stderr);
-    assert.match(r.stdout, /^1 finding\(s\); 1 link\(s\) in 1 file\(s\), 1 fetched$/m, r.stdout + r.stderr);
+    assert.match(r.stdout, /^1 finding\(s\); 1 link\(s\) in 1 of 1 file\(s\), 1 fetched$/m, r.stdout + r.stderr);
   } finally { unlinkFolderLink(link); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 // T-29sw-1 (CoalTipple's E1 at v1.8.16, a canon courier): apiRouteOf looked only at the hostname, so github.com:1/<owner>/<repo> got the same REST route as the
@@ -1178,7 +1189,7 @@ function faultEnv(dir, noFileId) {
   fs.writeFileSync(file, lines.join(nl) + nl);
   return { NODE_OPTIONS: '--import ' + pathToFileURL(file).href };
 }
-const SUMMARY = /^1 finding\(s\); 1 link\(s\) in 1 file\(s\), 1 fetched$/m;
+const SUMMARY = /^1 finding\(s\); 1 link\(s\) in 1 of 1 file\(s\), 1 fetched$/m;
 test('CLI run through a folder link under a realpath fault still runs: file identity is asked before the plain paths (i7)', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
   const link = path.join(dir, 'scripts-link');
@@ -1247,7 +1258,7 @@ test('CLI: a file that is not UTF-8 text is a finding that names it and why, nev
       assert.equal(r.status, 1, r.stdout + r.stderr);
       assert.ok(r.stdout.split(/\r?\n/).includes(`FAIL ${doc}: cannot be read (it is not UTF-8 text (${why}), so its links would not be seen: save it as UTF-8)`), r.stdout);
       assert.match(r.stdout, /^FAIL .*SECURITY\.md:1: .*HTTP 404$/m);
-      assert.match(r.stdout, /^2 finding\(s\); 1 link\(s\) in 1 file\(s\)/m);
+      assert.match(r.stdout, /^2 finding\(s\); 1 link\(s\) in 1 of 2 file\(s\)/m);
     }
     fs.writeFileSync(doc, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(text)]));
     assert.match((await run([doc])).stdout, /^FAIL .*README\.md:1: .*HTTP 404$/m, 'a UTF-8 mark is read past');

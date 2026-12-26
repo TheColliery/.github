@@ -132,7 +132,7 @@ async function main(argv) {
     for (const x of r.notChecked) { const k = `${x.what}: ${x.why}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(x); }
     for (const [what, list] of groups) console.log(`NOTE not checked: ${printable(what)} (${list.length} link(s), the first at ${printable(list[0].file)}:${list[0].line}: ${printable(list[0].url)})`);
     warned = r.warnings.length;
-    summary = `${r.links} link(s) in ${texts.length} file(s), ${r.fetched} fetched${r.skipped.length ? `, ${r.skipped.length} skipped by host` : ''}${r.notChecked.length ? `, ${r.notChecked.length} not checked` : ''}`;
+    summary = `${r.links} link(s) in ${texts.length} of ${files.length} file(s), ${r.fetched} fetched${r.skipped.length ? `, ${r.skipped.length} skipped by host` : ''}${r.notChecked.length ? `, ${r.notChecked.length} not checked` : ''}`;
   } catch (e) {
     console.log(`FAIL front-door-links: the engine could not run (${printable(e && e.message ? e.message : e)})`);
     fails++;

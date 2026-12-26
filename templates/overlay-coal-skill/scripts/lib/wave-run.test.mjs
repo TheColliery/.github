@@ -290,7 +290,7 @@ test('defaultRead maps the exit codes of the core: 0 BREATHE, 1 WAIT, 2 or a gar
   assert.equal((await defaultRead({ readerPath: stubReader('r2.mjs', 2), timeoutMs: t })({ running: 1 })).verdict, 'UNMEASURED');
   assert.equal((await defaultRead({ readerPath: stubReader('rg.mjs', 0, 'process.stdout.write("not json");'), timeoutMs: t })({ running: 1 })).verdict, 'UNMEASURED');
   assert.equal((await defaultRead({ readerPath: path.join(SANDBOX, 'no-such-reader.mjs'), timeoutMs: t })({ running: 1 })).verdict, 'UNMEASURED');
-  await assert.rejects(defaultRead({ readerPath: stubReader('r64.mjs', 64), timeoutMs: t })({ running: 1 }), /usage/);
+  await assert.rejects(defaultRead({ readerPath: stubReader('r64.mjs', 64), timeoutMs: t })({ running: 1 }), (e) => e.constructor.name === 'UsageError' && /usage/.test(e.message));
 });
 
 test('defaultRead passes the running count and the thresholds the room gives to the core as its own flags, and passes nothing it was not given', async () => {
@@ -442,6 +442,21 @@ test('the command line: --help prints usage and exits 0, a missing clock or an u
   const unknown = cli(['--nope']);
   assert.equal(unknown.status, 64);
   assert.match(unknown.stderr, /unknown argument/);
+});
+
+test('the command line: with its output closed before the first write, --help still exits 0, a green run 0 and a red run 1', async () => {
+  const closed = (which, args) => new Promise((resolve) => {
+    const c = spawn(process.execPath, [WAVE_RUN, ...args], { cwd: SANDBOX, env: sandboxEnv(), stdio: ['ignore', 'pipe', 'pipe'], timeout: 90000 });
+    let err = '';
+    c.stderr.on('data', (d) => { err += d; });
+    for (const s of which) c[s].destroy();
+    c.on('close', (code) => resolve([code, err.includes('EPIPE')]));
+  });
+  const clocks = ['--heap-mb', '512', '--file-timeout-ms', '20000', '--deadline-ms', '60000', '--serial', '--'];
+  assert.deepEqual(await closed(['stdout'], ['--help']), [0, false]);
+  assert.deepEqual(await closed(['stdout'], [...clocks, ...fx('pass')]), [0, false]);
+  assert.deepEqual(await closed(['stdout'], [...clocks, ...fx('exit0-before')]), [1, false]);
+  assert.deepEqual(await closed(['stderr'], ['--nope']), [64, false]);
 });
 
 // This test's line count includes a line added by design: a green run with a skipped test now prints that test's SKIPPED line before the one summary line.
@@ -652,6 +667,22 @@ test('the command line: a clock a timer cannot hold is a usage error that names 
     }
   }
   assert.equal(cli(['--heap-mb', '512', '--file-timeout-ms', '2147483647', '--deadline-ms', '2147483647', '--file-clock-ms', '2147483647', '--serial', '--', ...fx('pass')]).status, 0, 'the largest a timer holds');
+});
+
+test('the command line: a threshold the reader would refuse is a usage error before any file starts, and each end of its range runs', () => {
+  const clocks = ['--heap-mb', '512', '--file-timeout-ms', '20000', '--deadline-ms', '60000', '--serial'];
+  for (const [flag, value, says] of [['--cpu-max', '0', /cpuMax must be a whole percentage from 1 to 100 \(got 0\)/], ['--cpu-max', '101', /got 101/], ['--mem-min', '100', /memMin must be a whole percentage from 0 to 99 \(got 100\)/]]) {
+    const r = cli([...clocks, flag, value, '--', ...fx('pass')]);
+    assert.deepEqual([r.status, r.stdout], [64, ''], flag + ' ' + value + ': ' + r.stderr);
+    assert.match(r.stderr, says);
+  }
+  for (const [cpu, mem] of [['1', '0'], ['100', '99']]) assert.equal(cli([...clocks, '--cpu-max', cpu, '--mem-min', mem, '--', ...fx('pass')]).status, 0, cpu + ' ' + mem);
+  // the ranges are the reader's own: it takes each end and refuses the number past it
+  const reader = (...args) => spawnSync(process.execPath, [path.join(path.dirname(WAVE_RUN), 'machine-reading.mjs'), ...args], { encoding: 'utf8', timeout: 30000, env: sandboxEnv() }).status;
+  for (const [flag, ok, out] of [['--cpu-max', ['1', '100'], ['0', '101']], ['--mem-min', ['0', '99'], ['100']]]) {
+    for (const v of ok) assert.notEqual(reader(flag, v), 64, flag + ' ' + v);
+    for (const v of out) assert.equal(reader(flag, v), 64, flag + ' ' + v);
+  }
 });
 
 test('the command line: --file-clock-ms is accepted, shown in the usage, and kills a hang before the first test without stopping the run', () => {
