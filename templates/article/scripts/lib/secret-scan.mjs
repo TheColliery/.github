@@ -183,6 +183,9 @@ const GNUPG_HEAD = b`private` + b`-key`;
 // The first token of a GnuPG key: `private-key` or `protected-private-key`, bare in the advanced form and led by its length and a colon in the
 // canonical one (11 and 21), the form gpg-agent wrote before its extended key format and still reads.
 const GNUPG_OPEN = b`\((?:21:protected-|11:|protected-)?` + GNUPG_HEAD;
+// libgcrypt prints the advanced form over several lines, and the name ends its own: it is a key where the next line that is not blank opens a parenthesis (gnupgSplit).
+// LIMIT: that form is read in text, not in a file the gate reads as binary.
+const GNUPG_SPLIT = new RegExp(b`\((?:protected-)?` + GNUPG_HEAD + b`(?=[ \t]*\r?$)`);
 // A PKCS#12 store (.p12, .pfx) in base64 with no PEM armour (a dotenv line, a CI variable): the run opens with the base64 of a PFX's own first bytes,
 // the ones pkcs12-key-store reads in a file (RFC 7292: SEQUENCE, INTEGER 3, then an authSafe of PKCS #7 type data or signedData). Each of the two outer
 // lengths may take one byte, two to five, or be left open (BER), so the object id stands in any of base64's three alignments, 7 to 15 bytes in; the
@@ -670,12 +673,12 @@ function markerBodies(lines, found, raw) {
   let asked = 0;
   const marked = found.map((list) => list.filter((h) => MARKERS.has(h.pattern)).sort((a, b) => a.at - b.at));
   marked.forEach((list, i) => list.forEach((h, j) => {
-    const whole = /^\(\d/.test(h.value);
+    const whole = /^\(\d/.test(h.value), split = GNUPG_SPLIT.test(h.value); // a key printed over several lines goes on while its lines open or close a parenthesis, or read as a body
     const first = raw[i].slice(h.at + h.value.length, list[j + 1]?.at);
     const below = (k) => { asked = Math.max(asked, i + 1 + k); return j === list.length - 1 && !marked[i + 1 + k]?.length ? raw[i + 1 + k] : undefined; };
     let body = first;
-    if (whole) for (let k = 0, line; (line = below(k)) !== undefined; k++) body += '\n' + line;
-    body = whole ? body.trimEnd() : bodyUnder(first, below).join('\n');
+    if (whole || split) for (let k = 0, line; (line = below(k)) !== undefined && (whole || /^\s*[()]/.test(line) || bodyRuns(line, true)); k++) body += '\n' + line;
+    body = whole || split ? body.trimEnd() : bodyUnder(first, below).join('\n');
     if (body) h.value += `\n${body}`;
   }));
   return asked;
@@ -809,9 +812,20 @@ function jwkMembers(lines, found) {
     if (kept.length < list.length) found[i] = kept;
   });
 }
+// A GnuPG key whose name ends its line (GNUPG_SPLIT): a hit where the next line that is not blank opens a parenthesis.
+function gnupgSplit(lines, found) {
+  lines.forEach((l, i) => {
+    const m = l.includes('-key') && GNUPG_SPLIT.exec(l);
+    if (!m) return;
+    let k = i + 1;
+    while (k < lines.length && !lines[k].trim()) k++;
+    if (/^\s*\(/.test(lines[k] ?? '')) found[i].push({ pattern: 'gnupg-private-key', value: m[0], at: m.index });
+  });
+}
 function readTogether(lines, raw = lines, generic = true) {
   // with the generic rule left out, a line that holds no pattern's literal has nothing to match: most of a binary's lines
   const found = lines.map((l) => (generic || !SPELL_GATE || SPELL_GATE.test(l) ? matchLine(l, generic) : []));
+  gnupgSplit(lines, found);
   markerBodies(lines, found, raw);
   jwkMembers(lines, found);
   return found;
@@ -1595,8 +1609,9 @@ function derKind(b, whole) {
   return oid && ENCRYPTED_PKCS8_OIDS.some((o) => startsWith(b, oid.at, o)) ? 'der-private-key' : null;
 }
 // RFC 9580 section 9.1: RSA (1, 2, 3), Elgamal (16), DSA (17), ECDH (18), ECDSA (19), the retired Elgamal sign-or-encrypt (20), EdDSALegacy (22),
-// X25519 (25), X448 (26), Ed25519 (27), Ed448 (28).
-const PGP_KEY_ALGORITHMS = new Set([1, 2, 3, 16, 17, 18, 19, 20, 22, 25, 26, 27, 28]);
+// X25519 (25), X448 (26), Ed25519 (27), Ed448 (28). RFC 9980 section 2.1 adds the post-quantum ones: ML-DSA with EdDSA (30, 31), SLH-DSA (32 to 34) and
+// ML-KEM with ECDH (35, 36). Both tables read 2026-12-26.
+const PGP_KEY_ALGORITHMS = new Set([1, 2, 3, 16, 17, 18, 19, 20, 22, 25, 26, 27, 28, 30, 31, 32, 33, 34, 35, 36]);
 // whole: as for derKind, the packet must fit inside the file.
 function pgpKind(b, whole) {
   const h = b[0];
@@ -1617,10 +1632,11 @@ function pgpKind(b, whole) {
   } else return null;
   if ((tag !== 5 && tag !== 7) || len < 12 || (whole && body + len > b.length)) return null;
   if (b[body] < 3 || b[body] > 6) return null;
-  // the public-key algorithm id follows the version and a 4-byte time (and, in version 3, a 2-byte validity): an id RFC 9580's table names, or the
-  // bytes end first (a first-bytes read). Any other byte is not a key packet: a msgpack array of five reads as the old header of tag 5.
+  // the public-key algorithm id follows the version and a 4-byte time (and, in version 3, a 2-byte validity): an id the two tables name, or the bytes
+  // end first (a first-bytes read). A key of any other id (a private or experimental one, one registered later) is told by its time, when that lies before 2038 (its first
+  // bit is 0). What is left is not told: a msgpack array of five reads as the old header of tag 5, and the text or the long number in it sets that bit.
   const alg = body + (b[body] === 3 ? 7 : 5);
-  return alg >= b.length || PGP_KEY_ALGORITHMS.has(b[alg]) ? 'pgp-private-key' : null;
+  return alg >= b.length || PGP_KEY_ALGORITHMS.has(b[alg]) || b[body + 1] < 0x80 ? 'pgp-private-key' : null;
 }
 // A Java key store (JKS or JCEKS) whose every entry is a trusted certificate (tag 2) holds nothing secret: a truststore. The walk follows
 // sun.security.provider.JavaKeyStore's layout (count; per entry a tag, an alias, a date and, for tag 2, a certificate type (version 2) and its
@@ -1683,10 +1699,11 @@ export function scanPatch(patch, opts = {}) {
   const key = (h) => `${h.commit} ${h.file} ${h.pattern} ${h.fp}`;
   const seen = new Set(hits.map(key));
   // A JWK member is judged by its object, and a hunk holds only the lines that changed: a "k" that is replaced alone stands without its "kty". So a hunk that
-  // adds a member's name is read in the whole committed file too, and takes that file's hits on the hunk's own lines, with the tree's fingerprint.
+  // adds a member's name is read in the whole committed file too, and takes that file's hits on the hunk's own lines, with the tree's fingerprint. So is one that adds a
+  // GnuPG key's name alone on its line: the parenthesis under it can be a line the commit left unchanged.
   if (typeof opts.treeHits === 'function') for (const { commit, file, from, to } of named) for (const t of opts.treeHits(commit, file)) {
     const h = { commit, file, line: t.line, pattern: t.pattern, fp: t.fp };
-    if (t.pattern === 'jwk-private-key' && t.line >= from && t.line < to && !seen.has(key(h))) { seen.add(key(h)); hits.push(h); }
+    if ((t.pattern === 'jwk-private-key' || t.pattern === 'gnupg-private-key') && t.line >= from && t.line < to && !seen.has(key(h))) { seen.add(key(h)); hits.push(h); }
   }
   for (const h of wide) if (!seen.has(key(h))) { seen.add(key(h)); hits.push(h); }
   return hits;
@@ -1746,7 +1763,7 @@ function scanPatchText(patch, opts, nulDrop, named) {
   let commit = '', file = null, start = 0, inHeader = false, run = [];
   const flush = () => {
     if (run.length) for (const h of readText(run, file, nulDrop)) hits.push({ commit, file, line: start + h.i, pattern: h.pattern, value: h.value });
-    if (run.some((l) => JWK_NAME.test(l))) named.push({ commit, file, from: start, to: start + run.length });
+    if (run.some((l) => JWK_NAME.test(l) || GNUPG_SPLIT.test(l))) named.push({ commit, file, from: start, to: start + run.length });
     run = [];
   };
   for (const raw of patch.split('\n')) {
