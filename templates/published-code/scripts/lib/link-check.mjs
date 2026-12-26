@@ -70,7 +70,7 @@ function destination(line, i) {
   }
   return { to: line.slice(i, e), end: e };
 }
-// the rest of a link whose ( is at i, or null: { to, title, end } with `title` past the destination and `end` past its ), or past the destination when the title may end on another line
+// the rest of a link whose ( is at i, or null: { to, title, end, whole } with `title` past the destination and `end` past its ), or past the destination when the title may end on another line; `whole` is true where its ) is on this line
 function linkAt(line, i) {
   let e = i + 1;
   while (isBlank(line[e])) e++;
@@ -84,7 +84,7 @@ function linkAt(line, i) {
     e = TITLE.lastIndex;
     while (isBlank(line[e])) e++;
   }
-  return e >= line.length ? { to: d.to, title: d.end, end: e } : line[e] === ')' ? { to: d.to, title: d.end, end: e + 1 } : null;
+  return e >= line.length ? { to: d.to, title: d.end, end: e } : line[e] === ')' ? { to: d.to, title: d.end, end: e + 1, whole: true } : null;
 }
 // the lines whose headings and ids count: proseLines without its indented blocks (a sample in a list item makes no anchor), which begin after an empty line or another such block (inside a paragraph the same line is text)
 function textLines(text) {
@@ -120,6 +120,8 @@ export function links(text) {
   let open = [], off = 0, last = 0; // brackets still open, true for a picture's: a link's text may begin on a line above, in one paragraph. It holds no other link, so the first `off` of them begin none
   for (const { line, n } of proseLines(text)) { // every line that may be text: a link is never lost to a sample
     const add = (to) => out.push({ to: entities(unescape(to)), line: n });
+    if (n !== last + 1 || !line.trim() || /^(?: {0,4}>)* *(?:#{1,6}[ \t]|[-+*][ \t]|\d{1,9}[.)][ \t])/.test(line)) { open = []; off = 0; }
+    last = n;
     const def = /^(?: {0,4}>)* {0,4}\[(?!\^)(?:[^\]\\]|\\.)+\]:[ \t]*/.exec(line);
     if (def && def[0].length < line.length) {
       const d = destination(line, def[0].length);
@@ -128,8 +130,6 @@ export function links(text) {
       TITLE.lastIndex = 0;
       if (TITLE.test(rest) && TITLE.lastIndex === rest.length) continue; // a whole definition: its title is no link
     }
-    if (n !== last + 1 || !line.trim() || /^(?: {0,4}>)* *(?:#{1,6}[ \t]|[-+*][ \t]|\d{1,9}[.)][ \t])/.test(line)) { open = []; off = 0; }
-    last = n;
     let html = '', from = 0; // html: the line without the links' titles
     for (let p = 0; p < line.length; p++) {
       if (line[p] === '\\') p++;
@@ -142,7 +142,7 @@ export function links(text) {
         const l = linkAt(line, p + 1);
         if (!l) continue;
         add(l.to);
-        if (!picture) off = open.length;
+        if (!picture && l.whole) off = open.length; // one that may end on another line switches nothing off: better one address too many than one unread
         html += line.slice(from, l.title);
         from = l.end;
         p = l.end - 1;

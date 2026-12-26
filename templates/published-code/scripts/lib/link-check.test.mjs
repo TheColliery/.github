@@ -70,6 +70,8 @@ test('a destination is read as CommonMark reads it, in each shape a link has', (
     assert.deepEqual(to(`[a${nl}\\\\![b](x)${nl}](y) [a${nl}\\![b](x)${nl}](y)`), ['x', 'y', 'x']);
     assert.deepEqual(to(`[a${nl}[b [c](x) d](y) [e](z)${nl}](w) [f](v)`), ['x', 'z', 'v']);
   }
+  for (const inner of ['', 'z', 'z(z)', 'z (t)']) assert.deepEqual(to(`[a [b](${inner}\nc](x)`), [inner.split(' ')[0], 'x']); // the inner one is no link, so the outer one is
+  assert.deepEqual(to('[a\n[b]: x "t"\nc](y)'), ['x', 'y']); // a definition's shape does not end a paragraph
   for (const t of ['[a\n\nb](x)', '[a\n# b](x)', '[a\n- b](x)', '[a\n1. b](x)', '[a\n```\n```\nb](x)']) assert.deepEqual(links(t), [], t);
 });
 
