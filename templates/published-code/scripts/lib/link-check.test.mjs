@@ -62,6 +62,12 @@ test('a destination is read as CommonMark reads it, in each shape a link has', (
   assert.deepEqual(to('[a](x\u{a0}"t")'), ['x\u{a0}"t"'], 'a no-break space ends no destination');
   // a link's text may begin on a line above, in one paragraph only
   assert.deepEqual(links('see [the\nlong\nname](x) y](z)'), [{ to: 'x', line: 3 }]);
+  // a link holds no other link: the outer brackets are text, on one line or on three; a picture in a link stays, and so does a link in a picture's text
+  for (const nl of ['', '\n']) {
+    assert.deepEqual(to(`[a${nl}[b](x)${nl}](y)`), ['x']);
+    assert.deepEqual(to(`[a${nl}![b](x)${nl}](y)`), ['x', 'y']);
+    assert.deepEqual(to(`![a${nl}[b](x)${nl}](y)`), ['x', 'y']);
+  }
   for (const t of ['[a\n\nb](x)', '[a\n# b](x)', '[a\n- b](x)', '[a\n1. b](x)', '[a\n```\n```\nb](x)']) assert.deepEqual(links(t), [], t);
 });
 
@@ -83,6 +89,7 @@ test('an anchor is made as GitHub makes it', () => {
     ['# \u{130}stanbul \u{ff10}\u{ff21} \u{2163} x\u{b2}\n# 日本語・カタカナー\n# हिन्दी शीर्षक', ['i\u{307}stanbul-\u{ff10}\u{ff41}-\u{2173}-x', '日本語カタカナー', 'हिन्दी-शीर्षक']],
     ['# x <!-- c --> y\n# dir/\\<Tool\\>/ here\n# run (<main / lens models>)\n# a <br/> b <img alt="x>y" src=z>', ['x--y', 'dirtool-here', 'run-main--lens-models', 'a--b-']],
     ['# [`A1`](https://e.example/a.md#A1) and `a_b` _`c`_ `<b>` \\`', ['a1-and-a_b-c-b-']],
+    ['# <i title="`">x</i> `y`\n# `<b>` <b title=\'`\'>`c`</b> \\`d', ['x-y', 'b-c-d']],
     ['# Title\r\n\r\nUnder\r\n---\r\n', ['title', 'under']],
   ]) assert.deepEqual([...anchors(text)], want, text);
 });

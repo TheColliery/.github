@@ -35,8 +35,9 @@ const SELF = startOf(import.meta.url);
 const USAGE = 'usage: ' + SELF + ' [--skip=<folder>]... [<file.md> ...] | -h\n  checks that every link inside the repository leads to a tracked file or folder, and to the heading it names\n'
   + '  no file named: every tracked markdown file\n  example: ' + SELF + ' --skip=plugin\n  exit 0 every link leads somewhere · 1 a finding, or nothing to read · 64 usage error';
 const HEADING_MAX = 1000; // the patterns that render a heading read it more than once
-// raw HTML in a heading, as CommonMark reads it: a comment, a closing tag, or an opening one whose attributes are well formed. `<main / lens>` is none of these, and GitHub keeps its letters
-const HTML = /<!--[^]*?-->|<\/[a-z][a-z0-9-]*\s*>|<[a-z][a-z0-9-]*(?:\s+[a-z_:][\w.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/gi;
+// what binds before a link or an emphasis in a heading, the first in the line first, as CommonMark reads it: an escaped character, a code span, an address in angle brackets, and raw HTML (a comment, a closing tag, or an
+// opening one whose attributes are well formed: `<main / lens>` is none, and GitHub keeps its letters)
+const BINDS = /\\([^])|(`+)([^]*?[^`])\2(?!`)|<(https?:[^>\s]+)>|<!--[^]*?-->|<\/[a-z][a-z0-9-]*\s*>|<[a-z][a-z0-9-]*(?:\s+[a-z_:][\w.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/gi;
 const PARENS_MAX = 32; // as in cmark; it also bounds what a line of open parentheses costs
 const LEAVES = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 const PUNCT = '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~';
@@ -116,7 +117,7 @@ function attributes(line, names) {
 /** The destinations of a markdown text, as written but for escapes and entities: [{ to, line }]. */
 export function links(text) {
   const out = [];
-  let open = 0, last = 0; // brackets still open: a link's text may begin on a line above, in one paragraph
+  let open = [], last = 0; // brackets still open, each 'link', 'image' or 'off': a link's text may begin on a line above, in one paragraph, and holds no other link
   for (const { line, n } of proseLines(text)) { // every line that may be text: a link is never lost to a sample
     const add = (to) => out.push({ to: entities(unescape(to)), line: n });
     const def = /^(?: {0,4}>)* {0,4}\[(?!\^)(?:[^\]\\]|\\.)+\]:[ \t]*/.exec(line);
@@ -127,18 +128,19 @@ export function links(text) {
       TITLE.lastIndex = 0;
       if (TITLE.test(rest) && TITLE.lastIndex === rest.length) continue; // a whole definition: its title is no link
     }
-    if (n !== last + 1 || !line.trim() || /^(?: {0,4}>)* *(?:#{1,6}[ \t]|[-+*][ \t]|\d{1,9}[.)][ \t])/.test(line)) open = 0;
+    if (n !== last + 1 || !line.trim() || /^(?: {0,4}>)* *(?:#{1,6}[ \t]|[-+*][ \t]|\d{1,9}[.)][ \t])/.test(line)) open = [];
     last = n;
     let html = '', from = 0; // html: the line without the links' titles
     for (let p = 0; p < line.length; p++) {
       if (line[p] === '\\') p++;
-      else if (line[p] === '[') open++;
-      else if (line[p] === ']' && open > 0) {
-        open--;
-        if (line[p + 1] !== '(') continue;
+      else if (line[p] === '[') open.push(line[p - 1] === '!' && line[p - 2] !== '\\' ? 'image' : 'link');
+      else if (line[p] === ']' && open.length) {
+        const kind = open.pop();
+        if (line[p + 1] !== '(' || kind === 'off') continue;
         const l = linkAt(line, p + 1);
         if (!l) continue;
         add(l.to);
+        if (kind === 'link') open = open.map((o) => (o === 'link' ? 'off' : o));
         html += line.slice(from, l.title);
         from = l.end;
         p = l.end - 1;
@@ -165,15 +167,16 @@ function unlinked(s) {
   return s;
 }
 
-// a heading's source as the text GitHub shows for it; a code span binds before all else and keeps its text as it is, so one private character stands for it, in a link's text too
+// a heading's source as the text GitHub shows for it. A code span keeps its text as it is, so one private character stands for it, in a link's text too; an escaped _ or * is a character, not the mark of an
+// emphasis, so it steps aside while the marks are taken out; an escaped < opens no tag, and an anchor has none
 const HELD = 0xf0000;
 function rendered(source) {
   const spans = [];
-  const s = source.replace(/(`+)([^]*?[^`])\1(?!`)/g, (all, marks, text) => String.fromCodePoint(HELD + spans.push(text) - 1));
-  // an escaped _ or * is a character, not the mark of an emphasis: it steps aside while the marks are taken out; an escaped < opens no tag, and an anchor has none
-  let t = unlinked(s.replace(/<(https?:[^>\s]+)>/gi, '$1')).replace(/\\([^])/g, (all, c) => ({ _: '\u{1}', '*': '\u{2}', '<': '' })[c] ?? all);
-  for (let was; was !== t;) { was = t; t = t.replace(HTML, ''); }
-  t = unescape(t).replace(/(^|[^\p{L}\p{N}_])(_+)(?=\S)([^]*?\S)\2(?![\p{L}\p{N}_])/gu, '$1$3');
+  const s = source.replace(BINDS, (all, escaped, marks, code, address) => {
+    if (escaped) return { _: '\u{1}', '*': '\u{2}', '<': '' }[escaped] ?? all;
+    return code ? String.fromCodePoint(HELD + spans.push(code) - 1) : address ?? '';
+  });
+  const t = unescape(unlinked(s)).replace(/(^|[^\p{L}\p{N}_])(_+)(?=\S)([^]*?\S)\2(?![\p{L}\p{N}_])/gu, '$1$3');
   return entities(t.replaceAll('\u{1}', '_').replaceAll('\u{2}', '*')).replace(/[\u{f0000}-\u{f03ff}]/gu, (c) => spans[c.codePointAt(0) - HELD] ?? '');
 }
 const slug = (s) => [...rendered(s)].map((c) => c.toLowerCase()).join('').replace(/[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control} -]/gu, '').replaceAll(' ', '-');
