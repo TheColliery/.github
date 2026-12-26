@@ -9,11 +9,11 @@
 // A FINDING: a target that is not there, that lies outside the repository, or that git does not track (a clone does not have it; a name that differs in case only is one of these) · an anchor
 // that is no heading and no `id` or `name` of its markdown target · a file that cannot be read, or is not UTF-8 text. It is a finding by name, never a file with no links.
 // ANCHORS are compared as GitHub makes them: the heading's rendered text in lower case, every character but letters, marks, digits, connectors, spaces and hyphens dropped, each space a
-// hyphen, and a repeated one numbered.
+// hyphen, and a repeated one numbered. A picture's words are no part of it.
 // NOT SEEN: a character written by a name other than amp, lt, gt, quot, apos and nbsp (`&eacute;`; its number is read); a destination on another line than its `](`, or one that nests more
 // than PARENS_MAX parentheses; a link whose text runs into a line that begins with a list's number other than 1; a reference that has no definition; an anchor into a folder or into a file that is not markdown; a heading inside a list item, or an
 // underlined one of more than one line; that an attribute's value began on the line before (the rest of it is read as if it stood alone);
-// an attribute's value without quotes on a later line of its tag, so an `href` or `src` there is not asked; that an `id` or `name` stands in a link's title (it counts as an anchor, so a link to it passes); an emoji name between colons in a heading. A heading longer than HEADING_MAX characters gets no anchor, and a finding on an
+// an attribute's value without quotes on a later line of its tag, so an `href` or `src` there is not asked; that an `id` or `name` stands in a link's title (it counts as an anchor, so a link to it passes); an emoji name between colons in a heading, or an underscore of an emphasis that touches a link, a picture or an address there, or a link in a link there. A heading longer than HEADING_MAX characters gets no anchor, and a finding on an
 // anchor of its file names it.
 // Where there is no git, or no repository, only the presence of the target is asked, and a line says so. A git that fails in another way ends the run.
 //
@@ -35,9 +35,9 @@ const SELF = startOf(import.meta.url);
 const USAGE = 'usage: ' + SELF + ' [--skip=<folder>]... [<file.md> ...] | -h\n  checks that every link inside the repository leads to a tracked file or folder, and to the heading it names\n'
   + '  no file named: every tracked markdown file\n  example: ' + SELF + ' --skip=plugin\n  exit 0 every link leads somewhere · 1 a finding, or nothing to read · 64 usage error';
 const HEADING_MAX = 1000; // the patterns that render a heading read it more than once
-// what binds before a link or an emphasis in a heading, the first in the line first, as CommonMark reads it: an escaped character, a code span, an address in angle brackets, and raw HTML (a comment, a closing tag, or an
+// what binds before a link or an emphasis in a heading, the first in the line first, as CommonMark reads it: an escaped character, a code span (a run of backticks that closes none is text), an address in angle brackets, and raw HTML (a comment, a closing tag, or an
 // opening one whose attributes are well formed: `<main / lens>` is none, and GitHub keeps its letters)
-const BINDS = /\\([^])|(`+)([^]*?[^`])\2(?!`)|<(https?:[^>\s]+)>|<!--[^]*?-->|<\/[a-z][a-z0-9-]*\s*>|<[a-z][a-z0-9-]*(?:\s+[a-z_:][\w.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/gi;
+const BINDS = /\\([^])|(`+)(?!`)([^]*?[^`])\2(?!`)|`+|<(https?:[^>\s]+)>|<!--[^]*?-->|<\/[a-z][a-z0-9-]*\s*>|<[a-z][a-z0-9-]*(?:\s+[a-z_:][\w.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/gi;
 const PARENS_MAX = 32; // as in cmark; it also bounds what a line of open parentheses costs
 const LEAVES = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 const PUNCT = '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~';
@@ -153,16 +153,17 @@ export function links(text) {
   return out;
 }
 
-// each link and picture as its text, the inner one first
+// each link as its text, the inner one first; a picture gives none, GitHub's anchor leaves its words out
 function unlinked(s) {
   for (let was; was !== s;) {
     was = s;
     let out = '', last = 0;
-    for (const m of was.matchAll(/!?\[([^[\]]*)\]/g)) {
+    for (const m of was.matchAll(/(?:(?<!\\)!)?(?<!\\)\[((?:[^[\]\\]|\\[^])*)\]/g)) {
       const i = m.index + m[0].length;
       if (m.index < last) continue;
-      const end = was[i] === '(' ? linkAt(was, i)?.end : was[i] === '[' ? was.indexOf(']', i) + 1 : 0;
-      if (end) { out += was.slice(last, m.index) + m[1]; last = end; }
+      const l = was[i] === '(' ? linkAt(was, i) : null;
+      const end = l?.whole ? l.end : was[i] === '[' ? was.indexOf(']', i) + 1 : 0;
+      if (end) { out += was.slice(last, m.index) + (m[0][0] === '!' ? '' : m[1]); last = end; }
     }
     s = out + was.slice(last);
   }
@@ -170,16 +171,16 @@ function unlinked(s) {
 }
 
 // a heading's source as the text GitHub shows for it. A code span keeps its text as it is, so one private character stands for it, in a link's text too; an escaped _ or * is a character, not the mark of an
-// emphasis, so it steps aside while the marks are taken out; an escaped < opens no tag, and an anchor has none
+// emphasis, so it steps aside while the marks are taken out; an escaped < opens no tag, and it stands in its place until the links are taken out
 const HELD = 0xf0000;
 function rendered(source) {
   const spans = [];
   const s = source.replace(BINDS, (all, escaped, marks, code, address) => {
-    if (escaped) return { _: '\u{1}', '*': '\u{2}', '<': '' }[escaped] ?? all;
-    return code ? String.fromCodePoint(HELD + spans.push(code) - 1) : address ?? '';
+    if (escaped) return { _: '\u{1}', '*': '\u{2}', '<': '\u{3}' }[escaped] ?? all;
+    return code ? String.fromCodePoint(HELD + spans.push(code) - 1) : address ?? (all[0] === '`' ? all : '');
   });
-  const t = unescape(unlinked(s)).replace(/(^|[^\p{L}\p{N}_])(_+)(?=\S)([^]*?\S)\2(?![\p{L}\p{N}_])/gu, '$1$3');
-  return entities(t.replaceAll('\u{1}', '_').replaceAll('\u{2}', '*')).replace(/[\u{f0000}-\u{f03ff}]/gu, (c) => spans[c.codePointAt(0) - HELD] ?? '');
+  const t = unescape(unlinked(s)).replace(/(^|[^\p{L}\p{M}\p{N}_])(_+)(?=\S)([^]*?\S)\2(?![\p{L}\p{N}_])/gu, '$1$3');
+  return entities(t.replaceAll('\u{1}', '_').replaceAll('\u{2}', '*').replaceAll('\u{3}', '<')).replace(/[\u{f0000}-\u{f03ff}]/gu, (c) => spans[c.codePointAt(0) - HELD] ?? '');
 }
 const slug = (s) => [...rendered(s)].map((c) => c.toLowerCase()).join('').replace(/[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control} -]/gu, '').replaceAll(' ', '-');
 

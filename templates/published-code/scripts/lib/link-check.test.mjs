@@ -80,12 +80,12 @@ test('an anchor is made as GitHub makes it', () => {
     ['# Hello, World!\n## Hello, World!\n### Hello World 1', ['hello-world', 'hello-world-1', 'hello-world-1-1']],
     ['# A — B & C\n# \u{1F50C} Plug', ['a--b--c', '-plug']],
     ['# `rot-canary` pilot ##\n# a_b_c and _d_ and **e** and \\_f\\_', ['rot-canary-pilot', 'a_b_c-and-d-and-e-and-_f_']],
-    ['# [text](x.md) and ![alt](y.png) and [r][s] and <b>bold</b> &amp; <https://e.example>', ['text-and-alt-and-r-and-bold--httpseexample']],
+    ['# [text](x.md) and ![alt](y.png) and [r][s] and <b>bold</b> &amp; <https://e.example>', ['text-and--and-r-and-bold--httpseexample']],
     ['# การใช้งาน เบื้องต้น\n# \u{3a3}\u{3a3}', ['การใช้งาน-เบื้องต้น', '\u{3c3}\u{3c3}']],
     ['Under\n===\n\nAlso *under*\n---\n\ntwo\nlines\n---', ['under', 'also-under']],
     ['> ## Quoted\n   # three spaces\n#not a heading\n####### seven', ['quoted', 'three-spaces']],
     ['```\n# code\n```\n<a id="Mine"></a> <a name=\'old\'></a>', ['Mine', 'old']],
-    ['# [API](docs/a(b).md "t") and [![alt](y.png)](z.md)', ['api-and-alt']],
+    ['# [API](docs/a(b).md "t") and [![alt](y.png)](z.md)', ['api-and-']],
     ['<a id="p&#97;rt"></a> <a name=bare></a>\n\n    <a id="no"></a>', ['part', 'bare']],
     ['#', ['']],
     // read at GitHub's own renderer (POST /markdown, 2026-12-27): letters of any script stay, and one spelling in two forms makes two anchors
@@ -94,6 +94,10 @@ test('an anchor is made as GitHub makes it', () => {
     ['# x <!-- c --> y\n# dir/\\<Tool\\>/ here\n# run (<main / lens models>)\n# a <br/> b <img alt="x>y" src=z>', ['x--y', 'dirtool-here', 'run-main--lens-models', 'a--b-']],
     ['# [`A1`](https://e.example/a.md#A1) and `a_b` _`c`_ `<b>` \\`', ['a1-and-a_b-c-b-']],
     ['# <i title="`">x</i> `y`\n# `<b>` <b title=\'`\'>`c`</b> \\`d', ['x-y', 'b-c-d']],
+    ['# [x]\\<(y)\n# a\\<b> \\<c', ['xy', 'ab-c']],
+    ['# ``d_e`_o_`.B c', ['d_e_o_b-c']],
+    ['# ![logo](l.png) Name\n# [![i](l.png) a](b.md) \\![c](d.md)', ['-name', '-a-c']],
+    ['# \\[a](b) [c\\]d](e.md)\n# e\u{301}_f_ _g_', ['ab-cd', 'e\u{301}_f_-g']],
     ['# Title\r\n\r\nUnder\r\n---\r\n', ['title', 'under']],
   ]) assert.deepEqual([...anchors(text)], want, text);
 });
