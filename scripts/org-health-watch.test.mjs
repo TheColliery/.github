@@ -618,9 +618,9 @@ test('28f items 2 and 3: the copy at the run\'s commit decides: a room re-copied
   assert.equal(frontDoorRoom({ ...base, annotations: [WARN()], copyHoldsCount: true }).state, 'unreadable', 'warnings without a count from a copy that prints one: unreadable');
 });
 
-test('28f item 2: the header counts the rooms that carry the template\'s current checker, a count and never a verdict -- RED before 28f', () => {
+test('28f item 2: the header counts the rooms that carry the template\'s current front-door-links.mjs and says that its library is not compared, a count and never a verdict -- RED before 28f', () => {
   const s = frontDoorSection([frontDoorRoom({ repo: 'CoalFace', workflowState: 'active', run: fdRun(), annotations: [NOTE(), WARN(), WARN()], copyHoldsCount: true, now: FD_NOW })], [], ['CoalFace']);
-  assert.match(s.text, /- 1 room\(s\) carry the template's current checker: CoalFace/);
+  assert.match(s.text, /- 1 room\(s\) carry the template's current `front-door-links\.mjs` \(its library is not compared\): CoalFace/);
 });
 
 test('28f item 5 (LOW 5): a workflow disabled for inactivity is reported once, by the watcher\'s first class; the other states stay this section\'s findings -- RED before 28f', () => {
@@ -760,9 +760,9 @@ test('pin x27: main counts a room as carrying the template\'s checker only when 
   const same = { ...FD_STATE(), '/repos/TheColliery/CoalFace/contents/scripts/front-door-links.mjs': { sha: gitBlobOf(fs.readFileSync(template)), encoding: 'base64', content: Buffer.from("console.log('::notice title=front-door-links-count::')").toString('base64') } };
   let r = runCli(same);
   assert.equal(r.res.status, 0, r.res.stdout + r.res.stderr);
-  assert.match(r.report, /1 room\(s\) carry the template's current checker: CoalFace/);
+  assert.match(r.report, /1 room\(s\) carry the template's current `front-door-links\.mjs` \(its library is not compared\): CoalFace/);
   r = runCli(FD_STATE());
-  assert.doesNotMatch(r.report, /carry the template's current checker/);
+  assert.doesNotMatch(r.report, /carry the template's current/);
 });
 
 test('pin x29: main reads the annotations of the job NAMED front-door-links, never the first job of the run -- 28g', () => {
