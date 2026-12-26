@@ -2702,6 +2702,25 @@ test('a fingerprint follows a value\'s own bytes where they are not UTF-8, in th
   assert.strictEqual(scanLib.scanBytes(Buffer.concat([Buffer.from('(11:private' + '-key('), noise, Buffer.from(')')]), 'k').find((h) => h.pattern === 'gnupg-private-key').fp, fp);
 });
 
+test('a GnuPG key printed over several lines is told, in a text, in wide text and at a push, and a sentence that ends on the name is not', () => {
+  const n = (c) => c.repeat(64), key = (body, eol = '\n', name = '(private' + '-key') => [name + ' ', ' (rsa ', '  (n #' + body + '#)', '  (e #010001#)', '  )', ' )', ''].join(eol);
+  const told = (text) => scanLib.scanBytes(Buffer.isBuffer(text) ? text : Buffer.from(text), 'k').filter((h) => h.pattern === 'gnupg-private-key');
+  for (const [what, text] of [['as printed', key(n('AB'))], ['with a CRLF line end', key(n('AB'), '\r\n')], ['protected', key(n('AB'), '\n', '(protected' + '-private-key')], ['a blank line under the name', ((k) => k.slice(0, k.indexOf('\n')) + '\n' + k.slice(k.indexOf('\n')))(key(n('AB')))],
+    ['in UTF-16 with a mark', Buffer.from('\ufeff' + key(n('AB')), 'utf16le')]]) assert.deepStrictEqual(told(text).map((h) => h.line), [1], what);
+  for (const text of ['the store keeps its key (private' + '-key\nand its public part) in one file\n', key(n('AB'), '\n', '(public' + '-key'), key(n('AB'), '\n', '(shadowed' + '-private-key'), '(private' + '-key\n']) assert.deepStrictEqual(told(text), [], text.slice(0, 40));
+  // the fingerprint is the key's: another body has another, and what follows the key has no part in it
+  const fp = (text) => told(text)[0].fp;
+  assert.notStrictEqual(fp(key(n('AB'))), fp(key(n('CD'))));
+  assert.strictEqual(fp(key(n('AB'))), fp(key(n('AB')) + 'and some words after it\n'));
+  // at a push: the whole key added, and its first line put above lines the commit left unchanged
+  inTemp((root) => {
+    const d = repoIn(root, 'w'), whole = key(n('AB')), rest = whole.slice(whole.indexOf('\n') + 1);
+    const base = commitIn(d, { 'b.txt': rest }, 'base'), top = commitIn(d, { 'a.txt': whole, 'b.txt': whole }, 'keys');
+    const hits = scanPushed(refLine(top, base), gitBytesAt(d)).hits.filter((h) => h.pattern === 'gnupg-private-key');
+    assert.deepStrictEqual(hits.map((h) => [h.file, h.line, h.fp]).sort(), ['a.txt', 'b.txt'].map((f) => [f, 1, scanLib.scanBytes(Buffer.from(whole), f).find((h) => h.pattern === 'gnupg-private-key').fp]));
+  });
+});
+
 test('a header pushed above a body the commit left unchanged is named as the tree names it', () => {
   const D = '-'.repeat(5), head = D + 'BEGIN ' + 'PRIVATE KEY' + D, end = D + 'END ' + 'PRIVATE KEY' + D;
   const [b1, b2] = [pickFrom(B62_ALPHA, 64), pickFrom(B62_ALPHA, 64)];
@@ -3297,6 +3316,24 @@ test('a private key kept in a binary container is found from the file\'s own str
   const a = scanLib.keyContainerHits(pkcs1, 'k')[0].fp;
   assert.strictEqual(scanLib.keyContainerHits(Buffer.from(pkcs1), 'k')[0].fp, a);
   assert.notStrictEqual(scanLib.keyContainerHits(pkcs1, 'other')[0].fp, a);
+});
+
+test('an OpenPGP secret key packet is told whatever its algorithm number, in every key version and both header forms, as a key and as a subkey', () => {
+  const packet = (tag, old, version, alg, time = [0x66, 1, 2, 3]) => {
+    const body = [version, ...time, ...(version === 3 ? [0, 0] : []), alg, ...filler(80)];
+    return Buffer.from([...(old ? [0x80 | (tag << 2), body.length] : [0xc0 | tag, body.length]), ...body]);
+  };
+  const quiet = [];
+  for (const tag of [5, 7]) for (const old of [true, false]) for (const version of [3, 4, 5, 6]) for (let alg = 0; alg < 256; alg++) {
+    const bytes = packet(tag, old, version, alg);
+    if (!scanLib.keyContainerHits(bytes, 'k').length || !scanLib.keyContainerAt(bytes.subarray(0, 32))) quiet.push([tag, old, version, alg].join());
+  }
+  assert.deepStrictEqual(quiet, []);
+  // a time from 2038 on: the numbers of the two tables are told still, any other is not
+  const late = Array.from({ length: 256 }, (_, alg) => alg).filter((alg) => scanLib.keyContainerHits(packet(5, true, 4, alg, [0x80, 0, 0, 0]), 'k').length);
+  assert.deepStrictEqual(late, [1, 2, 3, 16, 17, 18, 19, 20, 22, 25, 26, 27, 28, 30, 31, 32, 33, 34, 35, 36]);
+  // a public key and a public subkey stay quiet
+  for (const tag of [6, 14]) assert.deepStrictEqual(scanLib.keyContainerHits(packet(tag, false, 4, 35), 'k'), []);
 });
 
 test('a key container added as a new file in a pushed commit is found in the patch', () => {
