@@ -97,6 +97,8 @@ test('selectAssetsToPrune: a time that names no zone is read as UTC, so the orde
     }
   } finally { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; }
   for (const at of [undefined, null, '', 'soon']) assert.throws(() => selectAssetsToPrune([rel('a', '2026-12-26T12:00:00Z'), rel('b', at)]), /"b" has no time that can be read .* nothing is pruned/, String(at));
+  // also where the versions alone would settle the order
+  for (const tag of ['legacy', 'v1.0.0', 'py-v1.0.0']) assert.throws(() => selectAssetsToPrune([rel('v3.0.0', '2026-12-26T12:00:00Z'), rel('v2.0.0', '2026-12-25T12:00:00Z'), rel(tag)]), /has no time that can be read/, tag);
 });
 
 test('selectAssetsToPrune: a multi-package repository keeps two releases of each package, ranked by version, and two of the bare line', () => {

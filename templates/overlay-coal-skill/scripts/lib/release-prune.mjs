@@ -18,11 +18,11 @@ const PRUNABLE_NAME = /\.zip$|^SHA256SUMS\.txt$/;
 const VERSION = /^(?:([a-z][a-z0-9]*)-v|v?)(\d+)\.(\d+)\.(\d+)$/; // group 1: the package, in a multi-package repository's `<pkg>-vX.Y.Z`
 const read = (r) => VERSION.exec(String(r.tag_name || '').trim());
 const parts = (r) => read(r)?.slice(2).map(Number) ?? null;
-// GitHub's times name their zone. A time that names none is read as UTC, never as the time of the machine this runs on; one that cannot be read ends the run, because its place in the order is not known
+// GitHub's times name their zone. A time that names none is read as UTC, never as the time of the machine this runs on; one that cannot be read ends the run: a list with a broken entry is not one to delete by
 function published(r) {
   const s = String(r.published_at ?? '').trim();
   const at = Date.parse(/:\d\d(?:\.\d+)?$/.test(s) && !/[+-]\d\d:\d\d$/.test(s) ? `${s}Z` : s);
-  if (Number.isNaN(at)) throw new Error(`the Release ${JSON.stringify(r.tag_name)} has no time that can be read (${JSON.stringify(r.published_at)}), so it cannot be put in order: nothing is pruned`);
+  if (Number.isNaN(at)) throw new Error(`the Release ${JSON.stringify(r.tag_name)} has no time that can be read (${JSON.stringify(r.published_at)}): nothing is pruned`);
   return at;
 }
 function compareVersionDesc(a, b) {
@@ -40,6 +40,7 @@ export function selectAssetsToPrune(releases, keep = 2) {
   // the newer ones, and a date order would keep it and prune the real newest. A tag that is not vX.Y.Z ranks below every SemVer tag, by date.
   const lines = new Map(); // package ('' for every tag that names none) -> its stable releases
   for (const r of releases.filter((x) => !x.prerelease && !x.draft)) {
+    published(r); // every time is read before anything is ranked, so an unreadable one ends the run even where no comparison asks for it
     const pkg = read(r)?.[1] ?? '';
     lines.set(pkg, [...(lines.get(pkg) ?? []), r]);
   }
