@@ -83,7 +83,7 @@ export function proseLines(text, counter) {
       if (behindBlank && ind === 0) held = false; // behind a blank line, a line at the margin ends every item
       if (behindBlank && !held && !html && ind >= 4) continue; // indented code, where nothing above can make it text
       const opens = /^<(?:(pre|script|style|textarea)\b|!--)/i.exec(rest);
-      if (opens) html = opens[1] ? /<\/(?:pre|script|style|textarea)>/i : { test: (s) => s.includes('-->') }; // CommonMark ends a comment block at these three signs and at nothing else, --!> included
+      if (opens && !html) html = opens[1] ? /<\/(?:pre|script|style|textarea)>/i : { test: (s) => s.includes('-->') }; // CommonMark ends a comment block at these three signs and at nothing else, --!> included
       if (html?.test(rest)) html = null;
       held ||= LIST_MARK.test(rest) || /^\[\^[^\]]+\]:/.test(rest);
       behindBlank = false;
@@ -148,10 +148,10 @@ const maskCodeSpans = (line, counter) => {
     let j = i + n;
     let close = -1;
     while ((last.get(n) ?? -1) >= j && j < line.length && close < 0) {
-      if (counter) counter.spans = (counter.spans ?? 0) + 1;
-      if (line[j] !== '`') { j++; continue; }
       let m = 0;
       while (line[j + m] === '`') m++;
+      if (counter) counter.spans = (counter.spans ?? 0) + (m || 1);
+      if (m === 0) { j++; continue; }
       if (m === n) close = j; else j += m;
     }
     if (close < 0) { out += line.slice(i, i + n); i += n; } else { out += '`'; i = close + n; }

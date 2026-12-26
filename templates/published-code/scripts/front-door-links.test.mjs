@@ -839,8 +839,9 @@ test('extractLinks: an indented code block is code, and a line that goes on with
   // a sample in an item, and one with no blank line before it, is read as text, so that no link is lost to a paragraph that is still open
   for (const t of [`# head\n    ${U}`, `- a\n\n      ${U}`, `-     ${U}`, `\`\`\`\nx\n\`\`\`\n    ${U}`, `---\n    ${U}`, `-   text\n# head\n\n    ${U}`, `-   text\n    \`\`\`\n    x\n    \`\`\`\ntext\n\n    ${U}`]) assert.deepEqual(urls(t), [U], JSON.stringify(t));
   // a link that a reader sees behind a quote, HTML or a footnote in an item -- each lost by one reader or another before 2026-12-25
-  for (const t of [`- a\n<b>bold</b> goes on\n\n  second\n\n    ${U}`, `* a\n<br>\n\n    ${U}`, `- > in\nmore\n\n     ${U}`, `[^1]: note\n\n    ${U}`, `> quote\n- item\n  # Heading\noutside\n\n    ~~~\n\n  ${U}`, `<pre>\n\n    ${U}\n</pre>`, `<pre>\n\n    </pre> ${U}`, `<!-- a\n\nb -->\n    ${U}`]) assert.deepEqual(urls(t), [U], JSON.stringify(t));
-  for (const t of [`- a\n\ntext\n\n    ${U}`, `<pre>\na\n</pre>\n\n    ${U}`, `<!-- a -->\n\n    ${U}`]) assert.deepEqual(urls(t), [], JSON.stringify(t));
+  for (const t of [`- a\n<b>bold</b> goes on\n\n  second\n\n    ${U}`, `* a\n<br>\n\n    ${U}`, `- > in\nmore\n\n     ${U}`, `[^1]: note\n\n    ${U}`, `> quote\n- item\n  # Heading\noutside\n\n    ~~~\n\n  ${U}`, `<pre>\n\n    ${U}\n</pre>`, `<pre>\n\n    </pre> ${U}`, `<!-- a\n\nb -->\n    ${U}`,
+    `<pre>\n<!-- a -->\n\n    ${U}\n</pre>`, `<!-- a\n<pre></pre>\n\n    ${U}\n-->`]) assert.deepEqual(urls(t), [U], JSON.stringify(t));
+  for (const t of [`- a\n\ntext\n\n    ${U}`, `<pre>\na\n</pre>\n\n    ${U}`, `<!-- a -->\n\n    ${U}`, `<!-- a\n<pre>\nb -->\n\n    ${U}`]) assert.deepEqual(urls(t), [], JSON.stringify(t));
   for (const t of [`   ${U}`, `text\n    ${U}`, `text\n    more\n    ${U}`, `- a\n      ${U}`, `- a\n\n    ${U}`, `100. text\n    ${U}`, `10.  \n\t${U}`, `-   text\ngoes on\n\n    ${U}`, `<p>\n    <a href="${U}">x</a>\n</p>`, `| a |\n    ${U}`, `    code\n${U}`]) assert.deepEqual(urls(t), [U], JSON.stringify(t));
 });
 
@@ -858,6 +859,7 @@ test('extractLinks: a backtick behind a backslash opens no code span, and inside
   const U = 'https://ex.test/a', B = '\\', T = '`', urls = (text) => extractLinks(text).map((l) => l.url);
   for (const t of [B + T + T + ' [x](' + U + ') ' + T + T, B + T + ' [x](' + U + ') ' + T, B + B + B + T + ' [x](' + U + ') ' + T]) assert.deepEqual(urls(t), [U], t);
   for (const t of [B + B + T + ' [x](' + U + ') ' + T, T + 'a' + B + T + ' [x](' + U + ')' + T + ' b', T + T + ' ' + B + ' [x](' + U + ') ' + T + T]) assert.deepEqual(urls(t), t.startsWith(T + 'a') ? [U] : [], t);
+  const one = { steps: 0, spans: 0 }; extractLinks(T + 'a' + T.repeat(1000) + 'b' + T, one); assert.equal(one.spans, 1003, 'every character that is read counts, those of a run too');
   const runs = T + 'b' + T + ' ' + Array.from({ length: 2800 }, (_, n) => T.repeat(n + 1) + 'a').join(''), c = { steps: 0, spans: 0 }; extractLinks(runs, c); assert.ok(c.spans > 0 && c.spans <= 2 * runs.length, `runs of many lengths: ${c.spans} characters read for ${runs.length}`);
 });
 
