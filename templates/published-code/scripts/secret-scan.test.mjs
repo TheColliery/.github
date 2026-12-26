@@ -2489,6 +2489,9 @@ test('a type read as a name and its value outweighs the words of a note in the s
       const kty = `"kty": "${type}"`;
       for (const text of [`{${kty}, ${note}, ${k}}`, `{${k}, ${note}, ${kty}}`, `{${note},\n  ${k},\n  ${kty}}`, `{"in": {${kty}, ${note}}, ${k}}`, `{${k}, "in": {${note}, ${kty}}}`]) assert.deepStrictEqual(both(text), [quiet, quiet], text.replace(v, 'v'));
     }
+    // so is a note in an object of its own, which has no type: it says nothing against the type that is read around it, and still speaks for the object further out
+    assert.deepStrictEqual(both(`{"kty": "EC", ${k}, "in": {${note}}}`), [quiet, quiet]);
+    assert.deepStrictEqual(both(`{"kty": T, ${k}, "in": {"kty": "EC", "a": {${note}}}}`), [found, found]);
     // the type is not read, is "oct", or stands in another object than the note: the words count as before
     for (const text of [`{${note}, ${k}}`, `{"kty": "oct", ${note}, ${k}}`, `{"kty": T.EC, ${note}, ${k}}`, `{"kty": kty, ${note}, ${k}}`, `{"kty": "", ${note}, ${k}}`, `{"kty": "OCT", ${note}, ${k}}`, `{"kty": "octet", ${note}, ${k}}`, `"kty": "EC"\n${note}\n${k}`, `{"other": {"kty": "EC"}, ${note}, ${k}}`, `{"in": {${note}}, ${k}}`]) assert.deepStrictEqual(both(text), [found, found], text.replace(v, 'v'));
   }
@@ -2720,6 +2723,22 @@ test('a header pushed above a body the commit left unchanged is named as the tre
   const all = scanPatch(added('k', 1, ...many.map(() => head)), { treeHits: () => many });
   assert.deepStrictEqual([all.length, all[0].fp, all[1999].fp], [2000, 'f0', 'f1999']);
   assert.ok(reads <= 4 * many.length, `${reads} reads of ${many.length} hits`);
+  // the push reads its bytes twice (as text, then in the wide spellings), and what one reading took is taken for the other: two markers on one line are both named, in whatever order they stand
+  const even = Buffer.concat([Buffer.from('little '.repeat(40), 'utf16le'), Buffer.from('little '.repeat(40), 'utf16le').swap16()]), space = Buffer.from(' ');
+  const plain = Buffer.from(head.replace('PRIVATE', 'RSA PRIVATE')), wide = Buffer.from(head, 'utf16le'), other = Buffer.from(head.replace('PRIVATE', 'EC PRIVATE'), 'utf16le').swap16();
+  const pushOf = (n, line) => Buffer.concat([Buffer.from(added('k', n, '').slice(0, -1)), line, Buffer.from('\n')]);
+  for (const marks of [[plain, wide], [wide, plain], [plain, wide, other], [plain, Buffer.concat([wide, Buffer.from(' ' + b1, 'utf16le')])]]) {
+    const line = Buffer.concat([even, ...marks.flatMap((m) => [m, space])]), named = scanLib.scanBytes(line, 'k');
+    assert.strictEqual(new Set(named.map((h) => h.fp)).size, marks.length);
+    assert.deepStrictEqual(scanPatch(pushOf(1, line), { treeHits: () => named }).map((h) => h.fp).sort(), named.map((h) => h.fp).sort());
+  }
+  // what one marker has no other takes: not where the file's line numbers and the push's differ (a wide text), and not where two markers read alike in the hunk
+  const [x, y] = scanPatch(added('k', 1, head, '', head.replace('PRIVATE', 'RSA PRIVATE'))).map((h) => h.fp), listed = (...fps) => () => fps.map((fp) => ({ line: 1, pattern: 'private-key-pem', fp }));
+  assert.deepStrictEqual(scanPatch(added('k', 1, head, '', head.replace('PRIVATE', 'RSA PRIVATE')), { treeHits: listed(y) }).map((h) => h.fp), [x, y]);
+  assert.deepStrictEqual(scanPatch(added('k', 1, head + ' ' + head), { treeHits: listed(x, 'B') }).map((h) => h.fp), [x, 'B']);
+  // and one marker found twice has one name: a UTF-16 header put above an old UTF-16 body
+  const old = Buffer.from('\ufeffx\n' + head + '\n' + b1 + '\n', 'utf16le'), second = Buffer.from(old.toString('latin1').split('\n')[1], 'latin1'), its = scanLib.scanBytes(old, 'k');
+  assert.deepStrictEqual(scanPatch(pushOf(2, second), { treeHits: () => its, bomOf: () => ({ kinds: ['utf16'], containers: [] }) }).map((h) => h.fp), its.map((h) => h.fp));
   // a hit that is no marker asks for no file
   scanPatch(added('a.txt', 1, SAMPLES['aws-access-key-id']), { treeHits: () => assert.fail('no marker, no read') });
 });
@@ -2774,6 +2793,10 @@ test('a provider key with a stray NUL inside it is found in text the wide-text r
   const aws = SAMPLES['aws-access-key-id'];
   // every other character: still not a wide spelling, which has one beside each
   assert.deepStrictEqual(both(Buffer.from('id ' + aws.replace(/(..)(?=.)/g, '$1' + N))), [id(aws, 'aws-access-key-id'), id(aws, 'aws-access-key-id')]);
+  // nor is a key that as many NULs as it has letters break in one place, in two, or unevenly: a wide spelling has one, or three, between every two letters
+  for (const broken of [aws.slice(0, 4) + N.repeat(aws.length - 1) + aws.slice(4), aws.slice(0, 4) + N.repeat(200) + aws.slice(4), aws.slice(0, 5) + N.repeat(10) + aws.slice(5, 9) + N.repeat(10) + aws.slice(9), [...aws].join(N + N), aws.replace(/(.)(.)/g, '$1' + N + '$2' + N + N)]) {
+    assert.deepStrictEqual(both(Buffer.from('id ' + broken + ' x, and enough plain words around it for a line of ordinary text')), [id(aws, 'aws-access-key-id'), id(aws, 'aws-access-key-id')]);
+  }
   // a whole key beside a NUL is one hit, and a second key on the line keeps its own
   assert.deepStrictEqual(both(Buffer.from(N + aws + N + ' ' + N)), [id(aws, 'aws-access-key-id'), id(aws, 'aws-access-key-id')]);
   const other = aws.slice(0, -1) + 'Q';
