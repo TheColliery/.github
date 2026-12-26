@@ -21,6 +21,7 @@
 // attaches everything and publishes last, so a run that died before the sums finds a draft). A PUBLISHED Release with no sums holds ZIPs nothing compared, or none at all, and a re-run never replaces them: `fail`,
 // with its own reason for each case. Without `release` (an older caller) the old answer stands.
 export function decideUpload(existingSums, freshSums, release = null) {
+  if (!freshSums.trim()) return { action: 'fail', reason: 'the SHA256SUMS.txt this run built is empty: it names no ZIP, so there is nothing to compare or to upload; nothing was overwritten' };
   if (existingSums === null && release && !release.draft) {
     if (release.assets === 0) return { action: 'fail', reason: 'published without assets: this version ships without ZIPs. A published Release is immutable, so a re-run does not add them; nothing was overwritten (github.com/TheColliery/.github/blob/main/RELEASE-PATTERN.md, back-filling a missed Release)' };
     if (release.zips > 0) return { action: 'fail', reason: 'the Release of this tag is published and holds ZIPs but no SHA256SUMS.txt beside them, so nothing could be compared and nothing was overwritten: a published version never silently becomes a different one' };

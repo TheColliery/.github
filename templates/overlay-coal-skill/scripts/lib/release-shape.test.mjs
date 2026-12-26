@@ -261,11 +261,21 @@ test('mirroredTitleOverflow: null at 200 characters and below, a named message a
   assert.ok(mirroredTitleOverflow('CoalBoard', 'v2.7.0', 'v2.7.0 - ' + 'x'.repeat(192)) !== null, 'the real v2.7.0 shape (a 201-character Release name) overflows');
 });
 
+test('titleBandWarning counts the characters a reader sees: one accent spelled two ways, Thai with its marks, and a joined emoji; a closing period is told apart', () => {
+  const accent = 'e\u{301}', thai = '\u{e19}\u{e49}\u{e33}', family = '\u{1f468}\u{200d}\u{1f469}';
+  for (const one of [accent, '\u{e9}', thai, family, '\u{1f600}']) {
+    for (const n of [45, 75]) assert.equal(titleBandWarning('v1.0.0 - ' + one.repeat(n)), null, `${n} of ${one}`);
+    for (const n of [44, 76]) assert.match(titleBandWarning('v1.0.0 - ' + one.repeat(n)), new RegExp(`is ${n} characters`), `${n} of ${one}`);
+  }
+  assert.match(titleBandWarning(buildReleaseTitle('1.0.0', 'CI ' + 'x'.repeat(41) + '.')), /is 44 characters, .*the title drops a closing period, so it is not counted/);
+});
+
 test('mirroredTitleOverflow counts UTF-16 units (the conservative count: an astral character may count twice at GitHub)', () => {
   const emoji = '\u{1F600}';
   const name = 'v1.0.0 - ' + emoji.repeat(100);
   assert.equal(Array.from(mirroredTitle('R', 'v1.0.0', name)).length < 200, true);
   assert.ok(mirroredTitleOverflow('R', 'v1.0.0', name) !== null, '100 emoji are 200 units: held, never risked');
+  assert.match(mirroredTitleOverflow('R', 'v1.0.0', name), / is 211 UTF-16 units \(111 characters to a reader\), over GitHub's 200-character/);
 });
 
 test('extractChangelogEntry: a summary line carrying a control character is refused by name, never printed or posted', () => {
