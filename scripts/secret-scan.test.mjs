@@ -2705,7 +2705,7 @@ test('a fingerprint follows a value\'s own bytes where they are not UTF-8, in th
 test('a GnuPG key printed over several lines is told, in a text, in wide text and at a push, and a sentence that ends on the name is not', () => {
   const n = (c) => c.repeat(64), key = (body, eol = '\n', name = '(private' + '-key') => [name + ' ', ' (rsa ', '  (n #' + body + '#)', '  (e #010001#)', '  )', ' )', ''].join(eol);
   const told = (text) => scanLib.scanBytes(Buffer.isBuffer(text) ? text : Buffer.from(text), 'k').filter((h) => h.pattern === 'gnupg-private-key');
-  for (const [what, text] of [['as printed', key(n('AB'))], ['with a CRLF line end', key(n('AB'), '\r\n')], ['protected', key(n('AB'), '\n', '(protected' + '-private-key')], ['a blank line under the name', key(n('AB')).replace('\n', '\n\n')],
+  for (const [what, text] of [['as printed', key(n('AB'))], ['with a CRLF line end', key(n('AB'), '\r\n')], ['protected', key(n('AB'), '\n', '(protected' + '-private-key')], ['a blank line under the name', ((k) => k.slice(0, k.indexOf('\n')) + '\n' + k.slice(k.indexOf('\n')))(key(n('AB')))],
     ['in UTF-16 with a mark', Buffer.from('\ufeff' + key(n('AB')), 'utf16le')]]) assert.deepStrictEqual(told(text).map((h) => h.line), [1], what);
   for (const text of ['the store keeps its key (private' + '-key\nand its public part) in one file\n', key(n('AB'), '\n', '(public' + '-key'), key(n('AB'), '\n', '(shadowed' + '-private-key'), '(private' + '-key\n']) assert.deepStrictEqual(told(text), [], text.slice(0, 40));
   // the fingerprint is the key's: another body has another, and what follows the key has no part in it
