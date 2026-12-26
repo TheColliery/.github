@@ -2292,6 +2292,20 @@ test('a value under a name with auth as a segment, or an account id, is read as 
   assert.deepStrictEqual(scanLine(a + '="' + url + 'tok' + `en=${key}"`), [...one, ...one], 'the address and the value in it');
 });
 
+// The value behind an empty secret on the same line: the operator crosses the space, so the next name reads as the value of the one before it.
+test('an empty secret does not hide the assignment behind it, whatever name leads the line; the name itself is no value', () => {
+  const key = mixed(24), one = ['generic-high-entropy-assignment'], a = 'au' + 'th', tok = 'tok' + 'en', pw = 'production_database_pass' + 'word', sec = 'AZURE_STORAGE_CLIENT_SEC' + 'RET', print = fingerprint('a.py', one[0], key);
+  for (const line of [
+    `${a}=https://a.example/start?${tok}= ${pw}: ${key}`, `${a}: https://a.example/start?${tok}=  ${sec}="${key}"`, `account_id=${hexOf(32)}:${tok}= ${pw}: ${key}`,
+    `${tok}= ${pw}: ${key}`, `url=https://a.example/start?${tok}= ${pw}: ${key}`, `${a}=(${tok}= ${pw}: ${key})`, `${tok}: "${pw}" : "${key}"`,
+    `${tok}=https://a.example/start?${pw}= ${key}`, `${tok}=${mixed(30)}/${pw}=> ${key}`, `${tok}= spring.datasource-pass` + `word := ${key}`,
+    `${tok}=${mixed(24)}?${pw}="${'a'.repeat(60)}#api_k` + `ey:${key}"`, // a value that is no hit under the name behind the first one is still walked inside
+    `${tok}= ${pw}:service-account-private-k` + `ey:${sec}= ${key}`, `${tok}= aws_s3_b7_prod_x9_sec` + `ret_q4_k2: ${key}`,
+  ]) assert.ok(scanText(line, 'a.py').some((h) => h.fp === print), line.replace(key, '...'));
+  assert.deepStrictEqual(scanLine(`${tok}=${pw}:${key}`), one, 'one run that holds more than names is one value');
+  for (const line of [`${tok}= production_database_username: ${key}`, `${tok}= ${pw}:`, `${tok}= ${pw}: changeme`, `${tok}=${'name-with-no-digit-in-it:'.repeat(6)}`]) assert.deepStrictEqual(scanLine(line), [], line.replace(key, '...'));
+});
+
 const added = (file, start, ...lines) => ['\0COMMIT ' + 'c'.repeat(40), `diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, `@@ -0,0 +${start},${lines.length} @@`, ...lines.map((l) => '+' + l), ''].join('\n');
 
 test('a secret set by a command that takes a name and a value as two words is found, whatever its shell; another name, a reference or prose is not', () => {
@@ -2506,6 +2520,59 @@ test('a type outweighs a note only where its object is read whole, member by mem
   for (const mark of ['//', '#', '<!--']) for (const text of [`{'kty': "oct", ${mark} {"kty": "EC",\n${note}, ${k}}`, `{'kty': "oct", ${mark} {"kty": "EC", "use": "kty",\n${note}, ${k}}`, `{'kty': "oct", ${mark} } {"in": {"kty": "EC",\n${k}, ${note}}`]) assert.deepStrictEqual(both(text), [found, found], text.replace(v, 'v'));
   assert.deepStrictEqual(both(`// a key\n{"kty": "EC", ${note}, ${k}}`), [[], []], 'a comment on another line');
   assert.deepStrictEqual(both(`{"kty": "EC", ${note}, ${k}, "a": [1}`), [found, found], 'a list that is not');
+});
+
+test('a "k" in an object that is not read whole is judged with the object around it too: a brace that is none can part it from its type', () => {
+  const v = '"' + pickFrom(B64URL_ALPHA, 43) + '"', q = "'", found = ['jwk-private-key'], k = `"k": ${v}`, oct = '"kty": "oct"';
+  const both = (text) => [scanText(text, 'k.js'), scanPatch(added('k.js', 1, ...text.split('\n')))].map((hits) => hits.map((h) => h.pattern));
+  for (const text of [
+    `{${oct}, // {\n${k}}`, `{${oct}, # {\n${k}}`, `{${oct}, /* { */ ${k}}`, `{${oct}, /*\n see {\n*/ ${k}}`, // in a comment
+    `{${oct}, ${q}a${q}: ${q}{${q}, ${k}}`, `{${oct}, "a": /{/, ${k}}`, // in a string of another kind, in a regular expression
+    `{${k}, // }\n${oct}}`, `{${oct}, // { {\n${k}}`, `{${oct}, // {\n${k}`, // one that closes, two, and an object that does not end
+  ]) assert.deepStrictEqual(both(text), [found, found], text.replace(v, 'v'));
+  for (const text of [`[{${oct}, "alg": "x"}, {"kty": "EC", ${k}}]`, `{"a": 1, ${k}}`, `{${oct}, "in": {"a": 1, ${k}}}`, `{"a": 1, // {\n${k}}`]) assert.deepStrictEqual(both(text), [[], []], text.replace(v, 'v'));
+});
+
+test('a long list of "k" in an object that is not read whole is read, and does not end the scan', () => {
+  const k = `"k": "${pickFrom(B64URL_ALPHA, 43)}",`;
+  assert.deepStrictEqual(scanText(`{x ${k.repeat(130000)} }`, 'k.js'), []);
+});
+
+test('the words of an inner object count for the object around it, unless that one is read whole and is public or has no type', () => {
+  const v = '"' + pickFrom(B64URL_ALPHA, 43) + '"', q = "'", found = ['jwk-private-key'], k = `"k": ${v}`, note = '{"kty": "EC", "note": "kty oct"}';
+  const both = (text) => [scanText(text, 'k.js'), scanPatch(added('k.js', 1, ...text.split('\n')))].map((hits) => hits.map((h) => h.pattern));
+  for (const text of [
+    `{"kty": T, ${k}, "in": ${note}}`, `{"in": ${note}, "kty": T, ${k}}`, `{"kty": "o" + "ct", ${k}, "in": ${note}}`, // a type that is a name, or an expression
+    `{"kty": ${q}oct${q}, ${k}, "in": ${note}}`, `{"kty": // a\n"oct", ${k}, "in": ${note}}`, // in single quotes, behind a comment
+    `{"kty": ${q}oct${q}, ${k}, "in": {"kty": "EC", "note": "kty oct", "use": "kty"}}`, `{"kty": T, ${k}, "in": {"a": 1, "b": ${note}}}`, // the type's word as a value too; two objects in
+  ]) assert.deepStrictEqual(both(text), [found, found], text.replace(v, 'v'));
+  for (const text of [`{"kty": "EC", ${k}, "in": ${note}}`, `{${k}, "in": ${note}}`, `{"kty": T, ${k}, "in": {"kty": "EC"}}`]) assert.deepStrictEqual(both(text), [[], []], text.replace(v, 'v'));
+});
+
+test('a "k" that is pushed without its type is read in its whole committed file, with the fingerprint of the tree scan', () => {
+  const v = '"' + pickFrom(B64URL_ALPHA, 43) + '"', k = `  "k": ${v}`, old = '  "k": "changeme"', name = '  "k":\n    ';
+  const cases = {
+    above: ['{\n  "kty": "oct",\n' + old + ',\n  "alg": "HS256"\n}\n', '{\n  "kty": "oct",\n' + k + ',\n  "alg": "HS256"\n}\n', ['jwk-private-key 3']],
+    below: ['{\n' + old + ',\n  "kty": "oct"\n}\n', '{\n' + k + ',\n  "kty": "oct"\n}\n', ['jwk-private-key 2']],
+    next: ['{\n  "kty": "oct",\n' + old + '\n}\n', '{\n  "kty": "oct",\n' + name + v + '\n}\n', ['jwk-private-key 4']], // its value on the line after its name
+    crlf: ['{\r\n  "kty": "oct",\r\n  "k": "changeme"\r\n}\r\n', '{\r\n  "kty": "oct",\r\n  "k"\r\n  : ' + v + '\r\n}\r\n', ['jwk-private-key 4']], // its name at the end of a line that ends in CR LF
+    public: ['{\n  "kty": "EC",\n' + old + '\n}\n', '{\n  "kty": "EC",\n' + k + '\n}\n', []],
+    whole: ['{\n  "a": 1\n}\n', '{\n  "kty": "oct",\n' + k + '\n}\n', ['jwk-private-key 3']], // the hunk holds the whole object, and the key is told once
+    beside: ['{\n  "kty": "oct",\n' + k + '\n}\n{\n}\n', '{\n  "kty": "oct",\n' + k + '\n}\n{\n' + old + '\n}\n', []], // the key itself did not change
+  };
+  inTemp((root) => {
+    const d = repoIn(root, 'alone'), files = (n) => Object.fromEntries(Object.entries(cases).map(([f, c]) => [f + '.json', c[n]]));
+    const base = commitIn(d, files(0), 'before'), top = commitIn(d, files(1), 'after');
+    const { hits } = scanPushed(refLine(top, base), gitBytesAt(d), { remote: null });
+    for (const [f, [, text, want]] of Object.entries(cases)) {
+      const mine = hits.filter((h) => h.file === f + '.json');
+      assert.deepStrictEqual(mine.map((h) => `${h.pattern} ${h.line}`), want, f);
+      assert.deepStrictEqual(mine.map((h) => h.fp), want.length ? scanText(text, f + '.json').map((h) => h.fp) : [], f + ': one acknowledgement clears both');
+    }
+    // only a key object's hits are taken from the file: a password under a keyword line that did not change stays with the tree scan, as the limits at the top say
+    const word = 'machine h login u ' + NETRC_KEY + '\n', net = commitIn(d, { '.netrc': word + '  changeme\n' }, 'the word'), next = commitIn(d, { '.netrc': word + '  ' + pickFrom(B64URL_ALPHA, 24) + '\n# "k":\n' }, 'the value');
+    assert.deepStrictEqual(scanPushed(refLine(next, net), gitBytesAt(d), { remote: null }).hits, []);
+  });
 });
 
 test('a "d" in an object with no "kty" is a private key when another JWK member or a spread stands in that object, or a sign of a JWK around it', () => {

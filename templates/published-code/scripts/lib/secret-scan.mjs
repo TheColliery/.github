@@ -36,7 +36,7 @@
 // single-case `sk-` body (that pattern requires mixed case), and
 // these forms inside a named container: a GnuPG private key with a line
 // break after its first token, an encrypted PKCS#8 key under a PBES1 scheme, a JWK whose `"k"` is shorter than 22 characters, whose `"k"`
-// was pushed without its `"kty"` in one hunk, a `"d"` in a JSON object seen whole when neither that object nor one around it holds a sign of a JWK (JWK MEMBER, below), or whose `"d"` or `"k"` value was pushed without its name in one hunk (the tree scan finds both), a WireGuard
+// was added without its `"kty"` in one hunk of a patch that is read without its repository, a `"d"` in a JSON object seen whole when neither that object nor one around it holds a sign of a JWK (JWK MEMBER, below), or whose `"d"` or `"k"` value was pushed without its name in one hunk, or a symmetric key that came before its `"kty"`, in an earlier commit, or that is replaced alone in UTF-16 or UTF-32 text (the tree scan finds each of them), a WireGuard
 // `PresharedKey`, and a Cloudflare token made before its prefixed format; a `password` written in .netrc syntax (no `=` or `:`) in a file not
 // named `.netrc` or `_netrc` (in prose the same words are English, so the rule reads only those files), or, in such a file, a password that is wholly
 // of a reference's shape (`$NAME` in capitals, `${...}`, `{{...}}`, `%NAME%`, `<...>`, `[...]`), one on the line after its keyword when the password is itself a .netrc keyword, or, in a pushed range, one whose
@@ -299,7 +299,8 @@ const NAME = String.raw`(?:secret|token|passw(?:or)?d|passwd|pwd|credential|api[
 //    once per character for the whole line to stay linear. The residues: a key inside a
 //    secret-named value that fails on content is reported only if the whole value passes; and a
 //    secret name glued onto the end of the preceding value, with no whitespace, quote, `,` `;`
-//    `)` or `&` between, is read as part of that value, so the key after it is missed. Against
+//    `)` or `&` between, is read as part of that value, so a key right behind it, with no space,
+//    is judged only as part of that value (behind a space or a quote it is found: lastName). Against
 //    the previous single-regex version, fewer glued keys are missed overall, but some it found
 //    are now missed, because this walk reaches the class from more places.
 // A single regex with NAME between two name-character runs backtracks through both runs at every
@@ -316,6 +317,18 @@ const VALUE_END = new RegExp(String.raw`[\s"'\x60,;)&]|<\/[A-Za-z][\w.:-]*>(?=$|
 // tags at most are read, so a line of many costs a constant a value.
 const TAGS_BEHIND = /(?:<\/[A-Za-z][\w.:-]*>){1,4}/y;
 const TAGGED_MIN_LENGTH = 8; // a shorter one is a version or a word in a table cell (`token=v1</td>`)
+// A VALUE NEVER KEEPS THE NAME OF THE ASSIGNMENT BEHIND IT. An operator crosses the space after an empty secret (`token= production_password: <key>`), so the next name reads as
+// the value; a value can also end in one (`token=https://h/start?password= <key>`). Where a judged run ends in a name with its operator, or in one with the operator behind it,
+// the walk goes on from that name, so what follows is judged under it. Only the last name is read again, once a run, so the line stays linear.
+const NAME_CHAR = /[A-Za-z0-9_.-]/;
+const NAME_AT = /[A-Za-z0-9_.-]+["'\x60]?\s*(?::=|=>|[:=])/y;
+function lastName(line, start, end) {
+  let p = end;
+  while (p > start && end - p < 2 && /[:=>]/.test(line[p - 1])) p--;
+  while (p > start && NAME_CHAR.test(line[p - 1])) p--;
+  NAME_AT.lastIndex = p;
+  return NAME_AT.test(line) ? p : end;
+}
 function strongWithTags(line, start, end) {
   TAGS_BEHIND.lastIndex = end;
   if (!TAGS_BEHIND.test(line)) return false;
@@ -507,11 +520,15 @@ function genericValues(line) {
   };
   const walk = (re, atStart) => {
     runEnd = -1;
+    let back = -1; // the name the walk went back to (lastName): where the value under it is no hit, a key inside that value is still looked for
     const judgedTo = [-1, -1]; // under auth, under an account id: the end of the last run judged. Each judges a run once, so a line of them stays linear
     for (let m = re.exec(line); m; m = re.exec(line)) {
       const name = m[1] ?? m[2];
       const start = re.lastIndex;
-      if (namesSecret(name, atStart ? 0 : m.index)) { const end = judge(name, start); if (end >= 0) re.lastIndex = end; }
+      if (namesSecret(name, atStart ? 0 : m.index)) {
+        const hits = out.length, end = judge(name, start);
+        if (end >= 0 && !(m.index === back && out.length === hits)) { back = lastName(line, start, end); re.lastIndex = back; }
+      }
       else {
         const kind = namesAuth(name) ? 0 : holdsAccountId(line, start, name) ? 1 : -1;
         if (kind >= 0 && endOf(start) > judgedTo[kind]) judgedTo[kind] = Math.max(judgedTo[kind], judge(name, start));
@@ -678,10 +695,15 @@ function markerBodies(lines, found, raw) {
 // `kty` is `EC`, `RSA`, `OKP` or `AKP`, with no spread behind it. Anything else in it (a comment, an expression, a computed or a bare name) can change the
 // type, hold a type that is none, or hold a brace that is none and so give a member to the wrong object, so there the words count.
 // So they do in an object that opens behind a mark of a comment on its line: a line comment ends with no mark, and the half object in it would take the members of the lines below.
+// The other way round, a brace that is none opens an object that is none, and a `"k"` behind it lands there, away from its type: the `"k"` of an object that is not read
+// whole is judged with the object around it too. One limit more: a type that the text does not name is told by no rule, as in `{"kty": "EC", ...base, "k": "<key>"}` where
+// `base` is a symmetric key: only the source of the spread says so.
+// The words in an object's strings count for the object around it too, unless that one is read whole and is `EC`, `RSA`, `OKP` or `AKP`, or is read whole and has no type: words
+// further in say nothing against a type that is read, and may name the one that is not.
 // And in an object with no `kty` at all, another member speaks
 // only in its common spellings: a short name (`x`) in single quotes, in brackets or with no colon says nothing, and neither, inside a string's text, does a
 // name in brackets or in double quotes, or a spread with a space behind it. A real key holds its `kty` (RFC 7517).
-const JWK_NAME = /"(?:\\?[dk]|\\(?:u00|u\{0{0,4}|x)6[4bB]\}?)"[ \t]*(?::|$)/; // "d" or "k" in every spelling the reader decodes: without one there is nothing to judge
+const JWK_NAME = /"(?:\\?[dk]|\\(?:u00|u\{0{0,4}|x)6[4bB]\}?)"[ \t]*(?::|\r?$)/; // "d" or "k" in every spelling the reader decodes: without one there is nothing to judge
 const JWK_TOKEN = /"([^"\\]*(?:\\.[^"\\]*)*)"?|\w+|\\u(?:[0-9a-fA-F]{4}|\{[0-9a-fA-F]+\})|\.{3}|\*\*|[^\s\w]/g;
 const JWK_SIGN = new Set(['crv', 'dp', 'dq', 'qi']);
 const JWK_LETTER = new Set(['x', 'y', 'n', 'e', 'p', 'q']); // everyday words, so only as a name
@@ -708,18 +730,23 @@ function jwkMembers(lines, found) {
   const quiet = new Set();
   const report = ({ i, at, value }) => { if (!seen.has(`${i} ${at}`)) found[i].push({ pattern: 'jwk-private-key', value, at }); };
   const inner = []; // the "d" of every closed object with no sign of its own: an object around it may still hold one
-  const settle = (o, closed) => {
+  const settle = (o, closed, around) => {
     const sign = o.kty || o.odd || (o.near && o !== stack[0]);
     for (const h of o.d) if (closed && !sign && !o.hasKty) inner.push(h); else report(h);
     if (sign) inner.splice(o.from).forEach(report);
     const read = closed && !o.list && (o.next === AT_NAME || o.next === AT_END);
-    const oct = o.oct || o.hasOct || (o.textOct && !(read && o.typed));
-    if (oct || (o.odd && !o.named)) o.k.forEach(report);
+    const oct = o.oct || o.hasOct || (o.textOct && !(read && o.typed)) || (o.inText && !(read && (o.typed || !o.named)));
+    const told = oct || (o.odd && !o.named);
+    if (told) o.k.forEach(report);
+    else if (!read && around) { // the shorter list moves into the longer one, so a deep nest costs no copy a level
+      if (o.k.length > around.k.length) [o.k, around.k] = [around.k, o.k];
+      for (const h of o.k) around.k.push(h);
+      o.k = [];
+    }
     // A brace in single quotes or in a comment can open an object that is none and take the "kty" with it, so a member beside such an object is judged with it
-    const around = stack[stack.length - 1];
-    if (closed) { around.hasKty ||= o.kty || o.hasKty; around.hasOct ||= oct; if (!read) around.next = UNREAD; }
+    if (closed) { around.hasKty ||= o.kty || o.hasKty; around.hasOct ||= oct; around.inText ||= o.textOct || o.inText; if (!read) around.next = UNREAD; }
   };
-  const open = () => ({ kty: false, named: false, typed: false, next: AT_NAME, key: '', list: 0, item: false, oct: false, textOct: false, odd: false, near: false, hasKty: false, hasOct: false, from: inner.length, d: [], k: [] });
+  const open = () => ({ kty: false, named: false, typed: false, next: AT_NAME, key: '', list: 0, item: false, oct: false, textOct: false, inText: false, odd: false, near: false, hasKty: false, hasOct: false, from: inner.length, d: [], k: [] });
   const stack = [open()]; // the first is what stands outside every object seen to open
   let last = null, name = null; // the string just read, and the name whose value comes next, each { text, i, at }
   let word = ''; // the token before this one, a string by its text
@@ -770,12 +797,12 @@ function jwkMembers(lines, found) {
         last = null;
         continue;
       } else if (m[0] === '{') { stack.push(open()); if (remark) stack[stack.length - 1].next = UNREAD; }
-      else if (m[0] === '}') { if (stack.length > 1) settle(stack.pop(), true); }
+      else if (m[0] === '}') { if (stack.length > 1) settle(stack.pop(), true, stack[stack.length - 1]); }
       else if (/^\\u./.test(m[0])) o.odd = true;
       last = name = null;
     }
   });
-  for (const o of stack) settle(o, false);
+  for (let i = stack.length - 1; i >= 0; i--) settle(stack[i], false, stack[i - 1]);
   for (const h of inner) quiet.add(`${h.i} ${h.at}`);
   found.forEach((list, i) => {
     const kept = list.filter((h) => h.pattern !== 'jwk-private-key' || !quiet.has(`${i} ${h.at}`));
@@ -1637,15 +1664,22 @@ export function keyContainerAt(prefix) {
 // and the caller's explicit choice (e.g. a path it knows is a genuine binary). A skip decided by a NAME alone is a hole: a text file
 // named like a binary carries its secrets past the scan. Decide "binary" from the content, with looksBinary above.
 // A patch held as BYTES (the caller's git(args, { buffer: true }) returned a Buffer) is also read as wide text, hunk by hunk; a patch held as a
-// string is read as it always was. opts.bomOf(commit, file) gives a file's committed mark ({ kinds } or { tooLarge }, each with `containers`, the key containers of the whole committed file; scanPushed supplies it). opts.treeHits(commit, file) gives scanBytes of the whole committed file, for markerFingerprints. The wide reading adds only a key (by commit, file, pattern and fingerprint) the UTF-8 reading did not find.
+// string is read as it always was. opts.bomOf(commit, file) gives a file's committed mark ({ kinds } or { tooLarge }, each with `containers`, the key containers of the whole committed file; scanPushed supplies it). opts.treeHits(commit, file) gives scanBytes of the whole committed file, for markerFingerprints and for the members of a JWK. The wide reading adds only a key (by commit, file, pattern and fingerprint) the UTF-8 reading did not find.
 export function scanPatch(patch, opts = {}) {
-  const read = (nulDrop) => (text) => scanPatchText(text, opts, nulDrop);
+  const named = [];
+  const read = (nulDrop) => (text) => scanPatchText(text, opts, nulDrop, named);
   const byBytes = Buffer.isBuffer(patch);
   const hits = (byBytes ? readKeepingBytes(patch, read('stray')) : read(true)(String(patch))).map(({ value, ...h }) => ({ ...h, fp: fingerprint(h.file, h.pattern, value) }));
   markerFingerprints(hits, opts.treeHits);
-  if (!byBytes) return hits;
   const key = (h) => `${h.commit} ${h.file} ${h.pattern} ${h.fp}`;
   const seen = new Set(hits.map(key));
+  // A JWK member is judged by its object, and a hunk holds only the lines that changed: a "k" that is replaced alone stands without its "kty". So a hunk that
+  // adds a member's name is read in the whole committed file too, and takes that file's hits on the hunk's own lines, with the tree's fingerprint.
+  if (typeof opts.treeHits === 'function') for (const { commit, file, from, to } of named) for (const t of opts.treeHits(commit, file)) {
+    const h = { commit, file, line: t.line, pattern: t.pattern, fp: t.fp };
+    if (t.pattern === 'jwk-private-key' && t.line >= from && t.line < to && !seen.has(key(h))) { seen.add(key(h)); hits.push(h); }
+  }
+  if (!byBytes) return hits;
   const wide = scanPatchWide(patch, opts);
   markerFingerprints(wide, opts.treeHits);
   for (const h of wide) if (!seen.has(key(h))) { seen.add(key(h)); hits.push(h); }
@@ -1674,7 +1708,9 @@ function markerFingerprints(hits, treeHits) {
 // nulDrop: the NUL-removed second reading of each added line; on for a patch held as a string (its bytes are gone, so the wide-text rule cannot
 // run), 'stray' for the UTF-8 reading of a patch held as bytes (scanPatchWide runs it whole on the hunks the rule reads as wide text). Its hits still hold
 // their values: scanPatch, its one caller, turns each into a fingerprint.
-function scanPatchText(patch, opts, nulDrop) {
+// It takes no line that did not change: the patch is a --unified=0 stream (scanPatch's contract), and one with context lines loses them here. named: gets each
+// hunk that adds a line with the name of a JWK member, { commit, file, from, to }, its lines from `from` to before `to`.
+function scanPatchText(patch, opts, nulDrop, named) {
   const skip = typeof opts.skipFile === 'function' ? opts.skipFile : null;
   const hits = [];
   // inHeader: a `+++ ` line is a file header only between `diff --git` and the first `@@`. Inside
@@ -1683,6 +1719,7 @@ function scanPatchText(patch, opts, nulDrop) {
   let commit = '', file = null, start = 0, inHeader = false, run = [];
   const flush = () => {
     if (run.length) for (const h of readText(run, file, nulDrop)) hits.push({ commit, file, line: start + h.i, pattern: h.pattern, value: h.value });
+    if (run.some((l) => JWK_NAME.test(l))) named.push({ commit, file, from: start, to: start + run.length });
     run = [];
   };
   for (const raw of patch.split('\n')) {
@@ -1839,7 +1876,7 @@ export function scanPushed(stdinText, git, opts = {}) {
     for (let i = head.indexOf(0x0a); i >= 0; i = head.indexOf(0x0a, i + 1)) breaks.push(i);
     return { kinds, containers, lineOf: decodedLineMap(head, breaks, { width: kinds[0] === 'utf32' ? 4 : 2, offset: 0, le: head[0] === 0xff }) };
   };
-  // The whole committed file's own hits, for markerFingerprints: one git call per file that holds a marker hit.
+  // The whole committed file's own hits, for markerFingerprints and for the members of a JWK: one git call per file that holds a marker hit or adds a line with a member's name.
   const trees = new Map();
   const treeHits = (commit, file) => {
     const spec = `${commit}:${file}`;
