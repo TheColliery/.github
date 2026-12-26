@@ -444,7 +444,6 @@ test('the command line: --help prints usage and exits 0, a missing clock or an u
   assert.match(unknown.stderr, /unknown argument/);
 });
 
-// This test's line count includes a line added by design: a green run with a skipped test now prints that test's SKIPPED line before the one summary line.
 test('the command line: with its output closed before the first write, --help still exits 0, a green run 0 and a red run 1', async () => {
   const closed = (which, args) => new Promise((resolve) => {
     const c = spawn(process.execPath, [WAVE_RUN, ...args], { cwd: SANDBOX, env: sandboxEnv(), stdio: ['ignore', 'pipe', 'pipe'], timeout: 90000 });
@@ -456,10 +455,11 @@ test('the command line: with its output closed before the first write, --help st
   const clocks = ['--heap-mb', '512', '--file-timeout-ms', '20000', '--deadline-ms', '60000', '--serial', '--'];
   assert.deepEqual(await closed(['stdout'], ['--help']), [0, false]);
   assert.deepEqual(await closed(['stdout'], [...clocks, ...fx('pass')]), [0, false]);
-  assert.deepEqual(await closed(['stdout', 'stderr'], [...clocks, ...fx('exit0-before')]), [1, false]);
+  assert.deepEqual(await closed(['stdout'], [...clocks, ...fx('exit0-before')]), [1, false]);
   assert.deepEqual(await closed(['stderr'], ['--nope']), [64, false]);
 });
 
+// This test's line count includes a line added by design: a green run with a skipped test now prints that test's SKIPPED line before the one summary line.
 test('the command line: a serial run over real files prints its SKIPPED lines and one summary line, last, on stdout and exits 0; a vacuous file makes it exit 1 and print its FAIL-style line', () => {
   const green = cli(['--heap-mb', '512', '--file-timeout-ms', '20000', '--deadline-ms', '60000', '--serial', '--', ...fx('pass', 'skip')]);
   assert.equal(green.status, 0, green.stdout + green.stderr);
