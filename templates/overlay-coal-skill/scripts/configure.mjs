@@ -23,6 +23,10 @@ import { CONFIG_SCHEMA, validateValue } from './lib/config-schema.mjs';
 import { writeFileAtomic, writeFileNew, RepoWriteRefused, readConfigBounded } from './lib/repo-fs.mjs';
 import { decodeText } from './lib/read-text.cjs';
 import projectRoots from './lib/project-root.cjs';
+import { fileURLToPath } from 'node:url';
+
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
 
 // Why a config was not read as text, as a person reads it (the names are lib/read-text.cjs DECODE_REFUSALS; its cap is the bounded read's own, so too-large never comes here)
 const NOT_TEXT = { 'utf-16': 'it looks like UTF-16, or it holds NUL bytes', 'nul-byte': 'it holds NUL bytes', 'not-utf-8': 'it holds bytes that are not UTF-8' };
@@ -39,7 +43,7 @@ const findGitRoot = (start, home) => projectRoots.findMarkedRoot(start, home ?? 
 function printHelp(out = console.log) {
   const lines = [
     '{{TOOL}} Configurator Utility',
-    'Usage: node scripts/configure.mjs [options]',
+    'Usage: ' + SELF + ' [options]',
     '',
     'Options:',
   ];

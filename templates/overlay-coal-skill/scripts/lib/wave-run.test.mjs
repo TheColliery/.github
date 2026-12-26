@@ -637,7 +637,7 @@ test('the command line: a file clock that never fires does not hold the process 
 });
 
 test('the example in the usage text names files that are there, in the folder it names', () => {
-  const names = /^ *Example, in the folder of this script: (.*)$/m.exec(cli(['--help']).stdout)[1].match(/\S+\.mjs/g);
+  const names = /^ *Example, in the folder of this script: (.*)$/m.exec(cli(['--help']).stdout)[1].match(/[^\s"\/]+\.mjs/g);
   assert.deepEqual(names, ['wave-run.mjs', 'wave-run.test.mjs']);
   for (const n of names) assert.ok(fs.existsSync(path.join(path.dirname(WAVE_RUN), n)), n);
 });

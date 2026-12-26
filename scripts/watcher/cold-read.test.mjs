@@ -92,7 +92,7 @@ test('the registries\' cold sources never ride the cron and each is read here: n
 test('CLI: -h prints the usage and exits 0; an unknown flag, no instance or an unknown instance is exit 64; a state file that is not ours is exit 1 and nothing is fetched', () => {
   const run = (args) => spawnSync(process.execPath, ['--max-old-space-size=512', path.join(HERE, 'cold-read.mjs'), ...args], { encoding: 'utf8', timeout: 60000, env: sandboxEnv(BOX, {}, { PATH: process.env.PATH }) });
   const h = run(['-h']);
-  assert.strictEqual(h.status, 0); assert.match(h.stdout, /usage: node scripts\/watcher\/cold-read\.mjs <instance>/);
+  assert.strictEqual(h.status, 0); assert.match(h.stdout, /usage: node "[^"]+\/scripts\/watcher\/cold-read\.mjs" <instance>/);
   assert.strictEqual(run(['--nope', 'thecolliery']).status, 64);
   assert.strictEqual(run([]).status, 64);
   assert.strictEqual(run(['nobody']).status, 64);

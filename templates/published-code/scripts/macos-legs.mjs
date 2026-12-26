@@ -7,11 +7,15 @@
 // WHAT THE LEG SAID: green and red as anywhere; a leg a machine is running is waited for; a leg that gave no verdict (no machine took it, or it was cancelled before a step began) is named and let pass, and is not called green.
 import { execFileSync } from 'node:child_process';
 import { GATE, MANIFEST, movedIn, readLeg } from './lib/macos-legs.mjs';
+import { fileURLToPath } from 'node:url';
+
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
 
 if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1'; // a program is looked for on PATH, never beside the files
 
-const USAGE = 'usage: node scripts/macos-legs.mjs --moved <base> <head> | --read "<job name>"\n'
-  + '  example: node scripts/macos-legs.mjs --moved HEAD^1 HEAD\n  exit 0 answered (--read: nothing red) · 1 red, or no answer; the reason is named · 64 usage error\n  report a problem: an issue in this repository';
+const USAGE = 'usage: ' + SELF + ' --moved <base> <head> | --read "<job name>"\n'
+  + '  example: ' + SELF + ' --moved HEAD^1 HEAD\n  exit 0 answered (--read: nothing red) · 1 red, or no answer; the reason is named · 64 usage error\n  report a problem: an issue in this repository';
 const TRIES = 5, PAUSE_MS = 20_000, LONGEST_MS = 25 * 60_000; // longer than the leg's own timeout-minutes in ci.yml
 
 const git = (...a) => execFileSync('git', a, { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, GIT_CONFIG_NOSYSTEM: '1' }, timeout: 60_000, maxBuffer: 64 << 20, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });

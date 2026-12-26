@@ -30,7 +30,7 @@ const NO_ID = NO_REALPATH + "fs.statSync = () => ({ dev: 0n, ino: 0n });\n";
 
 // what a direct run of each prints without touching the network or the machine: the usage, or the flag-off line
 const CASES = [
-  { name: 'wave-run.mjs', rel: 'lib/wave-run.mjs', args: ['-h'], printed: /usage: wave-run\.mjs/ },
+  { name: 'wave-run.mjs', rel: 'lib/wave-run.mjs', args: ['-h'], printed: /usage: node "[^"]+\/lib\/wave-run\.mjs" --/ },
   // BB-87: machine-reading.mjs is CoalFace's file, adopted by blob id and NEVER edited here; the guard goes to CoalFace's belt as a courier patch
   // (scratchpad/dispatch/courier-coalface-machine-reading-entry-guard-12h.patch) and this folder re-adopts by blob id. Its legs run, visibly skipped, until then.
   { name: 'machine-reading.mjs', rel: 'lib/machine-reading.mjs', args: ['-h'], printed: /usage: machine-reading\.mjs/, pending: 'BB-87: CoalFace builds the guard, then this folder re-adopts it by blob id' },

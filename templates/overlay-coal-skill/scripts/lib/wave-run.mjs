@@ -44,6 +44,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
+
 if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1'; // a program is looked for on PATH, never beside the files
 
 export const STATUS = Object.freeze({ PASS: 'PASS', FAIL: 'FAIL', VACUOUS: 'VACUOUS', SKIP: 'SKIP', NOT_RUN: 'NOT-RUN' });
@@ -330,7 +333,7 @@ export async function runWaves(opts) {
 }
 
 // ---- the command line ------------------------------------------------------------------------------------------------------------------
-const USAGE = `usage: wave-run.mjs --heap-mb N --file-timeout-ms N --deadline-ms N [--file-clock-ms N] [--cpu-max N] [--mem-min N] [--serial] [--] <test files...>
+const USAGE = `usage: ${SELF} --heap-mb N --file-timeout-ms N --deadline-ms N [--file-clock-ms N] [--cpu-max N] [--mem-min N] [--serial] [--] <test files...>
   Runs each test file as its own node --test child, admitting the next only while a fresh machine reading says BREATHE (the first always runs).
   --heap-mb N          heap cap for every child and every process a test starts (required: the room's number)
   --file-timeout-ms N  clock per TEST, passed as --test-timeout (required)
@@ -340,7 +343,7 @@ const USAGE = `usage: wave-run.mjs --heap-mb N --file-timeout-ms N --deadline-ms
   --mem-min N          WAIT when free memory is below N percent (passed to the core only when given)
   --serial             one file at a time, no reading
   Prints FAIL/VACUOUS/NOT-RUN lines, one SKIPPED line per skipped test (its name as a JSON string) and ONE summary line, last, on stdout; the diagnostics of a red file go to stderr. Exit 0 green, 1 red, 64 usage, 128 plus the signal's number when stopped (Ctrl-C: 130).
-  Example, in the folder of this script: node wave-run.mjs --heap-mb 2048 --file-timeout-ms 240000 --deadline-ms 600000 -- wave-run.test.mjs
+  Example, in the folder of this script: ${SELF} --heap-mb 2048 --file-timeout-ms 240000 --deadline-ms 600000 -- wave-run.test.mjs
 `;
 
 function parseArgs(argv) {

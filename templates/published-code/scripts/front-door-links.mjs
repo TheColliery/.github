@@ -19,9 +19,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const USAGE = 'usage: node scripts/front-door-links.mjs [--skip-host=<host>]... <file.md> [<file.md> ...] | -h\n'
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
+
+const USAGE = 'usage: ' + SELF + ' [--skip-host=<host>]... <file.md> [<file.md> ...] | -h\n'
   + '  checks every http(s) link of the files (fenced and inline code excluded) whose host is listed as one to ask, and fails on one that does not answer at the page it names\n'
-  + '  example: node scripts/front-door-links.mjs README.md SECURITY.md\n'
+  + '  example: ' + SELF + ' README.md SECURITY.md\n'
   + '  exit 0 every link that was asked answers, or only images warn · 1 a finding or an unreadable file · 64 usage error';
 
 const env = (k, d) => (process.env[k] === undefined ? d : Number(process.env[k])); // judged in main before it is used

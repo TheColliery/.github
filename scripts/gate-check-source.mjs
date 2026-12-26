@@ -23,6 +23,10 @@ import { GATE_CHECK_SOURCE, gateCheckSourceVerdicts, gateCheckSourceBody, rulese
 import { getAllPages, pageNote } from './lib/paginate.mjs';
 import { readRulesetDetails } from './lib/ruleset-read.mjs';
 import { readTokenFor } from './lib/read-token.mjs';
+import { fileURLToPath } from 'node:url';
+
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
 
 const API = 'https://api.github.com';
 
@@ -47,7 +51,7 @@ function parseArgs(argv) {
 }
 
 function usage() {
-  return 'usage: node scripts/gate-check-source.mjs [--org TheColliery] [--out gate-check-source-bodies.json] [--apply --repo <name>]\n' +
+  return 'usage: ' + SELF + ' [--org TheColliery] [--out gate-check-source-bodies.json] [--apply --repo <name>]\n' +
     'Dry run by default: judges every gate ruleset and writes the PUT bodies. --apply writes ONE repo, needs GITHUB_TOKEN.\n' +
     'Report a problem: https://github.com/TheColliery/.github/issues';
 }

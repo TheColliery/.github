@@ -138,5 +138,5 @@ test('CLI: an lcov with no source-file records fails loud -- never an empty gree
 test('CLI: missing arguments prints usage and exits 1', () => {
   const r = runCli([]);
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /usage: lcov-to-cobertura\.mjs/);
+  assert.match(r.stderr, /usage: node "[^"]+\/lcov-to-cobertura\.mjs" </);
 });

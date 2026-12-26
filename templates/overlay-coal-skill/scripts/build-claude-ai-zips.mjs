@@ -30,6 +30,8 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'node:url';
 
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(scriptDir, '..');
 const pluginSkills = path.join(repo, 'plugin', 'skills');
@@ -142,8 +144,8 @@ async function main() {
   let listed;
   try { listed = fs.readdirSync(pluginSkills, { withFileTypes: true }); } catch (e) {
     console.error(e.code === 'ENOENT'
-      ? `FAIL: ${pluginSkills} does not exist — run node scripts/build-plugin.mjs first.`
-      : `FAIL: ${pluginSkills} could not be listed (${e.code || e.message}) — run node scripts/build-plugin.mjs first.`);
+      ? `FAIL: ${pluginSkills} does not exist — run ${startOf(new URL('build-plugin.mjs', import.meta.url))} first.`
+      : `FAIL: ${pluginSkills} could not be listed (${e.code || e.message}) — run ${startOf(new URL('build-plugin.mjs', import.meta.url))} first.`);
     process.exitCode = 1;
     return;
   }
@@ -167,7 +169,7 @@ async function main() {
   }
   // An EMPTY plugin/skills is a failure too: the loop below would never run and the workflow would attach no asset, reported as a success.
   if (skills.length === 0) {
-    console.error(`FAIL: ${pluginSkills} holds no skill directories -- nothing to stage; run node scripts/build-plugin.mjs first.`);
+    console.error(`FAIL: ${pluginSkills} holds no skill directories -- nothing to stage; run ${startOf(new URL('build-plugin.mjs', import.meta.url))} first.`);
     process.exitCode = 1;
     return;
   }

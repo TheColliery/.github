@@ -95,6 +95,9 @@ function repo(commits, { withLib = true } = {}) {
 // TEMP, TMP and TMPDIR are written out (the values gitEnv() already gives), so the canon's child-env census reads the sandbox by name.
 const gateEnv = (dir, extraEnv = {}) => ({ ...gitEnv(), NODE_OPTIONS: process.env.NODE_OPTIONS, HOME: dir, USERPROFILE: dir, TEMP: SANDBOX, TMP: SANDBOX, TMPDIR: SANDBOX, ...extraEnv });
 
+// how the gate of that copy prints its own start: by its full path, as node names the file it runs
+const startOf = (dir) => `node "${fs.realpathSync(path.join(dir, 'scripts', 'secret-gate.mjs')).replaceAll('\\', '/')}"`;
+
 function run(dir, args = [], input = '', extraEnv = {}, timeout = 60000, cwd = dir) {
   const r = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(dir, 'scripts', 'secret-gate.mjs'), ...args], {
     cwd, input, encoding: 'utf8', timeout,
@@ -321,11 +324,11 @@ test('--help prints the usage and exits 0; an unknown flag is an error with the 
   const dir = repo([{ 'a.txt': 'x\n' }]);
   const h = run(dir, ['--help']);
   assert.strictEqual(h.code, 0);
-  assert.match(h.out, /^usage: node scripts\/secret-gate\.mjs/);
+  assert.ok(h.out.startsWith(`usage: ${startOf(dir)} [`), h.out);
   const u = run(dir, ['--bogus']);
   assert.strictEqual(u.code, 64);
   assert.match(u.err, /unknown argument "--bogus"/);
-  assert.match(u.err, /usage: node scripts\/secret-gate\.mjs/);
+  assert.ok(u.err.includes(`usage: ${startOf(dir)} [`), u.err);
   assert.strictEqual(u.out, '');
 });
 
@@ -1650,8 +1653,8 @@ test('a staged or pushed path that is not valid UTF-8 fails the gate by name ins
   // here as printed (a wildcard that matches only the byte that is not UTF-8, and the blob id), and the renamed index then passes the path check
   assert.ok(r.out.includes('This refusal is about the path, not about a key in it.'), r.out);
   // One command per path, naming it by its bytes as hex and its blob, never a wildcard (which also matched the other path here)
-  assert.ok(r.out.includes('a\\xff.txt: node scripts/secret-gate.mjs --rename-odd=' + odd(0xff).toString('hex') + ':' + sha + ' --to="<new name>"'), r.out);
-  assert.ok(r.out.includes('a\\xfe.txt: node scripts/secret-gate.mjs --rename-odd=' + odd(0xfe).toString('hex') + ':' + sha + ' --to="<new name>"'), r.out);
+  assert.ok(r.out.includes('a\\xff.txt: ' + startOf(dir) + ' --rename-odd=' + odd(0xff).toString('hex') + ':' + sha + ' --to="<new name>"'), r.out);
+  assert.ok(r.out.includes('a\\xfe.txt: ' + startOf(dir) + ' --rename-odd=' + odd(0xfe).toString('hex') + ':' + sha + ' --to="<new name>"'), r.out);
   // the same two files pushed in a commit
   const tree = gitIn(['write-tree']);
   const commit = gitIn(['commit-tree', tree, '-p', 'HEAD', '-m', 'odd names']);
@@ -1716,7 +1719,7 @@ test('a path that is not valid UTF-8 and holds C1, line-separator or bidi charac
 
 // The recovery printed for a path that is not valid UTF-8 was a WILDCARD, and a
 // wildcard cannot be exact: it matched a new name of the same byte shape, and with `git rm --cached -f` a VALID neighbour of the same shape (aé.txt) lost its
-// staged change without a word. The gate now prints one command of its own per path, ASCII only so it pastes in any shell: it removes exactly the entry it named, by
+// staged change without a word. The gate now prints one command of its own per path, which pastes in any shell: it removes exactly the entry it named, by
 // its path bytes (as hex) and its blob, and adds the blob under the new name, in one index update. These tests RUN the printed command, as printed.
 const oddName = Buffer.concat([Buffer.from('a'), Buffer.from([0xff, 0xfe]), Buffer.from('.txt')]);
 const runPrinted = (dir, out, fresh) => {
@@ -1724,7 +1727,7 @@ const runPrinted = (dir, out, fresh) => {
   assert.ok(line, 'the recovery is printed for the path: ' + out);
   for (const cmd of line[1].split(' ; ')) {
     const argv = [...cmd.replace('<new name>', fresh).matchAll(/(?:"[^"]*"|[^\s"])+/g)].map((m) => m[0].split('"').join('')); // a shell word: quotes group and are removed
-    if (argv[0] === 'node' && argv[1] === 'scripts/secret-gate.mjs') { const r = run(dir, argv.slice(2)); assert.strictEqual(r.code, 0, 'the printed command runs: ' + r.out + r.err); continue; }
+    if (cmd.startsWith(startOf(dir) + ' ')) { const r = run(dir, argv.slice(2)); assert.strictEqual(r.code, 0, 'the printed command runs: ' + r.out + r.err); continue; }
     assert.strictEqual(argv[0], 'git', 'each printed command is the gate or git: ' + cmd);
     spawnSync('git', [...GIT_IDENTITY, '-C', dir, ...argv.slice(1)], { timeout: 60000, env: gitEnv() }); // a refusal shows in the index below, as it would for the user
   }
@@ -1974,7 +1977,8 @@ const lockedRemoval = () => faultPreload('lock-removal.preload.mjs', [
   '    try { return real.call(this, file, args, opts); } finally { fs.rmSync(lock, { force: true }); }',
   '  }',
 ].join('\n'));
-const printedCommands = (out) => [...out.matchAll(/^\s*(?:Finish|Undo)[^:]*: (node scripts\/secret-gate\.mjs \S+)$/gm)].map((m) => m[1]);
+const flagsOf = (cmd) => cmd.slice(cmd.lastIndexOf('" ') + 2).split(' '); // what follows the script's quoted path
+const printedCommands = (out) => [...out.matchAll(/^\s*(?:Finish|Undo)[^:]*: (node "[^"\n]+\/scripts\/secret-gate\.mjs" \S+)$/gm)].map((m) => m[1]);
 test('a failure after the add says the new name is staged beside the old one, never "nothing was changed", and its finish command completes the rename', () => {
   const { dir, odd, index } = renameFixture();
   const rows = () => index().toString('latin1').split(String.fromCharCode(0)).filter(Boolean).sort();
@@ -1996,7 +2000,7 @@ test('a failure after the add says the new name is staged beside the old one, ne
   assert.match(again.out, /half-finished earlier run/, again.out);
   assert.deepStrictEqual(printedCommands(again.out), [finish, undo], 'the same two commands');
   // pasting the finish command leaves only the new entry
-  const done = run(dir, finish.split(' ').slice(2));
+  const done = run(dir, flagsOf(finish));
   assert.strictEqual(done.code, 0, done.out + done.err);
   assert.deepStrictEqual(rows(), [...before.filter((x) => x !== oldRow), '100644 ' + odd + ' 0\trenamed.txt'].sort(), 'only the new entry is left');
 });
@@ -2006,7 +2010,7 @@ test('the undo command removes the new entry and leaves the old one; --drop-twin
   const r = run(dir, ['--rename-odd=' + oddName.toString('hex') + ':' + odd, '--to=renamed.txt'], '', lockedRemoval());
   const [, undo] = printedCommands(r.out);
   assert.ok(undo, r.out);
-  assert.strictEqual(run(dir, undo.split(' ').slice(2)).code, 0);
+  assert.strictEqual(run(dir, flagsOf(undo)).code, 0);
   assert.ok(index().equals(before), 'the index is as it was before the rename');
   // the finish pasted after the undo names an entry to keep that is gone, so it is refused
   const alone = run(dir, ['--drop-twin=' + oddName.toString('hex') + ':' + Buffer.from('renamed.txt').toString('hex') + ':' + odd]);
@@ -2063,9 +2067,9 @@ test('an empty odd file beside an empty .gitkeep: after the Finish the Undo is r
     assert.notStrictEqual(r.code, 0, r.out);
     const [finish, undo] = printedCommands(r.out);
     const cmd = { finish, undo };
-    const first = run(dir, cmd[order[0]].split(' ').slice(2));
+    const first = run(dir, flagsOf(cmd[order[0]]));
     assert.strictEqual(first.code, 0, order[0] + ' runs: ' + first.out + first.err);
-    const second = run(dir, cmd[order[1]].split(' ').slice(2));
+    const second = run(dir, flagsOf(cmd[order[1]]));
     assert.strictEqual(second.code, 1, order[1] + ' after ' + order[0] + ' is refused: ' + second.out);
     assert.match(second.out, /FAIL DROP: .*nothing was changed/, second.out);
     const left = names();

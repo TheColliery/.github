@@ -13,6 +13,9 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { extractChangelogEntry, hasEntryHeading,buildReleaseTitle, buildReleaseBody, makeLatestFlag, titleBandWarning, mirroredTitleOverflow, parseReleaseTag, tagOf, ChangelogShapeError, ReleaseRefError } from './lib/release-shape.mjs';
 
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
+
 if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1'; // a program is looked for on PATH, never beside the files
 
 const BARE = /^v\d+\.\d+\.\d+$/;
@@ -20,13 +23,13 @@ const BARE = /^v\d+\.\d+\.\d+$/;
 // optional pre-release label. The launch form (RELEASE-PATTERN.md): ONE pre-release tag, posted as a pre-release Release, only when the workflow says
 // so out loud (LAUNCH_FORM=true) and only for a tag carrying the label.
 
-const USAGE = 'usage: node scripts/release-notes.mjs            (derive mode: the workflow sets RELEASE_TAG or GITHUB_REF_NAME)\n'
-  + '       node scripts/release-notes.mjs --check [--repo <name>] | -h\n'
+const USAGE = 'usage: ' + SELF + '            (derive mode: the workflow sets RELEASE_TAG or GITHUB_REF_NAME)\n'
+  + '       ' + SELF + ' --check [--repo <name>] | -h\n'
   + '  a multi-package repository tags each package line <pkg>-vX.Y.Z and heads its entries "## [<pkg> X.Y.Z] - YYYY-MM-DD" (github.com/TheColliery/.github/blob/main/RELEASE-PATTERN.md, "The multi-package form")\n'
   + '  --check reads the TOP CHANGELOG.md entry, writes nothing, and fails a summary whose announcement title ("<Repo> <Release title>")\n'
   + '  would overflow GitHub\'s 200-character title ceiling; run it BEFORE the tag. The repository name: --repo, else GITHUB_REPOSITORY,\n'
   + '  else the origin remote.\n'
-  + '  example: node scripts/release-notes.mjs --check\n'
+  + '  example: ' + SELF + ' --check\n'
   + '  exit 0 done · 1 refused or a failed check · 64 usage error';
 
 // The CHANGELOG is the tag's own file, so it is read only as a regular file (a link or a device in its place is refused by name) and only under a byte

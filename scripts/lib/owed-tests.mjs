@@ -19,6 +19,10 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
 
 const KEEP = 500; // receipts kept, the newest: many more than all gates of one clone write while one of them runs
 const COUNTS_FOR_MS = 7 * 24 * 60 * 60 * 1000; // what a receipt cannot see (the header) is asked again after a week
@@ -135,8 +139,8 @@ export function gatePassed(root, hook, due, env = process.env) {
 
 if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1'; // as in secret-gate.mjs: git is looked for on PATH, never beside the files
 
-const USAGE = 'usage: node scripts/lib/owed-tests.mjs --due <pre-commit|pre-push> | --passed <pre-commit|pre-push> <word>\n  a git hook asks what it still owes (a push hands git\'s ref lines on stdin) and says when it finished\n'
-  + '  example: due=$(node scripts/lib/owed-tests.mjs --due pre-commit)\n  exit 0 answered (nothing, or a word to give back) · 1 the push is refused, or changed files were judged, or the question could not be answered · 64 usage error';
+const USAGE = 'usage: ' + SELF + ' --due <pre-commit|pre-push> | --passed <pre-commit|pre-push> <word>\n  a git hook asks what it still owes (a push hands git\'s ref lines on stdin) and says when it finished\n'
+  + '  example: due=$(' + SELF + ' --due pre-commit)\n  exit 0 answered (nothing, or a word to give back) · 1 the push is refused, or changed files were judged, or the question could not be answered · 64 usage error';
 function main([ask, hook, word, ...more]) {
   if (ask === '-h' || ask === '--help') { console.log(USAGE); return 0; }
   if (!['pre-commit', 'pre-push'].includes(hook) || more.length || (ask === '--due' ? word !== undefined : ask !== '--passed' || !word)) { console.error(USAGE); return 64; }
