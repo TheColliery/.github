@@ -343,7 +343,7 @@ const USAGE = `usage: ${SELF} --heap-mb N --file-timeout-ms N --deadline-ms N [-
   --mem-min N          WAIT when free memory is below N percent (passed to the core only when given)
   --serial             one file at a time, no reading
   Prints FAIL/VACUOUS/NOT-RUN lines, one SKIPPED line per skipped test (its name as a JSON string) and ONE summary line, last, on stdout; the diagnostics of a red file go to stderr. Exit 0 green, 1 red, 64 usage, 128 plus the signal's number when stopped (Ctrl-C: 130).
-  Example, in the folder of this script: ${SELF} --heap-mb 2048 --file-timeout-ms 240000 --deadline-ms 600000 -- wave-run.test.mjs
+  Example: ${SELF} --heap-mb 2048 --file-timeout-ms 240000 --deadline-ms 600000 -- ${startOf(new URL('wave-run.test.mjs', import.meta.url)).replace(/^node /, '')}
 `;
 
 function parseArgs(argv) {

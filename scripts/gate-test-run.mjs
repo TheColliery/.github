@@ -75,7 +75,7 @@ function killTree(child) {
 
 const USAGE = 'usage: ' + SELF + ' <test file> [<test file> ...] | -h\n'
   + '  runs `node --test` on each file, a further one only while this machine has room, and keeps a failing run\'s whole output at <git dir>/hook-test-last.log\n'
-  + '  example: ' + SELF + ' scripts/verify-landing.test.mjs\n'
+  + '  example: ' + SELF + ' ' + startOf(new URL('verify-landing.test.mjs', import.meta.url)).replace(/^node /, '') + '\n'
   + '  exit 0 green · 1 a failure or a missing file · 64 usage error';
 
 function logPath() {

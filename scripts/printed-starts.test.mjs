@@ -68,11 +68,25 @@ const PLANTS = {
   'a shell script by itself': ["console.log('./scripts/x.sh');", './scripts/x.sh'],
   'a script by a dot path in a sentence': ["console.log('Run ./scripts/x.mjs first');", './scripts/x.mjs'],
   'a usage line with no interpreter': ["console.log('usage: x.mjs <file>');", 'usage: x.mjs'],
+  'an interpreter only a run can say': ['console.log(`${process.execPath} scripts/x.mjs`);', '${...} scripts/x.mjs'],
+  'an interpreter only a run can say, joined': ["console.log(NODE + ' scripts/x.mjs');", '${...} scripts/x.mjs'],
+  'one of two interpreters': ["console.log((a ? 'node' : 'bun') + ' scripts/x.mjs');", '${...} scripts/x.mjs'],
+  'a test file handed to a tool': ["console.log('example: ' + SELF + ' --heap 9 -- x.test.mjs');", '${...} --heap 9 -- x.test.mjs'],
+  'a name only a run can say, in a named folder': ['console.log(`node scripts/${name}`);', 'node scripts/${...}'],
+  'an interpreter at the end of a text': ["console.log('run node '.concat(name));", 'node ${...}'],
+  'the folder itself': ["console.log('node .');", 'node .'],
+  'the folder the reader stands in, by name': ["console.log('node ${PWD}/scripts/x');", 'node ./scripts/x'],
+  'a runner with its run': ["console.log('deno run -A scripts/x.ts');", 'deno run -A scripts/x.ts'],
+  'a file that a flag loads': ["console.log('node --import=./x.mjs -e 1');", 'node --import=./x.mjs'],
+  'a colour before the interpreter': [String.raw`console.log('\x1b[1mnode scripts/x.mjs\x1b[0m');`, 'node scripts/x.mjs'],
+  'a value set to a command': ["console.log('git config a.b=node scripts/x.mjs');", 'a.b=node scripts/x.mjs'],
+  'a mark behind the script': ["console.log('Run node scripts/x.mjs!');", 'node scripts/x.mjs'],
+  'output sent to a file': ["console.log('node scripts/x.mjs>out.txt');", 'node scripts/x.mjs'],
 };
 for (const [what, [line, found]] of Object.entries(PLANTS)) test(`read as it prints: ${what}`, () => assert.deepEqual(printedStarts(`const a = 1;\n${line}\n`), [{ line: 2, text: found }]));
 
 test('what is no such start is not named: a full path, a placeholder, a comment, a module name, a sentence, and the shared line', () => {
-  const clean = ["console.log('node C:/a/x.mjs');", String.raw`console.log('node "C:\\a\\x.mjs"');`, "console.log('node /a/x.mjs');", "console.log('node <clone>/scripts/x.mjs');", "console.log('node ~/x.mjs');", '// node scripts/x.mjs',
+  const clean = ["console.log('node C:/a/x.mjs');", String.raw`console.log('node "C:\\a\\x.mjs"');`, "console.log('node /a/x.mjs');", "console.log('node <clone>/scripts/x.mjs');", "console.log('node ~/x.mjs');", "console.log(SELF + ' --out x.mjs');", "console.log('needs node 24 or newer.');", '// node scripts/x.mjs',
     '/* node scripts/x.mjs */', "import a from './x.mjs';", "const b = await import('./x.mjs');", "console.log('needs node 24 or newer; scripts/x.mjs reads the list');", "console.log('scripts/x.mjs is missing');", START_LINE, 'console.log(`usage: ${SELF} <file>`);'];
   assert.deepEqual(clean.flatMap((l) => printedStarts(`${l}\n`)), []);
   assert.deepEqual(printedStarts(`${START_LINE.replace('node ', 'node  ')}\n`).length, 1, 'the shared line written otherwise is read like any other');

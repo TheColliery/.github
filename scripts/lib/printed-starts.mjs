@@ -4,7 +4,8 @@
 //   import { printedStarts } from './lib/printed-starts.mjs';   printedStarts(text)  ->  [{ line, text }]
 //
 // A string is read as it prints: its escapes are decoded, strings joined by + are one text, and what a template hole or another expression puts in is one mark, whatever it holds.
-// LIMITS: a text put together in another way (an array and join, a replace, a string handed in) is read piece by piece; a comment prints nothing and is not read;
+// LIMITS: a text put together in another way (an array and join, a replace, a string handed in) is read piece by piece; a comment prints nothing and is not read; a package script
+// started by its bare name (yarn build), a python -m module and a word glued to its usage: are not seen; a script behind -o or --out is taken for a file that is written;
 // a sentence that names a script and gives nothing to start it with is no start, but for the first word after "usage:" or "example:".
 import { lexAmb } from '../../templates/overlay-coal-skill/scripts/lib/git-env-census.mjs';
 
@@ -40,6 +41,7 @@ export function texts(source) {
       if (toks[i].k !== 'str' && toks[i].k !== 'tpl') { i++; continue; }
       const line = lineOf(toks[i].i);
       let [text, at] = one(i);
+      if (is(i - 1, '+')) text = HOLE + text; // joined behind something that is no string
       while (at < end && is(at, '+')) {
         at++;
         if (toks[at]?.k === 'str' || toks[at]?.k === 'tpl') { const [more, next] = one(at); text += more; at = next; continue; }
@@ -60,32 +62,38 @@ export function texts(source) {
   return out;
 }
 
-const STARTER = /^(?:.*[\\/])?(?:node|nodejs|bun|deno|tsx|ts-node|npx|bunx|bash|sh|zsh|dash|pwsh|powershell|python[\d.]*|py|cmd|source|call)(?:\.exe)?$/i;
+const STARTER = /^(?:.*[\\/])?(?:node\d*|nodejs|bun|deno|tsx|ts-node|npx|bunx|bash|sh|zsh|dash|pwsh|powershell|python[\d.]*|py|perl|ruby|php|cmd|source|call)(?:\.exe)?$/i;
 const RUNNER = /^(?:npm|pnpm|yarn)(?:\.cmd)?$/i;
 const SCRIPT = /\.(?:[cm]?[jt]s|ps1|psm1|sh|bash|cmd|bat|py)$/i;
+const HERE = /\$PWD\b|\$\{PWD\}|\$\(pwd\)|%CD%/gi; // the folder the reader stands in, by another name
 const FULL = /^(?:[A-Za-z]:)?[\\/]|^[~<%]|^\$(?:HOME|\{)/;
 const LOADS = /^(?:from|import|require)$/;
 
 /** The places of one text that start a program by a relative path or by one only a run can name: the words from the starter to its target. */
 export function starts(text) {
   // a backslash before a line break goes on with the line; quotes, brackets and what a shell ends a command with are no part of a word
-  const words = text.replace(/\\\r?\n/g, ' ').replace(/["'`()[\]{}|;&,]|\$(?=\()/g, ' ').split(/\s+/).filter(Boolean).map((w) => w.replace(/(?<=.)[.:]$/, (c) => (c === ':' ? c : '')));
+  const words = text.replace(/\x1b\[[\d;]*m/g, ' ').replace(HERE, '.').replace(/\\\r?\n/g, ' ').replace(/["'`()[\]{}|;&,]|\$(?=\()/g, ' ').split(/\s+/).filter(Boolean).map((w) => w.replace(/^[*_]+|[*_!?\u2026]+$/g, '').replace(/(?<=\w)(?:>.*|\u2014.*)$/, '').replace(/(?<=[^.])[.:]$/, (c) => (c === ':' ? c : '')) || w);
   const found = [];
-  const relative = (w) => w.startsWith(HOLE) || (!FULL.test(w) && (SCRIPT.test(w) || /^\.{1,2}[\\/]/.test(w)));
+  const relative = (w) => w.startsWith(HOLE) || (!FULL.test(w) && (w.includes(HOLE) || SCRIPT.test(w) || /^\.{1,2}(?:[\\/]|$)/.test(w)));
   words.forEach((w, i) => {
     const prev = words[i - 1] ?? '';
     if (/^\.{1,2}[\\/]/.test(w) && SCRIPT.test(w) && !LOADS.test(prev) && (words.length > 1 || !/[cm]?[jt]s$/i.test(w))) found.push(w); // alone, a ./x.mjs is a module's name
     else if (/^(?:usage|example):$/i.test(prev) && SCRIPT.test(w) && !FULL.test(w)) found.push(`${prev} ${w}`);
-    if (!STARTER.test(w) && !RUNNER.test(w)) return;
+    const cmd = w.replace(/^.*[=:](?=\w)/, ''), held = w === HOLE; // a name only a run can say may be an interpreter, or a tool that runs the file behind it
+    if (!held && !STARTER.test(cmd) && !RUNNER.test(cmd)) return;
     let j = i + 1, flag = false;
+    if (/^(?:bun|deno)$/i.test(cmd) && words[j] === 'run') j++;
     for (; j < words.length; j++) { // a flag, and one word after it that is no script: its value
+      if (/^-[^=]*=\.{1,2}[\\/]/.test(words[j])) found.push(`${w} ${words[j]}`); // a file that a flag loads
       if (/^-|^\/[a-z]$/i.test(words[j])) flag = !words[j].includes('=');
       else if (flag && !relative(words[j]) && !/^(?:run|test|start|exec)$/.test(words[j])) flag = false;
       else break;
     }
     const t = words[j] ?? '';
-    if (RUNNER.test(w) ? /^(?:run|run-script|test|start|exec)$/.test(t) : relative(t) || (!FULL.test(t) && /^[\w@.-]+(?:[\\/][\w@.-]+)+$/.test(t))) found.push(words.slice(i, j + 1).join(' '));
+    if (held) { if (SCRIPT.test(t) && !FULL.test(t) && !t.startsWith(HOLE) && !/^--?o(?:ut(?:put)?)?$/.test(words[j - 1])) found.push(words.slice(i, j + 1).join(' ')); return; }
+    if (RUNNER.test(cmd) ? /^(?:run|run-script|test|start|exec)$/.test(t) : relative(t) || (!FULL.test(t) && /^[\w@.-]+(?:[\\/][\w@.-]+)+$/.test(t))) found.push(words.slice(i, j + 1).join(' '));
   });
+  if (/\s$/.test(text) && STARTER.test(words.at(-1) ?? '')) found.push(`${words.at(-1)} ${HOLE}`); // cut off behind an interpreter: what follows is added in another way
   return found;
 }
 
