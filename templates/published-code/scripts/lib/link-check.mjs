@@ -171,16 +171,16 @@ function unlinked(s) {
 }
 
 // a heading's source as the text GitHub shows for it. A code span keeps its text as it is, so one private character stands for it, in a link's text too; an escaped _ or * is a character, not the mark of an
-// emphasis, so it steps aside while the marks are taken out; an escaped < opens no tag, and it stands in its place until the links are taken out
+// emphasis, so it steps aside while the marks are taken out; an escaped < opens no tag, and an escaped backslash escapes nothing. Each is a private character until the links are taken out
 const HELD = 0xf0000;
 function rendered(source) {
   const spans = [];
   const s = source.replace(BINDS, (all, escaped, marks, code, address) => {
-    if (escaped) return { _: '\u{1}', '*': '\u{2}', '<': '\u{3}' }[escaped] ?? all;
+    if (escaped) return { _: '\u{f0400}', '*': '\u{f0401}', '<': '\u{f0402}', '\\': '\u{f0403}' }[escaped] ?? all;
     return code ? String.fromCodePoint(HELD + spans.push(code) - 1) : address ?? (all[0] === '`' ? all : '');
   });
   const t = unescape(unlinked(s)).replace(/(^|[^\p{L}\p{M}\p{N}_])(_+)(?=\S)([^]*?\S)\2(?![\p{L}\p{N}_])/gu, '$1$3');
-  return entities(t.replaceAll('\u{1}', '_').replaceAll('\u{2}', '*').replaceAll('\u{3}', '<')).replace(/[\u{f0000}-\u{f03ff}]/gu, (c) => spans[c.codePointAt(0) - HELD] ?? '');
+  return entities(t.replace(/[\u{f0400}-\u{f0403}]/gu, (c) => '_*<\\'[c.codePointAt(0) - 0xf0400])).replace(/[\u{f0000}-\u{f03ff}]/gu, (c) => spans[c.codePointAt(0) - HELD] ?? '');
 }
 const slug = (s) => [...rendered(s)].map((c) => c.toLowerCase()).join('').replace(/[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control} -]/gu, '').replaceAll(' ', '-');
 

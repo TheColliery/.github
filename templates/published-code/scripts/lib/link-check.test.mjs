@@ -96,6 +96,7 @@ test('an anchor is made as GitHub makes it', () => {
     ['# <i title="`">x</i> `y`\n# `<b>` <b title=\'`\'>`c`</b> \\`d', ['x-y', 'b-c-d']],
     ['# [x]\\<(y)\n# a\\<b> \\<c', ['xy', 'ab-c']],
     ['# ``d_e`_o_`.B c', ['d_e_o_b-c']],
+    ['# [x](a\\<b) [y](a\\_b)\n# \\\\[n](x.md) \\\\![p](x.md) q', ['x-y', 'n--q']],
     ['# ![logo](l.png) Name\n# [![i](l.png) a](b.md) \\![c](d.md)', ['-name', '-a-c']],
     ['# \\[a](b) [c\\]d](e.md)\n# e\u{301}_f_ _g_', ['ab-cd', 'e\u{301}_f_-g']],
     ['# Title\r\n\r\nUnder\r\n---\r\n', ['title', 'under']],
