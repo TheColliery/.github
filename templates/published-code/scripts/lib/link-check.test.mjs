@@ -71,8 +71,11 @@ test('a destination is read as CommonMark reads it, in each shape a link has', (
     assert.deepEqual(to(`[a${nl}[b [c](x) d](y) [e](z)${nl}](w) [f](v)`), ['x', 'z', 'v']);
   }
   for (const inner of ['', 'z', 'z(z)', 'z (t)']) assert.deepEqual(to(`[a [b](${inner}\nc](x)`), [inner.split(' ')[0], 'x']); // the inner one is no link, so the outer one is
+  // a tag or an address binds before a bracket: a bracket in one opens and closes nothing, and a link in an attribute is none
+  assert.deepEqual(to('[a <span title="]">b</span>](x) [<https://e.example/]>](y) <i title="[c](z)">'), ['x', 'y']);
+  assert.deepEqual(to('[a <img src="p.png" alt="]">](x) a < b [c](y) > d'), ['x', 'y', 'p.png']);
   assert.deepEqual(to('[a\n[b]: x "t"\nc](y)'), ['x', 'y']); // a definition's shape does not end a paragraph
-  for (const t of ['[a\n\nb](x)', '[a\n# b](x)', '[a\n- b](x)', '[a\n1. b](x)', '[a\n```\n```\nb](x)']) assert.deepEqual(links(t), [], t);
+  for (const t of ['[a\n\nb](x)', '[a\n# b](x)', '[a\n- b](x)', '[a\n1. b](x)', '[a\n***\nb](x)', '[a\n---\nb](x)', '[a\n===\nb](x)', '# [a\nb](x)', '[a\n> b](x)', '`[a\nb](x)`', '[a\n```\n```\nb](x)']) assert.deepEqual(links(t), [], t);
 });
 
 test('an anchor is made as GitHub makes it', () => {
@@ -97,6 +100,7 @@ test('an anchor is made as GitHub makes it', () => {
     ['# [x]\\<(y)\n# a\\<b> \\<c', ['xy', 'ab-c']],
     ['# ``d_e`_o_`.B c', ['d_e_o_b-c']],
     ['# [x](a\\<b) [y](a\\_b)\n# \\\\[n](x.md) \\\\![p](x.md) q', ['x-y', 'n--q']],
+    ['# [API]<b></b>(draft) <i>_c_</i>\n# Use `` `a` `` now\n# `  ` z', ['apidraft-c', 'use-a-now', '---z']],
     ['# ![logo](l.png) Name\n# [![i](l.png) a](b.md) \\![c](d.md)', ['-name', '-a-c']],
     ['# \\[a](b) [c\\]d](e.md)\n# e\u{301}_f_ _g_', ['ab-cd', 'e\u{301}_f_-g']],
     ['# Title\r\n\r\nUnder\r\n---\r\n', ['title', 'under']],

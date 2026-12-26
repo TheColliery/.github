@@ -13,7 +13,7 @@
 // NOT SEEN: a character written by a name other than amp, lt, gt, quot, apos and nbsp (`&eacute;`; its number is read); a destination on another line than its `](`, or one that nests more
 // than PARENS_MAX parentheses; a link whose text runs into a line that begins with a list's number other than 1; a reference that has no definition; an anchor into a folder or into a file that is not markdown; a heading inside a list item, or an
 // underlined one of more than one line; that an attribute's value began on the line before (the rest of it is read as if it stood alone);
-// an attribute's value without quotes on a later line of its tag, so an `href` or `src` there is not asked; that an `id` or `name` stands in a link's title (it counts as an anchor, so a link to it passes); an emoji name between colons in a heading, or an underscore of an emphasis that touches a link, a picture or an address there, or a link in a link there. A heading longer than HEADING_MAX characters gets no anchor, and a finding on an
+// an attribute's value without quotes on a later line of its tag, so an `href` or `src` there is not asked; that an `id` or `name` stands in a link's title (it counts as an anchor, so a link to it passes); an emoji name between colons in a heading, or an underscore of an emphasis that touches a link, a picture, an address or a code span there, or a link in a link there. A heading longer than HEADING_MAX characters gets no anchor, and a finding on an
 // anchor of its file names it.
 // Where there is no git, or no repository, only the presence of the target is asked, and a line says so. A git that fails in another way ends the run.
 //
@@ -37,7 +37,8 @@ const USAGE = 'usage: ' + SELF + ' [--skip=<folder>]... [<file.md> ...] | -h\n  
 const HEADING_MAX = 1000; // the patterns that render a heading read it more than once
 // what binds before a link or an emphasis in a heading, the first in the line first, as CommonMark reads it: an escaped character, a code span (a run of backticks that closes none is text), an address in angle brackets, and raw HTML (a comment, a closing tag, or an
 // opening one whose attributes are well formed: `<main / lens>` is none, and GitHub keeps its letters)
-const BINDS = /\\([^])|(`+)(?!`)([^]*?[^`])\2(?!`)|`+|<(https?:[^>\s]+)>|<!--[^]*?-->|<\/[a-z][a-z0-9-]*\s*>|<[a-z][a-z0-9-]*(?:\s+[a-z_:][\w.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/gi;
+const TAG = /<https?:[^>\s]+>|<\/[a-z][a-z0-9-]*\s*>|<[a-z][a-z0-9-]*(?:\s+[a-z_:][\w.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/iy;
+const BINDS = new RegExp(/\\([^])|(`+)(?!`)([^]*?[^`])\2(?!`)|`+|<(https?:[^>\s]+)>|<!--[^]*?-->/.source + '|' + TAG.source, 'gi');
 const PARENS_MAX = 32; // as in cmark; it also bounds what a line of open parentheses costs
 const LEAVES = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 const PUNCT = '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~';
@@ -114,14 +115,20 @@ function attributes(line, names) {
   return out;
 }
 
+// a heading's line, and a line that begins another block or underlines the text above: neither goes on with the paragraph before it
+const ATX = /^(?: {0,4}>)* *#{1,6}(?:[ \t]|$)/;
+const BLOCK = /^(?: {0,4}>)* *(?:#{1,6}(?:[ \t]|$)|[-+*][ \t]|\d{1,9}[.)][ \t]|(?:[-*_][ \t]*){3,}$|(?:=+|-+)[ \t]*$)/;
+
 /** The destinations of a markdown text, as written but for escapes and entities: [{ to, line }]. */
 export function links(text) {
   const out = [];
+  let quotes = 0, ends = false; // how deep the line above is quoted, and whether it ends its paragraph
   let open = [], off = 0, last = 0; // brackets still open, true for a picture's: a link's text may begin on a line above, in one paragraph. It holds no other link, so the first `off` of them begin none
   for (const { line, n } of proseLines(text)) { // every line that may be text: a link is never lost to a sample
     const add = (to) => out.push({ to: entities(unescape(to)), line: n });
-    if (n !== last + 1 || !line.trim() || /^(?: {0,4}>)* *(?:#{1,6}[ \t]|[-+*][ \t]|\d{1,9}[.)][ \t])/.test(line)) { open = []; off = 0; }
-    last = n;
+    const deep = /^(?: {0,4}>)*/.exec(line)[0].split('>').length;
+    if (n !== last + 1 || !line.trim() || deep > quotes || ends || BLOCK.test(line)) { open = []; off = 0; }
+    last = n; quotes = deep; ends = ATX.test(line);
     const def = /^(?: {0,4}>)* {0,4}\[(?!\^)(?:[^\]\\]|\\.)+\]:[ \t]*/.exec(line);
     if (def && def[0].length < line.length) {
       const d = destination(line, def[0].length);
@@ -132,7 +139,10 @@ export function links(text) {
     }
     let html = '', from = 0; // html: the line without the links' titles
     for (let p = 0; p < line.length; p++) {
+      TAG.lastIndex = p;
       if (line[p] === '\\') p++;
+      else if (line[p] === '<' && TAG.test(line)) p = TAG.lastIndex - 1; // a bracket in a tag or an address is none of a link's
+      else if (line[p] === '`') ends = true; // a code span may begin here and end on a later line: no bracket is carried past it
       else if (line[p] === '!' && line[p + 1] === '[') { open.push(true); p++; }
       else if (line[p] === '[') open.push(false);
       else if (line[p] === ']' && open.length) {
@@ -171,16 +181,19 @@ function unlinked(s) {
 }
 
 // a heading's source as the text GitHub shows for it. A code span keeps its text as it is, so one private character stands for it, in a link's text too; an escaped _ or * is a character, not the mark of an
-// emphasis, so it steps aside while the marks are taken out; an escaped < opens no tag, and an escaped backslash escapes nothing. Each is a private character until the links are taken out
+// emphasis, so it steps aside while the marks are taken out; an escaped < opens no tag, and an escaped backslash escapes nothing. Each is a private character until the links are taken out, and so is a tag: the text on its two sides does not touch
 const HELD = 0xf0000;
 function rendered(source) {
   const spans = [];
-  const s = source.replace(BINDS, (all, escaped, marks, code, address) => {
+  const shown = ([all, escaped, , code, address]) => {
     if (escaped) return { _: '\u{f0400}', '*': '\u{f0401}', '<': '\u{f0402}', '\\': '\u{f0403}' }[escaped] ?? all;
-    return code ? String.fromCodePoint(HELD + spans.push(code) - 1) : address ?? (all[0] === '`' ? all : '');
-  });
+    return code ? String.fromCodePoint(HELD + spans.push(/^ .*[^ ].* $/.test(code) ? code.slice(1, -1) : code) - 1) : address ?? (all[0] === '`' ? all : '\u{f0404}');
+  };
+  let s = '', last = 0;
+  for (const m of source.matchAll(BINDS)) { s += source.slice(last, m.index) + shown(m); last = m.index + m[0].length; }
+  s += source.slice(last);
   const t = unescape(unlinked(s)).replace(/(^|[^\p{L}\p{M}\p{N}_])(_+)(?=\S)([^]*?\S)\2(?![\p{L}\p{N}_])/gu, '$1$3');
-  return entities(t.replace(/[\u{f0400}-\u{f0403}]/gu, (c) => '_*<\\'[c.codePointAt(0) - 0xf0400])).replace(/[\u{f0000}-\u{f03ff}]/gu, (c) => spans[c.codePointAt(0) - HELD] ?? '');
+  return entities(t.replace(/[\u{f0400}-\u{f0404}]/gu, (c) => ['_', '*', '<', '\\', ''][c.codePointAt(0) - 0xf0400])).replace(/[\u{f0000}-\u{f03ff}]/gu, (c) => spans[c.codePointAt(0) - HELD] ?? '');
 }
 const slug = (s) => [...rendered(s)].map((c) => c.toLowerCase()).join('').replace(/[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control} -]/gu, '').replaceAll(' ', '-');
 
