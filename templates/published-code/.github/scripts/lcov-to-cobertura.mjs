@@ -16,6 +16,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
+
 // Node's lcov reporter writes paths in the platform's own spelling (backslashes on Windows,
 // and absolute or relative depending on the version) -- normalize both, then relativize.
 function relPath(file, root) {
@@ -119,7 +122,7 @@ function main(argv) {
   }
   const [inFile, outFile] = pos;
   if (!inFile || !outFile) {
-    console.error('usage: lcov-to-cobertura.mjs <lcov-in> <cobertura-out> [--root <dir>]');
+    console.error('usage: ' + SELF + ' <lcov-in> <cobertura-out> [--root <dir>]');
     process.exitCode = 1;
     return;
   }

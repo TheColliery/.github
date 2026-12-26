@@ -13,6 +13,10 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
 
 if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1'; // as in secret-gate.mjs: git is looked for on PATH, never beside the files
 
@@ -59,7 +63,7 @@ export function runBehindLink(root, files) {
 
 function main(argv) {
   const remote = argv.find((a) => a.startsWith('--remote='))?.slice('--remote='.length);
-  if (remote === undefined || argv.length !== 1) { console.error('usage: node scripts/lib/temp-link.mjs --remote=<name>, with the lines git hands a pre-push hook on stdin'); return 64; }
+  if (remote === undefined || argv.length !== 1) { console.error('usage: ' + SELF + ' --remote=<name>, with the lines git hands a pre-push hook on stdin'); return 64; }
   const root = process.cwd();
   const refs = fs.readFileSync(0, 'utf8');
   const { files, elsewhere, disk } = changedTests(root, refs, remote);

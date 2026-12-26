@@ -46,6 +46,10 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { defaultRead } from '../templates/overlay-coal-skill/scripts/lib/wave-run.mjs';
 import { owedTests } from './lib/owed-tests.mjs';
+import { fileURLToPath } from 'node:url';
+
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
 
 if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1'; // a program is looked for on PATH, never beside the files
 
@@ -69,9 +73,9 @@ function killTree(child) {
   else { try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } }
 }
 
-const USAGE = 'usage: node scripts/gate-test-run.mjs <test file> [<test file> ...] | -h\n'
+const USAGE = 'usage: ' + SELF + ' <test file> [<test file> ...] | -h\n'
   + '  runs `node --test` on each file, a further one only while this machine has room, and keeps a failing run\'s whole output at <git dir>/hook-test-last.log\n'
-  + '  example: node scripts/gate-test-run.mjs scripts/verify-landing.test.mjs\n'
+  + '  example: ' + SELF + ' ' + startOf(new URL('verify-landing.test.mjs', import.meta.url)).replace(/^node /, '') + '\n'
   + '  exit 0 green · 1 a failure or a missing file · 64 usage error';
 
 function logPath() {

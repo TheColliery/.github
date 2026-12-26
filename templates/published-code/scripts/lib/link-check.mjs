@@ -26,9 +26,13 @@ import path from 'node:path';
 import { isMainModule, printable, readBounded } from '../front-door-links.mjs';
 import { proseLines } from './front-door-links.mjs';
 import { decodeText } from './read-text.cjs';
+import { fileURLToPath } from 'node:url';
 
-const USAGE = 'usage: node scripts/lib/link-check.mjs [--skip=<folder>]... [<file.md> ...] | -h\n  checks that every link inside the repository leads to a tracked file or folder, and to the heading it names\n'
-  + '  no file named: every tracked markdown file\n  example: node scripts/lib/link-check.mjs --skip=plugin\n  exit 0 every link leads somewhere · 1 a finding, or nothing to read · 64 usage error';
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
+
+const USAGE = 'usage: ' + SELF + ' [--skip=<folder>]... [<file.md> ...] | -h\n  checks that every link inside the repository leads to a tracked file or folder, and to the heading it names\n'
+  + '  no file named: every tracked markdown file\n  example: ' + SELF + ' --skip=plugin\n  exit 0 every link leads somewhere · 1 a finding, or nothing to read · 64 usage error';
 const HEADING_MAX = 1000; // the patterns that render a heading read it more than once
 const PARENS_MAX = 32; // as in cmark; it also bounds what a line of open parentheses costs
 const LEAVES = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
