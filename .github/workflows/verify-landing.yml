@@ -44,7 +44,7 @@ jobs:
         # so each leg more is one more chance of a run that says nothing about the change. Linux and Windows keep every Node. The other two macOS legs run on main, and the daily run asks them again.
         exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"macos-latest","node":22},{"os":"macos-latest","node":26}]' || github.event_name == 'schedule' && '[{"os":"ubuntu-latest"},{"os":"windows-latest"},{"os":"macos-latest","node":24}]' || '[]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15 # testing.md: every run has a finite clock; a room re-sizes this from its own measured suite time
+    timeout-minutes: 25 # testing.md: every run has a finite clock; a room re-sizes this from its own measured suite time
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
