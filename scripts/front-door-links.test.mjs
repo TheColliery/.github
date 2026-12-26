@@ -825,6 +825,10 @@ test('extractLinks: a definition is one only when it is whole, and an inner link
   for (const [def, name] of [['[i]: rel'], ['[i]: <a b>'], ['[i]:\nrel'], ["[i]: rel 'a title'"], ['[i]: rel "a\ntitle"'], ['[i]: rel\n"a title" and more'], ['> [i]: rel'], ['   [i]: rel  '], ['[two\nwords]: rel', 'two words'], ['[two\n  words]:\n  rel', 'Two  words'], ['> [two\n> words]: rel', 'two words']]) assert.deepEqual(around(def, name), [A, N], JSON.stringify(def));
   // and what only opens like one: words behind the address, nothing at all, a name that never closes, an empty name, a footnote
   for (const [def, name] of [['[i]: rel broken'], ['[i]:'], ['[i]:\n\nrel'], ['[i]: <a'], ['[i]: rel "never closed'], ['[i] : rel'], ['[i\n\n]: rel'], ['[^i]: rel', '^i'], ['text [i]: rel']]) assert.deepEqual(around(def, name), [A], JSON.stringify(def));
+  // a title that runs past the lines read with its first one is taken for whole, unless its paragraph ends there
+  for (const [a, z] of ['""', "''", '()']) { assert.deepEqual(around(`[i]: rel ${a}one\ntwo\nthree\nfour\nfive${z}`), [A, N], a); assert.deepEqual(around(`[i]: rel ${a}one\ntwo\nthree\nfour\n\nfive${z}`), [A], a + ' a blank line in it'); }
+  // a clock, because no count sees a pattern go back: this run of blanks took five seconds when two parts of the pattern could share it, and takes milliseconds now
+  for (const t of ['[i]:' + ' '.repeat(60000), '[i]:' + '\t'.repeat(60000) + '\n' + ' '.repeat(60000)]) { const from = performance.now(); extractLinks(t); const ms = performance.now() - from; assert.ok(ms < 2000, `${t.length} characters took ${Math.round(ms)} ms`); }
   const inner = (x) => urls(`[o ${x} o]${title}`);
   for (const x of ['[i](rel)', '[i]()', '[i]( rel )', '[i](<a b>)', '[i](rel "t")', '[i](a(b)c)', '[i](a\\)b)']) assert.deepEqual(inner(x), [A, N], x);
   for (const x of ['[i](unfinished', '[i](a b)', '[i](<a b)', '[i](rel "t)', '[i](a(b)', '[i](rel "t" u)', '[i](' + '('.repeat(33) + ')'.repeat(33) + ')']) assert.deepEqual(inner(x), [A], x);
@@ -840,7 +844,8 @@ test('extractLinks: an indented code block is code, and a line that goes on with
   for (const t of [`# head\n    ${U}`, `- a\n\n      ${U}`, `-     ${U}`, `\`\`\`\nx\n\`\`\`\n    ${U}`, `---\n    ${U}`, `-   text\n# head\n\n    ${U}`, `-   text\n    \`\`\`\n    x\n    \`\`\`\ntext\n\n    ${U}`]) assert.deepEqual(urls(t), [U], JSON.stringify(t));
   // a link that a reader sees behind a quote, HTML or a footnote in an item -- each lost by one reader or another before 2026-12-25
   for (const t of [`- a\n<b>bold</b> goes on\n\n  second\n\n    ${U}`, `* a\n<br>\n\n    ${U}`, `- > in\nmore\n\n     ${U}`, `[^1]: note\n\n    ${U}`, `> quote\n- item\n  # Heading\noutside\n\n    ~~~\n\n  ${U}`, `<pre>\n\n    ${U}\n</pre>`, `<pre>\n\n    </pre> ${U}`, `<!-- a\n\nb -->\n    ${U}`,
-    `<pre>\n<!-- a -->\n\n    ${U}\n</pre>`, `<!-- a\n<pre></pre>\n\n    ${U}\n-->`]) assert.deepEqual(urls(t), [U], JSON.stringify(t));
+    `<pre>\n<!-- a -->\n\n    ${U}\n</pre>`, `<!-- a\n<pre></pre>\n\n    ${U}\n-->`,
+    `<pre>\n\`\`\`\n</pre>\n\n[x](${U})`, `<!-- a\n~~~\n-->\n${U}`]) assert.deepEqual(urls(t), [U], JSON.stringify(t));
   for (const t of [`- a\n\ntext\n\n    ${U}`, `<pre>\na\n</pre>\n\n    ${U}`, `<!-- a -->\n\n    ${U}`, `<!-- a\n<pre>\nb -->\n\n    ${U}`]) assert.deepEqual(urls(t), [], JSON.stringify(t));
   for (const t of [`   ${U}`, `text\n    ${U}`, `text\n    more\n    ${U}`, `- a\n      ${U}`, `- a\n\n    ${U}`, `100. text\n    ${U}`, `10.  \n\t${U}`, `-   text\ngoes on\n\n    ${U}`, `<p>\n    <a href="${U}">x</a>\n</p>`, `| a |\n    ${U}`, `    code\n${U}`]) assert.deepEqual(urls(t), [U], JSON.stringify(t));
 });

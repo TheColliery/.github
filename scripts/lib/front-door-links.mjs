@@ -56,7 +56,7 @@ const FENCE_CLOSE = /^(`{3,}|~{3,})[ \t]*$/;
  * A fence is read relative to the list item it sits in (CommonMark): its opener and closer sit at most three spaces past the item's content column, so a fenced sample under "1. Install" is
  * code at four spaces in, and a line less indented than that column ends the item and, with it, an unclosed fence.
  * Two named approximations, so that no link is lost to them: an indented line behind a list item or a footnote that may still hold it, in a raw HTML block or with no blank line before it is read as text, code or not;
- * and one list mark is read per line. A list mark opens an item wherever it stands, so a numbered line that goes on with a paragraph and holds a fence opens that fence. */
+ * and one list mark is read per line. A line of a raw HTML block opens no fence, unless that block opens behind a list mark. A list mark opens an item wherever it stands, so a numbered line that goes on with a paragraph and holds a fence opens that fence. */
 export function proseLines(text, counter) {
   const out = [];
   let fence = null; // while inside a fenced block: its character, the length of its opener and the content column of the item it sits in (0 at the top level)
@@ -100,7 +100,7 @@ export function proseLines(text, counter) {
       at = ind + mark[1].length + gap;
       body = inner.rest;
     }
-    const open = !blank && at - (mark ? items[items.length - 1] : base) <= 3 ? FENCE_OPEN.exec(body) : null;
+    const open = !blank && !html && at - (mark ? items[items.length - 1] : base) <= 3 ? FENCE_OPEN.exec(body) : null;
     if (open && !(open[1][0] === '`' && open[2].includes('`'))) { fence = { ch: open[1][0], len: open[1].length, base: mark ? items[items.length - 1] : base }; continue; }
     out.push({ raw, line: maskCodeSpans(raw, counter), n: i + 1, deep: !blank && at - (items.length ? items[items.length - 1] : 0) > 3 });
   }
@@ -114,14 +114,17 @@ export function extractLinks(text, counter) {
   const out = [];
   const prose = proseLines(text, counter), uses = new Map(); // a reference's name -> is every use of it a picture?
   for (const { line } of prose) for (const m of line.matchAll(/(!?)\[([^[\]]*)\](?:\[([^[\]]*)\])?(?![(:])/g)) { const k = nameOf(m[3] || m[2]); uses.set(k, m[1] === '!' && !escaped(line, m.index) && uses.get(k) !== false); }
-  // a definition may run over the end of a line (its name, its address, its title), so a line that opens like one is read with the three behind it
+  // a definition may run over the end of a line (its name, its address, its title), so a line that opens like one is read with the three behind it. A title that is still open there, with more lines to come,
+  // is taken for one that closes: a name too many only has more addresses asked
   const plain = (i) => prose[i].line.replace(/^(?: {0,4}>)*[ \t]*/, '');
   const defined = new Set(prose.flatMap(({ n }, i) => {
     let t = plain(i);
     if (t[0] !== '[') return [];
-    for (let k = 1; k <= 3 && prose[i + k]?.n === n + k && plain(i + k) !== ''; k++) t += '\n' + plain(i + k);
+    const goesOn = (k) => prose[i + k]?.n === n + k && plain(i + k) !== '';
+    let k = 1;
+    for (; k <= 3 && goesOn(k); k++) t += '\n' + plain(i + k);
     if (counter) counter.steps += t.length;
-    const d = WHOLE_DEFINITION.exec(t);
+    const d = WHOLE_DEFINITION.exec(t) ?? (k > 3 && goesOn(k) ? OPEN_DEFINITION.exec(t) : null);
     return d && d[1].trim() ? [nameOf(d[1])] : [];
   }));
   for (const { raw, line, n } of prose) {
@@ -222,7 +225,9 @@ const bareAddress = (line, p, counter) => {
 // `[name]: ` at the start of a line: what follows, up to a white space, is the address of a reference, as written
 const DEFINITION = /^(?: {0,4}>)* {0,4}\[(?!\^)((?:[^\]\\]|\\.)+)\]:[ \t]*/;
 // A definition with nothing left out: its name, an address, a title or none, and the end of a line (CommonMark, link reference definitions). What only opens like one defines nothing.
-const WHOLE_DEFINITION = /^\[(?!\^)((?:[^[\]\\]|\\[^])+)\]:[ \t]*\n?[ \t]*(?:<(?:[^<>\n\\]|\\.)*>|[^\s<]\S*)(?:[ \t]+(?:"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|\((?:[^()\\]|\\[^])*\)))?[ \t]*(?:\n|$)/;
+const WHOLE_DEFINITION = /^\[(?!\^)((?:[^[\]\\]|\\[^])+)\]:[ \t]*(?:\n[ \t]*)?(?:<(?:[^<>\n\\]|\\.)*>|[^\s<]\S*)(?:[ \t]+(?:"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|\((?:[^()\\]|\\[^])*\)))?[ \t]*(?:\n|$)/;
+// The same with a title that has not closed where the text ends
+const OPEN_DEFINITION = /^\[(?!\^)((?:[^[\]\\]|\\[^])+)\]:[ \t]*(?:\n[ \t]*)?(?:<(?:[^<>\n\\]|\\.)*>|[^\s<]\S*)[ \t]+(?:"(?:[^"\\]|\\[^])*|'(?:[^'\\]|\\[^])*|\((?:[^()\\]|\\[^])*)$/;
 // The label behind a reference's text, `[name]` or `[]`
 const LABEL = /\[((?:[^[\]\\]|\\.)*)\]/y;
 const isStop = (c) => c === undefined || c === '>' || /\s/.test(c);
