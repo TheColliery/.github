@@ -91,9 +91,9 @@ test('a checkout that changes while a fetch brings the pushed commit is refused 
   git('checkout', '-q', '--', '.'); fs.rmSync(path.join(repo, 'moves.test.mjs')); commit();
 });
 
-for (const name of ['[a].test.mjs', '{a,b}.test.mjs', 'a+(b).test.mjs', '-a.test.mjs']) {
+for (const [n, name] of ['[a].test.mjs', '{a,b}.test.mjs', 'a+(b).test.mjs', '-a.test.mjs'].entries()) {
   test(`a name that reads as a pattern or an option is run as the file it is: ${JSON.stringify(name)}`, { skip: noLink }, (t) => {
-    write('a.test.mjs', reads(`test('a', () => {}); // beside ${JSON.stringify(name)}`)); commit(); git('update-ref', 'refs/remotes/to/main', 'HEAD');
+    write('a.test.mjs', reads(`test('a', () => {}); // ${n}`)); commit(); git('update-ref', 'refs/remotes/to/main', 'HEAD');
     try { write(name, reads("test('it', () => assert.fail('it ran'));")); } catch (e) { t.skip(`this disk takes no such name (${e.code})`); return; }
     const red = push(commit()); assert.equal(red.status, 1, red.stdout + red.stderr); assert.match(red.stderr, /it ran/);
     write(name, reads("test('it', () => {});")); const green = push(commit()); assert.equal(green.status, 0, green.stdout + green.stderr); assert.match(green.stdout, /: 1 changed test file/);
