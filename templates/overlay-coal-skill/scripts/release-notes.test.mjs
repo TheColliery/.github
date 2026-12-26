@@ -475,13 +475,14 @@ test('sandboxEnv: one literal of named keys with GIT_CONFIG_NOSYSTEM the literal
 
 // The CHANGELOG is read only as a regular file under a byte bound, and the four release files are written by replacing their directory entry, never
 // through whatever an existing entry points at (a link left in the tag's tree, or a second name of another file).
-test('release-notes.mjs: a CHANGELOG.md past the byte bound is refused by name before it is read, exit 1, no files written', () => {
-  // read from the script's text: importing it would run it
-  const MAX_CHANGELOG_BYTES = Number((/^const MAX_CHANGELOG_BYTES = ([0-9]+);/m.exec(fs.readFileSync(SCRIPT, 'utf8')) || [])[1]);
-  assert.ok(Number.isInteger(MAX_CHANGELOG_BYTES) && MAX_CHANGELOG_BYTES > 0, 'the bound is a named number');
+test('release-notes.mjs: a CHANGELOG.md of exactly the byte bound is read; one byte past it is refused by name before it is read, exit 1, no files written', () => {
+  const bound = 8 * 1024 * 1024; // the test's own number: one taken from the script would follow a wrong one
   const dir = scratchWithLib();
   const head = '## [1.2.0] - 2026-09-22\n\nA test-only CLI wiring proof.\n\n### Added\n- x\n';
-  fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), head + ' '.repeat(MAX_CHANGELOG_BYTES + 1 - head.length));
+  fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), head + ' '.repeat(bound - head.length));
+  const at = run(dir, { GITHUB_REPOSITORY: 'o/Demo' }, ['--check']);
+  assert.equal(at.status, 0, at.stdout + at.stderr);
+  fs.appendFileSync(path.join(dir, 'CHANGELOG.md'), ' ');
   const res = run(dir, { GITHUB_REF_NAME: 'v1.2.0' });
   assert.equal(res.status, 1, res.stdout + res.stderr);
   assert.match(res.stderr, /CHANGELOG\.md .*byte bound/);
