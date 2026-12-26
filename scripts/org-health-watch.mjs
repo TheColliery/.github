@@ -359,7 +359,7 @@ export function frontDoorSection(rooms, missing = [], templateCurrent = [], firs
   if (by('no-count').length) head.push(`- ${by('no-count').length} room(s) whose checker does not report warnings yet (re-copy owed): ${names(by('no-count'))}`);
   if (missing.length) head.push(`- rooms without the check: ${missing.map((n) => safeName(n)).join(', ')}`);
   // 28f (main's ruling on finding 3): byte equality with the template is a count in the header, never a verdict on a room
-  if (templateCurrent.length) head.push(`- ${templateCurrent.length} room(s) carry the template's current checker: ${templateCurrent.map((n) => safeName(n)).join(', ')}`);
+  if (templateCurrent.length) head.push(`- ${templateCurrent.length} room(s) carry the template's current \`front-door-links.mjs\` (its library is not compared): ${templateCurrent.map((n) => safeName(n)).join(', ')}`);
   // 28f (LOW 5): one row for one fact. A workflow GitHub disabled for inactivity is already the watcher's first class (disabledWorkflows, with the run's
   // link and the 60-day reason); that line stays, and this section names only the other states, which nothing else reports
   for (const r of by('workflow-off').filter((x) => x.workflowState !== 'disabled_inactivity')) findings.push({ repo: r.repo, kind: 'front-door', text: `front-door-links: the workflow front-door-links.yml is ${r.workflowState}, so its weekly check does not run`, url: '' });

@@ -4,7 +4,7 @@
 // WHY: a markdown linter reads the format, not where a link goes. scripts/front-door-links.mjs asks the links that leave the repository; this one reads those that stay in it.
 //
 // WHAT IS A LINK HERE: a destination in `[text](x)` or `![alt](x)` (angle brackets, a title, balanced parentheses and backslashes read as CommonMark reads them), a reference
-// definition (`[name]: x`), and an HTML `href` or `src`. A title that does not end on its line may end on the next, so its link is read. Code is an example, not a link: fenced and indented blocks and inline spans are not read. An address with a scheme, or one that starts with //,
+// definition (`[name]: x`), and an HTML `href` or `src`. A title that does not end on its line may end on the next, so its link is read. Code is an example, not a link: fenced and indented blocks and inline spans are not read, but an indented one where a list item, a footnote or raw HTML may still hold the line is: its links are asked, its ids and headings are no anchors. An address with a scheme, or one that starts with //,
 // leaves the repository and is not judged here. A path that starts with / starts at the repository's top.
 // A FINDING: a target that is not there, that lies outside the repository, or that git does not track (a clone does not have it; a name that differs in case only is one of these) · an anchor
 // that is no heading and no `id` or `name` of its markdown target · a file that cannot be read, or is not UTF-8 text. It is a finding by name, never a file with no links.
@@ -81,7 +81,7 @@ function linkAt(line, i) {
   }
   return e >= line.length ? { to: d.to, title: d.end, end: e } : line[e] === ')' ? { to: d.to, title: d.end, end: e + 1 } : null;
 }
-// the lines that are not code: proseLines without its indented blocks, which begin after an empty line or another such block (inside a paragraph the same line is text)
+// the lines whose headings and ids count: proseLines without its indented blocks (a sample in a list item makes no anchor), which begin after an empty line or another such block (inside a paragraph the same line is text)
 function textLines(text) {
   let last = 0, code = true; // could an indented block begin on the next line?
   return proseLines(text).filter((l) => {
@@ -112,7 +112,7 @@ function attributes(line, names) {
 /** The destinations of a markdown text, as written but for escapes and entities: [{ to, line }]. */
 export function links(text) {
   const out = [];
-  for (const { line, n } of textLines(text)) {
+  for (const { line, n } of proseLines(text)) { // every line that may be text: a link is never lost to a sample
     const add = (to) => out.push({ to: entities(unescape(to)), line: n });
     const def = /^(?: {0,4}>)* {0,4}\[(?!\^)(?:[^\]\\]|\\.)+\]:[ \t]*/.exec(line);
     if (def && def[0].length < line.length) {

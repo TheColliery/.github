@@ -25,6 +25,11 @@ function repo(files, loose = {}, { git = true } = {}) {
 }
 const to = (text) => links(text).map((l) => l.to);
 
+test('a sample in a list item makes no anchor, so a link to one is still a finding', () => {
+  for (const t of ['- a\n\n      <a id="x">', '- a\n  - b\n\n        <a name="x">', '- a\n\n      x\n---', '-     <a id="x">']) assert.equal(anchors(t).has('x'), false, t);
+  for (const t of ['- a\n\n  <a id="x">', '- a\n\n    <a id="x">']) assert.equal(anchors(t).has('x'), true, t);
+});
+
 test('a destination is read as CommonMark reads it, in each shape a link has', () => {
   for (const [text, want] of [
     ['[a](x.md) ![b](y.png "t") [c]( z.md \'t\' )', ['x.md', 'y.png', 'z.md']],
@@ -50,7 +55,7 @@ test('a destination is read as CommonMark reads it, in each shape a link has', (
     ['[r]: x.md "[b](no.md) <img src=\'no.png\'>"\n[q]: y.md [b](z.md)', ['x.md', 'y.md', 'z.md']],
     ['[a](w.md "t")\n[r]: x.md "[b](no.md)"\n[q]: y.md "t" [c](z.md)', ['w.md', 'x.md', 'y.md', 'z.md']],
     ['<a class="href=no.md" href=x.md id=y>x</a> <img src = y.png> src=no.png', ['x.md', 'y.png']],
-    ['    [a](no.md)\n\n\t[b](no.md)\n    [c](no.md)\n\ntext\n    [d](x.md)\n\n- item\n\n    [e](y.md)\n\n      [f](no.md)', ['x.md', 'y.md']],
+    ['    [a](no.md)\n\n\t[b](no.md)\n    [c](no.md)\n\ntext\n    [d](x.md)\n\n- item\n\n    [e](y.md)\n\n      [f](z.md)', ['x.md', 'y.md', 'z.md']],
     [`[a](${'('.repeat(32)}${')'.repeat(32)}) [b](${'('.repeat(33)}${')'.repeat(33)})`, ['('.repeat(32) + ')'.repeat(32)]],
   ]) assert.deepEqual(to(text), want, text);
   assert.deepEqual(links('one\n\n[a](x)'), [{ to: 'x', line: 3 }]);

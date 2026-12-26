@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { USER_AGENT, extractLinks, probe as probeListed, judge, checkFiles as checkListed, apiRouteOf, proseLines } from './lib/front-door-links.mjs';
+import { USER_AGENT, extractLinks, probe as probeListed, judge, checkFiles as checkListed, apiRouteOf, proseLines, viaApi } from './lib/front-door-links.mjs';
 import { LINK_HOSTS, VERDICTS } from './lib/link-hosts.mjs';
 
 // Most rows below are about what the engine does with an answer, so they run with every host open (github.com keeps its REST route); the rows on the list itself hand in their own, or the real one.
@@ -526,7 +526,7 @@ test('a number is the page the link names only when the API says which kind it i
 });
 
 test('a page a repository can switch off is a finding when it is switched off, and stands when it is on or the API does not say', async () => {
-  for (const [page, field] of [['issues', 'has_issues'], ['discussions', 'has_discussions'], ['wiki', 'has_wiki']]) {
+  for (const [page, field] of [['issues', 'has_issues'], ['discussions', 'has_discussions'], ['pulls', 'has_pull_requests'], ['wiki', 'has_wiki']]) {
     const off = await ghCheck(apiAnswer(200, { json: { [field]: false } }), `${REPO}/${page}`);
     assert.match(off.findings[0]?.message ?? '', new RegExp(`the repository has its ${page} switched off`));
     for (const json of [{ [field]: true }, {}, null]) assert.deepEqual((await ghCheck(apiAnswer(200, { json }), `${REPO}/${page}`)).findings, []);
@@ -534,9 +534,38 @@ test('a page a repository can switch off is a finding when it is switched off, a
   }
 });
 
+test('the address of the private reporting form is answered by the setting that opens it, never by the repository alone', async () => {
+  const FORM = REPO + '/security/advisories/new';
+  const off = apiAnswer(200, { json: { enabled: false } });
+  assert.match((await ghCheck(off, FORM)).findings[0]?.message ?? '', /private reporting form switched off/);
+  assert.deepEqual(off.calls.map((c) => c.u), ['https://api.github.com/repos/TheColliery/CoalMine/private-vulnerability-reporting'], 'one question, and it is that one');
+  for (const json of [{ enabled: true }, {}, null]) assert.deepEqual((await ghCheck(apiAnswer(200, { json }), FORM)).findings, []);
+  assert.match((await ghCheck(apiAnswer(404), FORM)).findings[0]?.message ?? '', /HTTP 404/);
+  const refused = await ghCheck(apiAnswer(403), FORM); assert.deepEqual([refused.findings, refused.notChecked.length], [[], 1], 'a caller the API does not answer: not checked');
+  // a repository that has the name of the setting, or of a page with a number, is a repository
+  assert.deepEqual((await ghCheck(apiAnswer(200, { json: { enabled: false } }), 'https://github.com/TheColliery/private-vulnerability-reporting')).findings, []);
+});
+
+test('a branch with a slash in its name: a file that is not there under the first part is asked again under more of them, and a file that is nowhere is a finding', async () => {
+  const ask = async (page, there) => { const asked = []; const m = async (url) => { asked.push(String(url).replace(/^.*\/contents/, '')); return { status: asked.at(-1) === there ? 200 : 404, headers: new Headers(), body: null, json: async () => null }; }; const r = await checkFiles([{ name: 'README.md', text: REPO + page }], { fetchFn: m, retryMs: 0 }); return [r.findings.length, asked]; };
+  assert.deepEqual(await ask('/blob/feature/x/docs/a.md', '/docs/a.md?ref=feature%2Fx'), [0, ['/x/docs/a.md?ref=feature', '/docs/a.md?ref=feature%2Fx']]);
+  assert.deepEqual(await ask('/tree/feature/x', '?ref=feature%2Fx'), [0, ['/x?ref=feature', '?ref=feature%2Fx']]);
+  assert.deepEqual(await ask('/blob/main/a.md', '/a.md?ref=main'), [0, ['/a.md?ref=main']], 'a page that is there is asked once');
+  assert.deepEqual(await ask('/blob/main/gone.md', ''), [1, ['/gone.md?ref=main']], 'the last part of a file link is its file');
+  assert.deepEqual(await ask('/blob/a/b/c/d/e/f.md', ''), [1, ['/b/c/d/e/f.md?ref=a', '/c/d/e/f.md?ref=a%2Fb', '/d/e/f.md?ref=a%2Fb%2Fc', '/e/f.md?ref=a%2Fb%2Fc%2Fd']]);
+});
+
+test('only a page with a number has its answer read for its kind: a repository that is named issues has not', async () => {
+  for (const [page, reads] of [['TheColliery/issues/blob/main/README.md', 0], ['TheColliery/issues/pull/7', 1], ['TheColliery/issues', 0]]) {
+    let n = 0; const m = async () => ({ status: 200, headers: new Headers(), body: null, json: async () => { n++; return { pull_request: {} }; } });
+    const r = await checkFiles([{ name: 'README.md', text: 'https://github.com/' + page }], { fetchFn: m, retryMs: 0 });
+    assert.deepEqual([n, r.findings, r.notChecked], [reads, [], []], page);
+  }
+});
+
 test('apiRouteOf: each kind of github.com page has the route that answers for it, and a page with no twin has none and is not checked', async () => {
   const R = '/repos/TheColliery/CoalMine';
-  for (const [page, route] of [['', R], ['/', R], ['/issues', R], ['/issues/new/choose', R], ['/discussions', R], ['/wiki', R], ['/pulls', R], ['/actions', R], ['/releases', R], ['/security', R], ['/security/policy', R], ['/security/advisories', R], ['/security/advisories/new', R],
+  for (const [page, route] of [['', R], ['/', R], ['/issues', R], ['/issues/new/choose', R], ['/discussions', R], ['/wiki', R], ['/pulls', R], ['/actions', R], ['/releases', R], ['/security', R], ['/security/policy', R], ['/security/advisories', R], ['/security/advisories/new', R + '/private-vulnerability-reporting'],
     ['/network/members', R], ['/stargazers', R], ['/graphs/contributors', R], ['/issues/new', R], ['/network/dependencies', R], ['/issues/42', R + '/issues/42'], ['/issues/42/', R + '/issues/42'], ['/pull/42', R + '/issues/42'], ['/releases/latest', R + '/releases/latest'], ['/releases/tag/v1.0.0', R + '/git/ref/tags/v1.0.0'],
     ['/tree/main', R + '/contents?ref=main'], ['/tree/main/docs/a', R + '/contents/docs/a?ref=main'], ['/blob/main/docs/My%20File.md?plain=1#L3', R + '/contents/docs/My%20File.md?ref=main'], ['/commit/0123abc', R + '/commits/0123abc'],
     ['/actions/workflows/ci.yml', R + '/actions/workflows/ci.yml'], ['/actions/workflows/ci.yml/badge.svg?branch=main', R + '/actions/workflows/ci.yml'], ['/security/advisories/GHSA-abcd-1234-efgh', R + '/security-advisories/GHSA-abcd-1234-efgh']]) assert.strictEqual(apiRouteOf(REPO + page), route, page);
@@ -648,7 +677,7 @@ test('CLI: many links into one host are grouped in work that grows with them, no
 });
 
 // 2026-11-17 (the m5 review): the list is ours and incomplete, a real organisation called community must keep its REST fallback, and the four routes the review named are reserved. Red-first: against the
-// The names list and community are reserved, and home, mcp, sitemap and status are not.
+// list before that review community is reserved, and home, mcp, sitemap and status are not.
 test('apiRouteOf: github.com/community is an organisation (asked of the API), and /home, /mcp, /sitemap and /status are product pages (not asked); the list says it is ours -- RED before 2026-11-17', async () => {
   const { apiRouteOf, RESERVED_ROUTES } = await import('./lib/front-door-links.mjs');
   assert.strictEqual(apiRouteOf('https://github.com/community'), '/users/community');
@@ -787,6 +816,56 @@ test('extractLinks: an address inside the title of a link, a picture or a defini
   assert.deepEqual(urls(`<${A}> "see ${N}"`), [A, N]); assert.deepEqual(urls(`as in (<${A}> "see ${N}")`), [A, N]);
   assert.deepEqual(urls(`[x](${A} "see ${N}" two)`), [A, N], 'words behind the title: no link, so its text is text'); assert.deepEqual(urls(`[r]: ${A} "see ${N}" two`), [A, N], 'the same behind a definition');
   assert.deepEqual(urls(`[x](${A}) "see ${N}"`), [A, N]); assert.deepEqual(urls(`[x](${A} "never closed ${N}`), [A, N]); assert.deepEqual(urls(`[x](${A} "one" two ${N})`), [A, N]); assert.deepEqual(urls(`[r]: ${A} "one" ${N}`), [A, N]);
+});
+
+test('extractLinks: a definition is one only when it is whole, and an inner link makes the one around it none only when it is whole', () => {
+  const A = 'https://a.example/x', N = 'https://b.example/next', urls = (text) => extractLinks(text).map((l) => l.url), title = `(${A} "see ${N}")`;
+  const around = (def, name = 'i') => urls(`[o [${name}] o]${title}\n\n${def}`);
+  // whole, in the forms a definition has: its name, its address and its title may each run over the end of a line
+  for (const [def, name] of [['[i]: rel'], ['[i]: <a b>'], ['[i]:\nrel'], ["[i]: rel 'a title'"], ['[i]: rel "a\ntitle"'], ['[i]: rel\n"a title" and more'], ['> [i]: rel'], ['   [i]: rel  '], ['[two\nwords]: rel', 'two words'], ['[two\n  words]:\n  rel', 'Two  words'], ['> [two\n> words]: rel', 'two words']]) assert.deepEqual(around(def, name), [A, N], JSON.stringify(def));
+  // and what only opens like one: words behind the address, nothing at all, a name that never closes, an empty name, a footnote
+  for (const [def, name] of [['[i]: rel broken'], ['[i]:'], ['[i]:\n\nrel'], ['[i]: <a'], ['[i]: rel "never closed'], ['[i] : rel'], ['[i\n\n]: rel'], ['[^i]: rel', '^i'], ['text [i]: rel']]) assert.deepEqual(around(def, name), [A], JSON.stringify(def));
+  // a title that runs past the lines read with its first one is taken for whole, unless its paragraph ends there
+  for (const [a, z] of ['""', "''", '()']) { assert.deepEqual(around(`[i]: rel ${a}one\ntwo\nthree\nfour\nfive${z}`), [A, N], a); assert.deepEqual(around(`[i]: rel ${a}one\ntwo\nthree\nfour\n\nfive${z}`), [A], a + ' a blank line in it'); }
+  // a clock, because no count sees a pattern go back: this run of blanks took five seconds when two parts of the pattern could share it, and takes milliseconds now
+  for (const t of ['[i]:' + ' '.repeat(60000), '[i]:' + '\t'.repeat(60000) + '\n' + ' '.repeat(60000)]) { const from = performance.now(); extractLinks(t); const ms = performance.now() - from; assert.ok(ms < 2000, `${t.length} characters took ${Math.round(ms)} ms`); }
+  const inner = (x) => urls(`[o ${x} o]${title}`);
+  for (const x of ['[i](rel)', '[i]()', '[i]( rel )', '[i](<a b>)', '[i](rel "t")', '[i](a(b)c)', '[i](a\\)b)']) assert.deepEqual(inner(x), [A, N], x);
+  for (const x of ['[i](unfinished', '[i](a b)', '[i](<a b)', '[i](rel "t)', '[i](a(b)', '[i](rel "t" u)', '[i](' + '('.repeat(33) + ')'.repeat(33) + ')']) assert.deepEqual(inner(x), [A], x);
+  assert.deepEqual(urls(`${title.slice(1, -1)} [o [i](rel`), [A, N], 'an end of line in an open link hides nothing');
+  const work = (piece) => { const c = { steps: 0 }; extractLinks(piece.repeat(4000), c); return c.steps / (piece.length * 4000); }; // steps for each character
+  for (const piece of ['[i](', '[i](<', '[i](a "', '[i](a (', '[i](a(b', '[i]:', '[i\n']) assert.ok(work(piece) <= 80, piece + ' ' + work(piece));
+});
+
+test('extractLinks: an indented code block is code, and a line that goes on with a paragraph is not', () => {
+  const U = 'https://ex.test/a', urls = (text) => extractLinks(text).map((l) => l.url);
+  for (const t of [`    ${U}`, `text\n\n    ${U}`, `text\n\n\t${U}`, `text\n\n    one\n\n    ${U}`]) assert.deepEqual(urls(t), [], JSON.stringify(t));
+  // a sample in an item, and one with no blank line before it, is read as text, so that no link is lost to a paragraph that is still open
+  for (const t of [`# head\n    ${U}`, `- a\n\n      ${U}`, `-     ${U}`, `\`\`\`\nx\n\`\`\`\n    ${U}`, `---\n    ${U}`, `-   text\n# head\n\n    ${U}`, `-   text\n    \`\`\`\n    x\n    \`\`\`\ntext\n\n    ${U}`]) assert.deepEqual(urls(t), [U], JSON.stringify(t));
+  // a link that a reader sees behind a quote, HTML or a footnote in an item -- each lost by one reader or another before 2026-12-25
+  for (const t of [`- a\n<b>bold</b> goes on\n\n  second\n\n    ${U}`, `* a\n<br>\n\n    ${U}`, `- > in\nmore\n\n     ${U}`, `[^1]: note\n\n    ${U}`, `> quote\n- item\n  # Heading\noutside\n\n    ~~~\n\n  ${U}`, `<pre>\n\n    ${U}\n</pre>`, `<pre>\n\n    </pre> ${U}`, `<!-- a\n\nb -->\n    ${U}`,
+    `<pre>\n<!-- a -->\n\n    ${U}\n</pre>`, `<!-- a\n<pre></pre>\n\n    ${U}\n-->`,
+    `<pre>\n\`\`\`\n</pre>\n\n[x](${U})`, `<!-- a\n~~~\n-->\n${U}`]) assert.deepEqual(urls(t), [U], JSON.stringify(t));
+  for (const t of [`- a\n\ntext\n\n    ${U}`, `<pre>\na\n</pre>\n\n    ${U}`, `<!-- a -->\n\n    ${U}`, `<!-- a\n<pre>\nb -->\n\n    ${U}`]) assert.deepEqual(urls(t), [], JSON.stringify(t));
+  for (const t of [`   ${U}`, `text\n    ${U}`, `text\n    more\n    ${U}`, `- a\n      ${U}`, `- a\n\n    ${U}`, `100. text\n    ${U}`, `10.  \n\t${U}`, `-   text\ngoes on\n\n    ${U}`, `<p>\n    <a href="${U}">x</a>\n</p>`, `| a |\n    ${U}`, `    code\n${U}`]) assert.deepEqual(urls(t), [U], JSON.stringify(t));
+});
+
+test('extractLinks: a tab behind a list mark is as wide as the column it stands in, and a line left of an item\'s text ends the item and its fence', () => {
+  const U = 'https://ex.test/a', F = '```', urls = (text) => extractLinks(text).map((l) => l.url);
+  assert.deepEqual(urls(`-\t${F}\n  ${U}\n`), [U], 'the item starts in column four, so a line two columns in ends it and its fence');
+  assert.deepEqual(urls(`-     ${F}\n      ${U}\n`), [U], 'five columns behind the mark the text is code, and opens no fence'); assert.deepEqual(urls(`-\n  ${F}\n ${U}\n`), [U], 'an empty item starts one column behind its mark');
+  assert.deepEqual(urls(`-\t${F}\n    ${U}\n    ${F}\n`), [], 'four columns in, the line is in the fence'); assert.deepEqual(urls(`1.\t${F}\n\t${U}\n\t${F}\n`), []);
+  for (const m of ['10.', '2)', '0.']) { assert.deepEqual(urls(`text\n${m} ${F}\n${U}\n`), [U], m); assert.deepEqual(urls(`text\n\n${m} ${F}\n    ${U}\n`), [], m + ' behind a blank line'); }
+  for (const m of ['1.', '1)', '-', '*', '+']) assert.deepEqual(urls(`text\n${m} ${F}\n    ${U}\n`), [], m);
+  assert.deepEqual(urls(`1. a\n2. ${F}\n   ${U}\n`), [], 'the next item of a list cuts into nothing'); assert.deepEqual(urls(`- text\n  7. ${F}\n  ${U}\n`), [U], 'inside an item too');
+});
+
+test('extractLinks: a backtick behind a backslash opens no code span, and inside a span a backslash is a letter', () => {
+  const U = 'https://ex.test/a', B = '\\', T = '`', urls = (text) => extractLinks(text).map((l) => l.url);
+  for (const t of [B + T + T + ' [x](' + U + ') ' + T + T, B + T + ' [x](' + U + ') ' + T, B + B + B + T + ' [x](' + U + ') ' + T]) assert.deepEqual(urls(t), [U], t);
+  for (const t of [B + B + T + ' [x](' + U + ') ' + T, T + 'a' + B + T + ' [x](' + U + ')' + T + ' b', T + T + ' ' + B + ' [x](' + U + ') ' + T + T]) assert.deepEqual(urls(t), t.startsWith(T + 'a') ? [U] : [], t);
+  const one = { steps: 0, spans: 0 }; extractLinks(T + 'a' + T.repeat(1000) + 'b' + T, one); assert.equal(one.spans, 1003, 'every character that is read counts, those of a run too');
+  const runs = T + 'b' + T + ' ' + Array.from({ length: 2800 }, (_, n) => T.repeat(n + 1) + 'a').join(''), c = { steps: 0, spans: 0 }; extractLinks(runs, c); assert.ok(c.spans > 0 && c.spans <= 2 * runs.length, `runs of many lengths: ${c.spans} characters read for ${runs.length}`);
 });
 
 test('extractLinks: an image destination is marked as one, a link is not, a badge wrapped in a link gives both', () => {
@@ -1256,7 +1335,7 @@ test('extractLinks: a fenced block inside a list item is code, read relative to 
 // a tab is four columns wide, and a marker followed by five spaces or more starts an indented code block one space in, so the item's column stays small. Each case is read against the one answer that kills its mutant.
 test('extractLinks: a list item ends at a less indented line, a tab counts four columns, and a marker with five spaces after it keeps the item\'s column at two', () => {
   const link = '[x](https://ex.test/in-code)';
-  assert.deepEqual(extractLinks(`1. item\n\nprose\n\n    \`\`\`\n    [x](https://ex.test/after)\n`).map((l) => l.url), ['https://ex.test/after'], 'a paragraph at column 0 ends the item: a fence four spaces in after it is no fence (a reader whose item never ends hides the next line)');
+  assert.deepEqual(extractLinks(`1. item\n\nprose\n    \`\`\`\n    [x](https://ex.test/after)\n`).map((l) => l.url), ['https://ex.test/after'], 'a paragraph at column 0 ends the item: a fence four spaces in after it is no fence (a reader whose item never ends hides the next line)');
   assert.deepEqual(extractLinks(`1. a\n\tcontinued\n    \`\`\`\n    ${link}\n    \`\`\`\n`).map((l) => l.url), [], 'a tab-indented line is four columns in, so it stays inside the item and the fence after it is read against the item\'s column (a reader that counts a tab as one column ends the item)');
   assert.deepEqual(extractLinks(`-     code\n\n    \`\`\`\n    ${link}\n    \`\`\`\n`).map((l) => l.url), [], 'five spaces after a marker: the item starts one space after it (column two), so a fence four spaces in is a fence (a reader that takes all five spaces as the item\'s indent ends it)');
 });
@@ -1265,4 +1344,22 @@ test('extractLinks: a run of three never closes a span of two, and a four-space 
   assert.deepEqual(extractLinks('`` [x](https://ex.test/a) ``` more').map((l) => l.url), ['https://ex.test/a'], 'no closer of the same length: the opener is literal text and the link is read');
   assert.deepEqual(extractLinks('````\n[a](https://ex.test/a)\n    ````\n[b](https://ex.test/b)\n````\n'), [], 'a closer four spaces in is fence content, so the block runs to its real closer');
   assert.deepEqual(extractLinks('```\n[a](https://ex.test/a)\n   ```\n[b](https://ex.test/b)\n').map((l) => l.url), ['https://ex.test/b'], 'three spaces in still closes');
+});
+
+test('a line behind a blank one under a list mark with any number is read as text, whatever stands above the mark', () => {
+  for (const before of ['words', 'Title\n===', 'Title\n---', 'Title\n--', '| a |\n| - |\n| b |', '<!-- x -->']) assert.deepEqual(extractLinks(`${before}\n2. two\n\n    [t](https://a.io/x)`).map((l) => l.url), ['https://a.io/x'], before);
+  assert.deepEqual(extractLinks('===\n    [t](https://a.io/x)').map((l) => l.url), ['https://a.io/x'], 'with no blank line before it the line is text');
+});
+
+test('a branch with a slash: an answer behind the first that is no 404 is what is told, never a page that is gone', async () => {
+  const ask = (then) => { let n = 0; return viaApi(async () => (++n === 1 ? new Response('', { status: 404 }) : then()), 'https://github.com/o/r/blob/feature/x/a.md', ''); };
+  assert.equal((await ask(() => new Response('', { status: 403, headers: { 'x-ratelimit-remaining': '0' } }))).status, 429);
+  assert.equal((await ask(() => new Response('', { status: 502 }))).status, 502);
+  assert.equal((await ask(() => { throw new Error('x'); })).status, 0);
+  assert.equal((await ask(() => new Response('', { status: 200 }))).status, 200);
+});
+
+test('an indented link with no blank line before it, or behind a list item that may hold it, is never taken for code', () => {
+  const at = (t) => extractLinks(t.replace('@', '[t](https://a.io/x)')).length;
+  for (const t of ['> quote\nwords\n--\n    @', '| c | w |\n--\n--\n    @', '<b>x</b> y\n--\n--\n    @', '| h |\n2. two\n\n     words\n   --\n        @', '- | h |\n| c |\n\n  more\n  --\n    @', '- | h |\nwords\n\n    more\n\n    @', '> quote\n2. two\n\n    @', '- - a\n  --\nTitle\n\n     @', '- 1. a\n  ==\nwords\n  ==\n     @', '- - a\n\n      @', 'words\n    # no heading\n    @', 'words\n    ---\n    @', '| h |\n2. two\n    ---\n=\n==\n     @', '<b>x</b> y\n10) ten\n-\n  a\n    ==\n      @', 'words\n- \n    code\n   ==\n      @', '- - a\n    ---\n      b\n  --\nw\n  --\n      @', 'Title\n--\n    @', '- Title\n  --\n      @', 'words\nmore\n===\n    @', '| h |\n2. two\n\nTitle\n--\n    @', 'words\n   # heading\n    @', 'words\n\n---\n    @', '| h |\n-\n      @']) assert.equal(at(t), 1, t);
 });
