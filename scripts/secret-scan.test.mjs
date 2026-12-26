@@ -2770,10 +2770,11 @@ test('a minisign or signify secret key is told where its key line is escaped, wr
   const other = (key) => key.slice(0, 40) + (key[40] === 'A' ? 'B' : 'A') + key.slice(41);
   for (const key of [keyLine('Ed' + 'BK', 100), keyLine('Ed' + 'Sc' + 'B2', 152), keyLine('Ed\0\0' + 'B2', 152)]) {
     const last = key.slice(0, -1);
+    assert.match(key, /[^=]=$/, 'the key ends in one sign, the one the rows below take off or write another way');
     for (const [what, write] of [
       ...['n', 'r' + slash + 'n', 't', 'u000a', 'x0a'].map((e) => ['behind an escape, ' + e, (k) => '{"a": "' + note('minisign') + slash + e + k + slash + 'n"}']),
       ['behind an escape, with no comment line', (k) => 'KEY="x' + slash + 'n' + k + '"'], ['behind a percent escape', (k) => 'a=' + note('signify') + '%0A' + k],
-      ['its last sign left out', (k) => k.slice(0, -1)], ['its last sign in percents', (k) => k.replace('=', '%3D')], ['its last sign an escape', (k) => '"' + k.replace('=', slash + 'u003d') + '"'],
+      ['its last sign left out', (k) => k.slice(0, -1)], ['its last sign in percents', (k) => k.slice(0, -1) + '%3D'], ['its last sign an escape', (k) => '"' + k.slice(0, -1) + slash + 'u003d"'],
       ['wrapped', (k) => note('minisign encrypted') + '\n' + wrap(k, 64).join('\n')], ['wrapped, CRLF, quoted', (k) => '> ' + note('signify') + '\r\n>\r\n' + wrap(k, 70).map((l) => '> ' + l).join('\r\n')],
       ['joined in code', (k) => '"' + note('a') + slash + 'n" +\n' + wrap(k, 50).map((l) => '  "' + l + '"').join(' +\n')], ['joined on one line', (k) => '"' + note('a') + slash + 'n" + "' + k.slice(0, 60) + '" + "' + k.slice(60) + '"'],
       ['cut', (k) => note('minisign') + '\n' + k.slice(0, 60)], ['two comments, the key behind the second', (k) => '"' + note('a') + '", "' + note('b') + slash + 'n' + k.slice(0, 80) + '"'],
