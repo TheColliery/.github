@@ -417,5 +417,7 @@ function isMainModule(url) {
 }
 
 if (isMainModule(import.meta.url)) {
+  // a reader that closed its end (a pipe into head) is no verdict on the files: the run keeps its own exit code
+  for (const s of [process.stdout, process.stderr]) s.on('error', (e) => { if (e.code !== 'EPIPE') throw e; });
   main().catch((e) => { process.stderr.write(`wave-run: crashed (${e && e.message ? e.message : 'error'})\n`); process.exitCode = 2; });
 }
