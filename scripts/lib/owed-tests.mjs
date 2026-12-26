@@ -70,7 +70,7 @@ function clone(root) {
     leftKey(tree) { return digest(this.base(), 'left out', tree); }, // its line holds the day of the oldest receipt a gate over this tree relied on
     gateKey(hook, tree) { return digest(this.base(), 'gate', bytesOf(path.join(hooks, hook)), tree); },
     // the tree the tracked files on disk are, or '' when they are not one tree: a change that is not staged, or a file git is told not to look at
-    checkout() { try { if (/^[a-zS] /m.test(git('ls-files', '-v'))) return ''; git('diff', '--quiet'); return git('write-tree'); } catch { return ''; } },
+    checkout() { try { if (/^[a-zS] /m.test(git('ls-files', '-v'))) return ''; git('diff', '--quiet', '--no-ext-diff', '--no-textconv'); return git('write-tree'); } catch { return ''; } },
     alone: () => git('ls-files', '-o', '--exclude-standard') === '',
   };
 }

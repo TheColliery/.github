@@ -2838,6 +2838,7 @@ const CHILD_ENV_UNREAD = {
   'templates/overlay-llm-deploy/scripts/post-deploy-check.test.mjs': 2,
   'templates/published-code/scripts/front-door-links.test.mjs': 9,
   'templates/published-code/scripts/lib/link-check.test.mjs': 1,
+  'templates/published-code/scripts/lib/temp-link.test.mjs': 1, // its one runner, for git and for the command: the home and the temp folder are its own
   'templates/published-code/scripts/macos-legs.test.mjs': 1, // its one runner, for git and for the command: the five keys are its own folder
   'templates/published-code/scripts/owed-tests.test.mjs': 3, // the third starts the suite again with a home and a repository planted on purpose, both in its own folder
   'templates/published-code/scripts/secret-gate.test.mjs': 26,
