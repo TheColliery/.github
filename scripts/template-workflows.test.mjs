@@ -2229,11 +2229,12 @@ test('the three places a secret-scan or secret-gate file lives hold the same byt
 
 test('the update command the rooms copy asks for the newest version in the one agreed sentence, whole, and names no other way to ask git', () => {
   const text = readText('templates/overlay-coal-skill/commands/update.md').replace(/\s+/g, ' ');
-  const sentence = "Read the newest published version from the repository's GitHub releases page or API. If only git is at hand, change to your home folder first and, only if that worked, run `git ls-remote --refs --tags --sort=-v:refname https://github.com/TheColliery/{{TOOL}}.git` there, in the same shell call. Never run it from the folder of the project you are working in.";
+  const sentence = "Read the newest published version from the repository's GitHub releases page or API. If only git is at hand, change to your home folder first and, only if that worked, run `git --git-dir=/dev/null ls-remote --refs --tags --sort=-v:refname https://github.com/TheColliery/{{TOOL}}.git` there, in the same shell call. Never run it from the folder of the project you are working in, even where that is your home folder.";
   assert.equal(text.split(sentence).length, 2, 'the sentence stands once, letter for letter');
   assert.doesNotMatch(text.replace(sentence, ''), /\bgit (?:-|[a-z])/, 'no second git command beside it');
   assert.ok(text.includes("with the `version` in the installed plugin's own `.claude-plugin/plugin.json` (the plugin's folder, never the project's)"), 'the installed version is read in the plugin, never in the project');
   assert.match(text, /OFFER `claude plugin update/, 'the update itself is offered, never run');
+  assert.ok(text.includes('With no network, say so, name the update command below for later, and skip step 2; step 3 needs no network.'), 'the cadence can be set with no network');
 });
 
 test('the public hooks say what the secret scan does NOT catch, including a token header with a scheme word: the answer to CoalMine LOW-1 -- the scan-limit sentence', () => {
