@@ -64,7 +64,7 @@ function readChangelog(name = 'CHANGELOG.md') {
       total += n;
       if (total > MAX_CHANGELOG_BYTES) refuse(`is more than ${MAX_CHANGELOG_BYTES} bytes by the read (it grew after the size check), past the byte bound of ${MAX_CHANGELOG_BYTES}: refused before it is used`);
     }
-    return Buffer.concat(chunks).toString('utf8');
+    return new TextDecoder().decode(Buffer.concat(chunks)); // reads past a leading byte-order mark, which would hide a heading on the first line
   } finally { fs.closeSync(fd); }
 }
 
