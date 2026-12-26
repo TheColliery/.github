@@ -51,6 +51,16 @@ test('a second read prints exactly what changed since the last-seen state, in th
   assert.strictEqual(b.next.sources['cold-feed'].key.includes('v1.1.0'), true);
 });
 
+test('a cold github row is asked with the key it is given, named in the error when it is refused, and refused alone when there is none', async () => {
+  const url = 'https://api.github.com/repos/o/r/releases?per_page=10'; const value = 'planted_' + 'cold'.repeat(6); // made up
+  const gh = { ...config, sources: [{ id: 'gh', name: 'Gh', url, kind: 'github', everyHours: 24, tier: 'cold' }, config.sources[2]] };
+  const seen = []; const answer = (status) => async (u, init) => { seen.push([u, init.headers.authorization]); return u === url ? new Response(JSON.stringify([{ tag_name: 'v1', name: 'v1', published_at: '2026-11-01T00:00:00Z' }]), { status }) : new Response('page one'); };
+  const read = (status, github) => coldRead({ config: gh, state: { v: 1, sources: {} }, fetchFn: answer(status), now: NOW, github });
+  assert.match((await read(200, { name: 'SOME_KEY', value })).text, /2 cold source\(s\) read, 0 changed, 2 baselined/); assert.deepStrictEqual(seen, [[url, 'Bearer ' + value], ['https://example.invalid/cold-page', undefined]]);
+  const no = await read(401, { name: 'SOME_KEY', value }); assert.ok(no.text.includes('Gh - HTTP 401: GitHub refused the key SOME_KEY') && !no.text.includes(value));
+  seen.length = 0; const none = await read(200, undefined); assert.ok(none.text.includes('Gh - GITHUB_PUBLIC_READ_TOKEN is not set, or is no key: not asked')); assert.deepStrictEqual(seen.map((s) => s[0]), ['https://example.invalid/cold-page']);
+});
+
 test('a cold source past its until day is not asked, and the read names it; on that day it still is', async () => {
   const dated = { ...config, sources: config.sources.map((s) => (s.id === 'cold-page' ? { ...s, until: '2026-11-15' } : s)) };
   const calls = [], fetchFn = stub({ 'https://example.invalid/cold-feed': atom('v1.0.0'), 'https://example.invalid/cold-page': 'page one' }, calls);

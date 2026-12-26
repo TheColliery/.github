@@ -116,6 +116,21 @@ test('the uploaded multipart carries each module byte for byte, and the metadata
   assert.strictEqual(meta.bindings.find((b) => b.name === 'EMAIL').destination_address, ADDRESS);
 });
 
+// Cloudflare sets a Worker's bindings anew at each upload: what it holds after one is what the metadata names, and of what it held before only the types in `keep_bindings`
+// (cloudflare/cloudflare-docs, workers/configuration/multipart-upload-metadata.mdx, read 2026-12-25). The fake below answers as that page says.
+test('a secret set by hand on the running Worker, which the payload cannot name, is still there after a deploy; the payload never carries it and never re-creates a binding of another type', async () => {
+  const byHand = [{ name: 'STATE', type: 'kv_namespace' }, { name: 'EMAIL', type: 'send_email', destination_address: ADDRESS }, { name: 'DIGEST_TO', type: 'secret_text' }, { name: 'GITHUB_PUBLIC_READ_TOKEN', type: 'secret_text' }, { name: 'OLD_VAR', type: 'plain_text', text: 'x' }];
+  const fake = fakeCloudflare({ running: byHand }); const ask = fake.cloudflare.request;
+  fake.cloudflare.request = async (o) => {
+    const up = uploadOf(fake); if (!up || o.method !== 'GET' || !o.path.endsWith('/settings')) return ask(o);
+    const { bindings, keep_bindings: keep = [] } = await metaOf(fake); const named = new Set(bindings.map((b) => b.name));
+    fake.calls.push(o); return { success: true, status: 200, result: { bindings: [...bindings.map(({ name, type }) => ({ name, type })), ...byHand.filter((b) => keep.includes(b.type) && !named.has(b.name))] } };
+  };
+  const code = buildPayload({ files: FILES, ...ARGS, createKv: true }); const out = await runPayload(code, fake);
+  assert.deepStrictEqual((await metaOf(fake)).keep_bindings, ['secret_text']); assert.ok(!code.includes('GITHUB_PUBLIC_READ_TOKEN'), 'the payload does not name it');
+  assert.deepStrictEqual(out.bindings, ['STATE:kv_namespace', 'EMAIL:send_email', 'DIGEST_TO:secret_text', 'DIGEST_FROM:plain_text', 'GITHUB_PUBLIC_READ_TOKEN:secret_text']);
+});
+
 // 09g COURIER 1 (the Kolwen head's 09e item 26): one log event per tick, not two. Cloudflare's schema workers_observability-2 requires logs.enabled and logs.invocation_logs together once logs is sent,
 // so a change that drops either one makes the upload fail or turns the platform's invocation record back on.
 test('the metadata sets observability on, every run kept, and the platform invocation record OFF with the pair the API requires', async () => {
