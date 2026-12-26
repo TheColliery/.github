@@ -116,11 +116,12 @@ function sourceDateEpoch(env) {
 // Replace the frontmatter `description:` field (bare/quoted single-line, or
 // a block scalar with indented continuation lines) with a single-line
 // quoted value — the trimmed description is always <= the platform cap and
-// never needs the block-scalar form.
+// never needs the block-scalar form. The rewritten lines end as the file's own first line does.
 function replaceDescriptionField(text, newValue) {
-  const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const m = text.match(/^---(\r?\n)([\s\S]*?)\r?\n---/);
   if (!m) throw new Error('no frontmatter block found');
-  const lines = m[1].split(/\r?\n/);
+  const eol = m[1];
+  const lines = m[2].split(/\r?\n/);
   const i = lines.findIndex((l) => l.startsWith('description:'));
   if (i === -1) throw new Error('no description key in frontmatter');
   let end = i + 1;
@@ -132,7 +133,7 @@ function replaceDescriptionField(text, newValue) {
   }
   const escaped = newValue.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
   const newLines = [...lines.slice(0, i), `description: "${escaped}"`, ...lines.slice(end)];
-  return text.slice(0, m.index) + '---\n' + newLines.join('\n') + '\n---' + text.slice(m.index + m[0].length);
+  return text.slice(0, m.index) + ['---', ...newLines, '---'].join(eol) + text.slice(m.index + m[0].length);
 }
 
 async function main() {

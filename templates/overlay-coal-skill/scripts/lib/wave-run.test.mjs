@@ -842,14 +842,21 @@ test('every file that ran carries its wall time, and a green run prints one TIME
 
 // Under a file's TIME line, its slow tests. The reader is fed TAP text, so no test here waits ten seconds.
 const tapTest = (ok, n, name, ms, pad = '') => [`${pad}${ok ? 'ok' : 'not ok'} ${n} - ${name}`, `${pad}  ---`, `${pad}  duration_ms: ${ms}`, `${pad}  ...`];
-test('slowTests: the top-level tests at or past SLOW_TEST_MS, slowest first, at most five; a nested test and a duration with no test line are not read -- RED before the slow-test lines', async () => {
+test('slowTests: the top-level tests at or past SLOW_TEST_MS, slowest first; a nested test and a duration with no test line are not read -- RED before the slow-test lines', async () => {
   const { slowTests, SLOW_TEST_MS } = await import(pathToFileURL(WAVE_RUN).href);
   assert.equal(typeof slowTests, 'function', 'wave-run.mjs exports slowTests');
   const text = ['TAP version 13', `  duration_ms: ${SLOW_TEST_MS * 9}`, ...tapTest(true, 1, 'nested', SLOW_TEST_MS * 8, '    '), ...tapTest(true, 1, 'quick', SLOW_TEST_MS - 0.5), ...tapTest(true, 2, 'at the line', SLOW_TEST_MS), ...tapTest(false, 3, 'red and slow', SLOW_TEST_MS + 400.25)];
   for (const eol of ['\n', '\r\n']) assert.deepEqual(slowTests(text.join(eol)), [{ name: 'red and slow', ms: SLOW_TEST_MS + 400.25 }, { name: 'at the line', ms: SLOW_TEST_MS }]);
   const seven = Array.from({ length: 7 }, (_, i) => tapTest(true, i + 1, 't' + i, SLOW_TEST_MS + i)).flat().join('\n');
-  assert.deepEqual(slowTests(seven).map((s) => s.name), ['t6', 't5', 't4', 't3', 't2']);
+  assert.deepEqual(slowTests(seven).map((s) => s.name), ['t6', 't5', 't4', 't3', 't2', 't1', 't0']);
   assert.deepEqual(slowTests(''), []);
+});
+test('timeLines names a file\'s five slowest tests and counts the rest on one line more; with five there is none', async () => {
+  const { timeLines } = await import(pathToFileURL(WAVE_RUN).href);
+  const of = (n) => timeLines([{ name: 'a.test.mjs', ms: 90000, slow: Array.from({ length: n }, (_, i) => ({ name: 't' + i, ms: 20000 - i * 1000 })) }]);
+  assert.equal(of(5).length, 6);
+  assert.deepEqual(of(5), of(6).slice(0, 6));
+  for (const n of [6, 9]) assert.deepEqual(of(n).slice(5), ['TIME a.test.mjs > "t4": 16.0 s', `TIME a.test.mjs > ${n - 5} more of 10 s or longer`]);
 });
 test('a run carries each file\'s slow tests from its TAP to timeLines, under that file\'s own line, the name as a JSON string -- RED before the slow-test lines', async () => {
   const { timeLines } = await import(pathToFileURL(WAVE_RUN).href);

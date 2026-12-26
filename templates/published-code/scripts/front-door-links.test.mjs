@@ -386,13 +386,15 @@ test('CLI: a control character in a link is written as its code point on the FAI
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('CLI: a named file past the byte bound, or one that is not a regular file, is a FAIL line, never read', async () => {
-  const bound = Number(/^const MAX_FILE_BYTES = ([0-9]+);/m.exec(fs.readFileSync(CLI, 'utf8'))?.[1]);
-  assert.ok(bound > 0, 'the CLI states its byte bound');
+test('CLI: a named file of exactly the byte bound is read; one past it, or one that is not a regular file, is a FAIL line, never read', async () => {
+  const bound = 4 * 1024 * 1024; // the test's own number: one taken from the CLI would follow a wrong one
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-'));
   try {
     const big = path.join(dir, 'README.md');
-    fs.writeFileSync(big, 'x'.repeat(bound + 1));
+    fs.writeFileSync(big, 'x'.repeat(bound));
+    const at = await run([big]);
+    assert.deepEqual([at.status, at.stdout.trim()], [0, '0 finding(s); 0 link(s) in 1 of 1 file(s), 0 fetched'], at.stderr);
+    fs.appendFileSync(big, 'x');
     const r = await run([big, dir]);
     assert.equal(r.status, 1, r.stdout + r.stderr);
     const lines = r.stdout.split(/\r?\n/);
