@@ -12,6 +12,10 @@
 // tool's own README; this runs the same commands. Needs node + git on PATH,
 // and the `claude` CLI (every tool here ships as a Claude Code plugin).
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
 
 if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1'; // a program is looked for on PATH, never beside the files
 
@@ -76,7 +80,7 @@ const DLC = [
 function menu() {
   console.log('\nTheColliery — pick your DLC:\n');
   for (const d of DLC) console.log(`  [${d.n}] ${d.name.padEnd(11)} ${d.blurb}${d.live ? '' : '   (not yet public)'}`);
-  console.log('\nInstall:  node install.mjs all   |   node install.mjs 1 2 3   |   node install.mjs coalboard\n');
+  console.log(`\nInstall:  ${SELF} all\n          ${SELF} 1 2 3\n          ${SELF} coalboard\n`);
 }
 
 const args = process.argv.slice(2).map((a) => a.toLowerCase());

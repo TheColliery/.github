@@ -1,5 +1,5 @@
 // What a script PRINTS as the start of a program, read from its text: an interpreter with a script named by a relative path, or with one that only a run can name. The scripts of this
-// repository print a full path instead (START_LINE), so the line starts that very file from any folder. scripts/printed-starts.test.mjs reads every script the canon runs or hands to a room.
+// repository print a full path instead (START_LINE), so the line starts that very file from any folder. scripts/printed-starts.test.mjs reads every script the canon runs, hands to a room or tells a person to run.
 //
 //   import { printedStarts } from './lib/printed-starts.mjs';   printedStarts(text)  ->  [{ line, text }]
 //

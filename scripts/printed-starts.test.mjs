@@ -1,4 +1,4 @@
-// Every script the canon runs or hands to a room prints the start of a script by its full path, so the printed line starts that file from any folder (scripts/lib/printed-starts.mjs says what is read).
+// Every script the canon runs, hands to a room or tells a person to run prints the start of a script by its full path, so the printed line starts that file from any folder (scripts/lib/printed-starts.mjs says what is read).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -20,16 +20,17 @@ const LEFT = {
   'templates/overlay-coal-skill/scripts/lib/machine-reading.mjs': { blob: '9e73258f6215350d87f0240aa422f66d69bb3c14', starts: ['usage: machine-reading.mjs', 'node machine-reading.mjs'], why: 'its home is CoalFace; it is adopted here by blob id and never edited here' },
 };
 
-const FILES = [];
-const walk = (dir) => { for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) { const rel = `${dir}/${e.name}`; if (e.isDirectory()) walk(rel); else if (/(?:^|\/)scripts\//.test(rel) && !/\.test\.mjs$/.test(rel)) FILES.push(rel); } };
-walk('scripts'); walk('templates');
+// what is read: the files beside the README, and these folders whole, tests left out
+const FILES = fs.readdirSync(ROOT, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name);
+const walk = (dir) => { for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) { const rel = `${dir}/${e.name}`; if (e.isDirectory()) walk(rel); else if (!/\.test\.mjs$/.test(rel)) FILES.push(rel); } };
+['.github', 'benchmarks', 'scripts', 'templates'].forEach(walk);
 const SCRIPTS = FILES.filter((f) => /\.[cm]?js$/.test(f)).sort();
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replaceAll('\r\n', '\n');
 const show = (rel, found) => found.map((p) => `${rel}:${p.line}: ${p.text}`);
 
 test('no script prints a start by a relative path, or by one only a run can name, but for the files named above', () => {
-  assert.ok(SCRIPTS.length > 80 && ['scripts/secret-gate.mjs', 'templates/article/scripts/release-notes.mjs', 'templates/published-code/.github/scripts/lcov-to-cobertura.mjs'].every((f) => SCRIPTS.includes(f)), `read: ${SCRIPTS.length}`);
-  assert.deepEqual(FILES.filter((f) => /\.(?:sh|bash|ps1|psm1|cmd|bat|py|[cm]?ts)$/.test(f)), [], 'a script in a language this reader does not read');
+  assert.ok(SCRIPTS.length > 180 && ['install.mjs', 'benchmarks/CoalWash/score.mjs', 'scripts/secret-gate.mjs', 'templates/article/scripts/release-notes.mjs', 'templates/published-code/.github/scripts/lcov-to-cobertura.mjs'].every((f) => SCRIPTS.includes(f)), `read: ${SCRIPTS.length}`);
+  assert.deepEqual(FILES.filter((f) => !/^benchmarks\/\w+\/fixtures\//.test(f) && /\.(?:sh|bash|ps1|psm1|cmd|bat|py|[cm]?ts)$/.test(f)), [], 'a script in a language this reader does not read');
   assert.deepEqual(SCRIPTS.filter((f) => !(f in LEFT)).flatMap((f) => show(f, printedStarts(read(f)))), []);
   for (const [f, { blob, starts: named }] of Object.entries(LEFT)) {
     assert.equal(gitBlobId(read(f)), blob, `${f} changed: read what it prints, then move or remove its row`);
@@ -39,7 +40,7 @@ test('no script prints a start by a relative path, or by one only a run can name
 
 test('the line that writes a start is one line: a script that has a startOf has it as it stands, and one that uses it has it', () => {
   const using = SCRIPTS.filter((f) => f !== 'scripts/lib/printed-starts.mjs' && /\bstartOf\b/.test(read(f)));
-  assert.ok(using.length >= 25, `${using.length} scripts use it`);
+  assert.ok(using.length >= 29, `${using.length} scripts use it`);
   for (const f of using) assert.deepEqual(read(f).split('\n').filter((l) => /\bstartOf = /.test(l)), [START_LINE], f);
 });
 
@@ -83,12 +84,14 @@ test('what is no such start is not named: a full path, a placeholder, a comment,
 const run = (script, args, cwd) => spawnSync(process.execPath, ['--max-old-space-size=256', script, ...args], { cwd, encoding: 'utf8', timeout: 60000, env: sandboxEnv(BOX) });
 const elsewhere = path.join(BOX, 'elsewhere'); fs.mkdirSync(elsewhere);
 // how each script is asked for its usage: -h, or a call with nothing
-const ASKED = { 'scripts/gate-check-source.mjs': ['--nope'], 'templates/overlay-coal-skill/scripts/decide-upload.mjs': [], 'templates/published-code/.github/scripts/lcov-to-cobertura.mjs': [], 'templates/overlay-coal-skill/scripts/configure.mjs': ['--help'] };
+const ASKED = { 'install.mjs': [], 'benchmarks/CoalTipple/score.mjs': [], 'benchmarks/CoalWash/score.mjs': [], 'scripts/gate-check-source.mjs': ['--nope'], 'templates/overlay-coal-skill/scripts/decide-upload.mjs': [], 'templates/published-code/.github/scripts/lcov-to-cobertura.mjs': [], 'templates/overlay-coal-skill/scripts/configure.mjs': ['--help'] };
+const ALONE = 'benchmarks/CoalLedger/score.mjs'; // it prints its usage only where no results stand beside it, so a copy is asked
 const ownStart = SCRIPTS.filter((f) => read(f).includes('const SELF = startOf(import.meta.url);'));
 for (const f of ownStart) test(`${f}: its usage, asked for from another folder, starts that very file`, () => {
-  const r = run(path.join(ROOT, f), ASKED[f] ?? ['-h'], elsewhere), out = r.stdout + r.stderr, at = fs.realpathSync(path.join(ROOT, f)).replaceAll('\\', '/');
-  assert.ok(out.includes(/^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(at) ? `sage: ` : 'the full path of'), out);
-  if (/^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(at)) assert.ok(out.includes(`node "${at}"`), out);
+  const file = f === ALONE ? path.join(BOX, 'score.mjs') : path.join(ROOT, f);
+  if (f === ALONE) fs.copyFileSync(path.join(ROOT, f), file);
+  const r = run(file, f === ALONE ? [] : ASKED[f] ?? ['-h'], elsewhere), out = r.stdout + r.stderr, at = fs.realpathSync(file).replaceAll('\\', '/');
+  assert.ok(out.includes(/^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(at) ? `node "${at}"` : `"the full path of ${path.basename(f)}, started with node"`), out);
   assert.deepEqual(starts(out), [], out);
 });
 
