@@ -11,7 +11,7 @@
 // ANCHORS are compared as GitHub makes them: the heading's rendered text in lower case, every character but letters, marks, digits, connectors, spaces and hyphens dropped, each space a
 // hyphen, and a repeated one numbered.
 // NOT SEEN: a character written by a name other than amp, lt, gt, quot, apos and nbsp (`&eacute;`; its number is read); a destination on another line than its `](`, or one that nests more
-// than PARENS_MAX parentheses; a reference that has no definition; an anchor into a folder or into a file that is not markdown; a heading inside a list item, or an
+// than PARENS_MAX parentheses; a link whose text runs into a line that begins with a list's number other than 1; a reference that has no definition; an anchor into a folder or into a file that is not markdown; a heading inside a list item, or an
 // underlined one of more than one line; that an attribute's value began on the line before (the rest of it is read as if it stood alone);
 // an attribute's value without quotes on a later line of its tag, so an `href` or `src` there is not asked; that an `id` or `name` stands in a link's title (it counts as an anchor, so a link to it passes); an emoji name between colons in a heading. A heading longer than HEADING_MAX characters gets no anchor, and a finding on an
 // anchor of its file names it.
@@ -117,7 +117,7 @@ function attributes(line, names) {
 /** The destinations of a markdown text, as written but for escapes and entities: [{ to, line }]. */
 export function links(text) {
   const out = [];
-  let open = [], last = 0; // brackets still open, each 'link', 'image' or 'off': a link's text may begin on a line above, in one paragraph, and holds no other link
+  let open = [], off = 0, last = 0; // brackets still open, true for a picture's: a link's text may begin on a line above, in one paragraph. It holds no other link, so the first `off` of them begin none
   for (const { line, n } of proseLines(text)) { // every line that may be text: a link is never lost to a sample
     const add = (to) => out.push({ to: entities(unescape(to)), line: n });
     const def = /^(?: {0,4}>)* {0,4}\[(?!\^)(?:[^\]\\]|\\.)+\]:[ \t]*/.exec(line);
@@ -128,19 +128,21 @@ export function links(text) {
       TITLE.lastIndex = 0;
       if (TITLE.test(rest) && TITLE.lastIndex === rest.length) continue; // a whole definition: its title is no link
     }
-    if (n !== last + 1 || !line.trim() || /^(?: {0,4}>)* *(?:#{1,6}[ \t]|[-+*][ \t]|\d{1,9}[.)][ \t])/.test(line)) open = [];
+    if (n !== last + 1 || !line.trim() || /^(?: {0,4}>)* *(?:#{1,6}[ \t]|[-+*][ \t]|\d{1,9}[.)][ \t])/.test(line)) { open = []; off = 0; }
     last = n;
     let html = '', from = 0; // html: the line without the links' titles
     for (let p = 0; p < line.length; p++) {
       if (line[p] === '\\') p++;
-      else if (line[p] === '[') open.push(line[p - 1] === '!' && line[p - 2] !== '\\' ? 'image' : 'link');
+      else if (line[p] === '!' && line[p + 1] === '[') { open.push(true); p++; }
+      else if (line[p] === '[') open.push(false);
       else if (line[p] === ']' && open.length) {
-        const kind = open.pop();
-        if (line[p + 1] !== '(' || kind === 'off') continue;
+        const picture = open.pop(), dead = !picture && open.length < off;
+        off = Math.min(off, open.length);
+        if (line[p + 1] !== '(' || dead) continue;
         const l = linkAt(line, p + 1);
         if (!l) continue;
         add(l.to);
-        if (kind === 'link') open = open.map((o) => (o === 'link' ? 'off' : o));
+        if (!picture) off = open.length;
         html += line.slice(from, l.title);
         from = l.end;
         p = l.end - 1;
