@@ -3299,6 +3299,24 @@ test('a private key kept in a binary container is found from the file\'s own str
   assert.notStrictEqual(scanLib.keyContainerHits(pkcs1, 'other')[0].fp, a);
 });
 
+test('an OpenPGP secret key packet is told whatever its algorithm number, in every key version and both header forms, as a key and as a subkey', () => {
+  const packet = (tag, old, version, alg, time = [0x66, 1, 2, 3]) => {
+    const body = [version, ...time, ...(version === 3 ? [0, 0] : []), alg, ...filler(80)];
+    return Buffer.from([...(old ? [0x80 | (tag << 2), body.length] : [0xc0 | tag, body.length]), ...body]);
+  };
+  const quiet = [];
+  for (const tag of [5, 7]) for (const old of [true, false]) for (const version of [3, 4, 5, 6]) for (let alg = 0; alg < 256; alg++) {
+    const bytes = packet(tag, old, version, alg);
+    if (!scanLib.keyContainerHits(bytes, 'k').length || !scanLib.keyContainerAt(bytes.subarray(0, 32))) quiet.push([tag, old, version, alg].join());
+  }
+  assert.deepStrictEqual(quiet, []);
+  // a time from 2038 on: the numbers of the two tables are told still, any other is not
+  const late = Array.from({ length: 256 }, (_, alg) => alg).filter((alg) => scanLib.keyContainerHits(packet(5, true, 4, alg, [0x80, 0, 0, 0]), 'k').length);
+  assert.deepStrictEqual(late, [1, 2, 3, 16, 17, 18, 19, 20, 22, 25, 26, 27, 28, 30, 31, 32, 33, 34, 35, 36]);
+  // a public key and a public subkey stay quiet
+  for (const tag of [6, 14]) assert.deepStrictEqual(scanLib.keyContainerHits(packet(tag, false, 4, 35), 'k'), []);
+});
+
 test('a key container added as a new file in a pushed commit is found in the patch', () => {
   const bytes = CONTAINERS['der-private-key'][0];
   const pieces = bytes.toString('latin1').split('\n');

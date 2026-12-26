@@ -1595,8 +1595,9 @@ function derKind(b, whole) {
   return oid && ENCRYPTED_PKCS8_OIDS.some((o) => startsWith(b, oid.at, o)) ? 'der-private-key' : null;
 }
 // RFC 9580 section 9.1: RSA (1, 2, 3), Elgamal (16), DSA (17), ECDH (18), ECDSA (19), the retired Elgamal sign-or-encrypt (20), EdDSALegacy (22),
-// X25519 (25), X448 (26), Ed25519 (27), Ed448 (28).
-const PGP_KEY_ALGORITHMS = new Set([1, 2, 3, 16, 17, 18, 19, 20, 22, 25, 26, 27, 28]);
+// X25519 (25), X448 (26), Ed25519 (27), Ed448 (28). RFC 9980 section 2.1 adds the post-quantum ones: ML-DSA with EdDSA (30, 31), SLH-DSA (32 to 34) and
+// ML-KEM with ECDH (35, 36). Both tables read 2026-12-26.
+const PGP_KEY_ALGORITHMS = new Set([1, 2, 3, 16, 17, 18, 19, 20, 22, 25, 26, 27, 28, 30, 31, 32, 33, 34, 35, 36]);
 // whole: as for derKind, the packet must fit inside the file.
 function pgpKind(b, whole) {
   const h = b[0];
@@ -1617,10 +1618,11 @@ function pgpKind(b, whole) {
   } else return null;
   if ((tag !== 5 && tag !== 7) || len < 12 || (whole && body + len > b.length)) return null;
   if (b[body] < 3 || b[body] > 6) return null;
-  // the public-key algorithm id follows the version and a 4-byte time (and, in version 3, a 2-byte validity): an id RFC 9580's table names, or the
-  // bytes end first (a first-bytes read). Any other byte is not a key packet: a msgpack array of five reads as the old header of tag 5.
+  // the public-key algorithm id follows the version and a 4-byte time (and, in version 3, a 2-byte validity): an id the two tables name, or the bytes
+  // end first (a first-bytes read). A key of any other id (a private or experimental one, one registered later) is told by its time, when that lies before 2038 (its first
+  // bit is 0). What is left is not told: a msgpack array of five reads as the old header of tag 5, and the text or the long number in it sets that bit.
   const alg = body + (b[body] === 3 ? 7 : 5);
-  return alg >= b.length || PGP_KEY_ALGORITHMS.has(b[alg]) ? 'pgp-private-key' : null;
+  return alg >= b.length || PGP_KEY_ALGORITHMS.has(b[alg]) || b[body + 1] < 0x80 ? 'pgp-private-key' : null;
 }
 // A Java key store (JKS or JCEKS) whose every entry is a trusted certificate (tag 2) holds nothing secret: a truststore. The walk follows
 // sun.security.provider.JavaKeyStore's layout (count; per entry a tag, an alias, a date and, for tag 2, a certificate type (version 2) and its
