@@ -698,8 +698,8 @@ function markerBodies(lines, found, raw) {
 // The other way round, a brace that is none opens an object that is none, and a `"k"` behind it lands there, away from its type: the `"k"` of an object that is not read
 // whole is judged with the object around it too. One limit more: a type that the text does not name is told by no rule, as in `{"kty": "EC", ...base, "k": "<key>"}` where
 // `base` is a symmetric key: only the source of the spread says so.
-// The words in an object's strings count for the object around it too, unless that one is read whole and is `EC`, `RSA`, `OKP` or `AKP`, or is read whole and has no type: words
-// further in say nothing against a type that is read, and may name the one that is not.
+// The words in an object's strings count for the object around it too, unless that one is read whole and is `EC`, `RSA`, `OKP` or `AKP`: they say nothing against a type that is
+// read, and may name the one that is not. Where that one is read whole and has no type, they count only from an object that is not read as one of those four itself.
 // And in an object with no `kty` at all, another member speaks
 // only in its common spellings: a short name (`x`) in single quotes, in brackets or with no colon says nothing, and neither, inside a string's text, does a
 // name in brackets or in double quotes, or a spread with a space behind it. A real key holds its `kty` (RFC 7517).
@@ -735,7 +735,7 @@ function jwkMembers(lines, found) {
     for (const h of o.d) if (closed && !sign && !o.hasKty) inner.push(h); else report(h);
     if (sign) inner.splice(o.from).forEach(report);
     const read = closed && !o.list && (o.next === AT_NAME || o.next === AT_END);
-    const oct = o.oct || o.hasOct || (o.textOct && !(read && o.typed)) || (o.inText && !(read && (o.typed || !o.named)));
+    const oct = o.oct || ((o.hasOct || o.textOct) && !(read && o.typed)) || (o.inText && !(read && (o.typed || !o.named)));
     const told = oct || (o.odd && !o.named);
     if (told) o.k.forEach(report);
     else if (!read && around) { // the shorter list moves into the longer one, so a deep nest costs no copy a level
@@ -744,7 +744,7 @@ function jwkMembers(lines, found) {
       o.k = [];
     }
     // A brace in single quotes or in a comment can open an object that is none and take the "kty" with it, so a member beside such an object is judged with it
-    if (closed) { around.hasKty ||= o.kty || o.hasKty; around.hasOct ||= oct; around.inText ||= o.textOct || o.inText; if (!read) around.next = UNREAD; }
+    if (closed) { around.hasKty ||= o.kty || o.hasKty; around.hasOct ||= oct || o.hasOct; around.inText ||= o.textOct || o.inText; if (!read) around.next = UNREAD; }
   };
   const open = () => ({ kty: false, named: false, typed: false, next: AT_NAME, key: '', list: 0, item: false, oct: false, textOct: false, inText: false, odd: false, near: false, hasKty: false, hasOct: false, from: inner.length, d: [], k: [] });
   const stack = [open()]; // the first is what stands outside every object seen to open
@@ -823,7 +823,7 @@ function readTogether(lines, raw = lines, generic = true) {
 // here only ever refuses, acknowledgeable by its fingerprint like any other. One list of { pattern, value } a line.
 // STRAY NUL (nulDrop 'stray', for bytes the wide-text rule does not read as wide text): a NUL byte inside a key in ordinary text hides it from the first
 // reading, so the second runs here too, for the provider patterns only (never the generic rule: a binary's bytes scatter their NULs, and dropping them
-// glues words into values), and it keeps only a match that had a NUL inside it and not one beside every character, which is a wide spelling, read below.
+// glues words into values), and it keeps only a match that had a NUL inside it and is not a wide spelling (one NUL, or three, between every two characters), read below.
 // raw: the lines with their line ends as they stand, for a body that is binary. nulDrop false: no second reading.
 const withoutNul = (l) => l.split(NUL).join('');
 function readLines(lines, nulDrop = true, raw = lines) {
@@ -837,7 +837,7 @@ function readLines(lines, nulDrop = true, raw = lines) {
     const before = stray && extra.length ? nulsBefore(lines[i]) : null;
     for (const h of extra) {
       const length = h.value.split('\n', 1)[0].length; // less a marker's body
-      if (before) { const n = before(h.at + length) - before(h.at + 1); if (n === 0 || n >= length - 1) continue; }
+      if (before && (before(h.at + length) === before(h.at + 1) || spelledWide(before, h.at, length))) continue;
       const k = `${h.pattern}${NUL}${h.value}`;
       if (!seen.has(k)) { seen.add(k); found[i].push(h); }
     }
@@ -849,6 +849,14 @@ function nulsBefore(line) {
   const nuls = []; // for each NUL, how many other characters stand before it
   for (let p = line.indexOf(NUL); p >= 0; p = line.indexOf(NUL, p + 1)) nuls.push(p - nuls.length);
   return (n) => { let lo = 0, hi = nuls.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (nuls[mid] < n) lo = mid + 1; else hi = mid; } return lo; };
+}
+
+// Whether one NUL, or three, stands between every two of a match's characters, as UTF-16 and UTF-32 write them. A count of the NULs does not say so: twenty in one place are as many.
+function spelledWide(before, at, length) {
+  const gap = before(at + 2) - before(at + 1);
+  if (gap !== 1 && gap !== 3) return false;
+  for (let n = 2; n < length; n++) if (before(at + n + 1) - before(at + n) !== gap) return false;
+  return true;
 }
 
 // The pattern NAMES that hit one line. Never the matched text.
@@ -1035,8 +1043,8 @@ function spelledIn(text, onMatch, onRaw, spellings = SPELLINGS) {
     }
   }
 }
-// STRAY NUL, in bytes: the plain search reads a window again with its NULs removed and keeps what the text reading keeps (readLines): a match with a NUL inside it and not one
-// beside every character. Its place is that of its first character in the bytes.
+// STRAY NUL, in bytes: the plain search reads a window again with its NULs removed and keeps what the text reading keeps (readLines): a match with a NUL inside it that is no
+// wide spelling. Its place is that of its first character in the bytes.
 function strayIn(text, onMatch, onRaw) {
   if (text.indexOf(NUL) < 0) return;
   const bytes = Buffer.from(text, 'latin1'); // a window of a binary is mostly NULs: moved down in place, ten times as fast as a split
@@ -1048,8 +1056,8 @@ function strayIn(text, onMatch, onRaw) {
   const place = (n) => n + before(n + 1);
   for (const p of GLOBAL) {
     for (const m of line.matchAll(p.re)) {
-      const pos = place(m.index), span = place(m.index + m[0].length - 1) - pos + 1, nuls = span - m[0].length;
-      if (nuls === 0 || nuls >= m[0].length - 1) continue;
+      const pos = place(m.index), span = place(m.index + m[0].length - 1) - pos + 1;
+      if (span === m[0].length || spelledWide(before, m.index, m[0].length)) continue;
       onRaw(p.name, pos, span, 1, 0);
       if (!p.check || p.check(m[0])) onMatch(p.name, m[0], pos, 1, true);
     }
@@ -1670,7 +1678,8 @@ export function scanPatch(patch, opts = {}) {
   const read = (nulDrop) => (text) => scanPatchText(text, opts, nulDrop, named);
   const byBytes = Buffer.isBuffer(patch);
   const hits = (byBytes ? readKeepingBytes(patch, read('stray')) : read(true)(String(patch))).map(({ value, ...h }) => ({ ...h, fp: fingerprint(h.file, h.pattern, value) }));
-  markerFingerprints(hits, opts.treeHits);
+  const wide = byBytes ? scanPatchWide(patch, opts) : [];
+  markerFingerprints([...hits, ...wide], opts.treeHits);
   const key = (h) => `${h.commit} ${h.file} ${h.pattern} ${h.fp}`;
   const seen = new Set(hits.map(key));
   // A JWK member is judged by its object, and a hunk holds only the lines that changed: a "k" that is replaced alone stands without its "kty". So a hunk that
@@ -1679,30 +1688,48 @@ export function scanPatch(patch, opts = {}) {
     const h = { commit, file, line: t.line, pattern: t.pattern, fp: t.fp };
     if (t.pattern === 'jwk-private-key' && t.line >= from && t.line < to && !seen.has(key(h))) { seen.add(key(h)); hits.push(h); }
   }
-  if (!byBytes) return hits;
-  const wide = scanPatchWide(patch, opts);
-  markerFingerprints(wide, opts.treeHits);
   for (const h of wide) if (!seen.has(key(h))) { seen.add(key(h)); hits.push(h); }
   return hits;
 }
 // A marker's fingerprint covers the body under it, and a hunk can add the marker alone (a header put above a body the commit left unchanged), so the push
-// would name another fingerprint than the tree. Each marker hit takes the fingerprint of its own place (line, pattern and order on the line) in the
-// committed file. Where the file shows none there the hunk's own stands, which an acknowledgement of the tree's does not clear.
+// would name another fingerprint than the tree. So each marker hit is asked for in its own place (line and pattern) in the committed file: one whose
+// fingerprint is listed there keeps it, and then the others take what is left there, in order. What one hit has no other takes, or one of the two would be dropped as seen: so
+// the hits are ALL the push has, of both its readings, and a fingerprint is given no more often than the file lists it. Where nothing is left, a hit read before in that
+// place under the same fingerprint gives its answer; any other keeps its own, which an acknowledgement of the tree's does not clear.
 function markerFingerprints(hits, treeHits) {
   if (typeof treeHits !== 'function') return;
-  const files = new Map(); // a committed file: its markers' fingerprints by place, in order, each taken once
+  const files = new Map(); // a committed file: { places, free }: its markers' fingerprints by place, in order, and how often it lists each, less the hits that have it
+  const others = [];
+  const less = (map, fp) => map.set(fp, (map.get(fp) ?? 0) - 1);
   for (const h of hits) {
     if (!MARKERS.has(h.pattern)) continue;
     const file = `${h.commit} ${h.file}`;
     if (!files.has(file)) {
-      const places = new Map();
+      const places = new Map(), free = new Map();
       for (const { line, pattern, fp } of treeHits(h.commit, h.file)) {
-        const place = `${line} ${pattern}`;
-        if (places.has(place)) places.get(place).push(fp); else places.set(place, [fp]);
+        const at = `${line} ${pattern}`;
+        if (!places.has(at)) places.set(at, { fps: [], left: new Map(), next: 0, took: new Map() });
+        const { fps, left } = places.get(at);
+        fps.push(fp);
+        for (const map of [left, free]) map.set(fp, (map.get(fp) ?? 0) + 1);
       }
-      files.set(file, places);
+      files.set(file, { places, free });
     }
-    h.fp = files.get(file).get(`${h.line} ${h.pattern}`)?.shift() ?? h.fp;
+    const { places, free } = files.get(file);
+    const place = places.get(`${h.line} ${h.pattern}`);
+    if (place && !(place.left.get(h.fp) > 0)) { others.push([h, place, free]); continue; }
+    if (place) less(place.left, h.fp);
+    less(free, h.fp);
+  }
+  for (const [h, place, free] of others) {
+    const { fps, left, took } = place;
+    while (place.next < fps.length && !(left.get(fps[place.next]) > 0 && free.get(fps[place.next]) > 0)) place.next++;
+    const own = h.fp;
+    h.fp = fps[place.next] ?? took.get(own) ?? own;
+    if (place.next === fps.length) continue;
+    took.set(own, h.fp);
+    less(left, h.fp);
+    less(free, h.fp);
   }
 }
 // nulDrop: the NUL-removed second reading of each added line; on for a patch held as a string (its bytes are gone, so the wide-text rule cannot
