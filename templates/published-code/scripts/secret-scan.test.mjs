@@ -2702,6 +2702,25 @@ test('a fingerprint follows a value\'s own bytes where they are not UTF-8, in th
   assert.strictEqual(scanLib.scanBytes(Buffer.concat([Buffer.from('(11:private' + '-key('), noise, Buffer.from(')')]), 'k').find((h) => h.pattern === 'gnupg-private-key').fp, fp);
 });
 
+test('a GnuPG key printed over several lines is told, in a text, in wide text and at a push, and a sentence that ends on the name is not', () => {
+  const n = (c) => c.repeat(64), key = (body, eol = '\n', name = '(private' + '-key') => [name + ' ', ' (rsa ', '  (n #' + body + '#)', '  (e #010001#)', '  )', ' )', ''].join(eol);
+  const told = (text) => scanLib.scanBytes(Buffer.isBuffer(text) ? text : Buffer.from(text), 'k').filter((h) => h.pattern === 'gnupg-private-key');
+  for (const [what, text] of [['as printed', key(n('AB'))], ['with a CRLF line end', key(n('AB'), '\r\n')], ['protected', key(n('AB'), '\n', '(protected' + '-private-key')], ['a blank line under the name', key(n('AB')).replace('\n', '\n\n')],
+    ['in UTF-16 with a mark', Buffer.from('\ufeff' + key(n('AB')), 'utf16le')]]) assert.deepStrictEqual(told(text).map((h) => h.line), [1], what);
+  for (const text of ['the store keeps its key (private' + '-key\nand its public part) in one file\n', key(n('AB'), '\n', '(public' + '-key'), key(n('AB'), '\n', '(shadowed' + '-private-key'), '(private' + '-key\n']) assert.deepStrictEqual(told(text), [], text.slice(0, 40));
+  // the fingerprint is the key's: another body has another, and what follows the key has no part in it
+  const fp = (text) => told(text)[0].fp;
+  assert.notStrictEqual(fp(key(n('AB'))), fp(key(n('CD'))));
+  assert.strictEqual(fp(key(n('AB'))), fp(key(n('AB')) + 'and some words after it\n'));
+  // at a push: the whole key added, and its first line put above lines the commit left unchanged
+  inTemp((root) => {
+    const d = repoIn(root, 'w'), whole = key(n('AB')), rest = whole.slice(whole.indexOf('\n') + 1);
+    const base = commitIn(d, { 'b.txt': rest }, 'base'), top = commitIn(d, { 'a.txt': whole, 'b.txt': whole }, 'keys');
+    const hits = scanPushed(refLine(top, base), gitBytesAt(d)).hits.filter((h) => h.pattern === 'gnupg-private-key');
+    assert.deepStrictEqual(hits.map((h) => [h.file, h.line, h.fp]).sort(), ['a.txt', 'b.txt'].map((f) => [f, 1, scanLib.scanBytes(Buffer.from(whole), f).find((h) => h.pattern === 'gnupg-private-key').fp]));
+  });
+});
+
 test('a header pushed above a body the commit left unchanged is named as the tree names it', () => {
   const D = '-'.repeat(5), head = D + 'BEGIN ' + 'PRIVATE KEY' + D, end = D + 'END ' + 'PRIVATE KEY' + D;
   const [b1, b2] = [pickFrom(B62_ALPHA, 64), pickFrom(B62_ALPHA, 64)];
