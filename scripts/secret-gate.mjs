@@ -21,6 +21,9 @@
 // remote (remote.<name>.secretgateaddress in this clone's own config, which git removes with the remote and carries along in a rename), written by the first run that sees
 // the remote with tracking refs, at a commit or a push. Once the address changes, that remote measures nothing until it is removed and added again, or its refs are gone.
 // NOT seen: a change made before the first run that saw the remote's tracking refs, refs filled by a fetch from an address given for that one fetch, and two remotes whose own fetch lines were written by hand into one folder of refs. The cure for the first two: remove the remote, add it, fetch.
+// LIMIT, kept on purpose: a remote made again under its name while a run of the gate is at work can be left with the digest of the address before. That remote then measures
+// nothing, every push to it is read whole, and one that finds an old key is refused, until the remote is removed and added again and fetched. The gate cannot tell that
+// moment from a true change of address, so it takes no digest back by itself: read whole is the safe side.
 // Read whole more often than needed, never less: a remote whose address is an absolute path in the POSIX spelling (/c/...), under Git for Windows, whose shell hands this script another spelling of it.
 //
 // A SCAN THAT CANNOT RUN FAILS: a scanner that will not load, a tracked file that cannot be read, stdin that is a
@@ -183,7 +186,7 @@ function readBlobs(shas, probe, looksBinary, nameOf = new Map(), newProbe = null
           if (held > ceiling) return tooBig(cur.id, 'is too large to hold');
           if (cur.keep === null && (cur.have >= PROBE_BYTES || cur.left === 0)) {
             const prefix = Buffer.concat(cur.parts); // at most PROBE_BYTES
-            cur.keep = !looksBinary(prefix);
+            cur.keep = !looksBinary(prefix, cur.size);
             if (!cur.keep) { held -= cur.have; cur.parts = []; } else {
               cur.z = null; // a blob kept as text needs no counters
               held += cur.size - cur.have;
@@ -397,7 +400,7 @@ async function main() {
     const probe = new Set([...allBinaryNamed].filter(([, b]) => b).map(([id]) => id));
     const nameOf = new Map(wanted.map((e) => [e.sha, e.name]));
     // a key container's first bytes keep the blob for a whole read, where the scanner judges it (a scanner copy from before the container rule has no keyContainerAt)
-    const prefixBinary = (b) => scan.looksBinary(b) && !scan.wideKinds(b).length && !(typeof scan.keyContainerAt === 'function' && scan.keyContainerAt(b));
+    const prefixBinary = (b, size) => scan.looksBinary(b) && !scan.wideKinds(b).length && !(typeof scan.keyContainerAt === 'function' && scan.keyContainerAt(b, size)); // size: git's own, so a file that only opens like a container and cannot be one is not held
     try {
       const first = await readBlobs(wanted.map((e) => e.sha), probe, prefixBinary, nameOf, newProbe);
       // A blob whose NUL totals read as wide text is read again, one at a time, and judged on its whole bytes. It is text by the gate's own rule, so the held-bytes

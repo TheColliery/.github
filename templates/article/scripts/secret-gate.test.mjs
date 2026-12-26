@@ -604,6 +604,26 @@ test('a staged binary blob is streamed past, never held: the gate passes, names 
   const grew = big.peak - base.peak;
   t.diagnostic(`peak growth ${(grew / 1048576).toFixed(1)} MiB for a ${BIG_BLOB_BYTES / 1048576} MiB blob, ${big.collected} collections`);
   assert.ok(grew < BIG_BLOB_BYTES, `the peak grew by ${(grew / 1048576).toFixed(1)} MiB for a ${BIG_BLOB_BYTES / 1048576} MiB blob: the blob was held`);
+  // the measurement can fail: the same gate made to keep each piece it streams past goes over the bound
+  const gate = path.join(dir, 'scripts', 'secret-gate.mjs'), source = fs.readFileSync(gate, 'utf8'), past = 'if (cur.keep === false) continue;';
+  assert.strictEqual(source.split(past).length, 2, 'the line that lets a piece go stands once');
+  fs.writeFileSync(gate, source.replace(past, 'if (cur.keep === false) { (globalThis.kept ??= []).push(Buffer.from(piece)); continue; }'));
+  const holding = measured();
+  assert.strictEqual(holding.r.code, 0, holding.r.out + holding.r.err);
+  t.diagnostic(`peak growth of a gate that holds the blob ${((holding.peak - base.peak) / 1048576).toFixed(1)} MiB`);
+  assert.ok(holding.peak - base.peak >= BIG_BLOB_BYTES, 'a gate that holds the blob goes over the bound');
+});
+
+test('a binary file that opens like a key container and cannot be one, by its size, is streamed past; one that can be is held and judged', () => {
+  const dir = repo([{ 'README.md': 'hello\n' }]), tail = Buffer.alloc(3 << 20, 0x11), limit = { SECRET_GATE_MAX_HELD_BYTES: String(2 << 20) };
+  const staged = (head) => { fs.writeFileSync(path.join(dir, 'x.bin'), Buffer.concat([Buffer.from(head), tail])); git(dir, 'add', '-f', 'x.bin'); return run(dir, [], '', limit); };
+  for (const [what, head] of [['a packet longer than the file', [0x96, 0x7f, 0, 0, 0, 4, 0x66, 1, 2, 3, 22]], ['a sequence that ends before the file does', [0x30, 0x81, 200, 2, 1, 0, 2, 0x81, 0x80, 0]], ['a packet of no known number, no time and no packet behind it', [0x95, 0, 32, 4, 0, 1, 2, 3, 99]]]) {
+    const r = staged(head);
+    assert.strictEqual(r.code, 0, what + ': ' + r.out + r.err);
+  }
+  const key = staged([0x95, 1, 0, 4, 0x66, 1, 2, 3, 22]);
+  assert.strictEqual(key.code, 1);
+  assert.match(key.out, /"x\.bin" is too large to hold/);
 });
 
 // git honours a replace ref when it reads an object, so a local `git replace` could show the gate a clean blob in place of the one the commit
@@ -2377,7 +2397,7 @@ test('an address given for one push is the one that counts: a real push through 
   git(dir, 'remote', 'add', 'origin', home);
   git(dir, 'push', '-q', 'origin', 'main'); // no hook yet: the first repository holds the commit with the key
   fs.mkdirSync(path.join(dir, 'hooks'));
-  fs.writeFileSync(path.join(dir, 'hooks', 'pre-push'), '#!/bin/sh\nnode scripts/secret-gate.mjs --pre-push "--remote=$1" "--url=$2" || exit 1\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'hooks', 'pre-push'), '#!/bin/sh\nnode --max-old-space-size=512 scripts/secret-gate.mjs --pre-push "--remote=$1" "--url=$2" || exit 1\n', { mode: 0o755 });
   git(dir, 'config', 'core.hooksPath', 'hooks');
   git(dir, 'checkout', '-q', '-b', 'work');
   git(dir, 'commit', '-q', '--allow-empty', '-m', 'work');

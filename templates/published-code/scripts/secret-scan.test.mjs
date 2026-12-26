@@ -2178,7 +2178,8 @@ const B58_ALPHA = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const B32_UPPER = '023456789ACDEFGHJKLMNPQRSTUVWXYZ';
 const B64URL_ALPHA = B62_ALPHA + '-_';
 // a made-up value with a digit and a letter at its head, so the generic rule always judges it (as generatedSecret above)
-const mixed = (n) => '7q' + pickFrom(B62_ALPHA, n - 2);
+// drawn again where the entropy rule would not count it, so no test hangs on what an earlier one drew
+const mixed = (n) => { for (;;) { const v = '7q' + pickFrom(B62_ALPHA, n - 2); if (n < ENTROPY_MIN_LENGTH || shannon(v) >= ENTROPY_THRESHOLD) return v; } };
 const hexOf = (n) => '7a' + pickFrom(HEX_ALPHA, n - 2);
 
 test('a hex-only key of 32 or more characters under a secret name is found; a hash, a UUID, a short or repeated hex value is not', () => {
@@ -2342,9 +2343,13 @@ test('an account id is judged only in its provider\'s shape, 32 hex characters, 
 test('a file pin (a file\'s name beside its git object id or SHA-256) is not a secret; the same value under a secret\'s own name is', () => {
   for (const n of [40, 64]) {
     const id = hexOf(n);
-    for (const name of ['scripts/secret-gate.mjs', 'secret-scan.test.mjs', 'docs/token.md', 'api_key.json', 'src/password.py']) assert.deepStrictEqual(scanLine(`  '${name}': '${id}',`), [], name);
+    for (const name of ['scripts/secret-gate.mjs', 'secret-scan.test.mjs', 'docs/token.md', 'config/api_key.json', 'src/password.py', 'my-token.json']) assert.deepStrictEqual(scanLine(`  '${name}': '${id}',`), [], name);
     for (const name of ['client_secret', 'secret-gate', 'config.secret', 'app.token', 'config.json.secret', 'mjs_token', 'server.key']) assert.deepStrictEqual(scanLine(`  '${name}': '${id}',`), ['generic-high-entropy-assignment'], name);
   }
+  // a name that says nothing but a secret, with no folder before it, and a value glued to its operator, as a text search prints it, are no pin
+  for (const name of ['secret.txt', 'token.json', 'api_key.json', 'private_key.toml', 'credentials.py', 'passwords.yml', 'key.html']) assert.strictEqual(scanLine(name + ': ' + hexOf(64)).length, 1, name);
+  for (const name of ['secret-gate.mjs', 'docs/token.md', 'my-token.json']) for (const op of [':', '=']) assert.strictEqual(scanLine(name + op + hexOf(40)).length, 1, name + op);
+  for (const line of ['secret-gate.mjs: ' + hexOf(64), 'secret-gate.mjs = ' + hexOf(64), 'src' + String.fromCharCode(92) + 'token.py: ' + hexOf(40)]) assert.deepStrictEqual(scanLine(line), [], line.slice(0, 22));
   // only a value of an id's exact length, and only hex: anything else under a file's name is judged as before
   for (const value of [hexOf(48), mixed(40)]) assert.deepStrictEqual(scanLine(`'secrets.json': '${value}'`), ['generic-high-entropy-assignment']);
 });
@@ -2356,6 +2361,9 @@ test('a JWK member is judged by the object it sits in, in the tree and in a push
   // "d" is an ordinary name in an object seen whole with no sign of a JWK in it or around it
   for (const text of [`{"id": 1, ${d}}`, `{\n  "a": "}",\n  ${d}\n}`, `{"id": 1, "in": {${d}}}`, `{"a": {${d}}, "b": {"kty": "EC"}}`]) assert.deepStrictEqual(lines(text), [], text.replace(d, 'd'));
   assert.deepStrictEqual(lines(`{"kty": "EC", ${d}}`), at(1));
+  // the members any JWK may have are signs too, as names
+  for (const m of ['"kid": "a"', '"alg": "ES256"', '"use": "sig"', '"key_ops": ["sign"]', '"x5c": []', '"x5t": "a"']) assert.deepStrictEqual(lines(`{${m}, ${d}}`), at(1), m);
+  assert.deepStrictEqual(lines(`{"a": "kid alg use", ${d}}`), [], 'the words in a value');
   assert.deepStrictEqual(lines(`{\n  ${d},\n  "x": "{",\n  "kty": "OKP"\n}`), at(2), 'the "kty" after it, a brace in a string between');
   assert.deepStrictEqual(lines(`const jwk = { kty, crv, ${d} };`), at(1), 'a "kty" with no quotes');
   assert.deepStrictEqual(lines(`{"a": {${d}}, "keys": [{"kty": "EC", ${d}}]}`), at(1), 'one value in two objects of one line: the one in the JWK is reported');
@@ -2712,12 +2720,104 @@ test('a GnuPG key printed over several lines is told, in a text, in wide text an
   const fp = (text) => told(text)[0].fp;
   assert.notStrictEqual(fp(key(n('AB'))), fp(key(n('CD'))));
   assert.strictEqual(fp(key(n('AB'))), fp(key(n('AB')) + 'and some words after it\n'));
+  for (const under of ['(another list)\n', '\n(another list)\n', 'metadata\n', n('EF') + '\n']) assert.strictEqual(fp(key(n('AB')) + under), fp(key(n('AB'))), 'the key ends where its parenthesis closes: ' + under.trim().slice(0, 14));
+  // whatever stands on the lines above the secret part: a quoted name alone on its line, one that holds a parenthesis, a line of words, and the first list on the name's own line
+  const list = (body, name, first = '\n (ecc') => '(private' + '-key' + first + '\n  (curve\n   ' + name + ')\n  (d #' + body + '#)))\n';
+  for (const [name, first] of [['"NIST curve"'], ['"a \\" ))) b"'], ['plain words of text here'], ['"NIST curve"', ' (ecc']]) {
+    assert.notStrictEqual(fp(list(n('AB'), name, first)), fp(list(n('CD'), name, first)), name + first);
+    assert.strictEqual(fp(list(n('AB'), name, first)), fp(list(n('AB'), name, first).replaceAll('\n', '\r\n') + '(another list)\n'), name + first);
+  }
+  // a key that never closes keeps all there is under it
+  assert.notStrictEqual(fp(list(n('AB'), 'x').replaceAll(')', '')), fp(list(n('CD'), 'x').replaceAll(')', '')));
   // at a push: the whole key added, and its first line put above lines the commit left unchanged
   inTemp((root) => {
     const d = repoIn(root, 'w'), whole = key(n('AB')), rest = whole.slice(whole.indexOf('\n') + 1);
     const base = commitIn(d, { 'b.txt': rest }, 'base'), top = commitIn(d, { 'a.txt': whole, 'b.txt': whole }, 'keys');
     const hits = scanPushed(refLine(top, base), gitBytesAt(d)).hits.filter((h) => h.pattern === 'gnupg-private-key');
     assert.deepStrictEqual(hits.map((h) => [h.file, h.line, h.fp]).sort(), ['a.txt', 'b.txt'].map((f) => [f, 1, scanLib.scanBytes(Buffer.from(whole), f).find((h) => h.pattern === 'gnupg-private-key').fp]));
+  });
+});
+
+test('a GnuPG key printed over several lines is told in code, in a JSON string, in a quoted message and under a comment line, and a list of names is not', () => {
+  const name = '(private' + '-key', slash = String.fromCharCode(92), n = (c) => c.repeat(64);
+  const lines = (body) => [name, ' (ecc', '  (curve "a ))) name")', '  (d #' + body + '#)))'], esc = (l) => l.replaceAll('"', slash + '"');
+  const told = (text) => scanText(text, 'k').filter((h) => h.pattern === 'gnupg-private-key');
+  for (const [what, write] of [
+    ['a JSON string', (l) => '{"key": "' + l.map(esc).join(slash + 'n') + '", "next": "(a)"}'],
+    ['behind other words of a JSON string', (l) => '{"key": "a note, ' + l.map(esc).join(slash + 'n') + '"}'],
+    ['behind other words, on one line', (l) => '{"key": "a note, ' + l.map(esc).join('') + '"}'],
+    ['behind an inch mark, in plain text', (l) => '5" ' + l.join('\n')],
+    ['two in one JSON line', (l) => '["' + l.map(esc).join(slash + 'n') + '", "(public' + '-key"]'],
+    ['strings joined in code', (l) => l.map((x) => '  "' + esc(x) + slash + 'n" +').join('\n')],
+    ['a list of strings', (l) => l.map((x) => "  '" + x + "',").join('\n')],
+    ['a quoted message', (l) => l.map((x) => '> ' + x).join('\n')],
+    ['a comment line under the name', (l) => [l[0], '; made ( for a test', ...l.slice(1)].join('\n')],
+    ['two other comment lines', (l) => [l[0], '# made ( for a test', '// and more', ...l.slice(1)].join('\n')],
+  ]) {
+    const [a, b] = [n('AB'), n('CD')].map((body) => told(write(lines(body)) + '\n'));
+    assert.deepStrictEqual([a.map((h) => h.line), b.length], [[1], 1], what);
+    assert.notStrictEqual(a[0].fp, b[0].fp, what + ': two keys, two fingerprints');
+    assert.strictEqual(told(write(lines(n('AB'))) + '\n(another list)\n')[0].fp, a[0].fp, what + ': what follows the key has no part in it');
+  }
+  for (const text of ["['" + name + "',\n '(public" + "-key']\n", 'the store keeps "' + name + '" and\n(more words)\n', '"' + name + slash + 'nand words"\n(more)\n', name + '\n; a comment\nwords\n(more)\n']) assert.deepStrictEqual(told(text), [], text);
+  // many names over one long gap, or none closed: read once, not once a name
+  for (const text of [('; ' + name + '\n').repeat(60000), (name + '\n(\n').repeat(60000), (name + ' ').repeat(60000), '"' + name + slash + 'n' + slash.repeat(300000) + '"', name + '\n(' + slash.repeat(300000)]) { _resetWorkCountForTests(); told(text); assert.ok(_workCountForTests('under') <= 6 * text.length, 'what is read grows with the text'); }
+});
+
+test('a minisign or signify secret key is told where its key line is escaped, wrapped, joined in code or cut, and its comment line alone is not', () => {
+  const slash = String.fromCharCode(92), note = (who) => 'untrusted' + ' comment: ' + who + ' secret key', wrap = (key, n) => key.match(new RegExp('.{1,' + n + '}', 'g'));
+  const signify = (text, file = 'k') => scanText(text, file).filter((h) => h.pattern === 'signify-secret-key');
+  const other = (key) => key.slice(0, 40) + (key[40] === 'A' ? 'B' : 'A') + key.slice(41);
+  for (const key of [keyLine('Ed' + 'BK', 100), keyLine('Ed' + 'Sc' + 'B2', 152), keyLine('Ed\0\0' + 'B2', 152)]) {
+    const last = key.slice(0, -1);
+    for (const [what, write] of [
+      ...['n', 'r' + slash + 'n', 't', 'u000a', 'x0a'].map((e) => ['behind an escape, ' + e, (k) => '{"a": "' + note('minisign') + slash + e + k + slash + 'n"}']),
+      ['behind an escape, with no comment line', (k) => 'KEY="x' + slash + 'n' + k + '"'], ['behind a percent escape', (k) => 'a=' + note('signify') + '%0A' + k],
+      ['its last sign left out', (k) => k.slice(0, -1)], ['its last sign in percents', (k) => k.replace('=', '%3D')], ['its last sign an escape', (k) => '"' + k.replace('=', slash + 'u003d') + '"'],
+      ['wrapped', (k) => note('minisign encrypted') + '\n' + wrap(k, 64).join('\n')], ['wrapped, CRLF, quoted', (k) => '> ' + note('signify') + '\r\n>\r\n' + wrap(k, 70).map((l) => '> ' + l).join('\r\n')],
+      ['joined in code', (k) => '"' + note('a') + slash + 'n" +\n' + wrap(k, 50).map((l) => '  "' + l + '"').join(' +\n')], ['joined on one line', (k) => '"' + note('a') + slash + 'n" + "' + k.slice(0, 60) + '" + "' + k.slice(60) + '"'],
+      ['cut', (k) => note('minisign') + '\n' + k.slice(0, 60)], ['two comments, the key behind the second', (k) => '"' + note('a') + '", "' + note('b') + slash + 'n' + k.slice(0, 80) + '"'],
+    ]) {
+      const [a, b] = [key, other(key)].map((k) => signify(write(k) + '\n'));
+      assert.strictEqual(a.length, 1, what);
+      assert.notStrictEqual(a[0].fp, b[0].fp, what + ': two keys, two fingerprints');
+    }
+    // the parts of one key give one fingerprint however they are split, and what stands under a whole one has no part in it
+    const fps = [40, 64, 76].map((n) => signify(note('a') + '\n' + wrap(last, n).join('\n') + '\nABCDEFGH more words\n')[0].fp);
+    fps.push(signify(note('a') + '\n' + wrap(last, 64).join('\n') + ' and words\n')[0].fp, signify('"' + note('a') + slash + 'n' + wrap(last, 64).join(slash + 'n') + '"')[0].fp);
+    assert.strictEqual(new Set(fps).size, 1);
+    // the first text under the comment decides, a few lines down at most
+    for (const text of ['words\n' + wrap(key, 64).join('\n'), '\n'.repeat(8) + wrap(key, 64).join('\n'), key.slice(0, 39), '', 'words']) assert.deepStrictEqual(signify(note('a') + '\n' + text + '\n'), [], text.trim().slice(0, 12));
+    assert.strictEqual(signify(note('a') + '\n' + '\n'.repeat(7) + wrap(key, 64).join('\n')).length, 1, 'seven blank lines between');
+  }
+  // a signature file names the secret key it was made with
+  assert.deepStrictEqual(signify('untrusted' + ' comment: signature from minisign secret key\n' + keyLine('Ed' + 'BK', 70)), []);
+  // a pushed comment line above a wrapped key that stood already is named as the tree names it
+  const body = '\n' + wrap(keyLine('Ed' + 'BK', 100), 64).join('\n') + '\n', tree = signify(note('a') + body);
+  for (const n of [1, 2]) { // the comment line alone, and with the first part of the key
+    const added = (note('a') + body).split('\n').slice(0, n).map((l) => '+' + l);
+    const hits = scanPatch(['\0COMMIT ' + 'c'.repeat(40), 'diff --git a/k b/k', '--- a/k', '+++ b/k', '@@ -0,0 +1,' + n + ' @@', ...added, ''].join('\n'), { treeHits: () => scanText(note('a') + body, 'k') });
+    assert.deepStrictEqual(hits.map((h) => [h.line, h.fp]), tree.map((h) => [h.line, h.fp]));
+  }
+  // many comments over a long gap, on one line, or each with its whole key on one line: what is read grows with the text
+  for (const text of [(note('a') + '\n').repeat(40000), (note('a') + ' ').repeat(40000), (note('a') + '\n\n\n').repeat(30000) + 'x', (note('a') + slash + 'n' + keyLine('Ed' + 'BK', 100) + ' ').repeat(60000)]) { _resetWorkCountForTests(); signify(text); assert.ok(_workCountForTests('under') <= text.length); }
+});
+
+test('a push that adds only a key\'s naming line, or a JWK\'s "k" alone, to wide text asks the committed file, and names the key as the tree does', () => {
+  const body = ' (ecc\n  (curve Ed25519)\n  (d #' + 'AB'.repeat(32) + '#)))\n', name = '(private' + '-key\n', above = 'one Ċ\ntwo\n'; // Ċ is 0A 01: git cuts a line inside it
+  const jwk = (k) => '{\n "note": "Ċ",\n "kty": "oct",\n "k": "' + k + '"\n}\n', k = pickFrom(B62_ALPHA, 43);
+  const le = (t) => Buffer.from(t, 'utf16le'), be = (t) => le(t).swap16(), mark = '\ufeff';
+  inTemp((root) => {
+    const d = repoIn(root, 'w'), forms = { 'le-mark': (t) => le(mark + t), 'be-mark': (t) => be(mark + t), le, be, utf32: (t) => { const o = Buffer.alloc(t.length * 4); [...t].forEach((c, i) => o.writeUInt32LE(c.codePointAt(0), i * 4)); return o; } };
+    forms.stray = (t) => Buffer.concat([Buffer.from('A'), forms.utf32(t.replaceAll('Ċ', 'x'))]); // text that begins one byte into the file
+    const all = (text) => Object.fromEntries(Object.entries(forms).flatMap(([f, enc]) => Object.entries(text).map(([n, t]) => [n + '.' + f, enc(t)])));
+    const base = commitIn(d, all({ mid: above + body, top: body, jwk: jwk('x') }), 'base'), full = all({ mid: above + name + body, top: name + body, jwk: jwk(k) });
+    commitIn(d, full, 'keys');
+    const last = commitIn(d, Object.fromEntries(Object.keys(full).map((f) => [f, 'gone\n'])), 'gone');
+    const row = (h) => [h.file, h.line, h.pattern, h.fp].join();
+    const tree = Object.entries(full).flatMap(([f, bytes]) => scanLib.scanBytes(bytes, f).map((h) => row({ ...h, file: f })));
+    assert.strictEqual(tree.length, 18);
+    assert.deepStrictEqual(scanPushed(refLine(last, base), gitBytesAt(d)).hits.map(row).sort(), tree.sort());
   });
 });
 
@@ -3257,7 +3357,8 @@ const CONTAINERS = {
     derSeq([0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32), 0xa0, 0x02, 0x05, 0x00]),
     // SEC1 with only its public key ([1] holding a BIT STRING)
     derSeq([0x02, 0x01, 0x01, 0x04, 0x20, ...filler(32), 0xa1, 0x05, 0x03, 0x03, 0x00, 0x04, 0x01]),
-    derSeq([0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d, 0x30, 0x00, 0x04, 0x40, ...filler(64)]), // encrypted PKCS#8
+    // encrypted PKCS#8: PBES2 (13) and the older PBES1 schemes of PKCS #5
+    ...[13, 1, 3, 4, 6, 10, 11].map((n) => derSeq([0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, n, 0x30, 0x00, 0x04, 0x40, ...filler(64)])),
   ],
   // a PFX: version 3, then the authSafe ContentInfo, whose type is id-data (1.2.840.113549.1.7.1)
   'pkcs12-key-store': [derSeq([0x02, 0x01, 0x03, ...derSeq([0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01, 0xa0, 0x40, ...filler(64)])])],
@@ -3287,6 +3388,15 @@ test('a private key kept in a binary container is found from the file\'s own str
       assert.deepStrictEqual(scanLib.keyContainerHits(bytes, 'k').map((h) => h.pattern), [name], name);
       assert.ok(scanLib.scanBytes(bytes, 'k').some((h) => h.pattern === name && h.line === 1), name + ' through scanBytes');
       assert.strictEqual(scanLib.keyContainerAt(bytes.subarray(0, 32)), true, name + ' by its first bytes');
+      assert.strictEqual(scanLib.keyContainerAt(bytes.subarray(0, 32), bytes.length), true, name + ' by its first bytes and its size');
+      if (bytes.length > 36 && (name === 'der-private-key' || name === 'pgp-private-key')) assert.strictEqual(scanLib.keyContainerAt(bytes.subarray(0, 32), 36), false, name + ' does not fit a smaller file');
+      if (name !== 'der-private-key') continue;
+      // a line end an editor put behind the key, or padding, hides nothing; anything else behind it, or more than 512 bytes, does not end the file
+      for (const behind of [[10], [13, 10], [0], Array(512).fill(0)]) {
+        const padded = Buffer.concat([bytes, Buffer.from(behind)]);
+        assert.deepStrictEqual([scanLib.keyContainerHits(padded, 'k').length, scanLib.keyContainerAt(padded.subarray(0, 32), padded.length)], [1, true], name + ' then ' + behind.length + ' blank bytes');
+      }
+      for (const behind of [[65], [10, 65], [32], Array(513).fill(0)]) assert.deepStrictEqual(scanLib.keyContainerHits(Buffer.concat([bytes, Buffer.from(behind)]), 'k'), [], name + ' then ' + behind.length + ' other bytes');
     }
   }
   const pkcs1 = CONTAINERS['der-private-key'][0];
@@ -3297,7 +3407,7 @@ test('a private key kept in a binary container is found from the file\'s own str
     ['a certificate', derSeq([0x30, 0x40, ...filler(64), 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70])],
     ['an OpenPGP public key', Buffer.from([0x99, 0x01, 0x40, 0x04, 1, 2, 3, 4, 22, ...filler(0x140)])],
     ['a DER key cut short', pkcs1.subarray(0, pkcs1.length - 1)],
-    ['a DER key with bytes after it', Buffer.concat([pkcs1, Buffer.from([0x0a])])],
+    ['a DER key with bytes after it', Buffer.concat([pkcs1, Buffer.from([0x0a, 0x41])])],
     ['text', Buffer.from('0123456789 a plain text file that opens with a digit\n'.repeat(3))],
     // an SNMPv3 message is SEQUENCE { INTEGER 3, SEQUENCE ... } too, with no PFX ContentInfo after the version
     ['an SNMPv3 message', derSeq([0x02, 0x01, 0x03, ...derSeq([0x02, 0x01, 0x01, 0x02, 0x02, 0x05, 0xdc, 0x04, 0x01, 0x04, 0x02, 0x01, 0x03]), 0x04, 0x20, ...filler(32)])],
@@ -3307,6 +3417,8 @@ test('a private key kept in a binary container is found from the file\'s own str
     ...[[6, 0xa0], [32, 0xa0], [32, 0xa1]].map(([n, pdu]) => ['an SNMPv2c message, community of ' + n + ', PDU ' + pdu, derSeq([0x02, 0x01, 0x01, 0x04, n, ...Array(n).fill(0x70), pdu, 0x0e, 0x02, 0x04, 1, 2, 3, 4, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00, 0x30, 0x00])]),
     // a msgpack array of five reads as an old OpenPGP header of tag 5 and a version 4; its algorithm byte is not one RFC 9580 names
     ['a msgpack array of five', Buffer.from([0x95, 0x00, 0x20, 0x04, 0xa4, 0x61, 0x62, 0x63, 0x64, 0xd9, 0x1e, ...Array(30).fill(0x71)])],
+    // and one of small numbers and a text: its bytes give no time a key can have, and no packet ends where its length says
+    ['a msgpack array of five with small numbers', Buffer.from([0x95, 0x00, 0x20, 0x04, 0x00, 0xd9, 0x1e, ...Array(30).fill(0x71)])],
     // a truststore holds trusted certificates only (tag 2), which are public
     ['a JKS truststore', javaStore(0xfeedfeed, 2, [2, 2])],
     ['a JKS version 1 truststore', javaStore(0xfeedfeed, 1, [2])],
@@ -3329,11 +3441,35 @@ test('an OpenPGP secret key packet is told whatever its algorithm number, in eve
     if (!scanLib.keyContainerHits(bytes, 'k').length || !scanLib.keyContainerAt(bytes.subarray(0, 32))) quiet.push([tag, old, version, alg].join());
   }
   assert.deepStrictEqual(quiet, []);
-  // a time from 2038 on: the numbers of the two tables are told still, any other is not
-  const late = Array.from({ length: 256 }, (_, alg) => alg).filter((alg) => scanLib.keyContainerHits(packet(5, true, 4, alg, [0x80, 0, 0, 0]), 'k').length);
-  assert.deepStrictEqual(late, [1, 2, 3, 16, 17, 18, 19, 20, 22, 25, 26, 27, 28, 30, 31, 32, 33, 34, 35, 36]);
+  // a number the two tables do not name needs one more sign: a time from 1991 to 2037, or a packet that ends with the file or before another packet's header
+  const tables = [1, 2, 3, 16, 17, 18, 19, 20, 22, 25, 26, 27, 28, 30, 31, 32, 33, 34, 35, 36], every = Array.from({ length: 256 }, (_, alg) => alg);
+  const heard = (time, ...behind) => every.filter((alg) => scanLib.keyContainerHits(Buffer.concat([packet(5, true, 4, alg, time), Buffer.from(behind)]), 'k').length);
+  for (const time of [[0, 0, 0, 0], [0x27, 255, 255, 255], [0x80, 0, 0, 0], [255, 255, 255, 255]]) {
+    for (const behind of [[], [0xb4, 1, 65], [0x84], [0xc2], [0x0a], [0, 0, 0]]) assert.deepStrictEqual(heard(time, ...behind), every, time + ' then ' + behind);
+    for (const behind of [[0x0a, 0x71], [0x71], [0x83], [0xc0]]) assert.deepStrictEqual(heard(time, ...behind), tables, time + ' then ' + behind);
+  }
+  for (const time of [[0x28, 0, 0, 0], [0x7f, 255, 255, 255]]) assert.deepStrictEqual(heard(time, 0x71), every, 'a time of ' + time);
   // a public key and a public subkey stay quiet
   for (const tag of [6, 14]) assert.deepStrictEqual(scanLib.keyContainerHits(packet(tag, false, 4, 35), 'k'), []);
+});
+
+test('a text with millions of escapes in one string is read to its end, and the key in it or beside it is told', () => {
+  const escapes = (String.fromCharCode(92) + 'q').repeat(4e6), key = pickFrom(B62_ALPHA, 43), pw = 'Q7' + 'x9Zk2';
+  assert.deepStrictEqual(scanText('{"kty": "oct", "note": "' + escapes + '",\n "k": "' + key + '"}\n', 'j').map((h) => [h.line, h.pattern]), [[2, 'jwk-private-key']]);
+  for (const value of ['"' + escapes + pw + '"', pw + escapes]) assert.deepStrictEqual(scanText('machine m login l ' + NETRC_KEY + ' ' + value + '\n', '.netrc').map((h) => [h.line, h.pattern, h.fp]), [[1, 'netrc-password', fingerprint('.netrc', 'netrc-password', value)]]);
+  // where a string and a value end: an escaped quote, a backslash at the line's end, a quote with no close, text glued behind the close
+  const slash = String.fromCharCode(92);
+  for (const [value, rest] of [['"a' + slash + '" b"', ' login l'], ['"a b' + slash, ''], ['"a b' + slash + slash + '"x', ' y'], ['a' + slash + ' b', ' c'], ['ab' + slash, ''], ['<a b>c', ' d'], ['"a b', '']]) {
+    assert.deepStrictEqual(scanText(NETRC_KEY + ' ' + value + rest, '.netrc').map((h) => h.fp), [fingerprint('.netrc', 'netrc-password', value)], value);
+  }
+});
+
+test('a push that changes many members of one file goes through the committed file\'s hits once, not once a hunk', () => {
+  let reads = 0;
+  const many = Array.from({ length: 4000 }, (_, i) => ({ get line() { reads++; return i + 2; }, pattern: 'jwk-private-key', fp: 'f' + (i + 2) })), changed = Array.from({ length: 2000 }, (_, i) => 2 * i + 2); // every other line stood already
+  const patch = ['\0COMMIT ' + 'c'.repeat(40), 'diff --git a/k b/k', '--- a/k', '+++ b/k', ...changed.flatMap((n) => [`@@ -${n} +${n} @@`, '-x', '+ "k": 1,']), ''].join('\n');
+  assert.deepStrictEqual(scanPatch(patch, { treeHits: () => many }).map((h) => [h.line, h.fp]), changed.map((n) => [n, 'f' + n]));
+  assert.ok(reads <= 4 * many.length, `${reads} reads of ${many.length} hits`);
 });
 
 test('a key container added as a new file in a pushed commit is found in the patch', () => {
