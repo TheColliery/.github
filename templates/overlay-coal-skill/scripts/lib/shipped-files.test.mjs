@@ -56,7 +56,7 @@ test('a file that went is missing, and the file that names it is told: one plant
 
 test('a path from ${CLAUDE_PLUGIN_ROOT} is looked for in the served root alone: a file of the same name in a skill does not stand for it', () => {
   const files = { ...without('plugin/scripts/stats.mjs'), 'plugin/skills/wash/scripts/stats.mjs': '' };
-  for (const text of ['${CLAUDE_PLUGIN_ROOT}/scripts/stats.mjs', '"$CLAUDE_PLUGIN_ROOT/scripts/stats.mjs"']) assert.deepEqual(ask({ ...files, 'plugin/commands/stats.md': 'Run ' + text + ' now.' }).missing, [{ file: 'plugin/scripts/stats.mjs', by: 'plugin/commands/stats.md' }], text);
+  for (const text of ['${CLAUDE_PLUGIN_ROOT}/scripts/stats.mjs', '"$CLAUDE_PLUGIN_ROOT/scripts/stats.mjs"', '"${CLAUDE_PLUGIN_ROOT}"/scripts/stats.mjs']) assert.deepEqual(ask({ ...files, 'plugin/commands/stats.md': 'Run ' + text + ' now.' }).missing, [{ file: 'plugin/scripts/stats.mjs', by: 'plugin/commands/stats.md' }], text);
   assert.deepEqual(ask({ ...files, 'plugin/commands/stats.md': 'Run ${CLAUDE_SKILL_DIR}/scripts/stats.mjs now.' }).missing, [], 'a path from the skill is looked for in the skills');
 });
 
@@ -137,6 +137,31 @@ test('node finds a module without its ending for require alone, and a folder by 
   const pack = { [at + '/package.json']: '{"main":"a"}' }; assert.deepEqual(named("require('./lib/parts')", { ...pack, [at + '/a.js']: "require('./b.js');" }), [at + '/b.js'], 'and it is read in its turn'); assert.deepEqual(named("require('./lib/parts')", pack), [at]);
   assert.deepEqual(named("new URL('./lib/', import.meta.url)"), [], 'an address may be a folder');
   assert.deepEqual(named("new URL('./gone.json', import.meta.url)"), ['plugin/scripts/gone.json']);
+});
+
+test('the plugin root in a hook command, as a shell line writes it: with or without braces, quoted alone, after a sign, behind a backslash, with the slashes of Windows', () => {
+  const told = (command) => ask({ ...PLUGIN, 'plugin/hooks/hooks.json': JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command }] }] } }) }).missing.map((m) => m.file);
+  for (const root of ['$CLAUDE_PLUGIN_ROOT', '${CLAUDE_PLUGIN_ROOT}', '$env:CLAUDE_PLUGIN_ROOT', '${env:CLAUDE_PLUGIN_ROOT}', '%CLAUDE_PLUGIN_ROOT%']) {
+    for (const line of ['node ROOT/hooks/gone.js', 'node "ROOT/hooks/gone.js"', "node 'ROOT/hooks/gone.js' --quiet", 'node "ROOT"/hooks/gone.js', 'sh -c "node \\"ROOT/hooks/gone.js\\""', 'sh -c "node \\"ROOT\\"/hooks/gone.js"', 'sh -c "node \\ROOT/hooks/gone.js"', 'true;ROOT/hooks/gone.js', 'X=ROOT/hooks/gone.js', 'node ROOT\\hooks\\gone.js', 'node "ROOT\\hooks\\gone.js"']) {
+      const command = line.replace('ROOT', () => root); assert.deepEqual(told(command), ['plugin/hooks/gone.js'], command);
+    }
+  }
+  for (const command of ['node $CLAUDE_PLUGIN_ROOTS/hooks/gone.js', 'node $MY_CLAUDE_PLUGIN_ROOT/hooks/gone.js', 'node $HOME/hooks/gone.js', 'echo $CLAUDE_PLUGIN_ROOT']) assert.deepEqual(told(command), [], command);
+});
+
+test('a marketplace that serves the repository itself beside a folder is read at both, and a page of the repository that went is told', () => {
+  const both = { ...PLUGIN, '.claude-plugin/marketplace.json': '{"plugins":[{"source":"./"},{"source":"./plugin"}]}', 'hooks.json': hook('bin/gone.js') };
+  assert.deepEqual([ask(both).roots, ask(both).missing], [['.', 'plugin'], [{ file: 'bin/gone.js', by: 'hooks.json' }]]);
+  for (const page of ['README.md', 'CHANGELOG.md', 'PRIVACY.md', 'SECURITY.md']) {
+    const went = { tag: 'v1.0.0', then: [page, 'docs/README.md'] };
+    assert.deepEqual(ask(PLUGIN, { went, roots: ['', 'plugin'] }).missing.map((m) => m.file), [page]); assert.deepEqual(ask(PLUGIN, { went }).missing, [], 'a user of the built folder does not get it');
+  }
+});
+
+test('an address on another base is no file, and what follows ? or # in an import is no part of its name', () => {
+  const named = (code) => ask({ ...PLUGIN, 'plugin/scripts/stats.mjs': code }).missing.map((m) => m.file);
+  assert.deepEqual(named("new URL('./status.json', 'https://example.invalid/')"), []);
+  for (const tail of ['?n=1', '#a']) { assert.deepEqual(named(`await import('./lib/deep.mjs${tail}')`), []); assert.deepEqual(named(`await import('./gone.mjs${tail}')`), ['plugin/scripts/gone.mjs']); }
 });
 
 test('roots as a person writes them', () => {

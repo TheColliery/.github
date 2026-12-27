@@ -5,7 +5,7 @@
 //   if (!tell(shippedFiles(repo))) failed = true;      // one line for each thing found; false when a file is missing
 //
 // THE SERVED ROOTS are the folders a user gets: each `./folder` that .claude-plugin/marketplace.json names as a plugin's source, and the repository itself
-// when it holds a plugin.json of its own (an installer that takes the whole repository) or names no such folder. A room that serves less says so: `roots`. A root
+// when it holds a plugin.json of its own (an installer that takes the whole repository) or names no such folder, or names the repository. A room that serves less says so: `roots`. A root
 // under which nothing is served is a FAIL.
 // THE NEEDS are read in four places of a served root:
 //   hooks      the script paths in every hook config (*hooks.json), comments skipped
@@ -72,7 +72,9 @@ const each = (text, re) => [...text.matchAll(re)].map((m) => m[1]);
 function needsOf(root, file, text, skills) {
   const here = P.dirname(file), rel = root ? file.slice(root.length + 1) : file, from = (place, bases, names, how = 'path') => names.map((name) => ({ place, bases, name, how }));
   if (/hooks\.json$/.test(file)) {
-    const bare = text.replace(/^\s*\/\/.*$/gm, ''), code = (json(file, bare), bare).replace(/\$\{[^}]*\}[\\/]+|__\w+__[\\/]+/g, './');
+    const bare = text.replace(/^\s*\/\/.*$/gm, ''), code = (json(file, bare), bare)
+      .replace(/(?<!\w)CLAUDE_PLUGIN_ROOT[}%]?(?:\\*["'])?[\\/]+([\w.-]+(?:[\\/]+[\w.-]+)*)/g, (_, p) => ' ./' + p.replace(/\\+/g, '/')) // the root, however the shell line writes it
+      .replace(/\$\{[^}]*\}[\\/]+|__\w+__[\\/]+/g, './');
     return from('hooks', [root], each(code, /(?:^|["'\s])((?:\.\/)?(?:[\w.-]+\/)+[\w.-]+\.(?:js|mjs|cjs|sh|ps1|cmd|py))(?=["'\s\\]|$)/gm));
   }
   if (/(^|\/)(plugin|marketplace)\.json$/.test(file)) {
@@ -85,7 +87,7 @@ function needsOf(root, file, text, skills) {
     const skill = /^skills\/[^/]+/.exec(rel), bases = [here, ...(skill ? [P.join(root, skill[0])] : []), root];
     const tail = `((?:\\./)?(?:${PARTS})/(?:[\\w.-]+/)*[\\w-][\\w.-]*\\.(?:js|mjs|cjs|json|md|ya?ml|txt|sh|ps1|py))(?![\\w/<{-])`;
     const links = each(text, /\]\(<?((?!\w+:|#|\/)[^)\s>#?]+\.\w+)[^)]*\)/g), paths = each(text, new RegExp(`(?:^|[\\s"'\`(,*|]|(?<!CLAUDE_PLUGIN_ROOT)\\}/|<(?:skill|plugin)[^>]*>/)` + tail, 'gm'));
-    const rooted = each(text, new RegExp('CLAUDE_PLUGIN_ROOT\\}?/' + tail, 'g'));
+    const rooted = each(text, new RegExp('CLAUDE_PLUGIN_ROOT\\}?["\']?/' + tail, 'g'));
     const libs = each(text, /\[[A-Z_]+\]\/([\w.-]+\.(?:js|mjs|cjs))/g);
     return [...from('texts', [here], [...new Set(links)]), ...from('texts', skill ? bases : [...bases, ...skills], [...new Set(paths)].filter((p) => !links.includes(p))), ...from('texts', [root], [...new Set(rooted)]), ...from('texts', libsOf(root), [...new Set(libs)])];
   }
@@ -95,23 +97,23 @@ function needsOf(root, file, text, skills) {
   const joined = [...code.matchAll(new RegExp(`(?:join|resolve)\\(\\s*(?:${own})\\s*((?:,\\s*(['"])[^'"]*\\2\\s*)+)\\)`, 'g'))].map((m) => './' + each(m[1], /['"]([^'"]*)['"]/g).join('/'));
   // import(lib('x.mjs')): the file's bare name, handed to a helper that knows the folder
   const helped = each(code, /\b(?:import|require)\s*\(\s*[\w.]+\((?:[^'"()]*,)?\s*['"]([\w.-]+\.(?:js|mjs|cjs))['"]/g);
-  return [...from('imports', [here], each(code, /(?:\bfrom|\bimport|\bimport\s*\()\s*['"](\.\.?\/[^'"]+)['"]/g), 'import'), ...from('imports', [here], each(code, /(?:\brequire\s*\(|\bcreateRequire\([^)]*\)\()\s*['"](\.\.?\/[^'"]+)['"]/g), 'require'),
-    ...from('imports', [here], each(code, /\bnew URL\(\s*['"](\.\.?\/[^'"]+)['"]/g)), ...from('imports', [here], joined, 'join'), ...from('imports', [here, ...libsOf(root)], helped)];
+  return [...from('imports', [here], each(code, /(?:\bfrom|\bimport|\bimport\s*\()\s*['"](\.\.?\/[^'"?#]+)(?:[?#][^'"]*)?['"]/g), 'import'), ...from('imports', [here], each(code, /(?:\brequire\s*\(|\bcreateRequire\([^)]*\)\()\s*['"](\.\.?\/[^'"]+)['"]/g), 'require'),
+    ...from('imports', [here], each(code, /\bnew URL\(\s*['"](\.\.?\/[^'"]+)['"]\s*,\s*import\.meta\.url/g)), ...from('imports', [here], joined, 'join'), ...from('imports', [here, ...libsOf(root)], helped)];
 }
 
 /** What the served files of `root` need, and what of it is not there. */
 export function shippedFiles(root, { always = ALWAYS, roots: asked = null, gone = [], tree = diskTree(root) } = {}) {
   const has = new Set(tree.files), folders = new Set(tree.files.flatMap((f) => f.split('/').slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join('/')))).add('.');
   const market = has.has(MARKET) ? json(MARKET, tree.read(MARKET)) : null;
-  const plain = (s) => P.normalize(s).replace(/\/$/, ''), built = [...new Set((market?.plugins ?? []).map((p) => p.source).filter((s) => typeof s === 'string').map(plain))].filter((s) => s !== '.');
-  const roots = asked?.map((s) => plain(s).replace(/^\.$/, '')) ?? (built.length && !has.has('plugin.json') ? built : ['', ...built]);
+  const plain = (s) => P.normalize(s).replace(/\/$/, ''), sources = [...new Set((market?.plugins ?? []).map((p) => p.source).filter((s) => typeof s === 'string').map(plain))], built = sources.filter((s) => s !== '.');
+  const roots = asked?.map((s) => plain(s).replace(/^\.$/, '')) ?? (built.length && !has.has('plugin.json') && !sources.includes('.') ? built : ['', ...built]);
   const read = { hooks: 0, manifests: 0, texts: 0, imports: 0 }, missing = always.filter((f) => !has.has(f)).map((file) => ({ file, by: 'every release' })), named = new Set();
   // node adds an ending, an index or the main of a package.json for require alone; what a script joins may be handed to require
   const ends = (a) => [a, a + '.js', a + '.json', a + '/index.js'], find = (base, name, how) => {
     const at = P.normalize(P.join(base, name)).replace(/\/$/, ''), module = how === 'require' || how === 'join', pack = at + '/package.json', main = module && has.has(pack) ? json(pack, tree.read(pack)).main : null;
     return [...(module ? ends(at) : [at]), ...(typeof main === 'string' ? ends(P.join(at, main)) : [])].find((f) => has.has(f)) ?? (how !== 'import' && how !== 'require' && folders.has(at) && !A_FILE.test(at) ? at + '/' : null);
   };
-  const isServed = (r, f) => (r ? f.startsWith(r + '/') : !built.some((b) => f.startsWith(b + '/')) && /^([^/]+\.json|(\.claude-plugin|hooks|platform-configs|skills|commands|agents|bin|lib)\/.*)$/.test(f));
+  const isServed = (r, f) => (r ? f.startsWith(r + '/') : !built.some((b) => f.startsWith(b + '/')) && /^([^/]+\.json|(README|CHANGELOG|PRIVACY|SECURITY)(\.\w+)?|(\.claude-plugin|hooks|platform-configs|skills|commands|agents|bin|lib)\/.*)$/.test(f));
   const served = (r) => tree.files.filter((f) => isServed(r, f));
   const tests = /\.test\.\w+$|(^|\/)fixtures\//;
   for (const r of roots) {
