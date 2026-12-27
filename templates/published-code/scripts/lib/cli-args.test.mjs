@@ -62,6 +62,8 @@ test('an empty word is refused, never taken for the folder the person stands in:
 
 test('a long dash, as a web page writes it, is refused where a word is allowed too, and is a word behind --', () => {
   for (const dash of ['\u{2014}', '\u{2013}', '\u{2212}']) refused([dash + 'all', 'docs'], `"${dash}all" begins with a long dash: a flag begins with -`);
+  refused(['--out', '\u{2014}all'], '"\u{2014}all" begins with a long dash: a flag begins with -'); // behind a flag that waits for its value, too
+  assert.equal(read(['--out=\u{2014}all']).flags['--out'], '\u{2014}all', 'behind a = it is meant');
   assert.deepEqual(read(['--', '\u{2014}all']).words, ['\u{2014}all']);
 });
 

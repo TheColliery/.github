@@ -45,6 +45,7 @@ export function nearest(typed, known) {
   return best ? best.k : null;
 }
 
+const longDash = (s) => /^[\p{Pd}\u{2212}]/u.test(s) && !s.startsWith('-'); // as a web page or a word processor writes it
 // what was typed, on one line and never a control sign to the terminal
 const quoted = (s) => `"${(s.length > 80 ? s.slice(0, 77) + '...' : s).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '?')}"`;
 
@@ -61,12 +62,13 @@ export function readArgs(argv, { usage, flags = {}, words: most = 0, version = n
   const words = [];
   for (let i = 0; i < ours.length; i++) {
     const a = ours[i];
-    if (/^[\p{Pd}\u{2212}]/u.test(a) && !a.startsWith('-')) return refuse(`${quoted(a)} begins with a long dash: a flag begins with -`);
+    if (longDash(a)) return refuse(`${quoted(a)} begins with a long dash: a flag begins with -`);
     if (!a.startsWith('-') || a === '-') { words.push(a); continue; }
     const eq = a.indexOf('='), name = eq < 0 ? a : a.slice(0, eq);
     if (!Object.hasOwn(flags, name) && ['-h', ...known].includes(name)) return refuse(`${name} takes no value`);
     if (!Object.hasOwn(flags, name)) { const n = nearest(name, known); return refuse(`unknown flag ${quoted(name)}${n ? `: did you mean ${n}?` : ''}`); }
     if (flags[name] === 'flag') { if (eq >= 0) return refuse(`${name} takes no value`); got[name] = true; continue; }
+    if (eq < 0 && longDash(ours[i + 1] ?? '')) continue; // the next turn refuses it
     const value = eq >= 0 ? a.slice(eq + 1) : ours[i + 1] !== undefined && !/^-./.test(ours[i + 1]) ? ours[++i] : '';
     if (!value.trim()) return refuse(`${name} needs a value${/^-./.test(ours[i + 1] ?? '') && eq < 0 ? ` (one that begins with a dash is written ${name}=<value>)` : ''}`);
     if (flags[name] === 'values') got[name].push(value);
