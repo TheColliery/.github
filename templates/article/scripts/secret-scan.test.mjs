@@ -3347,6 +3347,7 @@ const javaStore = (magic, version, tags) => {
   });
   return Buffer.from([...out, ...filler(20)]);
 };
+const PFX_DATA = [0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01, 0xa0]; // id-data, then what it holds
 const CONTAINERS = {
   'der-private-key': [
     derSeq([0x02, 0x01, 0x00, 0x02, 0x81, 0x80, ...filler(128), 0x02, 0x03, 1, 0, 1]), // PKCS#1
@@ -3369,7 +3370,9 @@ const CONTAINERS = {
     ...[13, 1, 3, 4, 6, 10, 11].map((n) => derSeq([0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, n, 0x30, 0x00, 0x04, 0x40, ...filler(64)])),
   ],
   // a PFX: version 3, then the authSafe ContentInfo, whose type is id-data (1.2.840.113549.1.7.1)
-  'pkcs12-key-store': [derSeq([0x02, 0x01, 0x03, ...derSeq([0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01, 0xa0, 0x40, ...filler(64)])])],
+  'pkcs12-key-store': [derSeq([0x02, 0x01, 0x03, ...derSeq([0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01, 0xa0, 0x40, ...filler(64)])]),
+    // the same in BER, a length left open: both of the outer ones, and the inner one alone
+    Buffer.from([0x30, 0x80, 0x02, 0x01, 0x03, 0x30, 0x80, ...PFX_DATA, 0x80, ...filler(64), 0, 0, 0, 0, 0, 0]), derSeq([0x02, 0x01, 0x03, 0x30, 0x80, ...PFX_DATA, 0x80, ...filler(64), 0, 0, 0, 0])],
   // a body the entry walk cannot read keeps the hit (fail closed); a well-formed store with a private-key entry (tag 1) is found too, and so is a
   // truststore with a byte after its digest or its digest cut short: only the exact truststore shape is passed
   'java-key-store': [Buffer.from([0xfe, 0xed, 0xfe, 0xed, 0, 0, 0, 2, ...filler(64)]), Buffer.from([0xce, 0xce, 0xce, 0xce, 0, 0, 0, 2, ...filler(64)]), javaStore(0xfeedfeed, 2, [1, 2]),
@@ -3388,6 +3391,17 @@ test('two spelled keys under one header have two fingerprints, however long the 
     // what follows a body's end is no part of it, near or far
     assert.strictEqual(fp(head + '\n' + a + '\n; the end\n'), fp(head + '\n' + a + '\n; the end\n' + '\n'.repeat(140000) + b + '\n'), how);
   }
+});
+
+test('a JWK kept in a string is told by the name it has as a file, one or two strings deep, and what is no private member stays quiet there too', () => {
+  const v = pickFrom(B62_ALPHA, 43), jwk = (kty, name) => JSON.stringify({ kty, [name]: v }), told = (text) => scanText(text, 'k').filter((h) => h.pattern === 'jwk-private-key').map((h) => h.fp);
+  for (const [kty, name] of [['EC', 'd'], ['oct', 'k'], ['AKP', 'priv']]) {
+    const plain = told(jwk(kty, name)), env = 'KEY="' + jwk(kty, name).replaceAll('"', BS + '"') + '"', deep = JSON.stringify({ a: JSON.stringify({ b: jwk(kty, name) }) });
+    assert.strictEqual(plain.length, 1, kty);
+    for (const text of [env, JSON.stringify({ a: jwk(kty, name) }), deep, '<p title="' + jwk(kty, name).replaceAll('"', '&quot;') + '">']) assert.deepStrictEqual(told(text), plain, kty + ' in ' + text.slice(0, 8));
+    assert.deepStrictEqual(scanPatch(added('k', 1, env)).filter((h) => h.pattern === 'jwk-private-key').map((h) => h.fp), plain, kty + ' at a push');
+  }
+  for (const object of [{ d: v }, { kty: 'EC', k: v }, { kty: 'EC', priv: v }, { kty: 'AKP', pub: v }, { kty: 'AKP', priv: 'short' }]) for (const text of [JSON.stringify(object), JSON.stringify({ a: JSON.stringify(object) })]) assert.deepStrictEqual(told(text), [], text.replaceAll(v, 'v'));
 });
 
 test('a private key kept in a binary container is found from the file\'s own structure, and a certificate or a public key is not', () => {

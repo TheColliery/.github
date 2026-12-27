@@ -37,6 +37,7 @@ export const FORMS = {
   'a line end written as an HTML entity': written('&#10;'),
   'lines joined in code': lines((l) => `  "${escaped(l)}${BS}n" +`),
   'a list of lines in code': lines((l) => `  "${escaped(l)}",`),
+  'quotes written as HTML entities': (t) => t.replaceAll('"', '&quot;'),
   'UTF-16, little end first': (t) => Buffer.from('\u{feff}' + t, 'utf16le'),
   'UTF-16, big end first': (t) => Buffer.from('\u{feff}' + t, 'utf16le').swap16(),
   'between NUL bytes': (t) => Buffer.concat([Buffer.alloc(40), Buffer.from(t), Buffer.alloc(40)]),
@@ -71,12 +72,12 @@ export const KEYS = {
   'Nostr': () => 'key' + NL + 'nsec' + '1' + pick('023456789acdefghjklmnpqrstuvwxyz', 58),
   'BIP-32': () => 'key' + NL + 'x' + 'prv' + pick('123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz', 107),
   'a JWK over lines': () => { const k = createECDH('prime256v1'); k.generateKeys(); return ['{', '  "kty": "EC",', '  "crv": "P-256",', `  "d": "${k.getPrivateKey('base64url').padEnd(43, 'A')}"`, '}'].join(NL); },
+  'a JWK of the type AKP': () => ['{', '  "kty": "AKP",', '  "alg": "ML-DSA-44",', `  "priv": "${randomBytes(32).toString('base64url')}"`, '}'].join(NL),
   'a provider token': () => 'token' + NL + 'gh' + 'p_' + pick(LETTERS, 36),
   'a password by its name': () => 'a' + NL + 'pass' + 'word=' + 'aB3' + pick(LETTERS, 29),
 };
 
 /** [key, form]: the pairs no scanner of the canon tells, each a limit its own text states. A pair that is told one day leaves this list in the same change. */
 export const QUIET = [
-  ...['a JSON string', 'JSON in JSON', 'lines joined in code', 'a list of lines in code'].map((form) => ['a JWK over lines', form]),
   ['a password by its name', 'between NUL bytes'],
 ];
