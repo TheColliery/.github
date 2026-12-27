@@ -68,6 +68,7 @@ templates/overlay-coal-skill/scripts/release-notes.test.mjs
 templates/overlay-coal-skill/scripts/verify-release-shape.test.mjs
 templates/overlay-llm-deploy/scripts/post-deploy-check.test.mjs
 templates/published-code/scripts/front-door-links.test.mjs
+templates/published-code/scripts/lib/cli-args.test.mjs
 templates/published-code/scripts/lib/link-check.test.mjs
 templates/published-code/scripts/lib/temp-link.test.mjs
 templates/published-code/scripts/macos-legs.test.mjs

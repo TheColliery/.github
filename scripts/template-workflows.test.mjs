@@ -2860,7 +2860,7 @@ const CHILD_ENV_UNREAD = {
   'scripts/secret-gate.test.mjs': 26,
   'scripts/secret-scan-copies.test.mjs': 4,
   'scripts/secret-scan.test.mjs': 10,
-  'scripts/skeleton-check.test.mjs': 9,
+  'scripts/skeleton-check.test.mjs': 10, // the tenth is the one spawn of its command-line tests, with sandboxEnv over its own made umbrella
   'scripts/template-workflows.test.mjs': 9,
   'templates/article/scripts/secret-gate.test.mjs': 26,
   'templates/article/scripts/secret-scan.test.mjs': 10,

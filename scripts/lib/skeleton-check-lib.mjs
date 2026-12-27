@@ -85,6 +85,7 @@ export const SKELETON_FILES = {
     '.github/workflows/front-door-links.yml', 'scripts/front-door-links.mjs', 'scripts/lib/front-door-links.mjs', 'scripts/lib/link-hosts.mjs', 'scripts/front-door-links.test.mjs', 'scripts/lib/read-text.cjs',
     // the links that stay inside the repository; it reads with the outward checker's own reader and decoder, so it travels with them
     '.github/workflows/link-check.yml', 'scripts/lib/link-check.mjs', 'scripts/lib/link-check.test.mjs',
+    'scripts/lib/cli-args.mjs', 'scripts/lib/cli-args.test.mjs', // one reading of the command line for every script a person runs by name
   ],
   'private-working': [
     'LICENSE', 'NOTICE', '.gitignore', '.gitattributes',
