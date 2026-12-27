@@ -42,6 +42,13 @@ To pick single tools, see the Install section below.
 
 ## 🏗️ What is TheColliery?
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./colliery-mascot-dark.svg">
+    <img src="./colliery-mascot-light.svg" width="160" alt="A yellow bird in a dark brass cap, perched on a bar: the mascot of TheColliery">
+  </picture>
+</p>
+
 A *colliery* is the complete coal mining operation: the mine, the tipple, and the workspace that turns a raw underground seam into clean, burning fuel.
 
 **TheColliery** is a series of small, sharp, offline-first tools designed to keep AI coding agents honest, secure, and blazing fast. We build the infrastructure that helps agents execute safely, coordinate concurrently, and optimize their token budgets without sacrificing quality.
@@ -162,6 +169,8 @@ Beyond the doctrine, each tool is built like a proper program—it ships the sam
 ## 📜 License—per zone, not one blanket
 
 TheColliery is a portfolio, not one licence. The Coal\* skill suite above ships **Apache-2.0**—see each repo's own `LICENSE`. Other zones of the series (a code product, a spec, an article, a model's weights) ship whatever licence fits what THAT artifact protects, stated in that artifact's own `LICENSE`/`README`. Never assume Apache-2.0 outside the Coal\* suite; check the repo you're looking at.
+
+This repository: code and documentation under the Apache License 2.0. The bird's drawings are reserved: see [`DRAWINGS.md`](https://github.com/TheColliery/.github/blob/main/profile/DRAWINGS.md).
 
 ---
 
