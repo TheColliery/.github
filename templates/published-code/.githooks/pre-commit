@@ -1,4 +1,7 @@
 #!/bin/sh
+trap 'echo "$(basename "$0"): stopped from outside before the gate finished; this is refused" >&2; exit 1' HUP INT PIPE ALRM TERM USR1 USR2
+# The line above: a gate that is stopped from outside refuses. No exec below: the shell stays to the end. The last line below: a finished gate prints it, and a push or a commit
+# is judged by that line, read as the last one of the whole output.
 # Repo gate — wired as BOTH pre-commit and pre-push (identical bytes).
 # Runs the same fail-loud pair CI runs (.github/workflows/ci.yml).
 #
@@ -23,10 +26,25 @@
 # or a key split across lines. git hands
 # only pre-push the ref lines on stdin, so only pre-push passes --pre-push (every pushed commit, message and tag);
 # pre-commit scans the staged tree (what the commit records: every staged blob, except one whose every staged path has a binary-looking name AND whose first bytes are binary too, which is skipped unless the scanner reads it as wide text (UTF-16 or UTF-32) or finds a provider key in a wide spelling, when it is decoded or read again and scanned whole; a text file named .png is still scanned). One file, two hook names, identical bytes: the branch is on the name git invoked.
+refs=
 if [ "$(basename "$0")" = "pre-push" ]; then
-  node scripts/secret-gate.mjs --pre-push "--remote=$1" || exit 1
+  [ ! -t 0 ] || { echo "pre-push: git hands this hook the pushed refs on stdin, and a terminal is no such list" >&2; exit 1; }
+  refs=$(cat) || exit 1 # git's ref lines, read once: the secret scan asks them, and so does the question below
+  printf '%s\n' "$refs" | node scripts/secret-gate.mjs --pre-push "--remote=$1" "--url=$2" || exit 1
 else
   node scripts/secret-gate.mjs || exit 1
 fi
+# What of the rest is still owed (scripts/lib/owed-tests.mjs)? Nothing, when the tree that is pushed or committed passed this gate here before. A push of another tree than the
+# checkout, with no such receipt, is refused: the rest of this gate reads the checkout, so it would judge files that are not pushed. A deletion has nothing to judge.
+due=$(printf '%s\n' "$refs" | node scripts/lib/owed-tests.mjs --due "$(basename "$0")") || exit 1
+if [ "$due" != "nothing" ]; then
 node scripts/verify.mjs || exit 1
-node scripts/test.mjs
+# the runner may leave out what passed before over the same bytes (scripts/lib/owed-tests.mjs)
+OWED_TESTS_ONLY=1 node scripts/test.mjs || exit 1
+node scripts/lib/owed-tests.mjs --passed "$(basename "$0")" "$due" || exit 1 # the receipt, written only here
+fi
+# The test files of this push once more with the temp folder behind a link, which has two spellings on a macOS and a Windows runner (scripts/lib/temp-link.mjs). Not covered by a receipt.
+[ "$(basename "$0")" = "pre-commit" ] || printf '%s\n' "$refs" | node scripts/lib/temp-link.mjs "--remote=$1" || exit 1
+# A commit holds what is staged when this hook ends, not when it began: the tree to be committed is scanned here, and a change during that scan is refused.
+[ "$(basename "$0")" = "pre-push" ] || node scripts/secret-gate.mjs --commit || exit 1
+echo "$(basename "$0"): the gate finished, every check passed"

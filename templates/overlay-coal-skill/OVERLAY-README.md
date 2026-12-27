@@ -89,16 +89,33 @@ The set is derived from the workflow, so the list cannot rot. The files it names
     discovery.
   - `scripts/lib/repo-fs.mjs`—the config's file routes for `configure.mjs`,
     ported from `CoalFace/scripts/lib/repo-fs.mjs`: the write goes through a temp
-    file and a rename, so a link at the config is replaced, never written through,
+    file and a rename, so a link at the global config is replaced, never written through,
     and a kill mid-write leaves the old config whole. `configure.test.mjs` runs a copy
     of `configure.mjs` against a one-key stub schema to prove it. It refuses, writing
-    nothing, a config it cannot read and a config that is read-only, or whose
+    nothing, a project config that is a link, a config it cannot read and one that is read-only, or whose
     owner an ACL denies write on Windows: only a
-    missing file starts a new config. A HARD kill (the process ended between making
+    missing file starts a new config. A malformed config is backed up to `.bak` and
+    rebuilt, exit 1; a `.bak` that holds anything else is never replaced, and the run is
+    refused. The config is read again right before each write, and one that another
+    program changed meanwhile is refused too; a change made between that read and the
+    write that follows it at once is not seen. Every argument is judged
+    first, so a wrong one writes nothing. A HARD kill (the process ended between making
     the temp file and renaming it) leaves `.{{TOOL}}.json.tmp-<pid>` beside the config;
     the old config is intact, and a later run is not blocked (its temp has its own
     process id), so the leftover stays until it is deleted by hand. Nothing sweeps it on
     its own, because the script cannot tell a dead run's temp from a live one's.
+  - `scripts/lib/project-root.cjs`—the flock's one walk to the project root, the same bytes
+    as the rooms' (`CoalMine/scripts/lib/project-root.js`, where its own tests live): a
+    `.git` above the start folder counts inside the home folder, or where the runner owns
+    it; on Windows only inside the home folder, because Node reports no owner there. It is
+    `.cjs` so that it loads whatever `type` a `package.json` names. A home folder that is not an absolute path is no home, so `--global` is refused.
+  - `scripts/lib/read-text.cjs`—the flock's one text decoder, taken as bytes from
+    `CoalHearth`: bytes in, `{ text, why }` out, and a refusal is a value the caller must
+    handle. `configure.mjs` reads the config through it and refuses, writing nothing,
+    a file that is not UTF-8 text. It is `.cjs` so that one file serves both the hooks
+    (`require`) and the scripts (`import`): a room whose shipped hooks read text copies
+    the same blob into the folder it ships and points its scripts at that copy.
+    `read-text-forms.mjs` is the table of forms each room runs over its own readers.
   - `scripts/lib/config-keys.mjs`—the documentation-vs-schema drift gate
     (`checkConfigKeys` + `checkConfigReadPath`), wired into `verify.mjs`. Mechanism
     copied verbatim from `CoalMine/scripts/lib/config-keys.mjs`;
@@ -113,7 +130,22 @@ The set is derived from the workflow, so the list cannot rot. The files it names
     genericized from `CoalMine/commands/stats.md`. `{{unit}}`/`{{PLACEHOLDER}}` mark
     the per-tool natural metric (savings/findings/fidelity per the umbrella's own
     metric taxonomy)—fill in before shipping.
+  - `commands/update.md`—the `/update` self-update command (5 Standard Systems #3). A room
+    copies its opening from "With no network" on, and the sentence of its step 1, letter for
+    letter, with its own repository name, and keeps its own text for the rest: where its
+    config lives, what its modes do.
+  - **The line a hook prints when an update check is due** has its one place here. A room's
+    hook prints the line of its mode letter for letter, with its own plugin id in lower case;
+    a hook that does not read the mode prints the first. The line sends the agent to the
+    command and tells no check of its own, so the two never say two things. A room whose
+    `ask` only asks how updates are to be handled keeps that question.
 
-These four pieces are real, working code (not prose stubs)—but every one carries a
+    ```text
+    [self-update due] Offer the update check; on a yes, do steps 1 and 2 of the /{{TOOL}}:update command (`commands/update.md` in the plugin's folder) as they are written there, and check in no other way. With no network, or no answer from step 1, say so and name the update of step 2 for later (the command, or on a file-copy install the copy), without asking for it now. The hook only scheduled this.
+    [self-update due] Standing consent for the check (updateMode auto): do now steps 1 and 2 of the /{{TOOL}}:update command (`commands/update.md` in the plugin's folder) as they are written there, and check in no other way. With no network, or no answer from step 1, say so and name the update of step 2 for later (the command, or on a file-copy install the copy), without asking for it now. The hook only scheduled this.
+    [self-update due] Reminder only (updateMode remind): tell the user in one line that an update check is due and that /{{TOOL}}:update runs it. Do not check and do not ask.
+    ```
+
+These five pieces are real, working code (not prose stubs)—but every one carries a
 `{{PLACEHOLDER}}`/`{{TOOL}}` that must be filled with the new room's own real keys
 before it ships. Do not ship any of them with the placeholder still in.

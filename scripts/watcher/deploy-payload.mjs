@@ -3,20 +3,18 @@
 // allowlist), so the three modules travel INSIDE the payload, exactly: worker.mjs, watcher.mjs and sources/<instance>.mjs (uploaded as sources.mjs). The
 // payload recomputes each module's git blob id in the sandbox and refuses to write anything when one differs from the id this generator embedded, so a
 // payload damaged in transit uploads nothing. It reads no credential: the MCP session holds the grant, and the destination address is read INSIDE the
-// sandbox and never returned.
+// sandbox (from the running Worker's own send_email binding, unless --to names it) and never returned.
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { ADDRESS_SHAPE, gitBlobId, payloadHead } from '../lib/worker-payload.mjs';
+
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const INSTANCES = fs.readdirSync(path.join(HERE, 'sources')).filter((f) => f.endsWith('.mjs')).map((f) => f.slice(0, -4)).sort();
 const MODULES = ['worker.mjs', 'watcher.mjs'];
-
-export const gitBlobId = (text) => {
-  const bytes = Buffer.from(text, 'utf8');
-  return crypto.createHash('sha1').update(Buffer.concat([Buffer.from(`blob ${bytes.length}\0`), bytes])).digest('hex');
-};
 
 const lf = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
 // `dir` is the watcher folder; the default is this one. A test points it at a fixture folder.
@@ -26,95 +24,65 @@ export function loadInstance(instance, dir = HERE) {
   return { 'worker.mjs': lf(path.join(dir, 'worker.mjs')), 'watcher.mjs': lf(path.join(dir, 'watcher.mjs')), 'sources.mjs': lf(path.join(dir, 'sources', instance + '.mjs')) };
 }
 
-// server: the Cloudflare MCP server that runs the payload, by name (20a). 'claude-ai', the claude.ai Cloudflare connector, takes the upload with contentType and rawBody (main's Coal
-// redeploy, 2026-11-20); 'cloudflare-api', the Cloudflare API MCP server, needed the same Content-Type in headers too (the LLM chief's Kolwen redeploy). createKv: a missing KV
-// namespace is created only when asked; by default it answers "nothing written", so a run on the wrong account or under a drifted name mints no second, empty state store.
-export const SERVERS = ['claude-ai', 'cloudflare-api'];
-export function buildPayload({ files, name, from, cron = '17 * * * *', kvId = null, server = 'claude-ai', createKv = false }) {
-  if (!SERVERS.includes(server)) throw new Error('server must be claude-ai or cloudflare-api');
+// server: SERVERS in ../lib/worker-payload.mjs. createKv: a missing KV namespace is created only when asked; by default it answers "nothing written", so a run on the wrong account or under a
+// drifted name mints no second, empty state store.
+export function buildPayload({ files, name, from, to = null, cron = '17 * * * *', kvId = null, server = 'claude-ai', createKv = false }) {
   if (typeof createKv !== 'boolean') throw new Error('createKv must be true or false');
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(name ?? '')) throw new Error('name must be a lowercase worker name (letters, digits, hyphens)');
   if (!/^(\S+\s+){4}\S+$/.test(cron ?? '') || /[^0-9*/,\-\sA-Za-z]/.test(cron)) throw new Error('cron must be five fields, for example "17 * * * *"');
-  if (!/^[^\s@"'\\]+@[^\s@"'\\]+\.[^\s@"'\\]+$/.test(from ?? '')) throw new Error('from must be a sender address such as antenna-coal@your-domain');
+  if (!ADDRESS_SHAPE.test(from ?? '')) throw new Error('from must be a sender address such as antenna-coal@your-domain');
+  if (to !== null && !ADDRESS_SHAPE.test(to)) throw new Error('to must be a destination address such as security@your-domain');
   if (kvId !== null && !/^[0-9a-f]{32}$/.test(kvId)) throw new Error('kvId must be a 32-hex namespace id');
-  const expected = Object.fromEntries(Object.entries(files).map(([k, t]) => [k, gitBlobId(t)]));
-  return `async () => {
-  const texts = ${JSON.stringify(files)};
-  const expected = ${JSON.stringify(expected)};
-  const NAME = ${JSON.stringify(name)};
-  const SERVER = ${JSON.stringify(server)};
+  return `${payloadHead({ files, name, to, server })}
   const CREATE_KV = ${JSON.stringify(createKv)};
-  const blobs = {};
-  for (const [part, t] of Object.entries(texts)) {
-    const bytes = new TextEncoder().encode(t);
-    const head = new TextEncoder().encode('blob ' + bytes.length + '\\0');
-    const all = new Uint8Array(head.length + bytes.length); all.set(head); all.set(bytes, head.length);
-    blobs[part] = [...new Uint8Array(await crypto.subtle.digest('SHA-1', all))].map(b => b.toString(16).padStart(2, '0')).join('');
-  }
-  const mismatch = Object.keys(expected).filter(k => blobs[k] !== expected[k]);
-  if (mismatch.length) return { stage: 'blob mismatch, nothing written', mismatch, blobs };
-  const acct = '/accounts/' + accountId;
-  const addrs = await cloudflare.request({ method: 'GET', path: acct + '/email/routing/addresses' });
-  const dest = (addrs.result || []).find(a => a.verified);
-  if (!dest) return { stage: 'no verified destination address, nothing written', blobs };
-  let kvId = ${JSON.stringify(kvId)}; let reused = true;
-  if (!kvId) {
-    const list = await cloudflare.request({ method: 'GET', path: acct + '/storage/kv/namespaces', query: { per_page: 100 } });
-    const found = (list.result || []).find(n => n.title === NAME + '-state');
-    if (found) kvId = found.id;
-    else if (!CREATE_KV) return { stage: 'no KV namespace "' + NAME + '-state" on this account, and createKv was not given: nothing written', blobs };
-    else {
-      const made = await cloudflare.request({ method: 'POST', path: acct + '/storage/kv/namespaces', body: { title: NAME + '-state' } });
-      if (!made.success) return { stage: 'kv namespace not created', errors: made.errors, blobs };
-      kvId = made.result.id; reused = false;
-    }
-  }
-  const metadata = {
+  // no --to: a redeploy keeps the destination of the Worker it replaces, read from that Worker's own EMAIL binding; a first deploy has none
+  const now = TO === null ? await kit.running() : { bindings: null };
+  if (now.stage) return { ...now, blobs };
+  const picked = await kit.destination(now.bindings);
+  if (picked.stage) return { ...picked, blobs };
+  const kv = ${kvId === null ? 'await kit.stateNamespace(CREATE_KV)' : JSON.stringify({ id: kvId, reused: true })};
+  if (kv.stage) return { ...kv, blobs };
+  const out = { blobs, kv: { reused: kv.reused } };
+  out.upload = await kit.upload({
     main_module: 'worker.mjs',
     compatibility_date: '2026-10-04',
     bindings: [
-      { type: 'kv_namespace', name: 'STATE', namespace_id: kvId },
-      { type: 'send_email', name: 'EMAIL', destination_address: dest.email },
-      { type: 'secret_text', name: 'DIGEST_TO', text: dest.email },
+      { type: 'kv_namespace', name: 'STATE', namespace_id: kv.id },
+      { type: 'send_email', name: 'EMAIL', destination_address: picked.dest.email },
+      { type: 'secret_text', name: 'DIGEST_TO', text: picked.dest.email },
       { type: 'plain_text', name: 'DIGEST_FROM', text: ${JSON.stringify(from)} },
     ],
+    // An upload sets the bindings anew, so a secret the owner set by hand, which this payload cannot name a value for, would be lost with each deploy. "List of binding types to preserve from the most
+    // recently uploaded Worker version without re-supplying their values" (cloudflare/cloudflare-docs, workers/configuration/multipart-upload-metadata.mdx, read 2026-12-25). It keeps every secret of the
+    // running Worker, one that is no longer used too: such a one is deleted by hand.
+    keep_bindings: ['secret_text'],
     // invocation_logs false drops the platform's per-run record and keeps the Worker's one console line; the API requires logs.enabled beside it (schema workers_observability-2)
     observability: { enabled: true, head_sampling_rate: 1, logs: { enabled: true, invocation_logs: false } },
-  };
-  const b = '----watcher' + Date.now();
-  const parts = ['--' + b, 'Content-Disposition: form-data; name="metadata"', 'Content-Type: application/json', '', JSON.stringify(metadata)];
-  for (const [part, t] of Object.entries(texts)) parts.push('--' + b, 'Content-Disposition: form-data; name="' + part + '"; filename="' + part + '"', 'Content-Type: application/javascript+module', '', t);
-  parts.push('--' + b + '--', '');
-  const ctype = 'multipart/form-data; boundary=' + b;
-  const up = await cloudflare.request({ method: 'PUT', path: acct + '/workers/scripts/' + NAME, contentType: ctype, ...(SERVER === 'cloudflare-api' ? { headers: { 'Content-Type': ctype } } : {}), body: parts.join('\\r\\n'), rawBody: true });
-  const out = { blobs, kv: { reused }, upload: { ok: up.success, status: up.status, errors: up.errors } };
-  if (!up.success) return out;
-  const sch = await cloudflare.request({ method: 'PUT', path: acct + '/workers/scripts/' + NAME + '/schedules', body: [{ cron: ${JSON.stringify(cron)} }] });
-  out.scheduleSet = sch.success;
-  const sub = await cloudflare.request({ method: 'POST', path: acct + '/workers/scripts/' + NAME + '/subdomain', body: { enabled: false, previews_enabled: false } });
-  out.subdomain = sub.result;
-  const set = await cloudflare.request({ method: 'GET', path: acct + '/workers/scripts/' + NAME + '/settings' });
-  out.bindings = ((set.result || {}).bindings || []).map(x => x.name + ':' + x.type);
-  const back = await cloudflare.request({ method: 'GET', path: acct + '/workers/scripts/' + NAME + '/schedules' });
-  out.crons = ((back.result || {}).schedules || []).map(s => s.cron);
+  }, texts);
+  if (!out.upload.ok) return out;
+  await kit.schedule(out, ${JSON.stringify(cron)});
+  await kit.workersDev(out, false);
+  await kit.readBack(out);
   return out;
 }`;
 }
 
-const USAGE = `usage: node scripts/watcher/deploy-payload.mjs <instance> --from <sender> [--name <worker>] [--cron "<5 fields>"] [--kv-id <32 hex>] [--server claude-ai|cloudflare-api] [--create-kv] [--out <file>]
+const USAGE = `usage: ${SELF} <instance> --from <sender> [--to <destination>] [--name <worker>] [--cron "<5 fields>"] [--kv-id <32 hex>] [--server claude-ai|cloudflare-api] [--create-kv] [--out <file>]
   Prints the body of the Cloudflare MCP execute call that deploys a change-watcher instance (the modules embedded, a git blob guard, the KV namespace
   found (created only with --create-kv), the schedule set, workers.dev switched off, bindings and schedule read back). Instances: ${INSTANCES.join(', ')}.
+  --to names the verified Email Routing destination address; without it the running Worker's own destination is kept. Where no Worker runs yet, or it has no destination of its own,
+  an account's one verified address is taken, and an account with more than one writes nothing.
   --name defaults to <instance>-change-watcher; --cron to "17 * * * *" (hourly). With --out the payload goes to that file and stdout carries one summary line.
-  --server names the MCP server that runs it: claude-ai (default, the claude.ai Cloudflare connector) or cloudflare-api (the Cloudflare API MCP server, which also needs the
-  upload's Content-Type in headers). --create-kv lets it create a missing <name>-state KV namespace; without it a missing one answers "nothing written".
-  example: node scripts/watcher/deploy-payload.mjs kolwen --from antenna-llm@kolwen.com --out payload.js
+  --server names the MCP server that runs it: claude-ai (default, the claude.ai Cloudflare connector, which takes the upload as a FormData) or cloudflare-api (the
+  Cloudflare API MCP server, which takes it as a string-built body with its Content-Type in headers). --create-kv lets it create a missing <name>-state KV namespace; without it a missing one answers "nothing written".
+  example: ${SELF} kolwen --from antenna-llm@kolwen.com --out payload.js
   exit 0 done · 1 refused · 64 usage error`;
 
 function main() {
   const args = process.argv.slice(2);
   if (args.includes('-h') || args.includes('--help')) { console.log(USAGE); return; }
   const opts = {}; let instance = null;
-  const flags = { '--from': 'from', '--name': 'name', '--cron': 'cron', '--kv-id': 'kvId', '--out': 'out', '--server': 'server' };
+  const flags = { '--from': 'from', '--to': 'to', '--name': 'name', '--cron': 'cron', '--kv-id': 'kvId', '--out': 'out', '--server': 'server' };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--create-kv') { opts.createKv = true; continue; }
@@ -127,7 +95,7 @@ function main() {
   if (!opts.from) { console.error(`deploy-payload: --from <sender address> is required\n${USAGE}`); process.exitCode = 1; return; }
   try {
     const files = loadInstance(instance);
-    const code = buildPayload({ files, name: opts.name ?? `${instance}-change-watcher`, from: opts.from, cron: opts.cron, kvId: opts.kvId ?? null, server: opts.server ?? 'claude-ai', createKv: opts.createKv === true });
+    const code = buildPayload({ files, name: opts.name ?? `${instance}-change-watcher`, from: opts.from, to: opts.to ?? null, cron: opts.cron, kvId: opts.kvId ?? null, server: opts.server ?? 'claude-ai', createKv: opts.createKv === true });
     if (opts.out) {
       fs.writeFileSync(opts.out, code, 'utf8');
       console.log(`deploy-payload: ${instance}, ${code.length} characters written to ${opts.out}; blob ids ${Object.entries(files).map(([k, t]) => `${k}=${gitBlobId(t)}`).join(' ')}`);

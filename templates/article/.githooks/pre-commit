@@ -1,4 +1,7 @@
 #!/bin/sh
+trap 'echo "$(basename "$0"): stopped from outside before the gate finished; this is refused" >&2; exit 1' HUP INT PIPE ALRM TERM USR1 USR2
+# The line above: a gate that is stopped from outside refuses. No exec below: the shell stays to the end. The last line below: a finished gate prints it, and a push or a commit
+# is judged by that line, read as the last one of the whole output.
 # Repo gate: the house secret scan, wired as BOTH pre-commit and pre-push (identical bytes).
 #
 # Enable once per clone: git deliberately refuses to let a repo configure its own hooks, so the files travel with the
@@ -17,7 +20,8 @@
 # only pre-push the ref lines on stdin, so only pre-push passes --pre-push (every pushed commit, message and tag);
 # pre-commit scans the staged tree (what the commit records: every staged blob, except one whose every staged path has a binary-looking name AND whose first bytes are binary too, which is skipped unless the scanner reads it as wide text (UTF-16 or UTF-32) or finds a provider key in a wide spelling, when it is decoded or read again and scanned whole; a text file named .png is still scanned). One file, two hook names, identical bytes: the branch is on the name git invoked.
 if [ "$(basename "$0")" = "pre-push" ]; then
-  node scripts/secret-gate.mjs --pre-push "--remote=$1" || exit 1
+  node scripts/secret-gate.mjs --pre-push "--remote=$1" "--url=$2" || exit 1
 else
-  node scripts/secret-gate.mjs || exit 1
+  node scripts/secret-gate.mjs --commit || exit 1
 fi
+echo "$(basename "$0"): the gate finished, every check passed"

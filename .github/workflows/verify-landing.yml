@@ -12,6 +12,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '41 20 * * *' # daily: the two macOS legs a pull request does not run (the matrix below)
 
 permissions:
   contents: read
@@ -19,7 +21,7 @@ permissions:
 # cancel-in-progress: TRUE -- the gate reads, tests and compares; it publishes nothing and touches no
 # external state, so a superseded run has nothing to leave half-done (a newer push carries its own run).
 concurrency:
-  group: verify-landing-${{ github.ref }}
+  group: verify-landing-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -38,8 +40,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         node: [22, 24, 26]
+        # One macOS leg on a pull request, the middle Node. GitHub's macOS machines are short, and a leg no machine takes ends cancelled after 15 minutes (actions/runner-images issue 15291, read 2026-12-23),
+        # so each leg more is one more chance of a run that says nothing about the change. Linux and Windows keep every Node. The other two macOS legs run on main, and the daily run asks them again.
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"macos-latest","node":22},{"os":"macos-latest","node":26}]' || github.event_name == 'schedule' && '[{"os":"ubuntu-latest"},{"os":"windows-latest"},{"os":"macos-latest","node":24}]' || '[]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15 # testing.md: every run has a finite clock; a room re-sizes this from its own measured suite time
+    timeout-minutes: 25 # testing.md: every run has a finite clock; a room re-sizes this from its own measured suite time
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,13 +76,15 @@ jobs:
                    scripts/doc-refs.test.mjs scripts/ruleset-match.test.mjs \
                    scripts/lcov-to-cobertura.test.mjs scripts/template-workflows.test.mjs scripts/coal-team.test.mjs \
                    scripts/test-roster.test.mjs scripts/overlay-entry-guards.test.mjs templates/overlay-llm-deploy/scripts/post-deploy-check.test.mjs \
-                   scripts/gitbook-config.test.mjs scripts/community-files.test.mjs scripts/org-health-watch.test.mjs scripts/paginate.test.mjs scripts/gate-check-source.test.mjs scripts/materialize-fixtures.test.mjs scripts/overlay-set.test.mjs scripts/front-door-links.test.mjs scripts/front-door-links-copies.test.mjs templates/published-code/scripts/front-door-links.test.mjs scripts/announce-release.test.mjs scripts/pin-normalize.test.mjs scripts/gate-test-run.test.mjs scripts/workflow-duplicate-keys.test.mjs scripts/secret-scan.test.mjs scripts/secret-gate.test.mjs scripts/secret-scan-copies.test.mjs scripts/watcher/watcher.test.mjs scripts/watcher/cold-read.test.mjs scripts/watcher/deploy-payload.test.mjs scripts/inbox/inbox.test.mjs scripts/inbox/deploy-payload.test.mjs scripts/mirror/mirror.test.mjs scripts/mirror/deploy-payload.test.mjs templates/published-code/scripts/secret-scan.test.mjs templates/published-code/scripts/secret-gate.test.mjs templates/article/scripts/secret-scan.test.mjs templates/article/scripts/secret-gate.test.mjs \
+                   scripts/gitbook-config.test.mjs scripts/community-files.test.mjs scripts/org-health-watch.test.mjs scripts/paginate.test.mjs scripts/printed-starts.test.mjs scripts/gate-check-source.test.mjs scripts/materialize-fixtures.test.mjs scripts/overlay-set.test.mjs scripts/front-door-links.test.mjs scripts/front-door-links-copies.test.mjs templates/published-code/scripts/front-door-links.test.mjs templates/published-code/scripts/lib/link-check.test.mjs templates/overlay-coal-skill/scripts/lib/test-teardown.test.mjs templates/overlay-coal-skill/scripts/lib/hook-node.test.mjs scripts/announce-release.test.mjs scripts/pin-normalize.test.mjs scripts/gate-test-run.test.mjs scripts/workflow-duplicate-keys.test.mjs scripts/secret-scan.test.mjs scripts/secret-scan-2.test.mjs scripts/secret-scan-3.test.mjs scripts/secret-gate.test.mjs scripts/secret-gate-2.test.mjs scripts/secret-gate-3.test.mjs scripts/secret-gate-4.test.mjs scripts/secret-gate-5.test.mjs scripts/owed-tests.test.mjs templates/published-code/scripts/owed-tests.test.mjs scripts/secret-scan-copies.test.mjs scripts/watcher/watcher.test.mjs scripts/watcher/cold-read.test.mjs scripts/watcher/deploy-payload.test.mjs scripts/inbox/inbox.test.mjs scripts/inbox/deploy-payload.test.mjs scripts/mirror/mirror.test.mjs scripts/mirror/deploy-payload.test.mjs scripts/lib/worker-payload.test.mjs templates/published-code/scripts/secret-scan.test.mjs templates/published-code/scripts/secret-scan-2.test.mjs templates/published-code/scripts/secret-scan-3.test.mjs templates/published-code/scripts/secret-gate.test.mjs templates/published-code/scripts/secret-gate-2.test.mjs templates/published-code/scripts/secret-gate-3.test.mjs templates/published-code/scripts/secret-gate-4.test.mjs templates/published-code/scripts/secret-gate-5.test.mjs templates/article/scripts/secret-scan.test.mjs templates/article/scripts/secret-scan-2.test.mjs templates/article/scripts/secret-scan-3.test.mjs templates/article/scripts/secret-gate.test.mjs templates/article/scripts/secret-gate-2.test.mjs templates/article/scripts/secret-gate-3.test.mjs templates/article/scripts/secret-gate-4.test.mjs templates/article/scripts/secret-gate-5.test.mjs \
+                   templates/published-code/scripts/macos-legs.test.mjs templates/published-code/scripts/lib/temp-link.test.mjs \
                    templates/overlay-coal-skill/scripts/lib/release-shape.test.mjs \
                    templates/overlay-coal-skill/scripts/lib/release-prune.test.mjs \
                    templates/overlay-coal-skill/scripts/lib/wave-run.test.mjs \
                    templates/overlay-coal-skill/scripts/lib/git-env-census.test.mjs \
                    templates/overlay-coal-skill/scripts/lib/child-env-census.test.mjs \
                    templates/overlay-coal-skill/scripts/lib/asset-upload-mode.test.mjs \
+                   templates/overlay-coal-skill/scripts/lib/read-text.test.mjs \
                    templates/overlay-coal-skill/scripts/release-notes.test.mjs \
                    templates/overlay-coal-skill/scripts/verify-release-shape.test.mjs \
                    templates/overlay-coal-skill/scripts/decide-upload.test.mjs \
@@ -92,13 +99,15 @@ jobs:
                       scripts/doc-refs.test.mjs scripts/ruleset-match.test.mjs \
                       scripts/lcov-to-cobertura.test.mjs scripts/template-workflows.test.mjs scripts/coal-team.test.mjs \
                       scripts/test-roster.test.mjs scripts/overlay-entry-guards.test.mjs templates/overlay-llm-deploy/scripts/post-deploy-check.test.mjs \
-                      scripts/gitbook-config.test.mjs scripts/community-files.test.mjs scripts/org-health-watch.test.mjs scripts/paginate.test.mjs scripts/gate-check-source.test.mjs scripts/materialize-fixtures.test.mjs scripts/overlay-set.test.mjs scripts/front-door-links.test.mjs scripts/front-door-links-copies.test.mjs templates/published-code/scripts/front-door-links.test.mjs scripts/announce-release.test.mjs scripts/pin-normalize.test.mjs scripts/gate-test-run.test.mjs scripts/workflow-duplicate-keys.test.mjs scripts/secret-scan.test.mjs scripts/secret-gate.test.mjs scripts/secret-scan-copies.test.mjs scripts/watcher/watcher.test.mjs scripts/watcher/cold-read.test.mjs scripts/watcher/deploy-payload.test.mjs scripts/inbox/inbox.test.mjs scripts/inbox/deploy-payload.test.mjs scripts/mirror/mirror.test.mjs scripts/mirror/deploy-payload.test.mjs templates/published-code/scripts/secret-scan.test.mjs templates/published-code/scripts/secret-gate.test.mjs templates/article/scripts/secret-scan.test.mjs templates/article/scripts/secret-gate.test.mjs \
+                      scripts/gitbook-config.test.mjs scripts/community-files.test.mjs scripts/org-health-watch.test.mjs scripts/paginate.test.mjs scripts/printed-starts.test.mjs scripts/gate-check-source.test.mjs scripts/materialize-fixtures.test.mjs scripts/overlay-set.test.mjs scripts/front-door-links.test.mjs scripts/front-door-links-copies.test.mjs templates/published-code/scripts/front-door-links.test.mjs templates/published-code/scripts/lib/link-check.test.mjs templates/overlay-coal-skill/scripts/lib/test-teardown.test.mjs templates/overlay-coal-skill/scripts/lib/hook-node.test.mjs scripts/announce-release.test.mjs scripts/pin-normalize.test.mjs scripts/gate-test-run.test.mjs scripts/workflow-duplicate-keys.test.mjs scripts/secret-scan.test.mjs scripts/secret-scan-2.test.mjs scripts/secret-scan-3.test.mjs scripts/secret-gate.test.mjs scripts/secret-gate-2.test.mjs scripts/secret-gate-3.test.mjs scripts/secret-gate-4.test.mjs scripts/secret-gate-5.test.mjs scripts/owed-tests.test.mjs templates/published-code/scripts/owed-tests.test.mjs scripts/secret-scan-copies.test.mjs scripts/watcher/watcher.test.mjs scripts/watcher/cold-read.test.mjs scripts/watcher/deploy-payload.test.mjs scripts/inbox/inbox.test.mjs scripts/inbox/deploy-payload.test.mjs scripts/mirror/mirror.test.mjs scripts/mirror/deploy-payload.test.mjs scripts/lib/worker-payload.test.mjs templates/published-code/scripts/secret-scan.test.mjs templates/published-code/scripts/secret-scan-2.test.mjs templates/published-code/scripts/secret-scan-3.test.mjs templates/published-code/scripts/secret-gate.test.mjs templates/published-code/scripts/secret-gate-2.test.mjs templates/published-code/scripts/secret-gate-3.test.mjs templates/published-code/scripts/secret-gate-4.test.mjs templates/published-code/scripts/secret-gate-5.test.mjs templates/article/scripts/secret-scan.test.mjs templates/article/scripts/secret-scan-2.test.mjs templates/article/scripts/secret-scan-3.test.mjs templates/article/scripts/secret-gate.test.mjs templates/article/scripts/secret-gate-2.test.mjs templates/article/scripts/secret-gate-3.test.mjs templates/article/scripts/secret-gate-4.test.mjs templates/article/scripts/secret-gate-5.test.mjs \
+                      templates/published-code/scripts/macos-legs.test.mjs templates/published-code/scripts/lib/temp-link.test.mjs \
                       templates/overlay-coal-skill/scripts/lib/release-shape.test.mjs \
                       templates/overlay-coal-skill/scripts/lib/release-prune.test.mjs \
                       templates/overlay-coal-skill/scripts/lib/wave-run.test.mjs \
                       templates/overlay-coal-skill/scripts/lib/git-env-census.test.mjs \
                       templates/overlay-coal-skill/scripts/lib/child-env-census.test.mjs \
                       templates/overlay-coal-skill/scripts/lib/asset-upload-mode.test.mjs \
+                      templates/overlay-coal-skill/scripts/lib/read-text.test.mjs \
                       templates/overlay-coal-skill/scripts/release-notes.test.mjs \
                       templates/overlay-coal-skill/scripts/verify-release-shape.test.mjs \
                       templates/overlay-coal-skill/scripts/decide-upload.test.mjs \

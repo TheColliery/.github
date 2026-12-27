@@ -9,8 +9,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { sandboxEnv } from '../lib/sandbox-env.mjs';
-import {
-  USER_AGENT, BODY_CAP, CHANGE_LIST_MARK, parseFeed, headingsKey, rawKey, incidentsKey, keyFor, isDue, pickRun, fetchSource, buildDigest, runOnce, validateConfig,
+import { listEntries,
+  USER_AGENT, BODY_CAP, CHANGE_LIST_MARK, parseFeed, headingsKey, rawKey, incidentsKey, keyFor, isDue, datedOut, pickRun, fetchSource, buildDigest, runOnce, validateConfig,
 } from './watcher.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -96,6 +96,11 @@ const fakeFetch = (routes, seen = []) => async (url, init = {}) => {
   return new Response(status === 304 ? null : body, { status, headers });
 };
 
+// a list of GitHub's REST API as it answers: the fields a row is named by stand among others of the same name (an author's address, an asset's name)
+const KEY = 'planted_' + 'k3y'.repeat(9); // made up: no key of anybody's
+const ghRelease = (tag, { name = tag, at = '2026-10-01T00:00:00Z', notes = '' } = {}) => ({ url: 'https://api.github.com/repos/o/r/releases/1', html_url: 'https://github.com/o/r/releases/tag/' + encodeURIComponent(tag), id: 1, author: { login: 'a', html_url: 'https://github.com/a' }, node_id: 'N', tag_name: tag, target_commitish: 'main', name, draft: false, prerelease: false, created_at: at, published_at: at, assets: [{ name: 'an-asset.zip', uploader: { html_url: 'https://github.com/b' } }], body: notes });
+const ghList = (...tags) => JSON.stringify(tags.map((t, i) => ghRelease(t, { at: `2026-10-${30 - i}T00:00:00Z` }))); // newest first
+const ghTags = (...names) => JSON.stringify(names.map((name) => ({ name, zipball_url: 'https://api.github.com/z', commit: { sha: 'c'.repeat(40), url: 'https://api.github.com/c' }, node_id: 'N' })));
 test('fetchSource names TheColliery and the forge in the User-Agent and sends the stored validators', async () => {
   const seen = [];
   const s = { id: 'a', url: 'https://example.invalid/a.atom', kind: 'atom' };
@@ -130,6 +135,74 @@ test('fetchSource: a non-2xx status, a thrown fetch and an unreadable body are e
   assert.deepStrictEqual([boom.status, boom.error], ['error', 'connection reset']);
   const empty = await fetchSource(s, undefined, fakeFetch({ [s.url]: { body: '<html></html>' } }));
   assert.deepStrictEqual([empty.status, empty.error], ['error', 'no entry found']);
+});
+
+// UMB4-388: a feed cut by its body cap before its first kept entry is an error that names the cap, never a quiet same. The three shapes measured
+// on 2026-12-21, as fixtures (no network): one long first entry (scubagear), a first entry the filter skips that the cap cuts (skillevaluator), and
+// a whole skipped entry with the kept one cut (crush). A bodyCap reaches the entry. The three rows read GitHub's REST API since 2026-12-25; the shapes stay for any feed.
+const capEntry = (title, size) => `<entry><id>tag:github.com,2008:Repository/1/${title}</id><updated>2026-12-01T00:00:00Z</updated><link rel="alternate" href="https://example.invalid/r/${encodeURIComponent(title)}"/><title>${title}</title><content>${'x'.repeat(size)}</content></entry>`;
+const capFeed = (...entries) => `<?xml version="1.0"?><feed><title>Release notes</title>${entries.join('')}</feed>`;
+const CAP_SHAPES = {
+  scubagear: capFeed(capEntry('v2.0.0', 95000), capEntry('v1.8.0', 100)),
+  skillevaluator: capFeed(capEntry('stable: ci: bump the runner', 70000), capEntry('SkillEvaluator v1.5.0', 20000)),
+  crush: capFeed(capEntry('nightly', 60000), capEntry('v1.1.0', 24000)),
+};
+test('fetchSource: a feed cut by its body cap before its first kept entry is an error that names the cap, never same; a bodyCap reads to its entry (UMB4-388)', async () => {
+  const filters = { scubagear: undefined, skillevaluator: '^(?!SkillEvaluator v\\d)', crush: 'nightly' };
+  for (const [id, body] of Object.entries(CAP_SHAPES)) {
+    const url = 'https://example.invalid/' + id; const row = { id, name: id, url, kind: 'atom', ...(filters[id] ? { ignoreTitle: filters[id] } : {}) };
+    const cut = await fetchSource(row, { key: 'old', title: 'v0' }, fakeFetch({ [url]: { body } }));
+    assert.deepStrictEqual([cut.status, cut.error], ['error', `no entry found inside bodyCap ${BODY_CAP} (the body was cut there)`], `${id} at the default cap`);
+    const reached = await fetchSource({ ...row, bodyCap: 196608 }, undefined, fakeFetch({ [url]: { body } }));
+    assert.strictEqual(reached.status, 'new', `${id} at a bodyCap`);
+  }
+});
+
+test('fetchSource: a body that fills its cap exactly is whole; one byte more is cut; a feed is quiet only when its row has a filter, and a page that is no feed never is', async () => {
+  const at = 'https://example.invalid/a.atom';
+  const read = (row, body) => fetchSource({ id: 'a', url: at, kind: 'atom', ...row }, { key: 'old', title: 'v0' }, fakeFetch({ [at]: { body } }));
+  const filled = (size) => { const f = (n) => capFeed(capEntry('nightly 1', n), capEntry('nightly 2', 10)); return f(size - f(0).length); };
+  const filter = { ignoreTitle: 'nightly' };
+  assert.strictEqual(filled(BODY_CAP).length, BODY_CAP);
+  assert.deepStrictEqual([(await read(filter, filled(BODY_CAP))).status, (await read(filter, filled(BODY_CAP + 1))).status], ['same', 'error']);
+  const parts = (...sizes) => new ReadableStream({ start(c) { const all = new TextEncoder().encode(filled(BODY_CAP + 1)); let at = 0; for (const n of sizes) { c.enqueue(all.subarray(at, at + n)); at += n; } c.close(); } });
+  assert.strictEqual((await read(filter, parts(BODY_CAP, 1))).status, 'error', 'a read that ends at the cap says nothing of what follows it');
+  const nameless = '<feed><entry><x/></entry><entry><y/></entry></feed>';
+  assert.deepStrictEqual([(await read({}, nameless)).error, (await read({ kind: 'rss' }, nameless.replaceAll('entry', 'item'))).error], ['no entry found', 'no entry found'], 'nothing was ignored: the reader cannot name these');
+  assert.strictEqual((await read(filter, capFeed(capEntry('nightly 1', 10), '<entry><x/></entry>'))).error, 'no entry found', 'one entry the filter did not ignore');
+  assert.strictEqual((await read({ ...filter, kind: 'raw', keyPattern: 'v[0-9]+' }, '<item><title>nightly</title></item>')).error, 'no entry found', 'a page that is not a feed');
+});
+
+test('a page keyed on its content and longer than its cap says so in the digest, on a first read and on a change; a page keyed on an entry, or read whole, does not', async () => {
+  const at = 'https://example.invalid/page';
+  const long = (head) => `# ${head}\n${'x'.repeat(BODY_CAP)}`, html = (n) => Array.from({ length: n }, (_, i) => `<h2>h${i}</h2>`).join('') + ' '.repeat(BODY_CAP);
+  const NOTE = ` (only its first ${BODY_CAP} bytes are read: a change after them is not seen)`;
+  for (const [row, body, noted] of [
+    [{ kind: 'raw' }, long('v2'), true], [{ kind: 'raw' }, '# v2\n', false], [{ kind: 'raw', bodyCap: 2 * BODY_CAP }, long('v2'), false], [{ kind: 'raw', keyPattern: 'v[0-9]+' }, long('v2'), false],
+    [{ kind: 'headings' }, html(3), false], [{ kind: 'headings' }, html(2), true], [{ kind: 'headings' }, '<h2>a</h2>', false], [{ kind: 'atom' }, capFeed(capEntry('v2', 10), capEntry('v1', BODY_CAP)), false],
+  ]) {
+    for (const prev of [undefined, { key: 'old', title: 'v1' }]) {
+      const r = await fetchSource({ id: 'p', name: 'Page', url: at, ...row }, prev, fakeFetch({ [at]: { body } }));
+      assert.strictEqual(r.status, prev ? 'changed' : 'new');
+      const { text } = buildDigest({ at: '2026-12-23', instance: 'x', results: [r] });
+      assert.strictEqual(text.includes(NOTE), noted, JSON.stringify(row) + ' ' + r.status + '\n' + text);
+    }
+    const same = await fetchSource({ id: 'p', name: 'Page', url: at, ...row }, { key: 'old', title: row.kind === 'headings' ? 'h1' : 'v2' }, fakeFetch({ [at]: { body } }));
+    if (same.sameTitle) assert.strictEqual(buildDigest({ at: '', instance: 'x', results: [same] }).text.includes(NOTE), noted, 'the line of a page whose newest heading held still');
+  }
+});
+
+test('the Gemini price list is read past the 123,690 bytes it had on 2026-12-21', async () => {
+  const row = (await load('kolwen.mjs')).sources.find((x) => x.id === 'gemini-api-pricing');
+  assert.ok(row.bodyCap > 123690 * 1.5, 'with room for it to grow');
+});
+
+test('fetchSource: a cut feed whose first ten entries are whole and all ignored is quiet; a cut feed of fewer whole entries is not', async () => {
+  const s = { id: 'a', url: 'https://example.invalid/a.atom', kind: 'atom', ignoreTitle: 'nightly' };
+  const ten = capFeed(...Array.from({ length: 12 }, (_, i) => capEntry('nightly ' + i, 6000)));
+  assert.strictEqual((await fetchSource(s, { key: 'k', title: 'v1' }, fakeFetch({ [s.url]: { body: ten } }))).status, 'same', 'ten whole ignored entries inside the cap: no news');
+  const three = capFeed(...Array.from({ length: 3 }, (_, i) => capEntry('nightly ' + i, 6000)), capEntry('v2.0.0', 70000));
+  assert.strictEqual((await fetchSource(s, { key: 'k', title: 'v1' }, fakeFetch({ [s.url]: { body: three } }))).status, 'error', 'three whole ignored entries, then the cut: no entry found');
 });
 
 test('fetchSource: a feed whose first entries are ALL ignored (an alpha-only run of tags) is quiet, same, never an error', async () => {
@@ -460,17 +533,18 @@ test('worker.mjs: the scheduled handler runs the watcher with the env bindings, 
   try {
     for (const f of ['worker.mjs', 'watcher.mjs']) fs.copyFileSync(path.join(HERE, f), path.join(dir, f));
     fs.copyFileSync(path.join(HERE, 'sources', 'thecolliery.mjs'), path.join(dir, 'sources.mjs'));
+    const key = 'planted_' + 'env'.repeat(8); // made up
     const probe = `
       import w from './worker.mjs';
       const puts = []; const sent = [];
-      const env = { STATE: { get: async () => null, put: async (k) => { puts.push(k); } }, EMAIL: { send: async (m) => { sent.push(Object.keys(m).sort().join()); } }, DIGEST_TO: 't', DIGEST_FROM: 'f' };
-      const real = globalThis.fetch;
-      globalThis.fetch = async () => new Response('<feed><entry><id>1</id><title>v1</title></entry></feed>', { status: 200 });
+      const env = { STATE: { get: async () => null, put: async (k) => { puts.push(k); } }, EMAIL: { send: async (m) => { sent.push(Object.keys(m).sort().join()); } }, DIGEST_TO: 't', DIGEST_FROM: 'f', GITHUB_PUBLIC_READ_TOKEN: ${JSON.stringify(key)} };
+      const real = globalThis.fetch; const keyed = [];
+      globalThis.fetch = async (u, i) => { if (i.headers.authorization) keyed.push([new URL(u).host, i.headers.authorization]); return new Response('<feed><entry><id>1</id><title>v1</title></entry></feed>', { status: 200 }); };
       const waits = [];
       await w.scheduled({ scheduledTime: Date.UTC(2026, 9, 4, 12) }, env, { waitUntil: (p) => waits.push(p) });
       await Promise.all(waits);
       globalThis.fetch = real;
-      console.log(JSON.stringify({ puts: puts.sort(), sent, waited: waits.length }));
+      console.log(JSON.stringify({ puts: puts.sort(), sent, waited: waits.length, keyed }));
     `;
     fs.writeFileSync(path.join(dir, 'probe.mjs'), probe);
     const r = spawnSync(process.execPath, ['--max-old-space-size=256', path.join(dir, 'probe.mjs')], { cwd: dir, encoding: 'utf8', timeout: 60000, env: sandboxEnv(dir, {}, { PATH: process.env.PATH || '', SystemRoot: process.env.SystemRoot || '' }) });
@@ -479,6 +553,8 @@ test('worker.mjs: the scheduled handler runs the watcher with the env bindings, 
     assert.deepStrictEqual(out.puts, ['digest:last', 'state']);
     assert.deepStrictEqual(out.sent, ['from,subject,text,to']);
     assert.strictEqual(out.waited, 1);
+    assert.ok(out.keyed.length > 0 && out.keyed.every(([host, sentAs]) => host === 'api.github.com' && sentAs === 'Bearer ' + key), JSON.stringify(out.keyed));
+    assert.ok(!r.stdout.replace(out.keyed.map((k) => JSON.stringify(k)).join(), '').includes(key), 'the run line does not hold the key');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -491,6 +567,541 @@ test('no instance list names one URL twice (a second row for a feed is a second 
     const urls = (await load(file)).sources.map((s) => s.url);
     assert.deepStrictEqual(urls.filter((u, i) => urls.indexOf(u) !== i), [], file);
   }
+});
+
+const FROM_24 = Date.parse('2026-12-24T00:00:00Z') / 3600000;
+const readInAWeek = (sources, from = FROM_24) => new Set(Array.from({ length: 24 * 7 }, (_, h) => pickRun(sources, from + h, 1e9).run).flat());
+test('from 2026-12-24 on no instance reads cloudflare.com, github.blog, blog.github.com (that feed answers there) or a host under one of the three, by the cron or by cold-read, and each such row stays in its list', async () => {
+  const off = [];
+  for (const file of INSTANCES) {
+    const { sources } = await load(file);
+    const read = readInAWeek(sources);
+    assert.ok(read.size > 0, file);
+    for (const s of sources.filter((x) => /(^|\.)(cloudflare\.com|github\.blog|blog\.github\.com)$/.test(new URL(x.url).hostname))) { assert.ok(!read.has(s) && s.tier !== 'cold', s.id + ' is still read'); off.push(s.id); }
+  }
+  assert.strictEqual(off.length, 14, 'the rows are kept: ' + off.join(' '));
+});
+
+// Held by address, not by host: each is the house's decision for one row. The number is the row's slot in the stagger.
+test('from 2026-12-24 on four rows of the Kolwen list are not asked, by the cron or by cold-read, under any id, and each stays in its slot', async () => {
+  const stopped = [[8, 'https://openai.com/news/rss.xml'], [9, 'https://status.openai.com/history.atom'], [17, 'https://openrouter.ai/blog/feed.xml'], [37, 'https://x.ai/news']];
+  for (const file of INSTANCES) {
+    const { sources } = await load(file); const read = readInAWeek(sources);
+    for (const [slot, url] of stopped) {
+      if (file === 'kolwen.mjs') assert.strictEqual(sources[slot].url, url, 'slot ' + slot);
+      for (const s of sources.filter((x) => x.url === url)) assert.ok(!read.has(s) && s.tier !== 'cold', s.id + ' is still read');
+    }
+  }
+});
+
+// The rule behind the rows above, read from the house's own list of hosts, so a host the list closes later turns the rows that still ask it red. A row on a host with no line is not judged here yet.
+const FROM_25 = FROM_24 + 24;
+const heldRows = (sources, hosts) => { const read = readInAWeek(sources, FROM_25); return sources.filter((s) => (read.has(s) || (s.tier === 'cold' && !datedOut(s, FROM_25 * 3600000))) && !s.card && ['api', 'closed'].includes(hosts.get(new URL(s.url).host)?.verdict)).map((s) => s.id); };
+test('no instance asks a host that scripts/lib/link-hosts.mjs calls api or closed: no row the cron or cold-read can still reach names one, unless it carries the owner\'s card', async () => {
+  const { LINK_HOSTS } = await import('../lib/link-hosts.mjs');
+  for (const file of INSTANCES) assert.deepStrictEqual(heldRows((await load(file)).sources, LINK_HOSTS), [], file);
+  // the rule itself, on planted rows
+  const row = (more) => [{ id: 'x', name: 'X', url: 'https://github.com/a/b/releases.atom', kind: 'atom', everyHours: 24, ...more }];
+  for (const more of [{}, { tier: 'cold' }, { until: '2026-12-31' }, { tier: 'cold', until: '2026-12-31' }, { url: 'https://docs.github.com/en' }]) assert.deepStrictEqual(heldRows(row(more), LINK_HOSTS), ['x'], JSON.stringify(more));
+  for (const more of [{ until: '2026-12-24' }, { tier: 'cold', until: '2026-12-24' }, { card: 'BB-915' }, { url: 'https://curl.se/x' }, { url: 'https://no-line.example.invalid/x' }]) assert.deepStrictEqual(heldRows(row(more), LINK_HOSTS), [], JSON.stringify(more));
+});
+// Card BB-947: the rows that were feeds of github.com, by id, so one that leaves, or turns back into a feed, is red here.
+const GITHUB_ROWS = {
+  'kolwen.mjs': ['cloudflare-wrangler', 'cloudflare-mcp-servers', 'cloudflare-agents-sdk', 'cloudflare-sandbox-sdk', 'c2pa-specification', 'c2pa-rs', 'synthid-text', 'marin-releases', 'terms-github-site-policy'],
+  'thecolliery.mjs': ['claude-code', 'copilot-cli', 'cline', 'goose', 'opencode', 'roo-code', 'kilo-code', 'continue', 'aider', 'openhands', 'mistral-vibe', 'crush', 'zed', 'skillspector', 'git-for-windows', 'mcp-spec', 'skillevaluator', 'iana-tz', 'scubagear'],
+};
+test('every row that was a feed of github.com reads api.github.com and is asked, no row names a page or a feed of github.com, and the row terms-thaillm is not asked', async () => {
+  for (const file of INSTANCES) {
+    const { sources } = await load(file); const read = readInAWeek(sources, FROM_25);
+    assert.deepStrictEqual(sources.filter((s) => new URL(s.url).host === 'api.github.com').map((s) => s.id), GITHUB_ROWS[file], file);
+    assert.deepStrictEqual(sources.filter((s) => s.kind === 'github').map((s) => s.id), GITHUB_ROWS[file], file);
+    assert.deepStrictEqual(sources.filter((s) => /(^|\.)github\.com$/.test(new URL(s.url).host) && s.kind !== 'github'), [], file);
+    for (const s of sources.filter((x) => x.kind === 'github')) assert.ok(s.until === undefined && (read.has(s) || s.tier === 'cold'), s.id);
+    for (const s of sources.filter((x) => x.id === 'terms-thaillm')) assert.ok(s.until === '2026-12-24' && !read.has(s));
+  }
+});
+// The whole set, by id: a row that gets an `until` (or loses one) makes the watcher ask less (or more), so it is written here in the same change.
+test('the rows with an `until` are these and no others, in each instance', async () => {
+  const dated = {
+    'kolwen.mjs': {
+      '2026-12-23': ['cloudflare-changelog', 'cloudflare-blog', 'openai-news', 'openai-status', 'openrouter-blog', 'cloudflare-workers-ai', 'xai-news', 'cloudflare-one-client', 'cloudflare-doc-workers-limits', 'cloudflare-doc-workers-pricing', 'cloudflare-doc-kv-limits', 'cloudflare-doc-kv-pricing', 'cloudflare-doc-observability-pricing', 'cloudflare-doc-r2-pricing', 'cloudflare-doc-email-service-limits', 'terms-cloudflare', 'terms-cloudflare-devplatform'],
+      '2026-12-24': ['terms-thaillm'],
+    },
+    'thecolliery.mjs': {
+      '2026-12-23': ['github-changelog'],
+      '2026-12-31': ['jules'],
+    },
+  };
+  assert.deepStrictEqual(INSTANCES.toSorted(), Object.keys(dated).toSorted());
+  for (const file of INSTANCES) {
+    const found = {};
+    for (const s of (await load(file)).sources) if (s.until !== undefined) (found[s.until] ??= []).push(s.id);
+    assert.deepStrictEqual(found, dated[file], file);
+  }
+});
+
+// The owner's named exceptions, each row with its card and its pace: a row that leaves the list, joins it, stops, changes its card or is asked more often is red here.
+const CARD_ROWS = {
+  'kolwen.mjs': [
+    [2, 'anthropic-api-notes', 'https://platform.claude.com/docs/en/release-notes/feed.xml', 'BB-968', 7], [7, 'anthropic-status', 'https://status.claude.com/history.atom', 'BB-968', 7], [35, 'deepseek-updates', 'https://api-docs.deepseek.com/updates/', 'BB-968', 7],
+    [44, 'groq-status', 'https://groqstatus.com/api/v2/incidents.json', 'BB-968', 7], [61, 'claude-dev-blog', 'https://claude.dev/rss.xml', 'BB-968', 7],
+    [6, 'anthropic-news', 'https://www.anthropic.com/news', 'BB-963', 7], [18, 'openrouter-models', 'https://openrouter.ai/api/v1/models', 'BB-915', 7], [63, 'anthropic-engineering', 'https://www.anthropic.com/engineering', 'BB-963', 7],
+    [76, 'terms-anthropic-consumer', 'https://www.anthropic.com/legal/consumer-terms', 'BB-915', 1], [77, 'terms-anthropic-commercial', 'https://www.anthropic.com/legal/commercial-terms', 'BB-915', 1],
+    [78, 'terms-anthropic-aup', 'https://www.anthropic.com/legal/aup', 'BB-915', 1], [79, 'terms-anthropic-credit', 'https://www.anthropic.com/legal/credit-terms', 'BB-915', 1],
+    [80, 'terms-anthropic-directory-terms', 'https://support.claude.com/en/articles/13145338-anthropic-software-directory-terms', 'BB-915', 1], [81, 'terms-anthropic-directory-policy', 'https://support.claude.com/en/articles/13145358-anthropic-software-directory-policy', 'BB-915', 1],
+    [82, 'terms-claude-code-legal', 'https://code.claude.com/docs/en/legal-and-compliance', 'BB-915', 1],
+    [87, 'terms-coderabbit', 'https://tos.coderabbit.ai/', 'BB-915', 1],
+    [101, 'terms-openrouter', 'https://openrouter.ai/terms', 'BB-915', 1], [102, 'terms-openrouter-privacy', 'https://openrouter.ai/privacy', 'BB-915', 1], [103, 'terms-openrouter-dpa', 'https://openrouter.ai/data-processing-agreement', 'BB-915', 1],
+    [106, 'terms-openai-usage', 'https://openai.com/policies/usage-policies/', 'BB-915', 1], [107, 'terms-openai-services', 'https://openai.com/policies/services-agreement/', 'BB-915', 1],
+  ],
+  'thecolliery.mjs': [
+    [9, 'kiro', 'https://kiro.dev/changelog/', 'BB-968', 7],
+    [7, 'windsurf', 'https://docs.devin.ai/desktop/changelog.md', 'BB-963', 7], [8, 'devin', 'https://docs.devin.ai/release-notes/overview.md', 'BB-963', 7],
+    [25, 'coderabbit-changelog', 'https://docs.coderabbit.ai/changelog.md', 'BB-963', 7], [35, 'claude-changelog', 'https://claude.com/changelog', 'BB-963', 7],
+  ],
+};
+test('the card rows are these and no others, each in its slot with its card: a terms page once in seven days, any other once a day -- by one request each; of a row of BB-963 or BB-968 only headings or entry titles are kept', async () => {
+  for (const file of INSTANCES) {
+    const { sources } = await load(file);
+    assert.deepStrictEqual(sources.flatMap((s, i) => (s.card ? [[i, s.id, s.url, s.card]] : [])), CARD_ROWS[file].toSorted((a, b) => a[0] - b[0]).map((r) => r.slice(0, 4)), file);
+    for (const [slot, id, url, card, perWeek] of CARD_ROWS[file]) {
+      assert.strictEqual(sources[slot].keep, card === 'BB-915' ? undefined : 'headings', id);
+      // two weeks, so the week's own seam is in it
+      const hours = Array.from({ length: 336 }, (_, h) => FROM_24 + h).filter((h) => pickRun(sources, h, 1e9).run.some((s) => s.url === url));
+      assert.strictEqual(hours.length, 2 * perWeek, url);
+      for (const h of hours) assert.strictEqual((h + slot) % (168 / perWeek), 0, url + ' keeps its slot');
+      assert.strictEqual(new Set(hours.map((h) => Math.floor(h / 24))).size, hours.length, url + ': never twice in a day');
+    }
+    // an address of BB-963 or BB-968 stands in no second row, and the hosts of BB-963 and of the terms pages are asked by a card row or not at all
+    for (const [, id, url] of CARD_ROWS[file]) assert.deepStrictEqual(sources.filter((s) => s.url === url).map((s) => s.id), [id]);
+    for (const s of sources.filter((x) => /(^|\.)(anthropic\.com|devin\.ai|coderabbit\.ai|openai\.com|openrouter\.ai)$|^((support|code)\.)?claude\.com$/.test(new URL(x.url).host))) assert.ok(s.card || s.until, s.id);
+  }
+});
+
+// ---- a card row's bounds (the owner's named exception, never a passed check): the watcher holds them for such a row alone ----
+const CARD_U = 'https://example.invalid/terms'; const D0 = Date.UTC(2026, 11, 28); const HOURS = 3600000;
+const cardRow = (o = {}) => ({ id: 'tm', name: 'Terms', url: CARD_U, kind: 'raw', keyPattern: 'Updated: \\d+', everyHours: 24, card: 'BB-915', ...o });
+const PAGE = (date, text = 'words') => `<html><head><style>p{}</style><script>var a = "<p>no</p>";</script></head><body><h1>Terms</h1><p>Updated: ${date}</p><p>${text} &amp; <b>more</b></p></body></html>`;
+// every hour of `days` days from D0; `answer(day)` gives the page of that day. A plain row stands beside the card row.
+const cardWorld = (answer, o = {}, kv = fakeKv()) => {
+  const asked = []; const sent = []; const row = cardRow(o);
+  const config = { instance: 'kolwen', maxPerRun: 24, sources: [row, ...(o.beside ? [o.beside] : [])] }; delete row.beside;
+  const tick = async (n) => runOnce({ config, kv, now: D0 + n * HOURS, to: 't', from: 'f', send: async (m) => { sent.push(m); }, fetchFn: async (url, init) => { const day = Math.floor((D0 + n * HOURS) / 86400000) - Math.floor(D0 / 86400000); asked.push({ url, day, init }); const { status = 200, body = '', headers = {} } = answer(day, url); return new Response([304].includes(status) ? null : body, { status, headers }); } });
+  return { config, kv, asked, sent, tick, days: async (from, to) => { for (let n = from * 24; n < to * 24; n++) await tick(n); }, state: () => JSON.parse(kv.store.state).sources.tm, day: () => JSON.parse(kv.store['card-days']).tm };
+};
+
+test('two runs of one hour that overlap: the hold that one writes stays when the other ends last with nothing to report, and the page is not asked again -- RED before 2026-12-25p', async () => {
+  const w = cardWorld((day) => (day ? { status: 403 } : { body: PAGE(1) }), {}); const plain = { id: 'pl', name: 'Plain', url: 'https://example.invalid/plain', kind: 'raw', everyHours: 1 }; w.config.sources.push(plain);
+  let etag = 0; const asked = []; let gate = null;
+  const run = (who, n) => runOnce({ config: w.config, kv: w.kv, now: D0 + n * HOURS, to: 't', from: 'f', send: async () => {}, fetchFn: async (url) => { asked.push(who + ' ' + url); if (gate?.[who]) await gate[who]; return url === CARD_U ? new Response(n < 24 ? PAGE(1) : 'no', { status: n < 24 ? 200 : 403 }) : new Response('same', { headers: { etag: String(++etag) } }); } });
+  for (let n = 0; n < 24; n++) await run('0', n);
+  // the first run takes the card row's day and waits in its request; the second reads the state meanwhile, asks the plain row alone, and ends last
+  const open = {}; gate = { B: new Promise((r) => { open.B = r; }), A: new Promise((r) => { open.A = r; }) }; const turn = () => new Promise((r) => { setTimeout(r, 5); });
+  const B = run('B', 24); await turn(); const A = run('A', 24); await turn(); open.B(); await B; const held = JSON.parse(w.kv.store.state).sources.tm.held; assert.strictEqual(held.day, '2026-12-29'); open.A(); await A; gate = null;
+  assert.ok(asked.includes('B ' + CARD_U) && !asked.includes('A ' + CARD_U)); assert.deepStrictEqual(JSON.parse(w.kv.store.state).sources.tm.held, held);
+  for (let n = 25; n < 72; n++) await run('later', n);
+  assert.ok(!asked.includes('later ' + CARD_U));
+});
+
+test('a card row that is refused is named at the first refusal and asked no more, on that day or later, until `cleared` names the day it was held', async () => {
+  for (const status of [401, 402, 403, 429, 451, 400, 405, 406, 418]) {
+    const w = cardWorld(() => ({ status, body: 'no' })); await w.days(0, 4);
+    assert.deepStrictEqual(w.asked.map((a) => a.day), [0], 'HTTP ' + status);
+    assert.strictEqual(w.sent.length, 1);
+    assert.match(w.sent[0].subject, /1 held/); assert.ok(w.sent[0].text.includes(`Terms - HTTP ${status}, a refusal (${CARD_U})`), w.sent[0].text); assert.ok(w.sent[0].text.includes("cleared: '2026-12-28' on the row tm"));
+    const record = JSON.parse(w.sent[0].text.trim().split('\n').pop()); assert.deepStrictEqual([record.kind, record.id, record.error], ['failing', 'tm', `HTTP ${status}, a refusal`]);
+  }
+  const w = cardWorld((day) => (day === 0 ? { status: 403 } : { body: PAGE(1) })); await w.days(0, 2);
+  w.config.sources[0].cleared = '2026-12-27'; await w.days(2, 3); assert.strictEqual(w.asked.length, 1, 'another day clears nothing');
+  w.config.sources[0].cleared = '2026-12-28'; await w.days(3, 5);
+  assert.deepStrictEqual(w.asked.map((a) => a.day), [0, 3, 4], 'asked again after the named clearing, once a day'); assert.strictEqual(w.state().held, undefined);
+  const again = cardWorld(() => ({ status: 403 }), { cleared: '2026-12-28' }); await again.days(0, 4);
+  assert.deepStrictEqual(again.asked.map((a) => a.day), [0, 1], 'a clearing is for one hold: the next refusal holds again');
+});
+
+test('a card row that is challenged or redirected is held too: by the challenge header at any status, by a web page in place of a list, by a page without its line; no redirect is followed', async () => {
+  const C = { 'cf-mitigated': 'challenge' };
+  for (const [answer, o, why] of [[{ status: 403, headers: C }, {}, 'HTTP 403, a challenge'], [{ status: 503, headers: C }, {}, 'HTTP 503, a challenge'], [{ status: 200, headers: C, body: PAGE(1) }, {}, 'HTTP 200, a challenge'],
+    [{ body: '<html>prove you are human</html>' }, {}, 'HTTP 200, a page without the line this row looks for: read as a challenge'], [{ body: ' <!doctype html><p>wait</p>' }, { keyPattern: undefined }, 'HTTP 200, a web page where a list was expected: read as a challenge'],
+    [{ status: 301, headers: { location: 'https://example.invalid/new' } }, {}, 'HTTP 301, a redirect to https://example.invalid/new'], [{ status: 302 }, {}, 'HTTP 302, a redirect to no address'], [{ status: 308, headers: { location: '/n' } }, {}, 'HTTP 308, a redirect to /n']]) {
+    const w = cardWorld(() => answer, o); await w.days(0, 3);
+    assert.deepStrictEqual(w.asked.map((a) => [a.url, a.day, a.init.redirect]), [[CARD_U, 0, 'manual']], why);
+    assert.ok(w.sent[0]?.text.includes(`Terms - ${why} (`), why + ' / ' + w.sent[0]?.text);
+  }
+});
+
+test('an outage or a page that is gone holds no card row: it is asked at its next slot, one request a day, and is named in the digest at its first failure, once a spell', async () => {
+  for (const status of [404, 408, 410, 500, 503]) {
+    const w = cardWorld(() => ({ status })); await w.days(0, 4);
+    assert.deepStrictEqual(w.asked.map((a) => a.day), [0, 1, 2, 3], 'HTTP ' + status); assert.strictEqual(w.sent.length, 1);
+    assert.ok(w.sent[0].text.includes(`2026-12-28T`) && w.sent[0].text.includes(`Terms - HTTP ${status} at this read (${CARD_U})`), w.sent[0].text); assert.match(w.sent[0].subject, /1 failing/);
+  }
+  const back = cardWorld((day) => (day === 1 ? { body: PAGE(1) } : { status: 500 })); await back.days(0, 4);
+  assert.deepStrictEqual(back.sent.map((m) => /(\S+)T.*?\n[^]*at this read/.exec(m.text)?.[1]), ['2026-12-28', undefined, '2026-12-30'], 'an answer ends the spell: the next failure is named again, the one after it is not');
+  // an outage already counted by an older Worker, and never reported, is named at the next failure with its true count
+  const older = cardWorld(() => ({ status: 500 }), {}, fakeKv({ state: JSON.stringify({ v: 1, sources: { tm: { key: 'k', fails: 1, hist: 'f' } } }) })); await older.days(0, 2);
+  assert.strictEqual(older.sent.length, 1); assert.ok(older.sent[0].text.includes(`Terms - HTTP 500 for 2 runs in a row (${CARD_U})`), older.sent[0].text);
+});
+
+test('a weekly card row whose page is gone is named in the digest of the hour that first found it so, not two weeks later', async () => {
+  for (const status of [404, 410, 500]) {
+    const w = cardWorld((day) => (day < 7 ? { body: PAGE(1) } : { status }), { everyHours: 168 }); await w.days(0, 7); const base = w.sent.length; await w.days(7, 28);
+    const [first, ...later] = w.sent.slice(base);
+    assert.deepStrictEqual(w.asked.map((a) => a.day - w.asked[0].day), [0, 7, 14, 21]); assert.strictEqual(later.length, 0);
+    assert.ok(first.text.startsWith('kolwen change watcher, ' + new Date(D0 + w.asked[1].day * 24 * HOURS).toISOString().slice(0, 10)), first.text); assert.ok(first.text.includes(`Terms - HTTP ${status} at this read`));
+  }
+});
+
+test('a plain row keeps its own pace of reporting: three failures in a row, and never "at this read"', async () => {
+  const plain = { id: 'pl', name: 'Plain', url: 'https://example.invalid/plain', kind: 'raw', everyHours: 24 };
+  const w = cardWorld((day, url) => (url === CARD_U ? { body: PAGE(1) } : { status: 500 }), { beside: plain }); await w.days(0, 4);
+  const said = w.sent.map((m) => m.text).filter((t) => t.includes('Failing')); assert.strictEqual(said.length, 1); assert.match(said[0], /2026-12-30T[^]*Plain - HTTP 500 for 3 runs in a row/);
+});
+
+test('a card row is asked once a day whatever a second run, a dead run or a failing store does, and a day that cannot be written is a day not asked', async () => {
+  const w = cardWorld(() => ({ body: PAGE(1) }), { everyHours: 24 });
+  const slot = Array.from({ length: 24 }, (_, n) => n).find((n) => isDue({ everyHours: 24 }, 0, D0 / HOURS + n));
+  await w.tick(slot); await w.tick(slot); assert.strictEqual(w.asked.length, 1, 'the same hour twice');
+  const dead = cardWorld(() => { throw new Error('cut'); }); await dead.tick(slot); await dead.tick(slot); assert.strictEqual(dead.asked.length, 1);
+  const kv = fakeKv(); const seen = []; kv.put = async () => { throw new Error('KV down'); };
+  const down = cardWorld(() => { seen.push(1); return { body: PAGE(1) }; }, {}, kv); await assert.rejects(down.tick(slot)); assert.strictEqual(seen.length, 0);
+});
+
+test('a second read of the state that comes back older, or empty, ends no hold and drops no row this run saw -- RED before 2026-12-26e', async () => {
+  const hold = { key: 'k', paras: ['p'], held: { day: '2026-12-01', why: 'HTTP 403, a refusal' } }, config = { instance: 't', maxPerRun: 5, sources: [{ id: 'tm', name: 'Terms', url: CARD_U, kind: 'raw', card: 'BB-915' }, { id: 'pl', name: 'Plain', url: 'https://example.invalid/pl', kind: 'raw' }] };
+  const fetchFn = async () => new Response('same', { headers: { etag: 'new' } }), { key, to } = await fetchSource(config.sources[1], undefined, fetchFn);
+  for (const pl of [{ key, title: to, etag: 'old' }, { key: 'other', title: to, etag: 'old' }]) for (const second of [null, { v: 1, sources: { pl } }, { v: 1, sources: { pl, tm: { key: 'k', paras: ['p'] } } }]) {
+    let reads = 0, last; const kv = { get: async (k) => (k !== 'state' ? {} : reads++ ? last ?? second : { v: 1, sources: { tm: hold, pl } }), put: async (k, v) => { if (k === 'state') last = JSON.parse(v); } };
+    await runOnce({ config, kv, now: D0, to: 't', from: 'f', send: async () => {}, fetchFn });
+    assert.deepStrictEqual(last.sources.tm, hold); assert.strictEqual(last.sources.pl.etag, 'new');
+  }
+  // a hold the owner has ended is not put back over what another run read since
+  let reads = 0, last; const done = { key: 'k2', paras: ['q'] }, pl = { key, title: to, etag: 'old' }, rows = { ...config, sources: [{ ...config.sources[0], cleared: '2026-12-01' }, config.sources[1]] };
+  await runOnce({ config: rows, kv: { get: async (k) => (k !== 'state' ? { tm: new Date(D0).toISOString().slice(0, 10) } : { v: 1, sources: { pl, tm: reads++ ? done : hold } }), put: async (k, v) => { if (k === 'state') last = JSON.parse(v); } }, now: D0, to: 't', from: 'f', send: async () => {}, fetchFn });
+  assert.deepStrictEqual(last.sources.tm, done);
+});
+
+test('two runs that overlap report one hold between them', async () => {
+  const kv = fakeKv(); const mails = []; let second;
+  const w = cardWorld(() => ({ status: 403 }), {}, kv); const config = w.config;
+  const slot = Array.from({ length: 24 }, (_, n) => n).find((n) => isDue({ everyHours: 24 }, 0, D0 / HOURS + n));
+  const go = (runId, fetchFn) => runOnce({ config, kv, now: D0 + slot * HOURS, to: 't', from: 'f', runId, send: async (m) => { mails.push(m); }, fetchFn });
+  const first = await go('one', async () => { if (!second) { second = true; delete kv.store['card-days']; await go('two', async () => new Response('', { status: 403 })); } return new Response('', { status: 403 }); });
+  assert.strictEqual(mails.length, 1); assert.strictEqual(w.state().held.day, '2026-12-28'); assert.deepStrictEqual([first.held, first.changed, first.errors], [1, 0, 0], 'the run line counts a hold');
+});
+
+test('of a card row the state keeps hashes and the day and nothing else, no validator is kept or sent, and a state of the older form reads as the same page', async () => {
+  const headers = { etag: '"e1"', 'last-modified': 'Mon, 28 Dec 2026 00:00:00 GMT' };
+  const w = cardWorld(() => ({ body: PAGE(1), headers })); await w.days(0, 2);
+  assert.deepStrictEqual(Object.keys(w.state()), ['key', 'paras']); assert.match(w.state().key, /^[0-9a-f]{64}$/); assert.ok(w.state().paras.length === 3 && w.state().paras.every((h) => /^[0-9a-z]{14}$/.test(h))); assert.strictEqual(w.day(), '2026-12-29');
+  assert.deepStrictEqual(Object.keys(w.kv.store).sort(), ['card-days', 'digest:last', 'state']);
+  assert.strictEqual(w.kv.writes.filter((k) => k === 'state').length, 1, 'a day with no news writes the day alone');
+  assert.ok(w.asked.every((a) => Object.keys(a.init.headers).join() === 'user-agent'));
+  const older = fakeKv({ state: JSON.stringify({ v: 1, sources: { tm: { key: 'Updated: 1', title: 'Updated: 1', link: '', etag: '"e0"', lastModified: 'x', seen: ['Updated: 1'] } } }) });
+  const o = cardWorld(() => ({ body: PAGE(1), headers }), {}, older); await o.days(0, 1);
+  assert.deepStrictEqual([o.sent.length, Object.keys(o.state()), Object.keys(o.asked[0].init.headers)], [0, ['key', 'paras'], ['user-agent']]);
+  const late = cardWorld(() => ({ body: PAGE(1) }), {}, fakeKv({ state: JSON.stringify({ v: 1, sources: { another: { key: 'k' } } }) })); await late.days(0, 1);
+  assert.deepStrictEqual([late.sent.length, Object.keys(late.state())], [0, ['key', 'paras']], 'a card row that joins a list already running is baselined silently');
+  const broken = cardWorld(() => ({ status: 500 }), {}, fakeKv({ state: JSON.stringify({ v: 1, sources: { tm: { key: 'k', title: 't', etag: '"e0"' } } }) })); await broken.days(0, 1);
+  assert.deepStrictEqual(broken.state(), { key: 'k', fails: 1, hist: 'f', rep: true }, 'a failed read drops the older form too');
+});
+
+// a page that counts what is asked of it: each letter read, each search, each cut is one step
+const countedPage = (text) => { let steps = 0; const page = new Proxy(Object(text), { get: (t, k) => { const v = text[k]; if (typeof k === 'string' && k !== 'length') steps++; return typeof v === 'function' ? v.bind(text) : v; } }); return { page, steps: () => steps }; };
+test('the words of a page are taken out a run at a time: the work grows with its tags, never with its letters (a cron run has 10 ms of CPU)', async () => {
+  const { pageText, PAGE_TEXT_CAP } = await import('./watcher.mjs');
+  const page = (letters) => '<html><script>var a = 1;</script>' + ('<p>' + 'word '.repeat(letters / 5) + '</p>').repeat(20) + '</html>';
+  const [small, large] = [100, 3000].map((n) => { const c = countedPage(page(n)); const got = pageText(c.page); return { ...got, steps: c.steps(), tags: page(n).split('<').length - 1 }; });
+  assert.strictEqual(small.steps, large.steps, 'thirty times the letters, the same steps'); assert.ok(large.steps <= 6 * large.tags + 10, `${large.steps} steps for ${large.tags} tags`);
+  assert.deepStrictEqual([large.cut, large.text.length > 50000, large.text.length <= PAGE_TEXT_CAP], [false, true, true]);
+  const flat = countedPage('x '.repeat(100000)); assert.strictEqual(pageText(flat.page).cut, true); assert.ok(flat.steps() < 20, `a page with no tag: ${flat.steps()} steps`);
+});
+
+test('a run of words is read to the same place a letter-by-letter reading stops at, so the text and its cut are the same', async () => {
+  const { pageText } = await import('./watcher.mjs');
+  // at a cap of 8 the reading stops at the 17th letter, whatever stands there: spaces that fold, an escape cut in two, a tag
+  for (const [body, text, cut] of [['<p>' + ' '.repeat(12) + 'abcdefghij</p>', 'abcd', true], ['<b>12345678901234567</b>', '12345678', true], ['<p>a          &amp;&amp;&amp;</p>', 'a &', true], ['<b>1234567890123456</b>', '12345678', true], ['12345678901234567890', '12345678', true], ['<b>1234</b>', '1234', false]]) assert.deepStrictEqual(pageText(body, 8), { text, cut }, body);
+});
+
+test('a change on a card row puts its new paragraphs, and no other word of the page, into the digest from the one request; a plain row\'s change carries no text', async () => {
+  const { PAGE_TEXT_CAP, pageText } = await import('./watcher.mjs');
+  const plain = { id: 'pl', name: 'Plain', url: 'https://example.invalid/plain', kind: 'raw', keyPattern: 'Updated: \\d+', everyHours: 24 };
+  const w = cardWorld((day) => ({ body: PAGE(day + 1, 'old words</p><p>' + (day ? CHANGE_LIST_MARK + ' new words' : 'gone words')) }), { beside: plain }); await w.days(0, 1); const base = w.sent.length; await w.days(1, 2);
+  assert.strictEqual(w.asked.filter((a) => a.url === CARD_U && a.day === 1).length, 1, 'one request on the day of the change');
+  const mails = w.sent.slice(base).map((m) => m.text); const card = mails.find((t) => t.includes('Terms: the page changed')); const other = mails.find((t) => t.includes('Plain: '));
+  assert.ok(card.includes('Terms: the page changed, it now says "Updated: 2": 2 new paragraphs, 2 gone'), card);
+  assert.ok(card.includes(`New paragraphs of Terms (${CARD_U}), for the legal seat:\n| Updated: 2\n| (mark) new words & more\n`), card);
+  assert.strictEqual(card.split(CHANGE_LIST_MARK).length, 2, 'a page cannot write a second change list');
+  for (const mail of [card, w.kv.store['digest:last']]) assert.ok(!mail.includes('old words') && !mail.includes('gone words') && !mail.includes('| Terms'), 'a paragraph that held still, or that left, stands nowhere');
+  assert.ok(!other.includes('New paragraphs') && !other.includes('| '));
+  assert.deepStrictEqual(Object.keys(w.state()), ['key', 'paras']);
+  const long = cardWorld((day) => ({ body: PAGE(1, day ? 'x'.repeat(PAGE_TEXT_CAP + 5) : 'y') }), { bodyCap: 81920 }); await long.days(0, 2);
+  const text = long.sent.at(-1).text; assert.ok(text.includes(`for the legal seat, its first ${PAGE_TEXT_CAP} characters:`)); assert.strictEqual([...text.matchAll(/^\| (.*)$/gm)].map((m) => m[1]).join('\n').length, PAGE_TEXT_CAP);
+  assert.deepStrictEqual(pageText('{"a":"1 < 2"}\n{"b":2}'), { text: '{"a":"1 < 2"}\n{"b":2}', cut: false }); assert.deepStrictEqual(pageText('<p>a&#99999999;</p>'), { text: 'a&#99999999;', cut: false }); assert.deepStrictEqual(pageText('<p>a</p><script>b'), { text: 'a', cut: true });
+});
+
+// one card row, one page a day; the mails after the first read
+const cardDays = async (pages, o = {}) => { const w = cardWorld((day) => (typeof pages[day] === 'string' ? { body: pages[day] } : pages[day]), o); await w.days(0, 1); const base = w.sent.length; await w.days(1, pages.length); return { w, said: w.sent.slice(base).map((m) => m.text) }; };
+test('the paragraphs of a card row decide whether its page changed: an edit under a date that holds still, a removal and a move are each a change, a re-render is none', async () => {
+  const page = (...ps) => '<h1>Terms</h1><p>Updated: 1</p>' + ps.map((p) => `<p>${p}</p>`).join('');
+  const line = async (a, b) => { const { said } = await cardDays([page(...a), page(...b)]); assert.ok(said.length <= 1); return /Terms: (.*)/.exec(said[0] ?? '')?.[1]; };
+  assert.strictEqual(await line(['one', 'two'], ['one', 'two, edited']), 'the page changed: 1 new paragraph, 1 gone', 'the date line held still: unseen before BB-962');
+  assert.strictEqual(await line(['one', 'two'], ['one']), 'the page changed: no new paragraph, 1 gone');
+  assert.strictEqual((await cardDays([PAGE(1, 'one two'), PAGE(1, 'one\ntwo')])).said.length, 0, 'a line break in the source is a space');
+  assert.strictEqual(await line(['one', 'two'], ['two', 'one']), 'the page changed: no new paragraph, none gone: the same ones moved');
+  assert.strictEqual(await line(['one', 'one'], ['one']), 'the page changed: no new paragraph, 1 gone', 'one of two equal paragraphs left');
+  assert.strictEqual(await line(['one'], ['one', 'one']), 'the page changed: 1 new paragraph', 'an equal one joined');
+  assert.strictEqual(await line(['one', 'one', 'two'], ['two', 'one', 'one']), 'the page changed: no new paragraph, none gone: the same ones moved');
+  assert.strictEqual(await line(['one'], ['one</p><script>render(2)</script><p class="z">']), undefined);
+  // a date that stands in an attribute, where no reader of the text sees it
+  const hidden = (d) => `<time dateTime="${d}"></time><p>same words</p>`;
+  const { said } = await cardDays([hidden('2026-01-01'), hidden('2026-02-02')], { keyPattern: '(?<=dateTime=")[^"]+' });
+  assert.ok(said[0].includes('the page changed, it now says "2026-02-02": 1 new paragraph, 1 gone') && said[0].includes('\n| 2026-02-02\n') && !said[0].includes('same words'), said[0]);
+});
+
+test('a card row that failed in between is still compared by the paragraphs of its last answered read', async () => {
+  const { said } = await cardDays([PAGE(1, 'one'), { status: 500 }, PAGE(1, 'two')]);
+  assert.strictEqual(said.length, 2); assert.ok(said[1].includes('the page changed: 1 new paragraph, 1 gone') && said[1].includes('\n| two & more\n'), said[1]);
+});
+
+test('a JSON list on a card row is parted between its objects, so a change carries the objects that are new; the last paragraph of a cut page is not sent beside others, and the cut is said', async () => {
+  const list = (...ids) => '{"data":[' + ids.map((i) => `{"id":"${i}","price":{"in":"1"}}`).join(',') + ']}';
+  const { said } = await cardDays([list('a', 'b', 'c'), list('new', 'a', 'b', 'c')], { keyPattern: undefined });
+  assert.ok(said[0].includes('\n| {"data":[{"id":"new","price":{"in":"1"}},\n| {"id":"a","price":{"in":"1"}},\n') && !said[0].includes('"id":"b"'), said[0]);
+  const long = (first) => list(first, ...Array.from({ length: 3000 }, (_, i) => 'm' + i)); const cut = await cardDays([long('a'), long('longer')], { keyPattern: undefined });
+  assert.match(cut.said[0], /the page changed: 1 new paragraph, \d gone \(only its first 65536 bytes are read/); assert.strictEqual(cut.said[0].match(/^\| /gm).length, 1);
+});
+
+test('the first read after the paragraphs came: a page whose old key holds is quiet and gets its paragraphs, a page that moved in between says so and carries no text', async () => {
+  const { said, w } = await cardDays([PAGE(1), PAGE(1, 'edited')], {}); assert.strictEqual(said.length, 1); assert.ok(w.state().paras);
+  const hash = (await rawKey('Updated: 1')).key;
+  for (const [key, quiet] of [[hash, true], ['Updated: 1', true], [(await rawKey('Updated: 0')).key, false]]) {
+    const o = cardWorld(() => ({ body: PAGE(1) }), {}, fakeKv({ state: JSON.stringify({ v: 1, sources: { tm: { key } } }) })); await o.days(0, 2);
+    assert.strictEqual(o.sent.length, quiet ? 0 : 1, key); assert.ok(o.state().paras.length);
+    if (!quiet) assert.ok(o.sent[0].text.includes('which ones are new cannot be told') && !o.sent[0].text.includes('\n| '), o.sent[0].text);
+  }
+});
+
+test('a card row that keeps headings alone gives away a new heading and no other word, in the mail and in the store alike', async () => {
+  const md = (...hs) => '# Log\n\n' + hs.map((h) => `## ${h}\n\nsecret words about ${h}\n\n\`\`\`sh\n# a comment in code, ${h}\n\`\`\`\n`).join('\n');
+  const html = (...hs) => '<h1>News</h1>' + hs.map((h) => `<h3><a href="/n/${h}">${h}</a></h3><p>secret words about ${h}</p>`).join('');
+  for (const [make, o] of [[md, { keyPattern: undefined }], [html, { kind: 'headings', keyPattern: undefined }], [html, { keyPattern: '(?<=href="/n/)[^"]+' }]]) {
+    const { said, w } = await cardDays([make('One'), make('Two', 'One')], { ...o, card: 'BB-963', keep: 'headings' });
+    assert.strictEqual(said.length, 1); assert.match(said[0], /the page changed(, it now says "Two")?: 1 new heading\n/); assert.ok(said[0].includes(`New headings of Terms (${CARD_U}):\n| # Two\n`), said[0]);
+    assert.ok(!JSON.stringify(w.kv.store).includes('secret') && !JSON.stringify(w.sent).includes('secret') && !said[0].includes('comment in code'));
+  }
+  // a heading in a script, a comment or a longer code block is none, and a page named by a line that is no heading is not named by it
+  for (const [a, b] of [['<script>t="<h2>Old</h2>"</script>', '<script>t="<h2>New</h2>"</script>'], ['<!-- <h2>Old</h2> -->', '<!-- <h2>New</h2> -->']]) assert.strictEqual((await cardDays([a, b].map((s) => html('One') + s), { kind: 'headings', keyPattern: undefined, card: 'BB-963', keep: 'headings' })).said.length, 0, a);
+  for (const row of [{ kind: 'headings', keyPattern: undefined, card: 'BB-963', keep: 'headings' }, {}]) assert.strictEqual((await cardDays(['Old', 'New'].map((s) => html('One') + `<p>Updated: 1</p><!--><h2>${s}</h2>`), row)).said.length, 1, 'an empty comment ends at its own mark');
+  const fenced = (s) => '# Log\n\n````md\n```\n# ' + s + '\n```\n~~~\n# ' + s + '\n````js\n# ' + s + '\n````\n\n## One\n'; const inCode = await cardDays([fenced('secret'), fenced('secret too')], { keyPattern: undefined, keep: 'headings' });
+  assert.ok(inCode.said[0].includes('no new heading') && !inCode.said[0].includes('secret'), inCode.said[0]);
+  const custom = (s) => '<h2>One</h2><style-box><script-widget>' + s; assert.match((await cardDays([custom(''), custom('<h2>Two</h2>')], { kind: 'headings', keyPattern: undefined, keep: 'headings' })).said[0], /\n\| # Two\n/, 'a custom element whose name starts as a script does hides nothing');
+  // what an attribute's quoted value says opens nothing, and a script with attributes of its own is still passed over
+  for (const s of ['<a title="<script>">', "<a title = '<style>'>", '<a data-x="<!--">']) { const page = (more) => '<h2>One</h2>' + s + more; assert.match((await cardDays([page(''), page('<h2>Two</h2>')], { kind: 'headings', keyPattern: undefined, keep: 'headings' })).said[0], /\n\| # Two\n/, s); }
+  const own = (s) => '<h2>One</h2><script type="module" src=\'a.js\'>t="<h2>' + s + '</h2>"</script>'; assert.strictEqual((await cardDays([own('Old'), own('New')], { kind: 'headings', keyPattern: undefined, card: 'BB-963', keep: 'headings' })).said.length, 0);
+  const first = cardWorld(() => ({ body: '## [2.0.0] secret words\n\nv9.9.9 secret\n' }), { keyPattern: undefined, keep: 'headings' }); await first.days(0, 1); assert.ok(first.sent[0].text.includes('Terms ([2.0.0] secret words)'), first.sent[0].text);
+  const bare = cardWorld(() => ({ body: '{"version":"9.9.9-secret"}' }), { keyPattern: undefined, keep: 'headings' }); await bare.days(0, 1); assert.ok(bare.sent[0].text.includes('Terms (seen)') && !JSON.stringify(bare.kv.store).includes('secret') && !JSON.stringify(bare.sent).includes('secret'), 'a line that is no heading names nothing');
+  const text = await cardDays([md('One'), md('One').replace('words', 'lines')], { keyPattern: undefined, keep: 'headings' });
+  assert.ok(text.said[0].includes('the page changed: no new heading') && !text.said[0].includes('secret') && !text.said[0].includes('\n| '), 'an edit under a heading that held still is said, never shown');
+  // a row with a keyPattern is one whose text moves on every render: its headings and release lines alone decide
+  const moving = await cardDays([md('One') + 'build a', md('One') + 'build b'], { keyPattern: '## One', keep: 'headings' }); assert.strictEqual(moving.said.length, 0);
+  const marked = await cardDays([md('One'), md('Two ' + CHANGE_LIST_MARK, 'One')], { keyPattern: undefined, keep: 'headings' }); assert.ok(marked.said[0].includes('\n| # Two (mark)\n') && marked.said[0].split(CHANGE_LIST_MARK).length === 2, 'a heading cannot write a change list');
+  // a page with no heading where headings are looked for is read as a challenge
+  const none = cardWorld(() => ({ body: '<p>wait</p>' }), { kind: 'headings', keyPattern: undefined, keep: 'headings' }); await none.days(0, 3); assert.strictEqual(none.asked.length, 1); assert.ok(none.state().held);
+  const unseen = cardWorld(() => ({ body: '<p>wait</p><script>t="<h2>Wait</h2>"</script>' }), { kind: 'headings', keyPattern: undefined, keep: 'headings' }); await unseen.days(0, 3); assert.strictEqual(unseen.asked.length, 1); assert.ok(unseen.state().held, 'a heading that stands in a script alone is none');
+});
+
+// ---- card BB-968: a feed or a list of incidents as a card row gives away the titles of its new entries and nothing else ----
+const LISTS = {
+  rss: (...es) => '<?xml version="1.0"?>\n<!-- made up -->\n<rss version="2.0"><channel><title>The feed</title><link>https://example.invalid/</link>' + es.map(([id, title, body]) => `<item><description><![CDATA[<p>${body}</p><title>secret title</title></description>]]></description><guid isPermaLink="false">${id}</guid><title>${title}</title><link>https://example.invalid/${id}</link><content:encoded>secret ${body}</content:encoded></item>`).join('\n') + '</channel></rss>',
+  atom: (...es) => '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>The feed</title><updated>2026-12-25</updated>' + es.map(([id, title, body]) => `<entry><id>${id}</id><link rel="alternate" href="https://example.invalid/${id}"/><content type="html">&lt;title&gt;secret&lt;/title&gt; ${body}</content><title type="html">${title}</title></entry>`).join('') + '</feed>',
+  incidents: (...es) => '{"page":{"id":"p","name":"secret page"},"incidents":[' + es.map(([id, title, body]) => JSON.stringify({ id, name: title, status: 'resolved', created_at: '2026-12-25T00:00:00Z', incident_updates: [{ id: 'u' + id, body: 'secret ' + body }], components: [{ id: 'c' + id, name: 'secret part' }] })).join(',') + ']}',
+};
+const LIST_ROW = (kind) => ({ kind, keyPattern: undefined, card: 'BB-968', keep: 'headings' });
+const A = ['aaaaaa1', 'Title one', 'secret words one']; const B = ['aaaaaa2', 'Title two', 'secret words two'];
+
+test('a card row of a feed or a list: a new entry gives its title and no word of its text, no link and no id, in the mail and in the store alike -- RED before BB-968', async () => {
+  for (const kind of Object.keys(LISTS)) {
+    const { said, w } = await cardDays([LISTS[kind](A), LISTS[kind](B, A)], LIST_ROW(kind));
+    assert.strictEqual(said.length, 1, kind); assert.ok(said[0].includes('Terms: the page changed: 1 new entry\n') || said[0].includes('Terms: 1 new entry\n'), said[0]);
+    assert.ok(said[0].includes(`New entries of Terms (${CARD_U}):\n| # Title two\n\n`), said[0]);
+    for (const word of ['secret', 'Title one', 'aaaaaa', 'The feed']) assert.ok(!(said[0] + JSON.stringify(w.kv.store)).includes(word), kind + ': ' + word);
+    assert.deepStrictEqual(Object.keys(w.state()).toSorted(), ['key', 'paras'], kind);
+  }
+});
+
+test('a card row of a feed or a list: a new entry with an old title is told, two of one title are two; an old entry whose text was edited, one that left and one that moved are quiet -- RED before BB-968', async () => {
+  for (const kind of Object.keys(LISTS)) {
+    const after = async (...es) => (await cardDays([LISTS[kind](A, B), LISTS[kind](...es)], LIST_ROW(kind))).said.map((t) => t.split('\n').filter((l) => l.startsWith('| ')).join(' '));
+    assert.deepStrictEqual(await after(['aaaaaa3', 'Title one', 'x'], A, B), ['| # Title one'], kind);
+    assert.deepStrictEqual(await after(['aaaaaa4', 'Down', 'x'], ['aaaaaa3', 'Down', 'x'], A, B), ['| # Down | # Down'], kind);
+    assert.deepStrictEqual(await after(['aaaaaa1', 'Title 1', 'x'], B), ['| # Title 1'], kind + ': an entry with a new title');
+    assert.deepStrictEqual(await after(A, B, ['aaaaaa3', 'Title three', 'x']), ['| # Title three'], kind + ': a new entry at the end of a list that was read whole');
+    for (const es of [[['aaaaaa1', 'Title one', 'edited'], B], [A], [B, A], []]) assert.deepStrictEqual(await after(...es), [], kind + JSON.stringify(es));
+  }
+});
+
+test('a card row of a feed or a list that answers with a web page is held as a challenge; a list with no entry is no challenge -- RED before BB-968', async () => {
+  for (const kind of Object.keys(LISTS)) {
+    for (const body of ['<!doctype html><html><head><title>Just a moment</title></head><body><h2>Wait</h2></body></html>', '<html><rss><item><title>x</title></item></rss></html>', '{"error":"no"}', '', '<?xml', LISTS[kind === 'incidents' ? 'rss' : 'incidents'](A)]) {
+      const w = cardWorld((day) => ({ body: day ? body : LISTS[kind](A) }), LIST_ROW(kind)); await w.days(0, 4);
+      assert.deepStrictEqual(w.asked.map((a) => a.day), [0, 1], kind + body); assert.match(w.sent.at(-1).text, /Terms - HTTP 200, a page where a feed or a list was expected: read as a challenge/);
+    }
+    const { said, w } = await cardDays([LISTS[kind](), LISTS[kind](A)], LIST_ROW(kind)); assert.ok(w.state().paras); assert.ok(said[0].includes('| # Title one'), kind);
+  }
+});
+
+test('a card row of a feed that is cut by its cap: an old entry that moves up into the reading is no news, a new one is, and a feed cut inside its first entry is trouble, not a hold', async () => {
+  const big = (n, size) => [n, 'Old ' + n, 'x'.repeat(size)]; const old = (first) => [big('aaaaa1', first), ...Array.from({ length: 9 }, (_, i) => big('bbbbb' + i, 9000))];
+  for (const kind of ['rss', 'atom']) {
+    const { said } = await cardDays([LISTS[kind](...old(30000)), LISTS[kind](...old(100)), LISTS[kind](B, ...old(30000)), LISTS[kind](...old(100))], LIST_ROW(kind));
+    assert.strictEqual(said.length, 1); assert.deepStrictEqual(said[0].split('\n').filter((l) => l.startsWith('| ')), ['| # Title two']); assert.match(said[0], /only its first 65536 bytes are read/);
+    const w = cardWorld(() => ({ body: LISTS[kind](big('aaaaa1', 90000)) }), LIST_ROW(kind)); await w.days(0, 2);
+    assert.strictEqual(w.asked.length, 2); assert.match(w.sent[0].text, /no entry found inside bodyCap 65536/);
+  }
+});
+
+test('a card row of a feed or a list: words of an entry that look like an entry are no entry, a title that changed behind its two hundredth letter is told, and an entry with no name at all is trouble -- RED before the cures of 2026-12-25', async () => {
+  const lines = (said) => said.map((t) => t.split('\n').filter((l) => l.startsWith('| ')).join(' '));
+  const fake = 'example </item></entry><item><guid>no</guid><title>secret title</title></item><entry><id>no</id><title>secret title</title></entry>';
+  for (const [kind, plain] of [['rss', '<description>words</description>'], ['atom', '<content>words</content>']]) for (const text of [`<![CDATA[${fake}]]>`, `<!-- ${fake} -->`]) {
+    const [name, id] = kind === 'rss' ? ['item', 'guid'] : ['entry', 'id']; const feed = (inner) => `<${kind === 'rss' ? 'rss' : 'feed'}><${name}>${inner}<${id}>1</${id}><title>Known</title></${name}></${kind === 'rss' ? 'rss' : 'feed'}>`;
+    assert.deepStrictEqual((await cardDays([feed(plain), feed(plain.replace('words', () => text))], LIST_ROW(kind))).said, [], kind + text);
+  }
+  const long = 'x'.repeat(200);
+  for (const kind of Object.keys(LISTS)) assert.deepStrictEqual(lines((await cardDays([LISTS[kind](['aaaaaa1', long + ' one', 'w']), LISTS[kind](['aaaaaa1', long + ' two', 'w'])], LIST_ROW(kind))).said), ['| # ' + long], kind);
+  const w = cardWorld((day) => ({ body: day ? '<rss><item><description>secret words</description></item></rss>' : LISTS.rss(A) }), LIST_ROW('rss')); await w.days(0, 2);
+  assert.match(w.sent.at(-1).text, /Terms - an entry with neither an id nor a title/); assert.ok(!w.sent.at(-1).text.includes('secret'));
+  const bare = await cardDays([LISTS.rss(A), '<rss><item><guid>7</guid><description>secret</description></item></rss>'], LIST_ROW('rss')); assert.deepStrictEqual(lines(bare.said), ['| # (an entry without a title)']);
+});
+
+test('a card row of a feed that was cut at its last read and is whole now: the old entries that come into sight are no news, a new one is, and the mark of the cut then goes -- RED before the cures of 2026-12-25', async () => {
+  const feed = (size, ...first) => LISTS.rss(...first, ...['1', '2', '3'].map((n) => ['old' + n, 'Old ' + n, 'x'.repeat(size)]));
+  const { said, w } = await cardDays([feed(20000), feed(10), feed(10, B), feed(20000, B)], LIST_ROW('rss'));
+  assert.deepStrictEqual(said.map((t) => t.split('\n').filter((l) => l.startsWith('| ')).join(' ')), ['| # Title two']); assert.strictEqual(w.state().part, true);
+  const { said: both, w: whole } = await cardDays([feed(20000), feed(10, B)], LIST_ROW('rss')); assert.strictEqual(both.length, 1); assert.ok(both[0].includes('\n| # Title two\n') && !both[0].includes('| # Old')); assert.ok(!('part' in whole.state()));
+});
+
+test('the first read of a row that was a plain feed: the newest entry it knew is quiet, another says that the page changed and names the newest title alone', async () => {
+  const spaced = '{"incidents": [{"id": "aaaaaa1", "name": "Title one"}]}'; // the plain reader names no incident in it, so the older key answers nothing
+  for (const [key, quiet, kind = 'rss', body = LISTS.rss(A)] of [['aaaaaa1', true], ['aaaaaa0', false], ['aaaaaa1', false, 'incidents', spaced]]) {
+    const w = cardWorld(() => ({ body }), LIST_ROW(kind), fakeKv({ state: JSON.stringify({ v: 1, sources: { tm: { key, title: 'T', link: 'https://example.invalid/x', etag: 'e' } } }) })); await w.days(0, 2);
+    assert.strictEqual(w.sent.length, quiet ? 0 : 1, key); assert.deepStrictEqual(Object.keys(w.state()).toSorted(), ['key', 'paras']);
+    if (!quiet) assert.ok(w.sent[0].text.includes('which ones are new cannot be told') && !/secret|aaaaaa|\n\| /.test(w.sent[0].text) && w.sent[0].text.includes('"to":"Title one"'), w.sent[0].text);
+  }
+});
+
+test('listEntries reads what stands directly in an entry, and a body made to be slow is read in one pass', () => {
+  assert.deepStrictEqual(listEntries('rss', '<rss><item><media:title>no</media:title><category/><title>a &lt;b&gt; <![CDATA[</title> & c]]></title><link>https://example.invalid/1</link></item></rss>'), [{ id: 'https://example.invalid/1', title: 'a <b> & c' }]);
+  assert.deepStrictEqual(listEntries('atom', '<feed><entry><id>1</id><content>words</content></entry></feed>'), [{ id: '1', title: '' }]);
+  assert.deepStrictEqual(listEntries('incidents', '{"incidents":[{"id":"1","name":"p99 < 5 ms \\"x\\""},{"id":"2","na'), [{ id: '1', title: 'p99 < 5 ms "x"' }]);
+  assert.deepStrictEqual(listEntries('rss', '<rss><item a="x > y"><link title="a > b" href=\'c > d\'/><title data-x=">"><![CDATA[Raw <b>B</b>, 5 < 6]]></title><guid>1</guid></item></rss>'), [{ id: '1', title: 'Raw B, 5 < 6' }], 'a > in a quoted value ends no tag, and a title in CDATA loses its mark-up');
+  // no tag is left behind, also not one that stands there only once another is taken out; and no word is lost to one that never ends -- RED before 2026-12-25q
+  for (const [text, said] of [['A <<b>script>B', 'A B'], ['A <<i></i>/script>B', 'A B'], ['A <!-- no --> B', 'A B'], ['A <b B', 'A b B'], ['1 < 2 <b>3</b> > 2', '1 < 2 3 > 2'], ['a <', 'a <'], ['a <<b B', 'a b B']]) assert.deepStrictEqual(listEntries('rss', `<rss><item><title><![CDATA[${text}]]></title><guid>1</guid></item></rss>`), [{ id: '1', title: said }], text);
+  assert.deepStrictEqual(listEntries('rss', '<!-- a > b --><rss><item><guid>1</guid><title>first</title><title>second</title></item></rss>'), [{ id: '1', title: 'first' }]);
+  assert.deepStrictEqual(listEntries('incidents', '{"incidents":[{"id":"1","components":[{"id":"no","name":"no"}],"name":"yes"}]}'), [{ id: '1', title: 'yes' }]);
+  // a name runs to its first space, slash or >: one with a point or a letter beyond ASCII hides what stands in it, and a processing instruction is no child
+  assert.deepStrictEqual(listEntries('rss', '<rss><item><?a b?><a.b><title>no</title></a.b><té><title>no</title></té><guid>1</guid><title>yes</title></item></rss>'), [{ id: '1', title: 'yes' }]);
+  const n = 40000;
+  for (const [kind, body] of [['rss', '<rss><item>' + '<a>'.repeat(n) + '</item></rss>'], ['rss', '<rss><item>' + '<a></a>'.repeat(n) + '</item></rss>'], ['rss', '<rss>' + '<item>'.repeat(n)], ['rss', '<rss>' + '<item '.repeat(n)], ['rss', '<rss><item>' + '<a "'.repeat(n) + '</item></rss>'], ['rss', '<rss><item><' + 'a'.repeat(n) + '</item></rss>'], ['rss', '<rss><item>' + '<a '.repeat(n) + '</item></rss>'], ['rss', '<rss>' + '<item></item>'.repeat(n)], ['rss', '<rss>' + '<!--'.repeat(n)], ['rss', '<rss>' + '<![CDATA['.repeat(n)], ['rss', '<rss><item><title>' + '<![CDATA[]]>'.repeat(n) + '</title></item></rss>'], ['rss', '<?a?>'.repeat(n)], ['incidents', '{"incidents":[' + '{"id":"1",'.repeat(n)]]) {
+    const cpu = process.cpuUsage(); listEntries(kind, body); const { user } = process.cpuUsage(cpu); assert.ok(user < 2e6, `${body.slice(0, 30)}: ${user} us of CPU`);
+  }
+});
+
+test('two paragraphs of a page are not taken for one: three hundred thousand near-equal ones each have a hash of their own', async () => {
+  const lines = Array.from({ length: 300000 }, (_, i) => `Section ${i}. The parties agree.`);
+  const r = await fetchSource({ id: 'a', url: CARD_U, kind: 'raw', keyPattern: 'Section', card: 'BB-915', bodyCap: 2e7 }, undefined, async () => new Response(lines.join('\n')));
+  assert.strictEqual(new Set(r.paras).size, 300001);
+  // three pairs of words that one of the two lanes takes for the same (32-bit FNV-1a)
+  for (const [x, y] of [['costarring', 'liquid'], ['declinate', 'macallums'], ['altarage', 'zinke']]) { const { said } = await cardDays([`<p>Updated: 1</p><p>${x}</p>`, `<p>Updated: 1</p><p>${y}</p>`]); assert.ok(said[0]?.includes('\n| ' + y + '\n'), x); }
+});
+
+// ---- card BB-947: a row of GitHub's REST API ----
+const GH = 'https://api.github.com/repos/o/r/releases?per_page=10';
+const ghRow = (o = {}) => ({ id: 'gh', name: 'Gh', url: GH, kind: 'github', everyHours: 1, ...o });
+test('a github row is named by the newest entry its filter keeps: by the publication day for a release, by the list\'s order for a tag and a commit', async () => {
+  const { githubEntries } = await import('./watcher.mjs');
+  const pick = async (o, body) => { const r = await keyFor(ghRow(o), body); return r && [r.key, r.title, r.link]; };
+  assert.deepStrictEqual(await pick({}, JSON.stringify([ghRelease('v1', { at: '2026-10-01T00:00:00Z' }), ghRelease('v2', { name: 'Two  \n words', at: '2026-10-02T00:00:00Z' })])), ['v2', 'Two words', 'https://github.com/o/r/releases/tag/v2']);
+  assert.deepStrictEqual(await pick({ ignoreTitle: '^v2' }, ghList('v2', 'v1')), ['v1', 'v1', 'https://github.com/o/r/releases/tag/v1']);
+  assert.deepStrictEqual(await pick({}, JSON.stringify([ghRelease('v1', { name: null })])), ['v1', 'v1', 'https://github.com/o/r/releases/tag/v1'], 'a release with no name goes by its tag');
+  assert.deepStrictEqual(await pick({ url: 'https://api.github.com/repos/o/r/releases/latest' }, JSON.stringify(ghRelease('v3'))), ['v3', 'v3', 'https://github.com/o/r/releases/tag/v3'], 'the one object of releases/latest');
+  assert.deepStrictEqual(await pick({ url: 'https://api.github.com/repos/o/r/tags' }, ghTags('2026g', '2026f')), ['2026g', '2026g', 'https://github.com/o/r/releases/tag/2026g']);
+  assert.deepStrictEqual(await pick({ url: 'https://api.github.com/repos/o/r/commits?sha=main&per_page=1' }, JSON.stringify([{ sha: 'abc', commit: { author: { name: 'n' }, message: 'Subject\n\nbody' }, html_url: 'https://github.com/o/r/commit/abc', author: { html_url: 'https://github.com/n' } }], null, 2)), ['abc', 'Subject', 'https://github.com/o/r/commit/abc']);
+  assert.strictEqual((await pick({}, ghList('cli/@scope/pkg@4.1.0')))[2], 'https://github.com/o/r/releases/tag/cli/%40scope/pkg%404.1.0', 'the address GitHub gives: each part escaped, the slashes kept');
+  // notes that look like structure are a string
+  const trap = '"}],[{"tag_name":"v9","name":"v9","published_at":"2027-01-01"}] \\" {{{';
+  assert.deepStrictEqual(githubEntries(GH, JSON.stringify([ghRelease('v1', { notes: trap }), ghRelease('v0', { notes: trap })])).map((e) => e.key), ['v1', 'v0']);
+  for (const body of ['', '[]', '{"message":"Not Found"}', '<html>no</html>', '[null, 3, "x"]', '}]}]']) assert.strictEqual(await keyFor(ghRow(), body), null, body);
+});
+
+test('a github row reads an entry whose end the cap cut away, and never says quiet of entries it did not reach', async () => {
+  const read = (o, body) => fetchSource(ghRow(o), { key: 'old', title: 'v0' }, fakeFetch({ [GH]: { body } }), { value: KEY });
+  const long = (...tags) => JSON.stringify(tags.map((t, i) => ghRelease(t, { at: `2026-10-${30 - i}T00:00:00Z`, notes: 'x "y" {'.repeat(12000) })));
+  assert.deepStrictEqual([(await read({}, long('v2', 'v1'))).to, (await read({ ignoreTitle: 'nightly' }, ghList('nightly'))).status], ['v2', 'same']);
+  assert.strictEqual((await read({ ignoreTitle: 'nightly' }, long('nightly', 'v1'))).error, `no entry found inside bodyCap ${BODY_CAP} (the body was cut there)`);
+  assert.strictEqual((await read({ ignoreTitle: 'nightly', bodyCap: 196608 }, long('nightly', 'v1'))).to, 'v1');
+  assert.strictEqual((await read({}, '[]')).error, 'no entry found');
+});
+
+test('a github row asks api.github.com alone, once, with the key in one header, a generic name and no redirect followed; no other row carries the key', async () => {
+  const asked = []; const config = { instance: 'kolwen', maxPerRun: 24, sources: [ghRow(), { id: 'pl', name: 'Plain', url: 'https://example.invalid/p', kind: 'raw', everyHours: 1 }, cardRow()] };
+  const fetchFn = async (url, init) => { asked.push([url, init]); return new Response(url === GH ? ghList('v1') : PAGE(1), { headers: { etag: '"e"' } }); };
+  const kv = fakeKv(); for (const n of [0, 1]) await runOnce({ config, kv, fetchFn, send: async () => {}, now: D0 + n * HOURS, to: 't', from: 'f', githubKey: KEY });
+  const gh = asked.filter(([u]) => u === GH); assert.strictEqual(gh.length, 2);
+  assert.deepStrictEqual([gh[0][1].headers, gh[0][1].redirect], [{ 'user-agent': 'change-watcher', accept: 'application/vnd.github+json', authorization: 'Bearer ' + KEY }, 'manual']); assert.strictEqual(gh[1][1].headers['if-none-match'], '"e"');
+  for (const [u, init] of asked) if (u !== GH) assert.ok(!JSON.stringify(init.headers).includes(KEY), u);
+  assert.strictEqual((await fetchSource(ghRow(), undefined, async () => new Response(null, { status: 301, headers: { location: 'https://github.com/x' } }), { value: KEY })).error, 'HTTP 301');
+});
+
+test('the value of the GitHub key stands in nothing the Worker writes, mails or logs: not when GitHub refuses it, not when an error quotes it; the name of the key does', async () => {
+  const ways = [[async () => new Response('Bad credentials ' + KEY, { status: 401 }), /HTTP 401: GitHub refused the key GITHUB_PUBLIC_READ_TOKEN/], [async () => new Response(KEY, { status: 403 }), /HTTP 403: GitHub refused the key GITHUB_PUBLIC_READ_TOKEN, or its requests/],
+    [async (u, i) => { throw new TypeError('invalid header value: ' + i.headers.authorization); }, /invalid header value: Bearer GITHUB_PUBLIC_READ_TOKEN/], [async () => new Response(ghList('v1')), null]];
+  for (const [answer, says] of ways) {
+    const kv = fakeKv(); const mails = []; const lines = []; const beside = { id: 'pl', name: 'Plain', url: 'https://example.invalid/p', kind: 'raw', everyHours: 1 };
+    for (let n = 0; n < 4; n++) lines.push(await runOnce({ config: { instance: 'kolwen', maxPerRun: 24, sources: [ghRow(), beside] }, kv, fetchFn: async (u, i) => (u === GH ? answer(u, i) : new Response('# p' + n)), send: async (m) => { mails.push(m); }, now: D0 + n * HOURS, to: 't', from: 'f', githubKey: KEY }));
+    const all = JSON.stringify([kv.store, mails, lines]); assert.ok(!all.includes(KEY) && !all.includes(KEY.slice(0, 12)), 'the value is written nowhere');
+    if (says) { assert.match(all, says); assert.strictEqual(lines[3].errors, 1); } assert.strictEqual(lines[1].changed, 1, 'the other row runs');
+  }
+});
+
+test('the GitHub key goes to a list of the REST API and to no other address, whoever calls the reader', async () => {
+  for (const url of ['https://example.invalid/repos/o/r/releases', GH.replace('api.github.com', 'api.github.com.example.invalid'), GH.replace('https:', 'http:'), 'https://github.com/o/r/releases.atom']) {
+    const asked = []; const r = await fetchSource(ghRow({ url }), undefined, async (u) => { asked.push(u); return new Response('[]'); }, { value: KEY });
+    assert.deepStrictEqual([asked, r.status, r.error], [[], 'error', "no list of GitHub's REST API: not asked"], url);
+  }
+});
+
+test('with no key, or with what is no key, the github rows alone are refused, by name and with no request made; the other rows run', async () => {
+  for (const githubKey of [undefined, '', 'short', 'two words of a value', 'line' + '\n' + 'break-in-it']) {
+    const asked = []; const kv = fakeKv(); const mails = []; const config = { instance: 'kolwen', maxPerRun: 24, sources: [ghRow(), { id: 'pl', name: 'Plain', url: 'https://example.invalid/p', kind: 'raw', everyHours: 1 }] };
+    let last; for (let n = 0; n < 3; n++) last = await runOnce({ config, kv, fetchFn: async (u) => { asked.push(u); return new Response('# p'); }, send: async (m) => { mails.push(m.text); }, now: D0 + n * HOURS, to: 't', from: 'f', githubKey });
+    assert.deepStrictEqual([asked.length, asked.includes(GH), last.errors, last.checked], [3, false, 1, 2]); assert.ok(mails.at(-1).includes('GITHUB_PUBLIC_READ_TOKEN is not set, or is no key: not asked for 3 runs in a row')); if (githubKey) assert.ok(!JSON.stringify([kv.store, mails]).includes(githubKey));
+  }
+});
+
+test('a row that was a feed of github.com is quiet on its first read of the API while its newest entry is the one last seen, and reports a newer one once', async () => {
+  const feed = { key: 'tag:github.com,2008:Repository/1/v1', title: 'v1', link: 'https://github.com/o/r/releases/tag/v1', etag: '"old"', seen: ['x'] }; const kv = fakeKv({ state: JSON.stringify({ v: 1, sources: { gh: feed } }) }); const sent = [];
+  const run = (n, ...tags) => runOnce({ config: { instance: 'kolwen', maxPerRun: 24, sources: [ghRow()] }, kv, fetchFn: async () => new Response(ghList(...tags)), send: async (m) => { sent.push(m.text); }, now: D0 + n * HOURS, to: 't', from: 'f', githubKey: KEY });
+  await run(0, 'v1', 'v0'); assert.strictEqual(sent.length, 0); await run(1, 'v2', 'v1'); await run(2, 'v2', 'v1'); await run(3, 'v1'); await run(4, 'v2', 'v1');
+  assert.strictEqual(sent.length, 1); assert.match(sent[0], /Gh: v1 -> v2\n {4}https:\/\/github\.com\/o\/r\/releases\/tag\/v2/);
+});
+
+test('validateConfig: a github row is a releases, tags or commits list of api.github.com; keep is a card row\'s and is headings', () => {
+  const bad = (s) => validateConfig({ instance: 'kolwen', maxPerRun: 5, sources: [s] });
+  for (const url of [GH, 'https://api.github.com/repos/o/r.x/tags', 'https://api.github.com/repos/o/r/releases/latest', 'https://api.github.com/repos/o/r/commits?sha=main&per_page=1']) assert.strictEqual(bad(ghRow({ url })), null, url);
+  for (const url of ['https://github.com/o/r/releases.atom', 'https://api.github.com/user', 'https://api.github.com.example.invalid/repos/o/r/tags', 'https://api.github.com/repos/o/r/releases/../../../user', 'https://example.invalid/?https://api.github.com/repos/o/r/tags']) assert.match(bad(ghRow({ url })), /a github row is/, url);
+  assert.strictEqual(bad(cardRow({ keep: 'headings' })), null); assert.match(bad(cardRow({ keep: 'text' })), /keep belongs/); assert.match(bad(ghRow({ keep: 'headings' })), /keep belongs/);
+});
+
+test('validateConfig: a week is the longest clock, and a card row is a page, a feed or a list of incidents of the cron, asked at most daily, whose `cleared` is a day', () => {
+  const bad = (o) => validateConfig({ instance: 'kolwen', maxPerRun: 5, sources: [cardRow(o)] });
+  for (const o of [{}, { everyHours: 168 }, { cleared: '2026-12-28' }]) assert.strictEqual(bad(o), null);
+  assert.match(bad({ everyHours: 169 }), /1-168/); assert.match(bad({ everyHours: 23 }), /at most once a day/); assert.match(bad({ everyHours: undefined }), /at most once a day/);
+  assert.match(bad({ card: 'yes' }), /BB-<number>/); assert.match(bad({ kind: 'github', keyPattern: undefined }), /never a github row/); assert.match(bad({ ignoreTitle: 'x' }), /no ignoreTitle/);
+  for (const kind of ['atom', 'rss', 'incidents']) { assert.match(bad({ kind, keyPattern: undefined }), /titles alone/, kind); assert.strictEqual(bad({ kind, keyPattern: undefined, keep: 'headings' }), null, kind); }
+  assert.strictEqual(bad({ kind: 'headings', keyPattern: undefined }), null); assert.match(bad({ tier: 'cold' }), /cron alone/);
+  assert.match(bad({ cleared: 'today' }), /cleared/); assert.match(bad({ card: undefined, cleared: '2026-12-28' }), /cleared/);
 });
 
 // UMB2-014 added GitHub's six label feeds; UMB4-230 cut them (the owner's rule, ANTENNA.md section 5): each answered 301 to the unfiltered feed at blog.github.com/changelog/feed/ on 2026-12-06, and the big row's own URL answers the same 301 (a body byte for byte the one `github-changelog` reads, 10 entries over 26.8 hours, the busiest 2-hour burst 3), so seven rows read one body.
@@ -528,7 +1139,7 @@ test('kolwen.mjs: the beat\'s rows and the two status watches stand after the al
   const tail = c.sources.slice(at, at + 2);
   assert.deepStrictEqual(tail.map((s) => [s.id, s.kind, s.url]), [
     ['cloudflare-status', 'incidents', 'https://www.cloudflarestatus.com/api/v2/incidents.json'],
-    ['groq-status', 'raw', 'https://groqstatus.com/api/v2/incidents.json'],
+    ['groq-status', 'incidents', 'https://groqstatus.com/api/v2/incidents.json'],
   ]);
   assert.strictEqual(tail[0].everyHours, 1, 'the platform the zone runs on is read every hour');
   assert.ok(!c.sources.some((s) => /history\.atom$/.test(s.url) && /cloudflarestatus/.test(s.url)), 'not history.atom: its newest entries are scheduled maintenance dated in the future');
@@ -675,7 +1286,7 @@ test('kolwen.mjs, BB-112 / Issues 41-42: the status row reads the incident histo
   assert.ok(i > 0, 'the status row is in the list');
   assert.deepStrictEqual([c.sources[i].kind, c.sources[i].url, c.sources[i].everyHours], ['incidents', 'https://www.cloudflarestatus.com/api/v2/incidents.json', 1]);
   assert.strictEqual(c.sources[i + 1].id, 'groq-status');
-  assert.strictEqual(c.sources[i + 1].kind, 'raw', 'Groq lists its history newest first and was never blind to a closed incident: left as it was');
+  assert.deepStrictEqual([c.sources[i + 1].kind, c.sources[i + 1].card], ['incidents', 'BB-968'], 'a card row gives away titles alone, so it is read as a list of incidents and not as a raw body');
   assert.deepStrictEqual(idsOf(c).slice(i + 2, i + 14), [
     'cloudflare-one-client', 'cloudflare-wrangler', 'cloudflare-mcp-servers', 'cloudflare-agents-sdk', 'cloudflare-sandbox-sdk',
     'cloudflare-doc-workers-limits', 'cloudflare-doc-workers-pricing', 'cloudflare-doc-kv-limits', 'cloudflare-doc-kv-pricing',
@@ -683,7 +1294,7 @@ test('kolwen.mjs, BB-112 / Issues 41-42: the status row reads the incident histo
   ]);
   const byId = Object.fromEntries(c.sources.map((s) => [s.id, s]));
   assert.strictEqual(byId['cloudflare-one-client'].url, 'https://developers.cloudflare.com/changelog/rss/cloudflare-one-client.xml');
-  for (const id of ['cloudflare-wrangler', 'cloudflare-mcp-servers', 'cloudflare-agents-sdk', 'cloudflare-sandbox-sdk']) assert.match(byId[id].url, /^https:\/\/github\.com\/cloudflare\/[a-z-]+\/releases\.atom$/, id);
+  for (const id of ['cloudflare-wrangler', 'cloudflare-mcp-servers', 'cloudflare-agents-sdk', 'cloudflare-sandbox-sdk']) assert.match(byId[id].url, /^https:\/\/api\.github\.com\/repos\/cloudflare\/[a-z-]+\/releases\?per_page=10$/, id);
   const docs = c.sources.filter((s) => s.id.startsWith('cloudflare-doc-'));
   assert.strictEqual(docs.length, 7);
   for (const s of docs) { assert.match(s.url, /^https:\/\/developers\.cloudflare\.com\/[a-z0-9\/-]+\/index\.md$/, s.id); assert.strictEqual(s.kind, 'raw'); assert.strictEqual(s.everyHours, 24); }
@@ -697,16 +1308,16 @@ test('kolwen.mjs, UMB3-155: the Article 50 interop beat closes the list (the Com
   const want = ['eu-code-ai-generated-content', 'c2pa-specification', 'c2pa-rs', 'synthid-text'];
   assert.deepStrictEqual(ids.slice(ids.indexOf(want[0]), ids.indexOf(want[0]) + want.length), want, 'the four rows stand together, in this order');
   const byId = Object.fromEntries(c.sources.map((s) => [s.id, s]));
-  assert.deepStrictEqual(want.map((id) => [byId[id].kind, byId[id].everyHours]), [['raw', 24], ['atom', 24], ['atom', 24], ['atom', 24]]);
+  assert.deepStrictEqual(want.map((id) => [byId[id].kind, byId[id].everyHours]), [['raw', 24], ['github', 24], ['github', 24], ['github', 24]]);
   assert.strictEqual(byId['eu-code-ai-generated-content'].url, 'https://digital-strategy.ec.europa.eu/en/policies/code-practice-ai-generated-content');
-  for (const id of want.slice(1)) assert.ok(byId[id].url.startsWith('https://github.com/') && byId[id].url.endsWith('/releases.atom'), id);
+  for (const id of want.slice(1)) assert.match(byId[id].url, /^https:\/\/api\.github\.com\/repos\/[^/]+\/[^/]+\/releases\?per_page=10$/, id);
   const pick = (id, ...titles) => parseFeed(atom(...titles), { ignoreTitle: byId[id].ignoreTitle })?.title;
   assert.strictEqual(pick('c2pa-rs', 'c2pa-c-ffi-v0.92.0', 'c2pa-v0.91.7'), 'c2pa-v0.91.7', 'a sibling crate is quiet');
   const v = (id, x) => (id === 'c2pa-rs' ? 'c2pa-v0.9' : 'v') + x;
   for (const id of want.slice(1)) {
-    const prev = (await keyFor(byId[id], atom(v(id, '1'), v(id, '0')))).key;
-    assert.strictEqual((await keyFor(byId[id], atom(v(id, '1'), v(id, '0')))).key, prev, id + ': the same feed reads the same key');
-    assert.notStrictEqual((await keyFor(byId[id], atom(v(id, '2'), v(id, '1')))).key, prev, id + ': a new version moves the key');
+    const prev = (await keyFor(byId[id], ghList(v(id, '1'), v(id, '0')))).key;
+    assert.strictEqual((await keyFor(byId[id], ghList(v(id, '1'), v(id, '0')))).key, prev, id + ': the same list reads the same key');
+    assert.notStrictEqual((await keyFor(byId[id], ghList(v(id, '2'), v(id, '1')))).key, prev, id + ': a new version moves the key');
   }
   const a = await keyFor(byId['eu-code-ai-generated-content'], '<h2>Timeline</h2><p>Last update 1 November 2026</p>');
   const b = await keyFor(byId['eu-code-ai-generated-content'], '<h2>Timeline</h2><p>Last update 2 February 2027</p>');
@@ -1062,8 +1673,8 @@ test('windsurf: a page whose body moves on every render but whose newest release
 test('the ledger\'s registry list (WHATSNEW-LEDGER.md line 770): Goose and OpenCode at their new repositories with the flapping tags ignored; Cline, OpenHands and Kilo Code ignore theirs -- RED before 16l', async () => {
   const c = await load('thecolliery.mjs');
   const by = Object.fromEntries(c.sources.map((s) => [s.id, s]));
-  assert.strictEqual(by.goose.url, 'https://github.com/aaif-goose/goose/releases.atom');
-  assert.strictEqual(by.opencode.url, 'https://github.com/anomalyco/opencode/releases.atom');
+  assert.strictEqual(by.goose.url, 'https://api.github.com/repos/aaif-goose/goose/releases?per_page=10');
+  assert.strictEqual(by.opencode.url, 'https://api.github.com/repos/anomalyco/opencode/releases?per_page=10');
   const pick = (id, ...titles) => parseFeed(atom(...titles), { ignoreTitle: by[id].ignoreTitle })?.title;
   assert.strictEqual(pick('goose', 'gdk-1.0', 'windows-installer-test', 'v1.55.0'), 'v1.55.0');
   assert.strictEqual(pick('opencode', 'vscode-v0.3.0', 'github-v1.2.0', 'v2.1.0'), 'v2.1.0');
@@ -1072,11 +1683,11 @@ test('the ledger\'s registry list (WHATSNEW-LEDGER.md line 770): Goose and OpenC
   assert.strictEqual(pick('kilo-code', 'kilo-v2-checkpoints-9', 'v7.8.15'), 'v7.8.15');
 });
 
-test('the eight readable sources of the nine of 2026-11-10 (Adobe refuses a bot and is dropped) are in the registries, each on one account, and the five cold ones are cold; a program the daily updater installs is cold, its changelog is read at a day -- 16l', async () => {
+test('the eight readable sources of the nine of 2026-11-10 (Adobe refuses a bot and is dropped) are in the registries, each on one account, and the cold ones are cold; a program the daily updater installs is cold, its changelog is read at a day -- 16l', async () => {
   const k = await load('kolwen.mjs'); const t = await load('thecolliery.mjs');
   const K = Object.fromEntries(k.sources.map((s) => [s.id, s])); const T = Object.fromEntries(t.sources.map((s) => [s.id, s]));
-  for (const id of ['claude-dev-blog', 'supabase-changelog']) assert.ok(K[id] && K[id].tier !== 'cold' && K[id].everyHours === 12, id);
-  for (const id of ['anthropic-engineering']) assert.strictEqual(K[id].tier, 'cold', id);
+  for (const [id, hours] of [['claude-dev-blog', 24], ['supabase-changelog', 12]]) assert.ok(K[id] && K[id].tier !== 'cold' && K[id].everyHours === hours, id);
+  assert.deepStrictEqual([K['anthropic-engineering'].card, K['anthropic-engineering'].tier], ['BB-963', undefined], 'the watcher alone reads a card row, so it left the cold read on 2026-12-25');
   for (const id of ['skillspector', 'git-for-windows', 'mcp-spec', 'nodejs-security', 'gitbook-changelog']) assert.strictEqual(T[id].tier, 'cold', id);
   for (const id of ['claude-code', 'codex', 'copilot-cli', 'mistral-vibe']) assert.strictEqual(T[id].tier, 'cold', id + ': the updater installs it');
   for (const id of ['antigravity', 'cursor']) assert.ok(T[id].tier !== 'cold' && T[id].everyHours >= 24, id + ': a changelog that says more than a version, at no shorter than a day');
@@ -1153,7 +1764,8 @@ test('thecolliery.mjs, the editor\'s survey of 2026-11-19: Claude Code\'s raw CH
 test('kolwen.mjs, 2026-11-23: the Google Cloud, Colab, Gemini pricing, OSI and fully open maker rows close the list, each read at its final address -- RED before 2026-11-23', async () => {
   const c = await load('kolwen.mjs');
   const want = ['gcp-compute-notes', 'gcp-run-notes', 'gcp-bigquery-notes', 'colab-blog', 'gemini-api-pricing', 'osi-news', 'hfapi-common-pile', 'hfapi-pleias', 'hfapi-huggingfacetb', 'hfapi-eleutherai', 'hfapi-marin', 'marin-releases'];
-  assert.deepStrictEqual(idsOf(c).slice(-want.length), want);
+  // UMB4-383: these rows closed the list until the provider legal pages were appended after them, so the test pins the slots they were appended at (64 on), which no later row moves
+  assert.deepStrictEqual(idsOf(c).slice(64, 64 + want.length), want);
   const byId = Object.fromEntries(c.sources.map((s) => [s.id, s]));
   for (const id of want) assert.ok([12, 24].includes(byId[id].everyHours), id);
   for (const id of ['gcp-compute-notes', 'gcp-run-notes', 'gcp-bigquery-notes']) assert.match(byId[id].url, /^https:\/\/docs\.cloud\.google\.com\/feeds\//, id + ' is read where cloud.google.com redirects');
@@ -1161,7 +1773,7 @@ test('kolwen.mjs, 2026-11-23: the Google Cloud, Colab, Gemini pricing, OSI and f
   // 23b (the LLM chief's c221): the changelog row of the beat redirected the same way (ai.google.dev .md.txt -> aistudio .md.txt -> aistudio .md); its slot and kind stay
   assert.deepStrictEqual([byId['gemini-api-changelog'].url, byId['gemini-api-changelog'].kind, idsOf(c).indexOf('gemini-api-changelog')], ['https://aistudio.google.com/docs/changelog.md', 'raw', 10], 'the changelog at the end of its two redirects, same kind and slot');
   assert.strictEqual(byId['hfapi-swiss-ai'] && byId['hfapi-allenai'] ? 1 : 0, 1, 'swiss-ai and allenai were already rows, not added twice');
-  assert.strictEqual(idsOf(c).indexOf('anthropic-engineering'), idsOf(c).length - want.length - 1, 'no earlier slot moved');
+  assert.strictEqual(idsOf(c).indexOf('anthropic-engineering'), 63, 'no earlier slot moved');
 });
 // 27e (CWK3-020 (a), main's ruling 2026-11-27; the row as the umbrella auditor's 27f return gives it): the detector for the SkillEvaluator mover. The feed holds
 // three kinds of entry today (read 2026-11-27): a release (`SkillEvaluator v1.2.1`), a `stable:` channel commit and a bare tag (`v1.1.0: feat...`). Only a
@@ -1170,7 +1782,7 @@ test('thecolliery.mjs: the SkillEvaluator release watcher reads the releases fee
   const c = await load('thecolliery.mjs');
   const s = c.sources.find((x) => x.id === 'skillevaluator');
   assert.ok(s, 'the skillevaluator row is in the registry');
-  assert.deepStrictEqual([s.name, s.url, s.kind, s.everyHours, s.tier], ['NVIDIA SkillEvaluator', 'https://github.com/NVIDIA/SkillEvaluator/releases.atom', 'atom', 24, undefined]);
+  assert.deepStrictEqual([s.name, s.url, s.kind, s.everyHours, s.tier], ['NVIDIA SkillEvaluator', 'https://api.github.com/repos/NVIDIA/SkillEvaluator/releases?per_page=10', 'github', 24, undefined]);
   // 29a: this pinned "last" while it was the newest row; the IANA tz row now follows it, so it pins the slot it was appended at, which no later row moves
   assert.strictEqual(idsOf(c).indexOf('skillevaluator'), 32, 'appended at the end of the list as it stood (the stagger rule)');
   assert.strictEqual(idsOf(c).indexOf('claude-code-changelog'), 31, 'no earlier slot moved');
@@ -1183,125 +1795,45 @@ test('thecolliery.mjs: the SkillEvaluator release watcher reads the releases fee
   assert.strictEqual(pick('skillevaluator v2.0.0'), 'skillevaluator v2.0.0', 'the pattern is read case-blind, as the watcher builds it');
 });
 // ---- 29a (queue row UMB4-120, the owner's BB-640 of 2026-11-28): the house watcher learns of a new IANA tz release the day it is published. A refund window at Kolwen ends at "the end of
-// the customer's 14th day" in the customer's own zone, so a rule change inside an open window moves its end. The source is the tags feed of the maintainer's repository, https://github.com/eggert/tz/tags.atom:
-// an Atom feed answered without sign-in, read by hand on 2026-11-28 (HTTP 200, application/atom+xml, ten entries, newest `2026f` updated 2026-10-28T06:16:49Z, every title a bare tag name of four digits
-// and a letter, `<content>` empty). The mail list tz-announce and data.iana.org's releases directory carry no feed of their own. TZ_SAMPLE below is that feed as read, cut to its first three entries.
-const TZ_SAMPLE = `<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/" xml:lang="en-US">
-  <id>tag:github.com,2008:https://github.com/eggert/tz/releases</id>
-  <link type="text/html" rel="alternate" href="https://github.com/eggert/tz/releases"/>
-  <link type="application/atom+xml" rel="self" href="https://github.com/eggert/tz/releases.atom"/>
-  <title>Tags from tz</title>
-  <updated>2026-10-28T06:16:49Z</updated>
-  <entry>
-    <id>tag:github.com,2008:Repository/5092588/2026f</id>
-    <updated>2026-10-28T06:16:49Z</updated>
-    <link rel="alternate" type="text/html" href="https://github.com/eggert/tz/releases/tag/2026f"/>
-    <title>2026f</title>
-    <content></content>
-    <author>
-      <name>eggert</name>
-    </author>
-  </entry>
-  <entry>
-    <id>tag:github.com,2008:Repository/5092588/2026e</id>
-    <updated>2026-09-30T00:14:38Z</updated>
-    <link rel="alternate" type="text/html" href="https://github.com/eggert/tz/releases/tag/2026e"/>
-    <title>2026e</title>
-    <content></content>
-    <author>
-      <name>eggert</name>
-    </author>
-  </entry>
-  <entry>
-    <id>tag:github.com,2008:Repository/5092588/2026d</id>
-    <updated>2026-09-11T22:21:07Z</updated>
-    <link rel="alternate" type="text/html" href="https://github.com/eggert/tz/releases/tag/2026d"/>
-    <title>2026d</title>
-    <content></content>
-    <author>
-      <name>eggert</name>
-    </author>
-  </entry>
-</feed>`;
-// a SYNTHETIC entry, not read from the feed: what a tag that is not a release would look like at the top, to show the ignore pattern
-const tzSampleWith = (title) => TZ_SAMPLE.replace('<entry>', `<entry><id>tag:github.com,2008:Repository/5092588/${title}</id><updated>2026-11-01T00:00:00Z</updated><link rel="alternate" href="https://github.com/eggert/tz/releases/tag/${title}"/><title>${title}</title></entry><entry>`);
+// the customer's 14th day" in the customer's own zone, so a rule change inside an open window moves its end. The source is the tags of the maintainer's repository (eggert/tz), read since
+// 2026-12-25 as a list of GitHub's REST API (that day: HTTP 200, ten entries, newest `2026f`, every name four digits and a letter). The mail list tz-announce and data.iana.org's releases directory carry
+// no feed of their own. The names below are that list's first three.
+const TZ_NAMES = ['2026f', '2026e', '2026d'];
 
-test('thecolliery.mjs: the IANA tz release watcher reads the maintainer\'s tags feed once a day, reports the newest release tag and stays quiet on a tag that is not a release -- RED before 29a', async () => {
+test('thecolliery.mjs: the IANA tz release watcher reads the maintainer\'s tags once a day, reports the newest release tag and stays quiet on a tag that is not a release -- RED before 29a', async () => {
   const c = await load('thecolliery.mjs');
   const s = c.sources.find((x) => x.id === 'iana-tz');
   assert.ok(s, 'the iana-tz row is in the registry');
-  assert.deepStrictEqual([s.name, s.url, s.kind, s.everyHours, s.tier], ['IANA tz database releases', 'https://github.com/eggert/tz/tags.atom', 'atom', 24, undefined]);
+  assert.deepStrictEqual([s.name, s.url, s.kind, s.everyHours, s.tier], ['IANA tz database releases', 'https://api.github.com/repos/eggert/tz/tags?per_page=10', 'github', 24, undefined]);
   assert.strictEqual(idsOf(c).indexOf('iana-tz'), 33, 'appended at the end of the list as it stood (the stagger rule); 29d put the ScubaGear row after it, so this pins its slot');
   assert.strictEqual(idsOf(c).indexOf('skillevaluator'), 32, 'no earlier slot moved');
-  const pick = (text) => parseFeed(text, { ignoreTitle: s.ignoreTitle });
-  const r = pick(TZ_SAMPLE);
-  assert.deepStrictEqual([r.title, r.link, r.updated], ['2026f', 'https://github.com/eggert/tz/releases/tag/2026f', '2026-10-28T06:16:49Z'], 'the newest release tag of the saved feed');
-  assert.strictEqual(pick(tzSampleWith('2026g-rc1')).title, '2026f', 'a tag that is not a release (a release candidate) is skipped, the release under it is the one reported');
-  assert.strictEqual(pick(tzSampleWith('2026g')).title, '2026g', 'a new release at the top is reported');
-  assert.strictEqual(pick(tzSampleWith('v1')).title, '2026f', 'a bare name is not a tz release');
-  assert.strictEqual(pick(tzSampleWith('2026fx')).title, '2026fx', 'a tag of two letters is a release (29d, the auditor\'s LOW 6.1: the project may name a release past z)');
-  assert.strictEqual(pick(tzSampleWith('2026fxy')).title, '2026f', 'the pattern is anchored at the end: a name of three letters is not a release');
-  assert.strictEqual(pick(tzSampleWith('x2026g')).title, '2026f', 'the pattern is anchored at the start');
-  const only = TZ_SAMPLE.replace(/<entry>[\s\S]*<\/entry>/, '<entry><id>tag:github.com,2008:Repository/5092588/none</id><updated>2026-11-01T00:00:00Z</updated><link rel="alternate" href="https://example.invalid/none"/><title>none</title></entry>');
-  assert.strictEqual(pick(only), null, 'a feed whose only entry is not a release reports nothing (parseFeed answers null)');
+  const pick = async (...names) => keyFor(s, ghTags(...names));
+  const r = await pick(...TZ_NAMES);
+  assert.deepStrictEqual([r.title, r.link], ['2026f', 'https://github.com/eggert/tz/releases/tag/2026f'], 'the newest release tag of the saved list');
+  const over = async (name) => (await pick(name, ...TZ_NAMES)).title;
+  assert.strictEqual(await over('2026g-rc1'), '2026f', 'a tag that is not a release (a release candidate) is skipped, the release under it is the one reported');
+  assert.strictEqual(await over('2026g'), '2026g', 'a new release at the top is reported');
+  assert.strictEqual(await over('v1'), '2026f', 'a bare name is not a tz release');
+  assert.strictEqual(await over('2026fx'), '2026fx', 'a tag of two letters is a release (29d, the auditor\'s LOW 6.1: the project may name a release past z)');
+  assert.strictEqual(await over('2026fxy'), '2026f', 'the pattern is anchored at the end: a name of three letters is not a release');
+  assert.strictEqual(await over('x2026g'), '2026f', 'the pattern is anchored at the start');
+  assert.strictEqual(await pick('none'), null, 'a list whose only tag is not a release reports nothing');
 });
 // ---- 29d (queue row UMB4-122 part (a), the owner 2026-11-28 "ตกลง ลงแถวคิวทั้งสองอย่างเลย"): the house watcher learns of a new ScubaGear release the week it is published, because the M365 checklist is a snapshot of one
-// baseline version (v2.0.0, 2026-10-22: the Defender baseline retired into the Security Suite baseline) and the tool does not announce itself. The source is the releases feed of CISA's repository,
-// https://github.com/cisagov/ScubaGear/releases.atom: an Atom feed answered without sign-in, read by hand on 2026-11-29 (HTTP 200, ten entries, newest v2.0.0 updated 2026-10-22T21:22:11Z, every title a bare tag
-// name). SCUBA_SAMPLE below is that feed as read, cut to its first three entries, release notes left out of <content>.
-const SCUBA_SAMPLE = `<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/" xml:lang="en-US">
-  <id>tag:github.com,2008:https://github.com/cisagov/ScubaGear/releases</id>
-  <link type="text/html" rel="alternate" href="https://github.com/cisagov/ScubaGear/releases"/>
-  <link type="application/atom+xml" rel="self" href="https://github.com/cisagov/ScubaGear/releases.atom"/>
-  <title>Release notes from ScubaGear</title>
-  <updated>2026-10-22T18:59:10Z</updated>
-  <entry>
-    <id>tag:github.com,2008:Repository/516451110/v2.0.0</id>
-    <updated>2026-10-22T21:22:11Z</updated>
-    <link rel="alternate" type="text/html" href="https://github.com/cisagov/ScubaGear/releases/tag/v2.0.0"/>
-    <title>v2.0.0</title>
-    <content></content>
-    <author>
-      <name>github-actions[bot]</name>
-    </author>
-  </entry>
-  <entry>
-    <id>tag:github.com,2008:Repository/516451110/v1.8.0</id>
-    <updated>2026-05-07T21:44:29Z</updated>
-    <link rel="alternate" type="text/html" href="https://github.com/cisagov/ScubaGear/releases/tag/v1.8.0"/>
-    <title>v1.8.0</title>
-    <content></content>
-    <author>
-      <name>github-actions[bot]</name>
-    </author>
-  </entry>
-  <entry>
-    <id>tag:github.com,2008:Repository/516451110/v1.7.1</id>
-    <updated>2026-02-20T21:11:36Z</updated>
-    <link rel="alternate" type="text/html" href="https://github.com/cisagov/ScubaGear/releases/tag/v1.7.1"/>
-    <title>v1.7.1</title>
-    <content></content>
-    <author>
-      <name>github-actions[bot]</name>
-    </author>
-  </entry>
-</feed>
-`;
+// baseline version (v2.0.0, 2026-10-22: the Defender baseline retired into the Security Suite baseline) and the tool does not announce itself. The source is the releases of CISA's repository
+// (cisagov/ScubaGear), read since 2026-12-25 as a list of GitHub's REST API (that day: HTTP 200, ten entries, newest v2.0.0, every title a bare tag name). The names below are that list's first three.
+const SCUBA_NAMES = ['v2.0.0', 'v1.8.0', 'v1.7.1'];
 
-test('thecolliery.mjs: the ScubaGear release watcher reads CISA\'s releases feed once a day and reports the newest release -- RED before 29d (UMB4-122 (a))', async () => {
+test('thecolliery.mjs: the ScubaGear release watcher reads CISA\'s releases once a day and reports the newest release -- RED before 29d (UMB4-122 (a))', async () => {
   const c = await load('thecolliery.mjs');
   const s = c.sources.find((x) => x.id === 'scubagear');
   assert.ok(s, 'the scubagear row is in the registry');
-  assert.deepStrictEqual([s.name, s.url, s.kind, s.everyHours, s.tier, s.ignoreTitle], ['CISA ScubaGear releases (the SCuBA Microsoft 365 baselines)', 'https://github.com/cisagov/ScubaGear/releases.atom', 'atom', 24, undefined, undefined]);
+  assert.deepStrictEqual([s.name, s.url, s.kind, s.everyHours, s.tier, s.ignoreTitle], ['CISA ScubaGear releases (the SCuBA Microsoft 365 baselines)', 'https://api.github.com/repos/cisagov/ScubaGear/releases?per_page=10', 'github', 24, undefined, undefined]);
   // UMB4-230: this pinned "last" while it was the newest row; the Claude changelog row now follows it, so it pins the slot it was appended at, which no later row moves
   assert.strictEqual(idsOf(c).indexOf('scubagear'), 34, 'appended at the end of the list as it stood (the stagger rule)');
   assert.strictEqual(idsOf(c).indexOf('iana-tz'), 33, 'no earlier slot moved');
-  const r = parseFeed(SCUBA_SAMPLE, {});
-  assert.deepStrictEqual([r.title, r.link, r.updated], ['v2.0.0', 'https://github.com/cisagov/ScubaGear/releases/tag/v2.0.0', '2026-10-22T21:22:11Z'], 'the newest release of the saved feed');
-  const newer = SCUBA_SAMPLE.replace('<entry>', '<entry><id>tag:github.com,2008:Repository/516451110/v2.1.0</id><updated>2026-12-01T00:00:00Z</updated><link rel="alternate" href="https://github.com/cisagov/ScubaGear/releases/tag/v2.1.0"/><title>v2.1.0</title></entry><entry>');
-  assert.strictEqual(parseFeed(newer, {}).title, 'v2.1.0', 'a new release at the top is what the watcher reports, so a change of key reaches the digest');
+  assert.strictEqual((await keyFor(s, ghList(...SCUBA_NAMES))).title, 'v2.0.0', 'the newest release of the saved list');
+  assert.strictEqual((await keyFor(s, ghList('v2.1.0', ...SCUBA_NAMES))).title, 'v2.1.0', 'a new release at the top is what the watcher reports, so a change of key reaches the digest');
 });
 
 // UMB4-230 (the owner 2026-12-06): Claude's product-wide changelog joins TheColliery's instance. The page is one HTML document of about 700 KB whose first entry link stands at about 78 KB (read 2026-12-06),
@@ -1312,7 +1844,7 @@ const bigPage = (padBytes, ...slugs) => '<html><head>' + 'x'.repeat(padBytes) + 
 test('thecolliery.mjs: the Claude changelog row is the LAST row, a raw page keyed on the newest entry\'s own slug, read past the 64 KB default; the earlier slots hold and the busiest hour grows by one at most, inside the budget -- RED before UMB4-230', async () => {
   const c = await load('thecolliery.mjs');
   const s = c.sources.at(-1);
-  assert.deepStrictEqual([s.id, s.url, s.kind, s.everyHours, s.keyPattern], ['claude-changelog', 'https://claude.com/changelog', 'raw', 6, CLAUDE_KEY]);
+  assert.deepStrictEqual([s.id, s.url, s.kind, s.everyHours, s.keyPattern], ['claude-changelog', 'https://claude.com/changelog', 'raw', 24, CLAUDE_KEY]);
   const { BODY_CAP_MAX } = await import('./watcher.mjs');
   assert.ok(BODY_CAP_MAX > BODY_CAP && s.bodyCap > BODY_CAP && s.bodyCap <= BODY_CAP_MAX, `bodyCap ${s.bodyCap} reaches past ${BODY_CAP} and stays under the ceiling ${BODY_CAP_MAX}`);
   assert.ok(s.bodyCap >= 131072, 'the cap is well past the first entry link, which stood at about 78 KB on 2026-12-06 (a page that grows its head keeps its margin)');
@@ -1392,34 +1924,27 @@ test('a raw row WITH a keyPattern keeps its recent keys: A, B, A reports B once 
   assert.strictEqual(sent.length, 3, 'B was seen two reports ago: still no news');
 });
 
-test('Windsurf\'s real row is covered by the same rule: a release line that becomes the newest again is not reported twice, a new one is -- RED before the 06s.5 ruling', async () => {
-  const c = await load('thecolliery.mjs');
-  const row = c.sources.find((s) => s.id === 'windsurf');
+test('Windsurf\'s real row: a new release line is reported once, a line that goes is quiet, and a body that moves on every render is no news', async () => {
+  const row = (await load('thecolliery.mjs')).sources.find((s) => s.id === 'windsurf');
   assert.ok(row && row.kind === 'raw' && row.keyPattern, 'Windsurf is a raw row with a keyPattern');
   const kv = fakeKv(); const { sent, send } = counted();
   const config = { instance: 'thecolliery', maxPerRun: 5, sources: [{ ...row, everyHours: 1 }] };
-  const page = (v) => `# Changelog\n\n**${v}**\n- a line\n\n**v1.0.0**\n- first\n`;
-  const run = (n, v) => runWith({ kv, routes: { [row.url]: { body: page(v) } }, send, now: DT0 + n * HOUR, config });
-  await run(0, 'v1.2.0');
-  await run(1, 'v1.3.0');
-  assert.strictEqual(sent.length, 2, 'hello, then v1.3.0');
-  await run(2, 'v1.2.0');
-  assert.strictEqual(sent.length, 2, 'v1.2.0 returning is not news');
-  await run(3, 'v1.4.0');
-  assert.strictEqual(sent.length, 3, 'v1.4.0 was never seen');
+  const page = (n, ...vs) => `# Changelog\n\nbuild ${n}\n` + vs.map((v) => `\n**${v}**\n- a line\n`).join('');
+  const run = (n, ...vs) => runWith({ kv, routes: { [row.url]: { body: page(n, ...vs) } }, send, now: DT0 + n * 24 * HOUR, config });
+  await run(0, 'v1.2.0', 'v1.1.0'); await run(1, 'v1.2.0', 'v1.1.0');
+  assert.strictEqual(sent.length, 1, 'hello, and a new build under the same lines is quiet');
+  await run(2, 'v1.3.0', 'v1.2.0', 'v1.1.0');
+  assert.strictEqual(sent.length, 2); assert.ok(sent[1].text.includes('it now says "**v1.3.0**": 1 new heading') && sent[1].text.includes('\n| # **v1.3.0**\n') && !sent[1].text.includes('a line'), sent[1].text);
 });
 
-test('the Claude changelog row recalls a slug the same way, end to end through its real configuration -- RED before the 06s.5 ruling', async () => {
-  const c = await load('thecolliery.mjs');
-  const row = c.sources.at(-1);
+test('the Claude changelog row, end to end through its real configuration: a new entry is reported once with its slug and its heading', async () => {
+  const row = (await load('thecolliery.mjs')).sources.at(-1);
   assert.strictEqual(row.id, 'claude-changelog');
   const kv = fakeKv(); const { sent, send } = counted();
   const config = { instance: 'thecolliery', maxPerRun: 5, sources: [{ ...row, everyHours: 1 }] };
-  const run = (n, ...slugs) => runWith({ kv, routes: { [row.url]: { body: bigPage(77000, ...slugs) } }, send, now: DT0 + n * HOUR, config });
-  await run(0, 'one', 'zero');
-  await run(1, 'two', 'one');
-  await run(2, 'one', 'zero');
-  assert.strictEqual(sent.length, 2, 'hello, then two; one coming back is not news');
+  const run = (n, ...slugs) => runWith({ kv, routes: { [row.url]: { body: bigPage(77000 + n, ...slugs) } }, send, now: DT0 + n * 24 * HOUR, config });
+  await run(0, 'one', 'zero'); await run(1, 'two', 'one', 'zero'); await run(2, 'two', 'one', 'zero');
+  assert.strictEqual(sent.length, 2, 'hello, then two'); assert.ok(sent[1].text.includes('it now says "two": 2 new headings') && sent[1].text.includes('\n| # two\n| # Title of two\n'), sent[1].text);
 });
 
 test('bodyCap\'s two exact edges are allowed: 65537 (one byte above the default) and 262144 (the ceiling itself); 65536 and 262145 are not', () => {
@@ -1484,5 +2009,51 @@ test('the bound those words state is the code\'s: a slug stays recalled through 
     const before = sent.length;
     await run(newer + 1, 'entry-a', 'entry-0');
     assert.strictEqual(sent.length - before, news ? 1 : 0, `A after ${newer} newer slugs ${news ? 'is news again' : 'is still recalled'}`);
+  }
+});
+// UMB4-383 (the owner 2026-12-20): the provider legal pages sit at the slots they were appended at (76 on), so a later append moves none of them and re-pins
+// nothing here; read once a day, a card row once a week. A row keys on the page's own date (or, where the page has none and
+// two reads were byte-equal, a hash of the page; the GitHub site policy on its commits), so a new date is ONE change and a page that only re-renders is quiet.
+test('kolwen.mjs, UMB4-383: the provider legal pages sit at slots 76 on, daily or, on a card, weekly; a moved date is one change, a re-render around the same date is quiet, a date past 64 KB is read -- RED before UMB4-383', async () => {
+  const c = await load('kolwen.mjs');
+  const want = ['terms-anthropic-consumer', 'terms-anthropic-commercial', 'terms-anthropic-aup', 'terms-anthropic-credit', 'terms-anthropic-directory-terms', 'terms-anthropic-directory-policy', 'terms-claude-code-legal', 'terms-resend-aup', 'terms-cloudflare', 'terms-cloudflare-devplatform', 'terms-mega', 'terms-coderabbit', 'terms-paddle-seller', 'terms-paddle-refund', 'terms-paddle-buyer', 'terms-paddle-prohibited', 'terms-runpod', 'terms-fourcorners', 'terms-google-apis', 'terms-google-antigravity', 'terms-gemini-api', 'terms-google-one', 'terms-cursor-aup', 'terms-groq', 'terms-nvidia-api-trial', 'terms-openrouter', 'terms-openrouter-privacy', 'terms-openrouter-dpa', 'terms-sealion', 'terms-gemma', 'terms-openai-usage', 'terms-openai-services', 'terms-thaillm', 'terms-github-site-policy'];
+  assert.deepStrictEqual(idsOf(c).slice(76, 76 + want.length), want);
+  assert.strictEqual(idsOf(c).indexOf('marin-releases'), 75, 'appended after the last row as it stood: no earlier slot moved');
+  const byId = Object.fromEntries(c.sources.map((s) => [s.id, s]));
+  const { BODY_CAP_MAX } = await import('./watcher.mjs');
+  for (const id of want) {
+    const s = byId[id];
+    assert.strictEqual(s.everyHours, s.card ? 168 : 24, id);
+    assert.strictEqual(s.kind, id === 'terms-github-site-policy' ? 'github' : 'raw', id + ' kind');
+    if (s.bodyCap !== undefined) assert.ok(s.bodyCap > BODY_CAP && s.bodyCap <= BODY_CAP_MAX, id + ' bodyCap inside the ceiling');
+  }
+  for (const gone of ['policies.google.com/terms', 'dev.meta.ai/', 'openai.com/policies/business-terms']) assert.ok(!c.sources.some((s) => s.url.includes(gone)), gone + ' is left out (no date in reach, or a redirect to another row)');
+  assert.strictEqual(validateConfig(c), null);
+
+  // end to end through a real row (a card row, so a read a day): baseline, a re-render with the same date, then a new date
+  const row = byId['terms-openrouter'];
+  const page = (noise, date) => '<html><head><meta name="build" content="' + 'x'.repeat(47000) + noise + '"></head><body><h1>Terms of Service</h1><p><em>Last Updated: ' + date + '</em></p><p>Welcome.</p></body></html>';
+  const kv = fakeKv(); const { sent, send } = counted();
+  const config = { instance: 'kolwen', maxPerRun: 5, sources: [{ ...row, everyHours: 1 }] };
+  const run = (n, noise, date) => runWith({ kv, routes: { [row.url]: { body: page(noise, date) } }, send, now: DT0 + n * 24 * HOUR, config });
+  await run(0, 'build-a', 'August 31, 2026');
+  const base = sent.length;
+  await run(1, 'build-b', 'August 31, 2026');
+  assert.strictEqual(sent.length, base, 'a re-render around the same date is quiet');
+  await run(2, 'build-c', 'September 9, 2026');
+  assert.strictEqual(sent.length, base + 1, 'a new date is one change');
+  assert.ok(sent.at(-1).text.includes('the page changed, it now says "Last Updated: September 9, 2026"'), sent.at(-1).text);
+
+  // a date that stands past the default 64 KB is read through the row's own bodyCap
+  const one = byId['terms-google-one'];
+  const far = 'y'.repeat(221000) + '<h1>Additional Terms of Service</h1><span>Last Modified: October 1, 2026 |</span>';
+  const r = await fetchSource(one, null, fakeFetch({ [one.url]: { body: far } }));
+  assert.deepStrictEqual([r.status, r.to], ['new', 'Last Modified: October 1, 2026']);
+
+  // the two Paddle rows key on the date that closes the article, so a bold date added higher up the page does not take the key
+  for (const id of ['terms-paddle-refund', 'terms-paddle-buyer']) {
+    const paddle = (top) => '<main><div><div><div><p><strong>' + top + '</strong></p><p>Terms text.</p><p><strong>31 March 2026</strong></p></div></div></div></main><footer></footer>';
+    const k = await keyFor(byId[id], paddle('1 January 2027'), null);
+    assert.strictEqual(k?.key, '31 March 2026', id + ' keys on the closing date, not the first bold date');
   }
 });

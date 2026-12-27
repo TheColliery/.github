@@ -83,6 +83,7 @@ test('overlay-llm-deploy publish-pypi.yml carries the signed-annotated-tag gate 
   assert.match(y, /LIGHTWEIGHT tag/, 'a lightweight tag fails the gate');
   assert.match(y, /inputs:\n {6}tag:\n[\s\S]*?required: true/, 'workflow_dispatch takes the tag to publish');
   assert.match(y, /concurrency:\n {2}group: publish-pypi\n {2}cancel-in-progress: false/, 'constant never-cancel group');
+  assert.match(y, /own check \(gpgverify_error, gpgverify_unavailable\), run it again/, 'the refusal says what to do where the check itself failed');
   assert.match(y, /ref: \$\{\{ steps\.gate\.outputs\.commit \}\}/, 'checkout builds the commit the gate verified');
   assert.match(y, /TAG: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.tag \|\| github\.ref_name \}\}/, 'the tag reaches the script through env, never inlined');
   const jobPerms = y.match(/\n {4}permissions:\n((?: {6}.*\n)+)/);
@@ -152,9 +153,9 @@ test('private-working pre-push refuses (exit 1) and names scripts/gate.mjs when 
 // UMB-232 (P-4, the Bankfire head via the LLM chief): the hook passes the gate what git hands it -- the remote name
 // as $1 and the pushed refs on stdin -- so a gate can scan the added lines of the push and judge a new branch
 // against the right remote. Bankfire carried it as a named divergence; the template now carries it.
-test('private-working pre-push runs the gate with --pre-push and --remote=$1 (RED before UMB-232)', () => {
+test('private-working pre-push runs the gate with --pre-push, --remote=$1 and --url=$2', () => {
   const hook = fs.readFileSync(PW_PREPUSH, 'utf8');
-  assert.match(hook, /^node "\$gate" --pre-push "--remote=\$1" \|\| \{$/m);
+  assert.match(hook, /^node "\$gate" --pre-push "--remote=\$1" "--url=\$2" \|\| \{$/m);
 });
 
 test('private-working template ships the canonical .gitattributes, byte-identical to published-code\'s (UMB-232)', () => {
@@ -558,14 +559,14 @@ test('markdownlint.yml is a gate: the org copy and the template are byte-equal, 
 // schema accepts it (that is read back with "@coderabbitai configuration" on the first review).
 // The shape: profile assertive; path_instructions that each name the rule they restate; nothing that
 // is a preference (no tone_instructions -- keep-the-inspector-fresh); the .github repo's own copy is
-// the template's, byte for byte.
+// the template's, byte for byte, but for the scanner block: this repository writes those files, every other one copies them.
 const CR_TEMPLATE = path.join(TEMPLATES, 'published-code', '.coderabbit.yaml');
 const CR_OWN = path.join(ROOT, '.coderabbit.yaml');
 const crLines = (p) => fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n').split('\n');
 
-test('.coderabbit.yaml: the template and the .github repo own copy are byte-identical', () => {
-  const a = fs.readFileSync(CR_TEMPLATE, 'utf8').replace(/\r\n/g, '\n');
-  const b = fs.readFileSync(CR_OWN, 'utf8').replace(/\r\n/g, '\n');
+const CR_SCANNER = '    - path: "scripts/{lib/secret-scan.mjs,secret-scan.test.mjs,secret-scan-[2-9].test.mjs,secret-gate.mjs,secret-gate.test.mjs,secret-gate-[2-9].test.mjs}"';
+test('.coderabbit.yaml: the .github repo own copy is the template byte for byte, but for the scanner block', () => {
+  const [a, b] = [CR_TEMPLATE, CR_OWN].map((p) => { const text = crLines(p).join('\n'); const block = crBlock(crLines(p), CR_SCANNER); assert.equal(text.split(block).length, 2, p); return text.replace(block, () => ''); });
   assert.equal(a, b);
 });
 
@@ -580,7 +581,7 @@ test('.coderabbit.yaml: the signed shape -- assertive, inheritance, the knowledg
   const paths = lines.map((l, i) => ({ l, i })).filter((x) => /^ {4}- path: /.test(x.l));
   assert.deepEqual(paths.map((x) => x.l.trim()), [
     '- path: "hooks/**"', '- path: "scripts/**"', '- path: "{README,SECURITY,CONTRIBUTING}.md"', '- path: ".github/workflows/**"',
-    '- path: "scripts/{lib/secret-scan.mjs,secret-scan.test.mjs,secret-gate.mjs,secret-gate.test.mjs}"',
+    '- path: "scripts/{lib/secret-scan.mjs,secret-scan.test.mjs,secret-scan-[2-9].test.mjs,secret-gate.mjs,secret-gate.test.mjs,secret-gate-[2-9].test.mjs}"',
   ]);
   for (const x of paths) {
     assert.match(lines[x.i - 1], /^ {4}# Restates /, 'the line above ' + x.l.trim() + ' must name the rule it restates');
@@ -664,7 +665,7 @@ test('.coderabbit.yaml article kind: derived from the canon -- no hooks block, t
   const paths = art.filter((l) => /^ {4}- path: /.test(l)).map((l) => l.trim());
   assert.deepEqual(paths, [
     '- path: "{scripts,tools}/**"', '- path: "{README,SECURITY,CONTRIBUTING}.md"', '- path: ".github/workflows/**"',
-    '- path: "scripts/{lib/secret-scan.mjs,secret-scan.test.mjs,secret-gate.mjs,secret-gate.test.mjs}"',
+    '- path: "scripts/{lib/secret-scan.mjs,secret-scan.test.mjs,secret-scan-[2-9].test.mjs,secret-gate.mjs,secret-gate.test.mjs,secret-gate-[2-9].test.mjs}"',
   ]);
   for (const p of paths) {
     const line = '    ' + p;
@@ -686,11 +687,17 @@ test('.coderabbit.yaml article kind: derived from the canon -- no hooks block, t
 
 test('.coderabbit.yaml scanner block: it restates the parity contract (the fix lands at the canon\'s source) and never lowers a finding -- a contract, not a suppression -- RED before BB-82', () => {
   for (const p of [CR_TEMPLATE, CR_OWN, CR_ARTICLE]) {
-    const text = crBlock(crLines(p), '    - path: "scripts/{lib/secret-scan.mjs,secret-scan.test.mjs,secret-gate.mjs,secret-gate.test.mjs}"');
-    assert.match(text, /^ {4}# Restates the scanner canon's parity contract/m);
+    const text = crBlock(crLines(p), CR_SCANNER);
     assert.match(text, /report every finding at its severity/);
-    assert.match(text, /the fix is made at the canon's source and arrives here by blob id at the next sync/);
-    assert.match(text, /Never lower a severity, drop a finding or accept a local patch because the file is a copy/);
+    if (p === CR_OWN) { // here the files are the reference, and the text says so
+      assert.match(text, /they are written and changed in this repository/);
+      assert.match(text, /a pull request that moves one and not the others is a defect/);
+      assert.doesNotMatch(text, /arrives here/);
+    } else {
+      assert.match(text, /^ {4}# Restates the scanner canon's parity contract/m);
+      assert.match(text, /the fix is made at the canon's source and arrives here by blob id at the next sync/);
+      assert.match(text, /Never lower a severity, drop a finding or accept a local patch because the file is a copy/);
+    }
     assert.ok(!/\b(ignore|suppress|stay quiet|do not report|no finding)\b/i.test(text.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n')), 'no instruction to stay quiet');
   }
 });
@@ -741,9 +748,9 @@ test('create-release.yml exists in the overlay and carries every UMB-182 part --
 test('both overlay workflows pass --latest and --prerelease where the Release is finalized, and share the read / derive / re-read steps line for line', () => {
   const a = wfLines('create-release.yml');
   const b = wfLines('claude-ai-zips.yml');
-  // both files: a draft create has no --latest; the edit fallback and the publish step do (UMB-182 D2: create-release.yml drafts too).
-  assert.equal(a.filter((l) => l.includes('--latest="$(cat release-latest.txt)"')).length, 2, 'create-release.yml: --latest on the edit fallback and the publish step');
-  assert.equal(b.filter((l) => l.includes('--latest="$(cat release-latest.txt)"')).length, 2, 'claude-ai-zips.yml: --latest on the edit fallback and the publish step');
+  // both files: nothing before the publish step passes --latest: the Release it writes may be a draft (UMB-182 D2: create-release.yml drafts too).
+  assert.equal(a.filter((l) => l.includes('--latest="$(cat release-latest.txt)"')).length, 1, 'create-release.yml: --latest on the publish step alone');
+  assert.equal(b.filter((l) => l.includes('--latest="$(cat release-latest.txt)"')).length, 1, 'claude-ai-zips.yml: --latest on the publish step alone');
   for (const [name, lines] of [['create-release.yml', a], ['claude-ai-zips.yml', b]]) {
     assert.ok(lines.some((l) => /^ {10}fetch-depth: 0 /.test(l)), `${name}: fetch-depth 0`);
     // the re-point step edits the OLD tag's Release (draft, move its tag) and publishes nothing, so it carries no --prerelease
@@ -1166,22 +1173,69 @@ function runEnsure(wfName, env) {
   const calls = path.join(dir, 'calls.txt');
   fs.writeFileSync(calls, '');
   for (const [f, text] of [['release-title.txt', 'v0.1.0-beta.2 - summary'], ['release-body.md', 'body'], ['release-prerelease.txt', 'true'], ['release-latest.txt', 'false']]) fs.writeFileSync(path.join(dir, f), text);
-  const gh = ['gh() {', '  echo "gh $*" >> "$CALLS"', '  [[ "$1 $2" == "release create" && "${FAKE_CREATE_FAIL:-no}" == "yes" ]] && return 1', '  return 0', '}'].join('\n');
-  const r = spawnSync('bash', ['-c', `${gh}\n${body}`], { encoding: 'utf8', timeout: 30000, cwd: dir, env: sandboxEnv(dir, { CALLS: calls, RELEASE_TAG: 'v0.1.0-beta.2', REPOINTED: '', ...env }) });
+  // what gh 2.108.0 answers to this `release view`: the tag's name, or "release not found" on stderr with exit 1; anything else is trouble (run against the real API with a read token, 2026-12-25)
+  const gh = ['gh() {', '  echo "gh $*" >> "$CALLS"', '  if [[ "$1 $2" == "release view" ]]; then', '    [[ "${FAKE_VIEW:-none}" == "there" ]] && { echo "${RELEASE_TAG}"; return 0; }', '    [[ "${FAKE_VIEW:-none}" == "none" ]] && echo "release not found" >&2 || echo "${FAKE_VIEW}" >&2', '    return 1', '  fi',
+    '  [[ "$1 $2" == "release create" && "${FAKE_CREATE_FAIL:-no}" == "yes" ]] && return 1', '  return 0', '}'].join('\n');
+  const r = spawnSync('bash', ['-e', '-c', `${gh}\n${body}`], { encoding: 'utf8', timeout: 30000, cwd: dir, env: sandboxEnv(dir, { CALLS: calls, RELEASE_TAG: 'v0.1.0-beta.2', REPOINTED: '', ...env }) });
   const log = fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean);
   fs.rmSync(dir, { recursive: true, force: true });
   return { code: r.status, log, err: r.stderr + r.stdout };
 }
 
-test('ensure step: a first run creates the draft (and falls back to an edit); a RE-POINTED Release is only edited, never created a second time, and never given --latest', { skip: !HAS_BASH && 'no bash on this machine' }, () => {
+test('ensure step: it looks for the Release first; a first run creates the draft, a repeated run edits the one that is there and creates none, an answer that is not "release not found" stops it, and nothing here passes --latest', { skip: !HAS_BASH && 'no bash on this machine' }, () => {
+  const VIEW = /^gh release view v0\.1\.0-beta\.2 --json tagName --jq \.tagName$/, EDIT = /^gh release edit v0\.1\.0-beta\.2 --title v0\.1\.0-beta\.2 - summary --notes-file release-body\.md --prerelease=true$/;
   for (const name of BOTH) {
     let r = runEnsure(name, {});
-    assert.equal(r.code, 0, r.err); assert.equal(r.log.length, 1, name); assert.match(r.log[0], /^gh release create v0\.1\.0-beta\.2 --verify-tag --draft /);
+    assert.equal(r.code, 0, r.err); assert.equal(r.log.length, 2, name); assert.match(r.log[0], VIEW); assert.match(r.log[1], /^gh release create v0\.1\.0-beta\.2 --verify-tag --draft .*--prerelease=true$/); assert.ok(!r.log[1].includes('--latest'));
+    r = runEnsure(name, { FAKE_VIEW: 'there' }); // a repeated run
+    assert.equal(r.code, 0, r.err); assert.equal(r.log.length, 2, name); assert.match(r.log[0], VIEW); assert.match(r.log[1], EDIT);
+    for (const trouble of ['HTTP 502: Bad Gateway', 'HTTP 401: Bad credentials', 'release not found in the cache of a proxy']) {
+      r = runEnsure(name, { FAKE_VIEW: trouble });
+      assert.equal(r.code, 1, trouble); assert.equal(r.log.length, 1, 'nothing is written on an answer nobody can read'); assert.ok(r.err.includes('::error::could not read whether v0.1.0-beta.2 has a Release: ' + trouble), r.err);
+    }
     r = runEnsure(name, { FAKE_CREATE_FAIL: 'yes' });
-    assert.equal(r.code, 0, r.err); assert.equal(r.log.length, 2, name); assert.match(r.log[1], /^gh release edit v0\.1\.0-beta\.2 .*--latest=false --prerelease=true$/);
+    assert.equal(r.code, 1, 'a create that fails is a red run, never an edit of something else'); assert.equal(r.log.length, 2, name); assert.match(r.err, /::error::could not create the draft Release of v0\.1\.0-beta\.2/);
     r = runEnsure(name, { REPOINTED: 'v0.1.0-beta.1' });
-    assert.equal(r.code, 0, r.err); assert.equal(r.log.length, 1, `${name}: exactly one call`); assert.match(r.log[0], /^gh release edit v0\.1\.0-beta\.2 /);
-    assert.ok(!r.log[0].includes('--latest') && !r.log[0].includes('--draft') && r.log[0].includes('--prerelease=true'), `${name}: a draft carries neither Latest nor a second draft flag`);
+    assert.equal(r.code, 0, r.err); assert.equal(r.log.length, 1, `${name}: exactly one call`); assert.match(r.log[0], EDIT);
+  }
+});
+
+// The publish step, with the real release-notes.mjs beside it: `latest` is what the repository answers at that moment, `before` what the run read some steps ago.
+function runPublish(wfName, { tag = 'v3.0.1', before, latest, event = 'push', tagChangelog = true }) {
+  const step = stepBySubstr(wfLines(wfName), 'Publish the Release last'); const body = runBody(step);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-run-'));
+  MADE.push(dir);
+  const calls = path.join(dir, 'calls.txt'), src = path.join(dir, 'tag-src'), canon = path.join(dir, 'canon');
+  fs.writeFileSync(calls, ''); fs.mkdirSync(src); fs.cpSync(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts'), path.join(canon, 'scripts'), { recursive: true });
+  const log = '# Changelog\n\n## [3.0.1] - 2026-01-02\n\nA fix.\n\n### Fixed\n\n- One.\n\n## [2.0.2] - 2026-01-01\n\nAn older fix.\n\n### Fixed\n\n- Two.\n';
+  fs.writeFileSync(path.join(canon, 'CHANGELOG.md'), log); if (tagChangelog) fs.writeFileSync(path.join(src, 'CHANGELOG.md'), '# Changelog\n\n' + log.slice(log.indexOf(`## [${tag.slice(1)}]`)));
+  for (const [f, text] of [['release-latest.txt', 'stale'], ['release-prerelease.txt', 'false']]) fs.writeFileSync(path.join(src, f), text);
+  const gh = ['gh() {', '  echo "gh $*" >> "$CALLS"', '  case "$*" in', '    "api repos/o/r/releases/latest --jq .tag_name") [[ "${FAKE_LATEST}" == HTTP* ]] && { echo "gh: ${FAKE_LATEST}" >&2; return 1; }; echo "${FAKE_LATEST}" ;;', '    "release view "*) echo false ;;', '  esac', '}'].join('\n');
+  // the expression of the step's own env, answered as the runner answers it
+  const fallback = /^ {10}CHANGELOG_FALLBACK: \$\{\{ github\.event_name == 'workflow_dispatch' && '([^']+)' \|\| '' \}\}$/m.exec(step.join ? step.join('\n') : step)?.[1];
+  const r = spawnSync('bash', ['-e', '-c', `${gh}\n${body}`], { encoding: 'utf8', timeout: 30000, cwd: src, env: sandboxEnv(dir, { CALLS: calls, GITHUB_REPOSITORY: 'o/r', RELEASE_TAG: tag, LAUNCH_FORM: 'false', PREVIOUS_STABLE_TAG: '', LATEST_TAG: before, FAKE_LATEST: latest, CHANGELOG_FALLBACK: event === 'workflow_dispatch' ? fallback ?? '' : '' }) });
+  const out = fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean);
+  fs.rmSync(dir, { recursive: true, force: true });
+  return { code: r.status, log: out, err: r.stderr + r.stdout };
+}
+
+test('publish step: whether the Release is Latest is decided by what the repository answers at that moment, never by what the run read some steps before', { skip: !HAS_BASH && 'no bash on this machine' }, () => {
+  const edit = (tag, flag) => `gh release edit ${tag} --draft=false --latest=${flag} --prerelease=false`;
+  for (const name of BOTH) {
+    // two tags: v3.0.1 came out after the older one's run had read v2.0.1
+    let r = runPublish(name, { tag: 'v2.0.2', before: 'v2.0.1', latest: 'v3.0.1' });
+    assert.equal(r.code, 0, r.err); assert.deepEqual(r.log.slice(0, 2), ['gh api repos/o/r/releases/latest --jq .tag_name', edit('v2.0.2', 'false')], name);
+    r = runPublish(name, { tag: 'v3.0.1', before: 'v2.0.1', latest: 'v2.0.2' });
+    assert.equal(r.code, 0, r.err); assert.equal(r.log[1], edit('v3.0.1', 'true'), 'the ordinary order, the older one first: the newer one takes Latest');
+    r = runPublish(name, { tag: 'v3.0.1', before: 'v3.0.1', latest: 'v3.0.1' });
+    assert.equal(r.code, 0, r.err); assert.equal(r.log[1], edit('v3.0.1', 'true'), 'a repeated run of the newest tag keeps Latest');
+    r = runPublish(name, { tag: 'v3.0.1', before: '', latest: 'HTTP 404: Not Found (https://api.github.com/repos/o/r/releases/latest)' });
+    assert.equal(r.code, 0, r.err); assert.equal(r.log[1], edit('v3.0.1', 'true'), 'the first Release of all');
+    r = runPublish(name, { tag: 'v3.0.1', before: 'v2.0.1', latest: 'HTTP 502: Bad Gateway' });
+    assert.equal(r.code, 1); assert.equal(r.log.length, 1, 'an unreadable Latest publishes nothing'); assert.match(r.err, /::error::could not read the current Latest release; the publish step of v3\.0\.1 did not run, so run it again/);
+    // a tag older than its own CHANGELOG entry, posted by a dispatch: the entry comes from the default branch here too
+    r = runPublish(name, { tag: 'v2.0.2', before: '', latest: 'v3.0.1', event: 'workflow_dispatch', tagChangelog: false });
+    assert.equal(r.code, 0, r.err); assert.equal(r.log[1], edit('v2.0.2', 'false'));
   }
 });
 
@@ -1524,7 +1578,7 @@ test("this repo's own workflows each carry a top-level concurrency group, sized 
     'dependabot-auto-merge.yml': { group: /^dependabot-auto-merge-\$\{\{ github\.event\.pull_request\.number \}\}$/, cancel: 'true' },
     'markdownlint.yml': { group: /^markdownlint-\$\{\{ github\.ref \}\}$/, cancel: 'true' },
     'zizmor.yml': { group: /^zizmor-\$\{\{ github\.ref \}\}$/, cancel: 'true' },
-    'verify-landing.yml': { group: /^verify-landing-\$\{\{ github\.ref \}\}$/, cancel: 'true' },
+    'verify-landing.yml': { group: /^verify-landing-\$\{\{ github\.ref \}\}-\$\{\{ github\.event_name \}\}$/, cancel: 'true' },
     'update-readme.yml': { group: /^update-readme$/, cancel: 'false' },
   };
   for (const [name, w] of Object.entries(want)) {
@@ -1604,6 +1658,20 @@ test("the overlay-llm-deploy deploy-check.yml carries a concurrency group, cance
 
 // UMB-392 / BA-14: the canon says where the title bound lives (the CHANGELOG summary line), what the band is, and where a longer
 // explanation goes; the numbers in the text are the ones the script uses.
+test('a script of a template that prints the name of RELEASE-PATTERN.md prints its address, and its example names no repository', () => {
+  const address = 'github.com/TheColliery/.github/blob/main/RELEASE-PATTERN.md';
+  const codeOf = (f) => lfRead(f).split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
+  const scripts = fs.readdirSync(TEMPLATES, { recursive: true }).filter((f) => /\.[cm]?js$/.test(f) && !/\.test\.[cm]?js$/.test(f));
+  assert.deepEqual(scripts.filter((f) => codeOf(path.join(TEMPLATES, f)).replaceAll(address, '').includes('RELEASE-PATTERN.md')), [], 'the bare name');
+  for (const kind of ['overlay-coal-skill', 'article']) for (const f of ['release-notes.mjs', 'verify-release-shape.mjs', 'lib/release-shape.mjs']) {
+    const code = codeOf(path.join(TEMPLATES, kind, 'scripts', f));
+    assert.ok(code.includes(address), `${kind}/${f}`);
+    const examples = code.match(/example: .*/gi) ?? [];
+    assert.equal(examples.length, f === 'release-notes.mjs' ? 1 : 0, `${kind}/${f}`);
+    assert.doesNotMatch(examples.join('\n'), /--repo/, `${kind}/${f}`);
+  }
+});
+
 test('RELEASE-PATTERN.md states the summary band from release-shape.mjs (aim 60, 45 to 75), the named warning and the lead paragraph -- RED before UMB-392', async () => {
   const { SUMMARY_AIM, SUMMARY_BAND } = await import(pathToFileURL(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', 'release-shape.mjs')).href);
   const t = fs.readFileSync(path.join(ROOT, 'RELEASE-PATTERN.md'), 'utf8').replace(/\r\n/g, '\n');
@@ -2080,7 +2148,7 @@ const readText = (rel) => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'u
 // The canon secret gate keeps GIT_INDEX_FILE BY DESIGN (commit mode reads the commit's own index, which a hook names through that variable), and GIT_INDEX_FILE is outside the three
 // GIT_ names the rule allows, so its two git spawns are findings the census is right to give. It is the ONE pinned carrier, at this blob; any edit spends the pin. The Bankfire source test was
 // the second until Bankfire returned gitEnv()'s literal alone (bd328f2e, 2026-10-09): it now passes the census with no pin, like the gate test.
-const GATE_PIN = { rel: 'scripts/secret-gate.mjs', blob: '56141aa7f11aafa16f56a3da8ffb1628307fe42a', why: 'canon secret gate: keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (its gitEnv() copies process.env minus the other GIT_ names); the census counts gitIn\'s execFileSync, the one finding, and the streamed cat-file child (started by spawn, which the census does not count, its rule 5) takes the same gitEnv()' };
+const GATE_PIN = { rel: 'scripts/secret-gate.mjs', blob: 'b91dc4bcfcaba12c9822b3bbe0e6aaf6d9ba24fb', why: 'canon secret gate: keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (its gitEnv() copies process.env minus the other GIT_ names); the census counts gitIn\'s execFileSync, the one finding, and the streamed cat-file child (started by spawn, which the census does not count, its rule 5) takes the same gitEnv()' };
 
 test('the canon secret-gate test passes the canon census with no pin: it builds every git environment from named keys, in all three places it lives -- RED before 08d D3', () => {
   for (const dir of CARRIER_DIRS) {
@@ -2151,12 +2219,30 @@ test('the canon release-notes.mjs and its test (the list\'s P1 and P2) read clea
   }
 });
 
-test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob 1511ac3c; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
-  for (const name of ['secret-scan.test.mjs', 'secret-gate.test.mjs', 'secret-gate.mjs']) {
+test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
+  for (const name of ['secret-scan.test.mjs', 'secret-gate.test.mjs', 'secret-gate.mjs', 'secret-gate-2.test.mjs', 'secret-gate-3.test.mjs', 'secret-gate-4.test.mjs', 'secret-gate-5.test.mjs', 'secret-scan-2.test.mjs', 'secret-scan-3.test.mjs']) {
     const blobs = CARRIER_DIRS.map((d) => gitBlobId(readText(`${d}/${name}`)));
     assert.equal(new Set(blobs).size, 1, `${name} differs between the three places: ${blobs.join(' ')}`);
   }
-  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('1511ac3c'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
+  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('22ebc5ee'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
+});
+
+// THE ONE TEXT of the update step: the two constants and the three lines below, as this file has them on the default branch. A room copies them from there, letter for letter, and from no earlier commit.
+test('the update command and the line a hook prints when a check is due are one agreed text, whole, and neither names another way to check', () => {
+  const text = readText('templates/overlay-coal-skill/commands/update.md').replace(/\s+/g, ' ');
+  const sentence = "Read the newest published version from the repository's GitHub releases page or API. If only git is at hand, change to your home folder first (in cmd with `cd /d \"%USERPROFILE%\"`) and, only if that worked, run `git --git-dir=/dev/null ls-remote --refs --tags --sort=-v:refname https://github.com/TheColliery/{{TOOL}}.git` there, in the same shell call; in PowerShell or cmd on Windows, run the same line with `--git-dir=NUL` instead. Never run it from the folder of the project you are working in; where that is your home folder, do not ask git: step 1 has no answer.";
+  const later = "With no network, or no answer from step 1, say so and name the update of step 2 for later (the command, or on a file-copy install the copy), without asking for it now";
+  assert.equal(text.split(sentence).length, 2, 'the sentence stands once, letter for letter');
+  assert.doesNotMatch(text.replace(sentence, ''), /\bgit (?:-|[a-z])/, 'no second git command beside it');
+  assert.ok(text.includes(later + '; step 3 needs no network. Never assume git, a network or a version.'), 'every reader has a next step, and the cadence can be set with no network');
+  assert.ok(text.includes("with the `version` in the installed plugin's own `.claude-plugin/plugin.json` (the plugin's folder, never the project's)"), 'the installed version is read in the plugin, never in the project');
+  assert.match(text, /OFFER `claude plugin update/, 'the update itself is offered, never run');
+  const steps = 'steps 1 and 2 of the /{{TOOL}}:update command (`commands/update.md` in the plugin\'s folder) as they are written there, and check in no other way. ' + later + '. The hook only scheduled this.';
+  assert.deepEqual(readText('templates/overlay-coal-skill/OVERLAY-README.md').split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith('[self-update due]')), [
+    '[self-update due] Offer the update check; on a yes, do ' + steps,
+    '[self-update due] Standing consent for the check (updateMode auto): do now ' + steps,
+    '[self-update due] Reminder only (updateMode remind): tell the user in one line that an update check is due and that /{{TOOL}}:update runs it. Do not check and do not ask.',
+  ], 'the three lines of the hook, letter for letter: they send the reader to the command and tell no check of their own');
 });
 
 test('the public hooks say what the secret scan does NOT catch, including a token header with a scheme word: the answer to CoalMine LOW-1 -- the scan-limit sentence', () => {
@@ -2615,9 +2701,12 @@ test('gate behaviour (UMB3-193 round 4): a kind that cannot be read stops the ru
 // Only the value `true` turns it on. On, a tag whose signature GitHub does not report as verified is refused by name. Off, nothing about the tag's signature is read.
 test('gate behaviour (UMB3-193 round 4): with the switch on, a tag GitHub does not report as verified is refused naming the reason; a verified one posts; off (unset, false, any other value) reads nothing and posts as today -- RED before the round', { skip: !HAS_BASH && 'no bash on this machine' }, () => {
   let r = runGate({ EVENT: 'push', REF_TYPE: 'tag', REF_NAME: 'py-v0.0.1', FAKE_TAGS: 'py-v0.0.1', REQUIRE_SIGNED: 'true', FAKE_SIG: 'false unsigned' });
-  assert.equal(r.code, 1, r.err); assert.match(r.err, /::error::py-v0\.0\.1 is not signed: GitHub reports its signature as 'unsigned'.*RELEASE_REQUIRE_SIGNED_TAG/); assert.ok(!r.out.includes('post=true'));
+  assert.equal(r.code, 1, r.err); assert.match(r.err, /::error::GitHub reports no verified signature for py-v0\.0\.1 \(its reason: 'unsigned'\).*RELEASE_REQUIRE_SIGNED_TAG/); assert.ok(!r.out.includes('post=true'));
+  // GitHub's own service was down: refused as well, and no word says that the tag is not signed
+  r = runGate({ EVENT: 'push', REF_TYPE: 'tag', REF_NAME: 'py-v0.0.1', FAKE_TAGS: 'py-v0.0.1', REQUIRE_SIGNED: 'true', FAKE_SIG: 'false gpgverify_unavailable' });
+  assert.equal(r.code, 1, r.err); assert.match(r.err, /\(its reason: 'gpgverify_unavailable'\).*run it again/); assert.ok(!/not signed|unsigned/i.test(r.err) && !r.out.includes('post=true'), r.err);
   r = runGate({ INPUT_TAG: 'v2.6.0', REQUIRE_SIGNED: 'true', FAKE_SIG: 'false unknown_key' });
-  assert.equal(r.code, 1, r.err); assert.match(r.err, /as 'unknown_key'/);
+  assert.equal(r.code, 1, r.err); assert.match(r.err, /reason: 'unknown_key'/);
   r = runGate({ INPUT_TAG: 'v2.6.0', REQUIRE_SIGNED: 'true', FAKE_SIG: 'true valid' });
   assert.equal(r.code, 0, r.err); assert.match(r.out, /post=true\ntag=v2\.6\.0\n/);
   for (const off of ['', 'false', 'yes', 'TRUE', '1']) {
@@ -2701,6 +2790,22 @@ test('prev-stable step behaviour (UMB3-193): a stretch of tag-less commits betwe
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('the walk to the project root is the ruled blob, the same in every room that carries the walk, and the canon row names it', () => {
+  assert.equal(gitBlobId(fs.readFileSync(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', 'project-root.cjs'), 'utf8')), '4dadee89b4af21d5641769d3f355dc790b104814');
+  const row = PATTERN.split('\n').find((l) => l.startsWith('| `scripts/lib/project-root.cjs`'));
+  for (const re of [/with or without a `package\.json`/, /on Windows only inside the home folder/, /FOURTH TENSE/]) assert.match(row ?? '', re);
+});
+
+// UMB4-390: the flock's text decoder is one blob. A change to it is made in its first home and carried here with both ids moved, never edited in the template alone.
+test('the text decoder and its table of forms are the ruled blobs, and the canon row names the three files', () => {
+  const lib = (f) => gitBlobId(fs.readFileSync(path.join(TEMPLATES, 'overlay-coal-skill', 'scripts', 'lib', f), 'utf8'));
+  assert.equal(lib('read-text.cjs'), 'cafaff451a1f6e92e7cca56ea6221c52c4ad774f');
+  assert.equal(lib('read-text-forms.mjs'), 'b8403cf51da905d4f815ea1ec08e8b25955eb2f4');
+  for (const f of ['scripts/lib/read-text.cjs', 'templates/published-code/scripts/lib/read-text.cjs']) assert.equal(gitBlobId(fs.readFileSync(path.join(ROOT, f), 'utf8')), lib('read-text.cjs'), f);
+  const row = PATTERN.split('\n').find((l) => l.startsWith('| `scripts/lib/read-text.cjs`'));
+  for (const re of [/read-text-forms\.mjs/, /read-text\.test\.mjs/, /written back only when it decoded/, /a backup copies the bytes/]) assert.match(row ?? '', re);
+});
+
 // UMB3-193 round 5 (2026-11-09): the CI check for the class "a test hands a child process the real environment" (main's ruling on CodeRabbit's three cries in one CoalWash review).
 // The canon held instances, so it is a RATCHET: a file that cannot be fixed yet is pinned here by blob id with its reason ({ rel, blob, why }); an edit to it spends the
 // pin and the file is read again. The ratchet closed at 21i: the scanner gate test (scripts/ and its two template copies) writes TEMP, TMP and TMPDIR out in its gate
@@ -2713,9 +2818,9 @@ const CHILD_ENV_PINS = [];
 // with the edit that moves it. WHAT A COUNT IS: calls not yet written in a shape the census proves, never exposures (the whole-question read above finds nothing in these files, and each
 // group below names what sandboxes its children). BRINGING ONE DOWN means rewriting a call so that its environment is a literal at the call with the five keys last, or `sandboxEnv` there;
 // a count never falls because the census was made to read more as `ok`. 2026-12-04l (UMB4-192): the counts of four files moved UP, by 7 calls on the tree it was measured on (the map below is the tree's own reading, re-measured at each rebase): a key whose folder name the
-// file did not make (a parameter, a name destructured from an object, a name a helper returns) was read `ok` and is `unread`; the whole-question read above still finds nothing. 2026-12-06: `scripts/skeleton-check.test.mjs` moved UP by 1 (8 to 9), the one new call being the control that a workflow with no concurrency group is the whole reason a run over the shared room exits 1; its environment is `sandboxEnv`, as its neighbours' are. Why they stand, by file group:
+// file did not make (a parameter, a name destructured from an object, a name a helper returns) was read `ok` and is `unread`; the whole-question read above still finds nothing. 2026-12-06: `scripts/skeleton-check.test.mjs` moved UP by 1 (8 to 9), the one new call being the control that a workflow with no concurrency group is the whole reason a run over the shared room exits 1; its environment is `sandboxEnv`, as its neighbours' are. 2026-12-17: the overlay's `wave-run.test.mjs` moved UP by 1 (39 to 40), the one new call being the run whose slow test is read; its literal writes the five keys last, and it is `unread` because no `runWaves` call of that file is proved. 2026-12-23: the overlay's `configure.test.mjs` moved UP by 1 (5 to 6), the one new call being the `mkfifo` of the pipe rows, with the environment its neighbour `icacls` has. Why they stand, by file group:
 //   the scanner family (secret-gate and secret-scan tests, here and in the two templates): carried from the scanner canon and not changed here; their environments are built by
-//   gitEnv(), gateEnv() and childEnv(), and the last two write the caller's object after the keys;
+//   gitEnv(), gateEnv() and childEnv(), and the last two write the caller's object after the keys. The gate test moved UP by 1 on 2026-12-23 (24 to 25, in all three copies): a real `git push` through the hook, under `gitEnv()`; and by 1 on 2026-12-24 (25 to 26, in all three copies): the gate started with its list of refs handed over in two parts, under `gateEnv()`; and the copies test by 1 (1 to 2), its git calls through each stopped hook, under `sandboxEnv`; and by 2 in each of the two places the owed-tests test lives: its git call and its call of the command, each with an environment of named keys in the test's own folder; and by 1, new, in the link checker's test: its one child, whose named keys in a folder of its own come after the caller's;
 //   decide-upload, prune-release-zips, release-notes and verify-release-shape: a childEnv that lets a case override a sandbox key it names in `allow`, refused at run time otherwise;
 //   every other file: an environment held in a name, built by a helper of the file, or spread, which is sandboxed by its own test and not by a shape the census proves.
 const CHILD_ENV_UNREAD = {
@@ -2724,23 +2829,28 @@ const CHILD_ENV_UNREAD = {
   'scripts/gate-test-run.test.mjs': 9,
   'scripts/new-repo.test.mjs': 1,
   'scripts/overlay-entry-guards.test.mjs': 2,
-  'scripts/secret-gate.test.mjs': 24,
-  'scripts/secret-scan-copies.test.mjs': 1,
+  'scripts/owed-tests.test.mjs': 3, // the third starts the suite again with a home and a repository planted on purpose, both in its own folder
+  'scripts/secret-gate.test.mjs': 26,
+  'scripts/secret-scan-copies.test.mjs': 4,
   'scripts/secret-scan.test.mjs': 10,
   'scripts/skeleton-check.test.mjs': 9,
   'scripts/template-workflows.test.mjs': 9,
-  'templates/article/scripts/secret-gate.test.mjs': 24,
+  'templates/article/scripts/secret-gate.test.mjs': 26,
   'templates/article/scripts/secret-scan.test.mjs': 10,
   'templates/overlay-coal-skill/scripts/build-claude-ai-zips.test.mjs': 14,
-  'templates/overlay-coal-skill/scripts/configure.test.mjs': 5,
+  'templates/overlay-coal-skill/scripts/configure.test.mjs': 6,
   'templates/overlay-coal-skill/scripts/decide-upload.test.mjs': 1,
-  'templates/overlay-coal-skill/scripts/lib/wave-run.test.mjs': 39,
+  'templates/overlay-coal-skill/scripts/lib/wave-run.test.mjs': 43, // the 41st is refused for its clock before any child starts; the 42nd asks the reader for its own ranges and the 43rd starts the runner with its output closed, both in the sandbox's environment
   'templates/overlay-coal-skill/scripts/prune-release-zips.test.mjs': 1,
-  'templates/overlay-coal-skill/scripts/release-notes.test.mjs': 3,
+  'templates/overlay-coal-skill/scripts/release-notes.test.mjs': 5, // the fifth asks git, with no home on purpose, whether it still answers; its temp folder is its own
   'templates/overlay-coal-skill/scripts/verify-release-shape.test.mjs': 1,
   'templates/overlay-llm-deploy/scripts/post-deploy-check.test.mjs': 2,
   'templates/published-code/scripts/front-door-links.test.mjs': 9,
-  'templates/published-code/scripts/secret-gate.test.mjs': 24,
+  'templates/published-code/scripts/lib/link-check.test.mjs': 1,
+  'templates/published-code/scripts/lib/temp-link.test.mjs': 1, // its one runner, for git and for the command: the home and the temp folder are its own
+  'templates/published-code/scripts/macos-legs.test.mjs': 1, // its one runner, for git and for the command: the five keys are its own folder
+  'templates/published-code/scripts/owed-tests.test.mjs': 3, // the third starts the suite again with a home and a repository planted on purpose, both in its own folder
+  'templates/published-code/scripts/secret-gate.test.mjs': 26,
   'templates/published-code/scripts/secret-scan.test.mjs': 10,
 };
 function childEnvFiles() {
@@ -2779,6 +2889,38 @@ test('the child-env census, asked the whole question over every test file of thi
   for (const n of ['decide-upload', 'prune-release-zips', 'release-notes', 'verify-release-shape']) assert.match(files.find((f) => f.rel === `templates/overlay-coal-skill/scripts/${n}.test.mjs`).text, /childEnv: the caller overrides sandbox key/, n + ' still refuses an override nobody named');
   assert.equal(r.exempted, CHILD_ENV_PINS.length, 'every pin is used');
   assert.ok(r.calls >= 80 && r.withEnv >= 60 && r.ok >= 40, 'the census reads the spawns it polices: ' + JSON.stringify({ calls: r.calls, withEnv: r.withEnv, ok: r.ok }));
+});
+
+// A hook of a commit made from a linked worktree gets GIT_DIR and GIT_INDEX_FILE, both absolute, and every git command of a fixture that inherits them runs in the repository being
+// committed to, whatever its own folder is (2026-12-17: such a run set core.bare, moved main and made ten tags in the real repository, and the suite still passed 2,748 tests).
+test('sandboxEnv hands on no GIT_ name of its base: a fixture whose base names another repository (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE) leaves that repository untouched -- RED before 2026-12-17', (t) => {
+  if (!hasTool('git', ['--version'])) { t.skip('no git on PATH'); return; }
+  const planted = fs.mkdtempSync(path.join(os.tmpdir(), 'planted-')); MADE.push(planted);
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'fixture-')); MADE.push(fixture);
+  const id = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' };
+  const unsigned = ['-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false'];
+  const { PATH, Path, SystemRoot } = process.env;
+  const clean = Object.fromEntries(Object.entries({ PATH, Path, SystemRoot }).filter(([, v]) => v !== undefined));
+  const work = (dir, git) => {
+    for (const args of [['init', '-q', '-b', 'main'], ['config', 'planted.key', dir], ['add', '-A'], ['commit', '-q', '--allow-empty', '-m', 'one'], ['tag', 'v1.0.0'], ['branch', 'side']]) {
+      const r = git(args); assert.equal(r.status, 0, args.join(' ') + ': ' + r.stderr);
+    }
+  };
+  fs.writeFileSync(path.join(planted, 'mine.txt'), 'the planted repository\n');
+  work(planted, (args) => spawnSync('git', [...unsigned, ...args], { cwd: planted, encoding: 'utf8', timeout: 30000, env: sandboxEnv(planted, id, clean) }));
+  const gitDir = path.join(planted, '.git');
+  const reading = () => Object.fromEntries(fs.readdirSync(gitDir, { recursive: true }).map(String).sort().filter((f) => fs.statSync(path.join(gitDir, f)).isFile()).map((f) => [f, fs.readFileSync(path.join(gitDir, f)).toString('base64')]));
+  const before = reading();
+  assert.ok(Object.keys(before).length > 5, 'the planted repository is read');
+  fs.writeFileSync(path.join(fixture, 'other.txt'), 'the fixture\n');
+  const aimed = { ...clean, GIT_DIR: gitDir, GIT_WORK_TREE: planted, GIT_INDEX_FILE: path.join(gitDir, 'index'), git_prefix: 'x/' };
+  let failed = null;
+  try { work(fixture, (args) => spawnSync('git', [...unsigned, ...args], { cwd: fixture, encoding: 'utf8', timeout: 30000, env: sandboxEnv(fixture, id, aimed) })); } catch (e) { failed = e; }
+  assert.deepStrictEqual(reading(), before, 'not one byte of the planted repository\'s git folder changed');
+  assert.equal(failed, null, String(failed));
+  assert.ok(fs.existsSync(path.join(fixture, '.git', 'refs', 'tags', 'v1.0.0')), 'the fixture\'s work is in its own repository');
+  const env = sandboxEnv(fixture, id, aimed);
+  assert.deepStrictEqual(Object.keys(env).filter((k) => /^GIT_/i.test(k)).sort(), Object.keys(id).sort(), 'only the GIT_ names the caller hands over itself');
 });
 
 test('sandboxEnv hands a child the base environment with its home, config and temp folders, and on Windows its profile variables, in the scratch folder -- RED before 03g', () => {
@@ -3273,6 +3415,53 @@ test('the private-name wall reads the org-default community files and the profil
     assert.ok(PRIVATE_REPOS.includes('template-private-working'), 'the list names the private template repository');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+// A pull request waits on one macOS leg, main asks for all three, and the daily run asks for the two again: read from the matrix and its exclude, worked out here for each event.
+test('the two gate workflows run one macOS leg on a pull request, every leg on main, and the other two macOS legs once a day', () => {
+  for (const file of [path.join(ROOT, '.github', 'workflows', 'verify-landing.yml'), path.join(TEMPLATES, 'published-code', '.github', 'workflows', 'ci.yml')]) {
+    const wf = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+    const list = (key) => new RegExp(`^ {8}${key}: \\[([^\\]]+)\\]`, 'm').exec(wf)[1].split(', ');
+    const [, pull, daily, rest] = /^ {8}exclude: \$\{\{ fromJSON\((?:needs\.macos\.outputs\.wait == 'no' && '\[\{"os":"macos-latest"\}\]' \|\| )?github\.event_name == 'pull_request' && '([^']+)' \|\| github\.event_name == 'schedule' && '([^']+)' \|\| '([^']+)'\) \}\}$/m.exec(wf) ?? assert.fail(file + ': the exclude line');
+    const legs = (json) => list('os').flatMap((os) => list('node').map((node) => ({ os, node: Number(node) }))).filter((l) => !JSON.parse(json).some((x) => Object.entries(x).every(([k, v]) => l[k] === v))).map((l) => `${l.os.split('-')[0]} ${l.node}`).sort();
+    const all = ['macos 22', 'macos 24', 'macos 26', 'ubuntu 22', 'ubuntu 24', 'ubuntu 26', 'windows 22', 'windows 24', 'windows 26'];
+    assert.deepEqual(legs(rest), all, file);
+    assert.deepEqual(legs(pull), all.filter((l) => l !== 'macos 22' && l !== 'macos 26'), file);
+    assert.deepEqual(legs(daily), ['macos 22', 'macos 26'], file);
+    assert.match(wf, /^ {2}schedule:\n {4}- cron: '[1-9][0-9]? [0-9]+ \* \* \*'/m, file + ': once a day, off the hour');
+    assert.match(wf, /^ {2}group: [a-z-]+-\$\{\{ github\.ref \}\}-\$\{\{ github\.event_name \}\}$/m, file + ': the daily run and a push to main do not cancel each other');
+  }
+  assert.match(PATTERN, /one macOS leg on a pull request/, 'the canon row says it');
+});
+// The switch: one repository variable. What a runner does with this text is not measured here; what the text says is.
+test('ci.yml waits for the macOS leg unless MACOS_LEGS is "release only" and no version moves, and what the required job needs never holds a leg nobody waits for', () => {
+  const wf = fs.readFileSync(path.join(TEMPLATES, 'published-code', '.github', 'workflows', 'ci.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const jobs = Object.fromEntries(wf.slice(wf.indexOf('\njobs:\n') + 7).split(/^(?= {2}[a-z-]+:\n)/m).slice(1).map((j) => [/^ {2}([a-z-]+):/.exec(j)[1], j]));
+  assert.deepEqual(Object.keys(jobs), ['macos', 'gate', 'gate-macos', 'all-green']);
+  const key = (job, k) => new RegExp(`^ {4}${k}: (.*?)(?: #.*)?$`, 'm').exec(jobs[job])?.[1];
+  assert.equal(key('macos', 'if'), "github.event_name == 'pull_request' && github.event.pull_request.user.type == 'User' && !startsWith(github.head_ref, 'skill-evaluator-pin/') && vars.MACOS_LEGS == 'release only'", 'absent, or any other value, or a pull request a bot opened, or one from a branch of the pin mover: the job is skipped, its output is empty and every leg stays in gate');
+  assert.ok(!wf.includes('github.actor'), 'the key is who opened the pull request: a push by somebody else leaves its merge armed');
+  assert.equal(wf.split('vars.').length, 2, 'the variable is read in one place');
+  assert.deepEqual([key('gate', 'needs'), key('gate', 'if')], ['macos', '${{ !cancelled() }}'], 'a skipped or failed question does not stop the gate');
+  assert.deepEqual([key('gate-macos', 'needs'), key('gate-macos', 'if')], ['macos', "${{ !cancelled() && needs.macos.outputs.wait == 'no' }}"]);
+  assert.deepEqual([key('all-green', 'needs'), key('all-green', 'if')], ['[macos, gate]', 'always()'], 'a job cannot report before all it needs has ended');
+  assert.deepEqual(jobs['all-green'].match(/^ {12}\S+\) echo .*$/gm), ['            success) echo "gate ${{ needs.gate.result }}"; exit 0 ;;', '            *) echo "gate ${{ needs.gate.result }}"; exit 1 ;;'], 'only success passes: a run cancelled before gate began leaves it skipped');
+  assert.equal(jobs['gate-macos'].match(/^ {8}(?:os|node): .*/gm).join(), '        os: [macos-latest],        node: [24]', 'the leg a pull request runs in gate');
+  assert.match(jobs.gate, /^ {4}steps: &gate-steps/m);
+  assert.equal(key('gate-macos', 'steps'), '*gate-steps', 'the same steps');
+  // GitHub lists a job by the name its expressions make (the gate legs of CoalFace, CoalMine and CoalWash, read 2026-12-24). Whether it adds the values of a matrix the name does not state is not measured, so the name states them all.
+  const name = key('gate-macos', 'name').replace(/\$\{\{ matrix\.([a-z]+) \}\}/g, (_, axis) => new RegExp(`^ {8}${axis}: \\[([^\\],]+)\\]$`, 'm').exec(jobs['gate-macos'])[1]);
+  assert.equal(key('gate-macos', 'name').replace('gate, not waited for (', 'gate ('), key('gate', 'name'), 'the same expressions as gate, over both axes');
+  assert.equal(name, 'gate, not waited for (macos-latest · node 24)');
+  assert.ok(jobs['all-green'].includes(`run: node scripts/macos-legs.mjs --read "${name}"\n`), 'the leg is read by the name its own values make');
+  assert.equal(jobs['all-green'].match(/^ {8}if: needs\.macos\.outputs\.wait == 'no'$/gm).length, 2, 'with the switch off, the required job does what it did');
+  const minutes = (job) => Number(key(job, 'timeout-minutes'));
+  assert.equal(minutes('gate-macos'), minutes('gate'));
+  const longest = Number(/LONGEST_MS = ([0-9]+) \* 60_000/.exec(fs.readFileSync(path.join(TEMPLATES, 'published-code', 'scripts', 'macos-legs.mjs'), 'utf8'))[1]);
+  assert.ok(minutes('gate-macos') < longest && longest < minutes('all-green'), 'a leg ends before the wait for it, and the wait before its job');
+  assert.match(jobs.macos, /^ {8}run: node scripts\/macos-legs\.mjs --moved HEAD\^1 HEAD >> "\$GITHUB_OUTPUT"$/m);
+  assert.match(jobs.macos, /^ {10}fetch-depth: 2 /m, 'the question reads the merge commit and its first parent');
+  assert.ok(PATTERN.includes('`MACOS_LEGS`') && PATTERN.includes('`release only`') && PATTERN.includes('`every pull request`'), 'the canon names the variable and its two values');
+  assert.ok(PATTERN.includes('any value that is not the other one in upper or lower case') && PATTERN.includes('`skill-evaluator-pin/`') && PATTERN.includes("stands until that pull request's next run"), 'and says how the value is compared, the branch that waits, and what going back does not undo');
+});
 // 29d items 4 and 8 (node/runtime.md section 6, the umbrella rule of 4e721170): the published-code template's CI Node matrix is every LTS line, so Node 26 (Active LTS since 2026-10-28, the Release WG
 // schedule.json read 2026-11-29) joins [22, 24]; NEW-REPO-WIZARD.md names the same matrix, so the two move together and neither is left on the old pair.
 test('the published-code ci.yml runs Node [22, 24, 26] and NEW-REPO-WIZARD.md names the same matrix -- RED before 29d', () => {
@@ -3474,7 +3663,7 @@ test('no carried file holds a review-round label beyond its record, and a record
   }
   assert.deepEqual(off, [], 'a review-round label in a carried file (or a record that is now too high): reword the line, or lower the record');
   for (const [rel, rec] of Object.entries(RECORD)) assert.ok(typeof rec.why === 'string' && rec.why.length >= 40, `${rel} is recorded with a reason beside its count`);
-  for (const rel of ['scripts/secret-gate.mjs', 'scripts/secret-gate.test.mjs', 'scripts/front-door-links.mjs', 'scripts/front-door-links.test.mjs', 'scripts/lib/front-door-links.mjs']) {
+  for (const rel of ['scripts/secret-gate.mjs', 'scripts/secret-gate.test.mjs', 'scripts/front-door-links.mjs', 'scripts/front-door-links.test.mjs', 'scripts/lib/front-door-links.mjs', 'scripts/lib/link-hosts.mjs']) {
     assert.equal(roundLines(fs.readFileSync(path.join(ROOT, rel), 'utf8')), 0, `${rel} (the canon's own copy of a carried file) holds no label either`);
   }
 });
@@ -3876,4 +4065,23 @@ test('the two template files that guard their sandbox with an exit handler say t
   }
   const gate = fs.readFileSync(path.join(ROOT, 'scripts', 'secret-gate.test.mjs'), 'utf8').replace(/\r?\n\s*\/\/\s*/g, ' ').replace(/\s+/g, ' ');
   assert.match(gate, /test\.after is skipped when the run ends early \(an uncaught error, a call to process\.exit\) or the file throws while it loads; 'exit' still runs, so the sandbox goes then too/, 'the sentence is secret-gate\'s own');
+});
+
+// On Windows a program started by its bare name is looked for in the working folder first, unless the process that starts it says not to. Every script here says so before it starts one.
+// Read as text: a script that reaches child_process by another way than an import, a require or an import() of its name is not seen, nor is a benchmark's own script.
+const STARTS_A_PROGRAM = /^\s*import\b[^'"]*\bfrom\s*['"](?:node:)?child_process['"]|^[^'"`/]*\b(?:require|import)\(\s*['"](?:node:)?child_process['"]\s*\)/m;
+const PATH_ONLY_LINE = /^if \(process\.platform === 'win32'\) process\.env\.NoDefaultCurrentDirectoryInExePath = '1';/m;
+const lacksPathOnly = (text) => STARTS_A_PROGRAM.test(text) && !PATH_ONLY_LINE.test(text);
+
+test('every script of the canon and of its templates that can start a program looks for it on PATH, never beside the files', () => {
+  const line = "if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1';\n";
+  for (const reach of ["import { spawn } from 'node:child_process';\n", 'import cp from "child_process";\n', "const cp = require('child_process');\n", "const { spawn } = await import('node:child_process');\n"]) {
+    assert.ok(lacksPathOnly(reach), reach); assert.ok(!lacksPathOnly(reach + line), reach); assert.ok(lacksPathOnly(reach + '// ' + line), 'a comment is no line of code'); assert.ok(lacksPathOnly(reach + '  ' + line), 'a line inside a function may never run');
+  }
+  assert.ok(!lacksPathOnly("// it reads require('child_process')\nconst s = \"import { x } from 'child_process'\";\n"), 'a comment and a string start nothing');
+  const under = (d) => fs.readdirSync(path.join(ROOT, d), { recursive: true }).map((f) => d + '/' + f.split(path.sep).join('/'));
+  const scripts = ['install.mjs', ...under('scripts'), ...under('templates')].filter((f) => /\.[cm]?js$/.test(f) && !/\.test\.[cm]?js$/.test(f));
+  const starts = scripts.filter((f) => STARTS_A_PROGRAM.test(readText(f)));
+  assert.ok(starts.length >= 12, `only ${starts.length} scripts were read as starting a program`);
+  assert.deepEqual(starts.filter((f) => lacksPathOnly(readText(f))), []);
 });

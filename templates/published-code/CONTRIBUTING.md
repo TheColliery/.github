@@ -22,6 +22,8 @@ Keep the verification gates green before and after making edits:
 
 {{GATE_COMMANDS}}
 
+The checks on a pull request run from that pull request's own copy of the workflows. So a maintainer reads any change under `.github/workflows/`, and to the scripts they run, before trusting the green.
+
 ### Development Rules
 {{DEVELOPMENT_RULES}}
 * **Add unit tests:** every shared helper carries a matching `*.test.mjs`.

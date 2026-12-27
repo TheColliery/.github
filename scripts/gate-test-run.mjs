@@ -5,7 +5,8 @@
 // scrolled away, a retry overwrote what little was saved, and the failing child's own stderr (which the test runner prints into its
 // output) was gone before anyone read it. A file's output goes to the hook and into a log under the git directory as the file ends: a
 // green run deletes the log and prints nothing extra; a failing run keeps it and names its path on stderr. The git directory is never
-// tracked, so no `git add` can publish the log.
+// tracked, so no `git add` can publish the log. Every line of this runner that says something is wrong, `FAIL <file>: <reason>` too, goes to stderr: stdout stays the report of the tests that ran, and the log
+// holds both.
 //
 // WHY WAVES (UMB4-181 (1)): one `node --test <all files>` starts as many files at once as Node allows (one per logical core, less one) and
 // reads nothing, which held the machine at full CPU for minutes. Here each file is its own `node --test <file>`, with the same flags, and a
@@ -28,11 +29,29 @@
 // Exit:    the runner's own (0 green, 1 any failure) · 1 a missing test file · 64 usage error
 // Log:     <git dir>/hook-test-last.log (one file; the latest failing run replaces the last). Each run writes its own owner-only temporary
 //          <log>.<pid>.<time>.tmp and publishes it by rename only when it fails; a green run removes only a log older than itself.
+// Counts:  <git dir>/tests-counted (the tests of each file at its last green run; write the smaller number there when it is meant, and every other file keeps its own)
+//
+// WHAT A FILE THAT EXITS 0 MUST STILL SHOW, or it fails the run by name:
+//  - A test of its own that was not skipped. A file whose every test is skipped fails WITH a reason at each one too, so a file that skips all of them on one system turns
+//    the gate red there. A file whose tests are all `todo` passes: they are not skipped.
+//  - A reason at each skipped test. NOT SEEN: one in the part of a report past HELD_MAX (4 MiB) that was written out already and is not held.
+//  - No fewer tests than at its last green run here with the same bytes. NOT SEEN: a fall in CI, where a fresh clone has no list to compare with; a fall that comes with a
+//    change of the bytes of the test file or of a test file it imports; a test that turns from run to skipped with a reason, because the count is of all its tests, the skipped among them. Two runs that end
+//    together each write the list from their own reading: the later one stands, and the new counts of the other are lost until the next green run (never a false finding).
 // Report a problem: TheColliery/.github issues. Zero dependencies: node builtins and this repository's own canon.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { defaultRead } from '../templates/overlay-coal-skill/scripts/lib/wave-run.mjs';
+import { owedTests } from './lib/owed-tests.mjs';
+import { fileURLToPath } from 'node:url';
+
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
+
+if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1'; // a program is looked for on PATH, never beside the files
 
 // A harness child carries a heap cap and a kill-timeout (testing.md; AGENTS.md, the runaway test child): the heap cap goes to the runner and
 // to every test file it starts (the runner passes its own flags on), and a run past a time limit is killed with its whole process trees.
@@ -54,9 +73,9 @@ function killTree(child) {
   else { try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } }
 }
 
-const USAGE = 'usage: node scripts/gate-test-run.mjs <test file> [<test file> ...] | -h\n'
+const USAGE = 'usage: ' + SELF + ' <test file> [<test file> ...] | -h\n'
   + '  runs `node --test` on each file, a further one only while this machine has room, and keeps a failing run\'s whole output at <git dir>/hook-test-last.log\n'
-  + '  example: node scripts/gate-test-run.mjs scripts/verify-landing.test.mjs\n'
+  + '  example: ' + SELF + ' ' + startOf(new URL('verify-landing.test.mjs', import.meta.url)).replace(/^node /, '') + '\n'
   + '  exit 0 green · 1 a failure or a missing file · 64 usage error';
 
 function logPath() {
@@ -77,7 +96,47 @@ function takeSummary(text, total) {
   return text.slice(0, last.index) + text.slice(last.index + last[0].length);
 }
 
+// A file that ends 0 with no test in it (emptied, or gone before its first test) is reported by the runner as one passed test under the file's own name.
+// Its answer is about nothing, so it is a failure here. A report with no count in it says as little, and so does one whose every test was skipped.
+function noTestOfItsOwn(text, file) {
+  const last = [...text.matchAll(SUMMARY)].pop();
+  if (!last || last[2] === last[7]) return true; // tests, skipped
+  const own = path.resolve(file);
+  return last[2] === '1' && text.split('\n').some((l) => { const m = /^(?:✔|ok \d+ -) (.+?)(?: \([\d.]+ms\))?$/.exec(l); return m !== null && [m[1], m[1].replaceAll('\\\\', '\\')].some((n) => path.resolve(n) === own); }); // TAP doubles a backslash
+}
+
+// The skipped tests of a report that give no reason: a reader cannot tell what was not tested, or when it will be.
+const bareSkips = (text) => [...text.matchAll(/^ *(?:﹣ (.+) \([\d.]+ms\)|ok \d+ - (.+)) # SKIP$/gm)].map((m) => m[1] ?? m[2]);
+
 const totalBlock = (total, ms) => `${COUNTS.map((k, i) => `${total.mark} ${k} ${total.sums[i]}\n`).join('')}${total.mark} duration_ms ${ms}\n`;
+
+// How many tests each file ran at its last green run here, with its bytes then: { <file>: [<sha256>, <count>] } beside the log. A file that ends early, or whose tests
+// are made from a list that lost an entry, still ends green. Same bytes and fewer tests is a finding, and the count of before stays. True when a file fell short.
+// The bytes are the file's own and those of each test file it names by a relative path: a part of a test file that is shared out holds no test itself.
+const bytesOf = (file) => {
+  const own = fs.readFileSync(file);
+  const all = createHash('sha256').update(own);
+  for (const [, to] of String(own).matchAll(/['"](\.{1,2}\/[^'"?]+\.test\.mjs)/g)) { try { all.update(fs.readFileSync(path.resolve(path.dirname(file), to))); } catch { /* a name in a string, no file */ } }
+  return all.digest('hex');
+};
+function fellShort(counts, bytes, log, emit) {
+  if (!log) return 0;
+  const at = path.join(path.dirname(log), 'tests-counted');
+  let before = null;
+  try { before = JSON.parse(fs.readFileSync(at, 'utf8')); } catch { /* none is kept yet, or it cannot be read: this run's counts are the first */ }
+  const now = { ...before };
+  let short = 0;
+  for (const [file, n] of counts) {
+    const was = now[file];
+    if (Array.isArray(was) && was[0] === bytes.get(file) && n < was[1]) {
+      short++;
+      emit(process.stderr, `gate-test-run: ${file} ran ${n} tests, and ${was[1]} at its last green run with the same bytes; when that is meant, write ${n} in place of ${was[1]} beside its name in ${path.resolve(at)}\n`);
+    } else now[file] = [bytes.get(file), n];
+  }
+  const tmp = `${at}.${process.pid}.tmp`;
+  try { fs.writeFileSync(tmp, JSON.stringify(now), { mode: 0o600 }); fs.renameSync(tmp, at); } catch { fs.rmSync(tmp, { force: true }); } // not kept: the next run compares with the older counts
+  return short;
+}
 
 // The temporary log, created exclusively and owner-only, and written synchronously so that no queue of it grows in memory. A write that fails ends the log, never the run.
 function openLog(file) {
@@ -142,14 +201,16 @@ async function runInWaves(files, stop, emit, log) {
   const queue = [...files];
   const running = new Set();
   const closes = [];
-  const total = { mark: null, sums: COUNTS.map(() => 0) };
+  const total = { mark: null, sums: COUNTS.map(() => 0), bad: 0, counts: new Map() };
   let code = 0;
   let broke = null;
   let ended = 0;
   let wake = () => {};
   stop.kill = () => { for (const child of running) killTree(child); };
+  // A hook of a commit made from a linked worktree gets GIT_DIR and GIT_INDEX_FILE: no test file gets a GIT_ name, or a fixture's git would work in the repository being committed to
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k) && k !== 'OWED_TESTS_ONLY' && k !== 'FORCE_COLOR')); // the counts are read from plain lines
   const start = (file) => {
-    const child = spawn(process.execPath, [`--max-old-space-size=${HEAP_CAP_MB}`, '--test', `--test-timeout=${PER_TEST_TIMEOUT_MS}`, file], { stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+    const child = spawn(process.execPath, [`--max-old-space-size=${HEAP_CAP_MB}`, '--test', `--test-timeout=${PER_TEST_TIMEOUT_MS}`, file], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
     running.add(child);
     const clock = setTimeout(() => stop.halt({ hung: file }), FILE_TIMEOUT_MS);
     const out = heldStream(file, log);
@@ -165,11 +226,17 @@ async function runInWaves(files, stop, emit, log) {
         running.delete(child);
         const o = out.take();
         const e = err.take();
-        emit(process.stdout, takeSummary(o.text, total), o.over); // a stream past the bound is in the log already
+        const hollow = c === 0 && noTestOfItsOwn(o.text, file);
+        const bare = bareSkips(o.text);
+        if (c === 0 && !hollow && !bare.length) total.counts.set(file, Number([...o.text.matchAll(SUMMARY)].pop()[2]));
+        emit(process.stdout, takeSummary(o.text, hollow ? { sums: [] } : total), o.over); // a stream past the bound is in the log already
         emit(process.stderr, e.text, e.over);
         const rest = log.whole() ? 'all of it is in the log a failing run keeps' : 'there is no log to hold the rest';
         for (const s of [o, e]) if (s.over) emit(process.stderr, `gate-test-run: ${file} printed ${s.printed} bytes; only the newest ${s.shown} are shown here (${rest})\n`);
-        if (code === 0 && c !== 0) code = c === null ? 1 : c;
+        if (hollow) { code = 1; emit(process.stderr, `gate-test-run: ${file} ended with no test of its own, so nothing in it passed\n`); }
+        for (const name of bare) { code = 1; emit(process.stderr, `gate-test-run: ${file} skips a test and gives no reason: ${name}\n`); }
+        if (c !== 0 || hollow || bare.length) total.bad++;
+        if (c !== 0) code = 1; // one failing answer of our own, never a child's raw code
         ended++;
         wake();
         resolve();
@@ -201,6 +268,9 @@ async function main(args) {
   // `node --test` silently ignores a missing file argument (node/runtime.md section 2): a renamed test would drop out of the gate green.
   for (const f of args) if (!fs.existsSync(f)) { console.error(`gate-test-run: missing test file: ${f}`); return 1; }
 
+  const owed = owedTests('.', args); // asked by a hook: what passed here before, over the same bytes, is left out
+  const bytes = new Map(), unread = [];
+  for (const f of owed.run) { try { bytes.set(f, bytesOf(f)); } catch (e) { unread.push(`FAIL ${f}: ${String(e?.message ?? e).split('\n')[0]}\n`); } } // one file that cannot be read does not keep the others from running
   const log = logPath();
   // Each run writes its OWN temporary log, created exclusively and owner-only, and publishes it over the kept log only when it fails, so two hook runs
   // beside each other never share a file: a green run's cleanup cannot delete a failing run's log (UMB3-032, the rename is the node/runtime.md section 5 shape).
@@ -209,6 +279,8 @@ async function main(args) {
   const kept = openLog(tmpLog);
   const emit = (sink, text, logged = false) => { if (text) { sink.write(text); if (!logged) kept.write(text); } };
 
+  for (const line of unread) emit(process.stderr, line);
+
   const stop = { why: null, kill: () => {}, halt(why) { if (!this.why) { this.why = why; this.kill(); } } };
   const timer = setTimeout(() => stop.halt({ timedOut: true }), RUN_TIMEOUT_MS);
   // the children sit in process groups of their own (detached, POSIX), which Ctrl-C and a hook's terminate do not reach: the runner kills the trees itself on an interrupt and exits 128 + the signal number (UMB3-006)
@@ -216,12 +288,17 @@ async function main(args) {
   for (const [sig, h] of handlers) process.on(sig, h);
   let ran;
   // a run that throws must still end: a live timer would hold the hook until the time limit
-  try { ran = await runInWaves(args, stop, emit, kept); } finally {
+  try { ran = await runInWaves([...bytes.keys()], stop, emit, kept); } finally {
     clearTimeout(timer);
     for (const [sig, h] of handlers) process.off(sig, h);
   }
-  const { code, total, unstarted, broke } = ran;
+  const { total, unstarted, broke } = ran;
+  const short = fellShort(total.counts, bytes, log, emit);
+  total.bad += unread.length + short;
+  const code = unread.length || short ? 1 : ran.code;
   if (total.mark) emit(process.stdout, totalBlock(total, Date.now() - startedAt));
+  if (total.bad) emit(process.stderr, `gate-test-run: ${total.bad} of ${owed.run.length} test files failed\n`);
+  if (owed.line) emit(process.stdout, `gate-test-run: ${owed.line}\n`);
   const why = stop.why;
   if (broke) emit(process.stderr, `gate-test-run: ${broke.message || broke}\n`);
   if (why) {
@@ -229,10 +306,11 @@ async function main(args) {
       : why.hung ? `gate-test-run: ${why.hung} was killed after ${Math.round(FILE_TIMEOUT_MS / 1000)} seconds (the time limit of one file)\n`
         : `gate-test-run: interrupted by ${why.sig}; the test tree was killed\n`);
   }
-  if ((why || broke) && unstarted) emit(process.stderr, `gate-test-run: ${unstarted} of ${args.length} test files had not started\n`);
+  if ((why || broke) && unstarted) emit(process.stderr, `gate-test-run: ${unstarted} of ${owed.run.length} test files had not started\n`);
   const whole = kept.close();
 
   if (code === 0 && !why) {
+    owed.passed();
     if (tmpLog) fs.rmSync(tmpLog, { force: true });
     // an older kept log goes; a newer one belongs to a failing run that finished beside this one
     const older = log ? fs.statSync(log, { throwIfNoEntry: false }) : undefined;
@@ -246,7 +324,7 @@ async function main(args) {
     ? `gate-test-run: this failing run's whole output is kept at ${keptAt}`
     : 'gate-test-run: there is no git directory here, so the output was not kept');
   if (why && why.sig) return 128 + why.num;
-  return code === 0 ? 1 : code; // a killed run exits non-zero too
+  return 1; // a killed run too
 }
 
 try { process.exitCode = await main(process.argv.slice(2)); } catch (e) { console.error(`gate-test-run: ${e && e.message ? e.message : e}`); process.exitCode = 1; }

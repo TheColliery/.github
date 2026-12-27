@@ -2,7 +2,7 @@
 // The re-read rail, run BY the workflow itself now that the workflow is the sole
 // Release creator: a 200 on `gh release create`/`gh release edit` is evidence
 // the request was well-formed, never evidence the body it carried survived transport intact
-// (RELEASE-PATTERN.md "A Release body is re-read after every write" -- the CoalHearth em-dash
+// (github.com/TheColliery/.github/blob/main/RELEASE-PATTERN.md, "A Release body is re-read after every write" -- the CoalHearth em-dash
 // and the PowerShell ETS-decoration incidents it cites are exactly this failure mode, just
 // hit through a different tool). MUST: a SHA256 compare over the UTF-8 BYTES, never a length
 // compare -- a length match proves nothing when the corruption is a same-length substitution.
@@ -40,6 +40,15 @@ function main() {
     return;
   }
 
+  // release-notes.mjs never writes an empty title or body, so an empty one was not derived, and an empty published one would match it
+  for (const [file, text] of [['release-title.txt', intendedTitle], ['release-body.md', intendedBody]]) {
+    if (!text.trim()) {
+      console.error(`verify-release-shape: ${file} is empty -- nothing was derived, so there is nothing to compare the Release with`);
+      process.exitCode = 1;
+      return;
+    }
+  }
+
   const raw = readStdin().trim();
   if (!raw) {
     console.error('verify-release-shape: no published Release JSON on stdin -- feed it `gh release view "$TAG" --json name,body`');
@@ -62,7 +71,7 @@ function main() {
   }
   for (const field of ['name', 'body']) {
     if (typeof published[field] !== 'string') {
-      console.error(`verify-release-shape: the published Release's ${field} is not a string (got ${published[field] === null ? 'null' : Array.isArray(published[field]) ? 'a list' : typeof published[field]}) -- the Release was not read back, so it is not cleared`);
+      console.error(`verify-release-shape: the published Release's ${field} is not a string (got ${published[field] === undefined ? 'nothing' : published[field] === null ? 'null' : Array.isArray(published[field]) ? 'a list' : typeof published[field]}) -- the Release was not read back, so it is not cleared`);
       process.exitCode = 1;
       return;
     }
@@ -82,12 +91,12 @@ function main() {
   if (band) console.log(`${process.env.GITHUB_ACTIONS ? '::warning title=release-title-band::' : ''}verify-release-shape: WARNING ${band}`);
 
   if (titleMatch && bodyMatch) {
-    console.log('verify-release-shape: published title + body match the derived CHANGELOG-sourced text, byte for byte');
+    console.log('verify-release-shape: published title + body match the derived CHANGELOG-sourced text byte for byte, one newline at the end aside');
     return;
   }
   // Both titles go out through JSON.stringify (CWE-117): the published name is the API's text, and a newline in it must not forge a line of this log.
   if (!titleMatch) console.error(`verify-release-shape: TITLE MISMATCH -- intended ${JSON.stringify(intendedTitle.trim())}, published ${JSON.stringify(published.name)}`);
-  if (!bodyMatch) console.error('verify-release-shape: BODY MISMATCH -- the published body does not hash to the same bytes as the derived body (see RELEASE-PATTERN.md\'s PS 5.1 / Invoke-RestMethod trap class for how this happens even on a 200)');
+  if (!bodyMatch) console.error('verify-release-shape: BODY MISMATCH -- the published body does not hash to the same bytes as the derived body (how this happens even on a 200: the PS 5.1 / Invoke-RestMethod trap in github.com/TheColliery/.github/blob/main/RELEASE-PATTERN.md)');
   process.exitCode = 1;
 }
 

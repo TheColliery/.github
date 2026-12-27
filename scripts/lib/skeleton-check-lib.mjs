@@ -71,14 +71,20 @@ export const SKELETON_FILES = {
     '.github/workflows/dependabot-auto-merge.yml', '.github/workflows/markdownlint.yml',
     '.github/workflows/scorecard.yml',
     '.github/workflows/coverage.yml', '.github/scripts/lcov-to-cobertura.mjs',
+    'scripts/macos-legs.mjs', 'scripts/lib/macos-legs.mjs', 'scripts/macos-legs.test.mjs', // ci.yml asks it which pull requests wait for the macOS leg
     '.github/ISSUE_TEMPLATE/bug-report.yml', '.github/ISSUE_TEMPLATE/config.yml',
     '.github/PULL_REQUEST_TEMPLATE.md',
     'ACCESSIBILITY.md', // GitHub's Accessibility tab; an org default (ORG_DEFAULT_FILES), so a live room without one inherits it
     // UMB-282 (a): the house secret scan. The lib and its test are byte-equal in every carrier (the umbrella's
     // scanner-parity.mjs); the gate is the caller, and the hook pair above carries the call.
     'scripts/lib/secret-scan.mjs', 'scripts/secret-scan.test.mjs', 'scripts/secret-gate.mjs', 'scripts/secret-gate.test.mjs',
+    'scripts/secret-gate-2.test.mjs', 'scripts/secret-gate-3.test.mjs', 'scripts/secret-gate-4.test.mjs', 'scripts/secret-gate-5.test.mjs', 'scripts/secret-scan-2.test.mjs', 'scripts/secret-scan-3.test.mjs',
+    'scripts/lib/owed-tests.mjs', 'scripts/owed-tests.test.mjs', // which of its tests a hook still owes
+    'scripts/lib/temp-link.mjs', 'scripts/lib/temp-link.test.mjs', // the test files of a push once more, with the temp folder behind a link
     // UMB3-035 row C9 (16i): the outward links of the front doors, checked on change and weekly; the engine and its test are copied by blob.
-    '.github/workflows/front-door-links.yml', 'scripts/front-door-links.mjs', 'scripts/lib/front-door-links.mjs', 'scripts/front-door-links.test.mjs',
+    '.github/workflows/front-door-links.yml', 'scripts/front-door-links.mjs', 'scripts/lib/front-door-links.mjs', 'scripts/lib/link-hosts.mjs', 'scripts/front-door-links.test.mjs', 'scripts/lib/read-text.cjs',
+    // the links that stay inside the repository; it reads with the outward checker's own reader and decoder, so it travels with them
+    '.github/workflows/link-check.yml', 'scripts/lib/link-check.mjs', 'scripts/lib/link-check.test.mjs',
   ],
   'private-working': [
     'LICENSE', 'NOTICE', '.gitignore', '.gitattributes',
@@ -93,6 +99,7 @@ export const SKELETON_FILES = {
     // UMB-282 (a): the house secret scan and the hook pair that runs it (see the published-code row).
     '.gitattributes', '.githooks/pre-commit', '.githooks/pre-push',
     'scripts/lib/secret-scan.mjs', 'scripts/secret-scan.test.mjs', 'scripts/secret-gate.mjs', 'scripts/secret-gate.test.mjs',
+    'scripts/secret-gate-2.test.mjs', 'scripts/secret-gate-3.test.mjs', 'scripts/secret-gate-4.test.mjs', 'scripts/secret-gate-5.test.mjs', 'scripts/secret-scan-2.test.mjs', 'scripts/secret-scan-3.test.mjs',
     // BB-19: the Release by the machine, the overlay's bare create-release.yml and the three scripts it runs, byte-identical to the overlay's.
     '.github/workflows/create-release.yml', 'scripts/release-notes.mjs', 'scripts/verify-release-shape.mjs', 'scripts/lib/release-shape.mjs',
   ],

@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { scanGitSpawns, censusGitSpawns, collectScriptsMjs, gitBlobId, lex, CENSUS_EXEMPT } from './git-env-census.mjs';
+import { FORMS } from './read-text-forms.mjs';
 import { VECTORS, CEILINGS, COVERS } from './git-env-census.vectors.mjs';
 
 const scan = (text, pins = []) => scanGitSpawns([{ rel: 'fixture.mjs', text }], pins);
@@ -145,6 +146,19 @@ test('collectScriptsMjs refuses a .mjs past the byte budget by name, before read
 });
 
 // The link leg on its own, so where the account cannot make a link only this leg is skipped (one skippable leg per test).
+test('collectScriptsMjs refuses a .mjs the text decoder refuses, by name, and reads every form it accepts', () => {
+  for (const { name, bytes, cap, want } of FORMS) {
+    if (cap !== undefined) continue; // the walk has its own budget, held above
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'census-form-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'scripts'));
+      fs.writeFileSync(path.join(dir, 'scripts', 'a.mjs'), Buffer.from(bytes));
+      if (want.text === null) assert.throws(() => collectScriptsMjs(dir), new RegExp(`scripts/a\\.mjs is not UTF-8 text \\(${want.why}\\)`), name);
+      else assert.deepEqual(collectScriptsMjs(dir), [{ rel: 'scripts/a.mjs', text: want.text }], name);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
 test('collectScriptsMjs refuses a symlink or junction under scripts/ by name, instead of following it', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-env-census-'));
   try {

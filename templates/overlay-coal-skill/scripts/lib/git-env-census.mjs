@@ -101,6 +101,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { decodeText } from './read-text.cjs';
 
 // BLOB-PINNED EXEMPTIONS. A room whose own file cannot be fixed room-side (a byte-equal copy of a source elsewhere, a test that plants GIT_DIR on purpose) passes a
 // row { rel, blob, why } to scanGitSpawns(files, pins). A row matches only while the file's git blob id (line endings normalised to LF) equals `blob`, so any edit, or a new
@@ -1162,7 +1163,8 @@ export function censusGitSpawns(files, exempt = CENSUS_EXEMPT) {
 // to an endless device made the census read without end). The open refuses a link where the platform can (O_NOFOLLOW) and never waits on a pipe
 // (O_NONBLOCK); after it, the descriptor must be a regular file and the file the name names NOW (a name that is a link, or holds another file, is refused
 // before any read, on every platform). The size is checked on the descriptor, and the read itself stops at the budget plus one byte, so a file that grows
-// after the check is refused too. The same shape as release-notes.mjs's readChangelog.
+// after the check is refused too. The same shape as release-notes.mjs's readChangelog. The bytes are read as text by lib/read-text.cjs: a file it refuses (UTF-16, a NUL, not UTF-8)
+// is refused by name, because read as UTF-8 anyway its spawns would not be seen and the census would pass it.
 export const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
 const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
 const LINK_OPEN_ERRORS = new Set(['ELOOP', 'EMLINK', 'EFTYPE']); // what an O_NOFOLLOW open of a link fails with (Linux and macOS, FreeBSD, NetBSD)
@@ -1195,7 +1197,9 @@ export function collectScriptsMjs(repo) {
           total += n;
           if (total > MAX_SOURCE_BYTES) throw new Error(`${rel} is more than ${MAX_SOURCE_BYTES} bytes by the read (it grew after the size check), past the census budget of ${MAX_SOURCE_BYTES}: refused by name, not used`);
         }
-        files.push({ rel, text: Buffer.concat(chunks).toString('utf8') });
+        const { text, why } = decodeText(Buffer.concat(chunks));
+        if (text === null) throw new Error(`${rel} is not UTF-8 text (${why}): refused by name, save it as UTF-8`);
+        files.push({ rel, text });
       } finally { fs.closeSync(fd); }
     }
   })(scriptsDir);

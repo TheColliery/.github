@@ -84,6 +84,17 @@ test('decide-upload.mjs: existing path given but the file does not exist (the be
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('decide-upload.mjs: sums of this run that are empty -- fail, exit 1, with an earlier file, an empty one or none', () => {
+  const dir = scratchWithLib();
+  const put = (name, text) => { fs.writeFileSync(path.join(dir, name), text); return path.join(dir, name); };
+  const fresh = put('fresh.txt', '');
+  for (const before of [[], [put('empty.txt', '')], [put('earlier.txt', 'abc  X.zip\n')]]) {
+    const res = run([fresh, ...before]);
+    assert.deepEqual([res.status, res.stdout.trim()], [1, 'fail'], res.stderr);
+    assert.match(res.stderr, /this run built is empty/);
+  }
+});
+
 test('decide-upload.mjs: identical existing + fresh sums -- skip, exit 0', () => {
   const dir = scratchWithLib();
   const fresh = path.join(dir, 'fresh.txt');

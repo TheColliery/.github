@@ -1,0 +1,36 @@
+name: link-check
+
+# Every link INSIDE the repository leads somewhere: a tracked file or folder, and the heading an anchor names. markdownlint.yml reads the format, front-door-links.yml the links that
+# leave the repository. No paths filter: a renamed picture or script breaks a link in a page the change does not touch, and a run on every pull request may be a required check.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# cancel-in-progress: TRUE -- the job reads files and publishes nothing, so a superseded run leaves nothing half-done.
+concurrency:
+  group: link-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # This job pushes nothing, so the workflow token has no business staying in .git/config for the
+          # rest of the job, readable by every later step (SKILL-REPO-PATTERN.md, Layer 5).
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      # Every tracked markdown file but a generated copy (plugin/) and a checker's own samples, whose links are broken on purpose. A folder that is not there skips nothing;
+      # the last line says how many files were left out, and a list with no file in it fails.
+      - run: node scripts/lib/link-check.mjs --skip=plugin --skip=scripts/fixtures || exit 1

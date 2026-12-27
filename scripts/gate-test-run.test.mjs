@@ -34,6 +34,19 @@ function scratchRepo({ git = true } = {}) {
 const run = (dir, files, extraEnv = {}) => spawnSync(process.execPath, ['--max-old-space-size=512', RUNNER, ...files], { cwd: dir, encoding: 'utf8', timeout: 120000, env: childEnv(dir, extraEnv) });
 const LOG = (dir) => path.join(dir, '.git', 'hook-test-last.log');
 
+test('a test file that cannot be read is named and fails the run, and every other file still runs', () => {
+  const dir = scratchRepo();
+  fs.mkdirSync(path.join(dir, 'folder.test.mjs')); // it is there, and reading it fails on every system
+  const r = run(dir, ['folder.test.mjs', 'good.test.mjs', 'bad.test.mjs']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /^FAIL folder\.test\.mjs: .*EISDIR/m);
+  for (const mark of [/GREEN-STDERR-MARKER/, /CHILD-STDERR-MARKER/]) assert.match(r.stdout + r.stderr, mark);
+  assert.match(r.stderr, /^gate-test-run: 2 of 3 test files failed$/m);
+  assert.match(fs.readFileSync(LOG(dir), 'utf8'), /^FAIL folder\.test\.mjs: /m);
+  const alone = run(dir, ['folder.test.mjs']);
+  assert.deepEqual([alone.status, /^gate-test-run: 1 of 1 test files failed$/m.test(alone.stderr)], [1, true], alone.stderr);
+});
+
 test('a failing run keeps its whole output in the git directory: the child\'s stderr, the failure, and a note naming the path; the exit code is the runner\'s', () => {
   const dir = scratchRepo();
   const r = run(dir, ['bad.test.mjs', 'good.test.mjs']);
@@ -79,6 +92,17 @@ test('outside a git repository the suite still runs and its exit code is kept; o
   assert.equal(run(dir, ['good.test.mjs']).status, 0);
 });
 
+test('a test file gets no GIT_ name of the hook: one that runs git with no environment of its own changes its own repository, never the one GIT_DIR names -- RED before 2026-12-17', () => {
+  const planted = scratchRepo(); const dir = scratchRepo();
+  fs.writeFileSync(path.join(dir, 'inherits.test.mjs'), "import test from 'node:test';\nimport { spawnSync } from 'node:child_process';\ntest('a fixture', () => { spawnSync('git', ['config', 'planted.key', 'moved'], { timeout: 30000 }); });\n");
+  const config = (d) => fs.readFileSync(path.join(d, '.git', 'config'), 'utf8');
+  const before = config(planted);
+  const r = run(dir, ['inherits.test.mjs'], { GIT_DIR: path.join(planted, '.git'), GIT_WORK_TREE: planted, GIT_INDEX_FILE: path.join(planted, '.git', 'index') });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(config(planted), before, 'the repository the hook named is untouched');
+  assert.match(config(dir), /moved/, 'the fixture wrote in its own repository');
+});
+
 test('usage: no test file, or a missing one, is an error that names it (the roster rule: node --test ignores a missing file)', () => {
   const dir = scratchRepo();
   assert.equal(run(dir, []).status, 64);
@@ -87,10 +111,75 @@ test('usage: no test file, or a missing one, is an error that names it (the rost
   assert.equal(run(dir, ['--help']).status, 0);
 });
 
+test('a hook\'s second run leaves a carried test out and says so; a failing run earns no receipt, and a test file never sees the hook\'s switch', () => {
+  const dir = scratchRepo();
+  const hook = { OWED_TESTS_ONLY: '1', CI: '', GITHUB_ACTIONS: '' };
+  fs.writeFileSync(path.join(dir, 'env.test.mjs'), "import test from 'node:test';\nimport assert from 'node:assert';\ntest('no switch', () => assert.equal(process.env.OWED_TESTS_ONLY, undefined));\n");
+  const carried = 'scripts/lib/wave-run.test.mjs';
+  fs.mkdirSync(path.join(dir, 'scripts', 'lib'), { recursive: true });
+  fs.copyFileSync(path.join(dir, 'good.test.mjs'), path.join(dir, carried));
+  for (let i = 0; i < 2; i++) assert.doesNotMatch(run(dir, [carried, 'bad.test.mjs'], hook).stdout, /left out/, 'a failing list is run again each time');
+  const first = run(dir, [carried, 'env.test.mjs'], hook);
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  assert.match(first.stdout, /pass 2$/m);
+  const second = run(dir, [carried, 'env.test.mjs'], hook);
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stdout, /pass 1$/m);
+  assert.match(second.stdout, /^gate-test-run: left out 1 of 2 test files: /m);
+  const none = run(dir, [carried], hook);
+  assert.deepEqual([none.status, /left out 1 of 1 test files/.test(none.stdout)], [0, true], none.stdout + none.stderr);
+  assert.match(run(dir, [carried, 'env.test.mjs'], { ...hook, OWED_TESTS_ONLY: '' }).stdout, /pass 2$/m, 'by hand it runs');
+});
+
+test('a runner child that ends on a code of its own is answered as 1, never handed on: a hook\'s reader may keep only a part of a larger code', () => {
+  const dir = scratchRepo();
+  fs.writeFileSync(path.join(dir, 'nine.cjs'), "if (process.execArgv.includes('--test')) process.exit(9);\n");
+  const r = run(dir, ['good.test.mjs'], { NODE_OPTIONS: '--require ./nine.cjs' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+});
+
+test('a test file with no test in it fails the run by name; so does one whose tests are all skipped', () => {
+  const dir = scratchRepo();
+  const files = { 'empty.test.mjs': '', 'quits.test.mjs': "import test from 'node:test';\nprocess.exit(0);\ntest('never', () => {});\n", 'hollow.test.mjs': "import { describe } from 'node:test';\ndescribe('nothing in it', () => {});\n",
+    'skipped.test.mjs': "import test from 'node:test';\ntest('not here', { skip: 'no such thing here' }, () => {});\n" };
+  for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, f), text);
+  const r = run(dir, ['good.test.mjs', ...Object.keys(files)]);
+  assert.equal(r.status, 1, r.stdout);
+  assert.deepEqual([...r.stderr.matchAll(/^gate-test-run: (\S+) ended with no test of its own/gm)].map((m) => m[1]).sort(), ['empty.test.mjs', 'hollow.test.mjs', 'quits.test.mjs', 'skipped.test.mjs']);
+  assert.deepEqual([/^. pass (\d+)$/m.exec(r.stdout)[1], /^gate-test-run: 4 of 5 test files failed$/m.test(r.stderr)], ['1', true], 'a refused file adds nothing to what passed');
+  assert.equal(run(dir, ['good.test.mjs'], { FORCE_COLOR: '1' }).status, 0, 'colour asked for by the caller hides no count');
+});
+
+test('a skipped test with no reason fails the run by name, in either report; one with a reason does not', () => {
+  const dir = scratchRepo();
+  const head = "import test from 'node:test';\ntest('runs', () => {});\n";
+  fs.writeFileSync(path.join(dir, 'why.test.mjs'), `${head}test('ends in # SKIP', () => {});\ntest('a', { skip: 'no zip here' }, () => {});\ntest('b', (t) => t.skip('no link here'));\n`);
+  fs.writeFileSync(path.join(dir, 'bare.test.mjs'), `${head}test('one # SKIP', { skip: true }, () => {});\ntest('two', async (t) => { await t.test('inner', (u) => u.skip()); });\n`);
+  for (const env of [{}, { NODE_OPTIONS: '--test-reporter=tap' }]) {
+    assert.equal(run(dir, ['why.test.mjs'], env).status, 0);
+    const r = run(dir, ['why.test.mjs', 'bare.test.mjs'], env);
+    assert.equal(r.status, 1, r.stdout);
+    assert.deepEqual([...r.stderr.matchAll(/^gate-test-run: (\S+) skips a test and gives no reason: (.*)$/gm)].map((m) => [m[1], m[2].replaceAll('\\', '')]), [['bare.test.mjs', 'one # SKIP'], ['bare.test.mjs', 'inner']]);
+    assert.match(r.stderr, /^gate-test-run: 1 of 2 test files failed$/m);
+  }
+});
+
+test('a file that fails for a skip with no reason leaves no count: the count of before stays, or none is kept', () => {
+  const dir = scratchRepo();
+  const counts = () => { try { return JSON.parse(fs.readFileSync(path.join(dir, '.git', 'tests-counted'), 'utf8')); } catch { return {}; } };
+  const write = (skip) => fs.writeFileSync(path.join(dir, 'skips.test.mjs'), `import test from 'node:test';\ntest('runs', () => {});\ntest('left out', { skip: ${skip} }, () => {});\n`);
+  write('true');
+  assert.equal(run(dir, ['skips.test.mjs', 'good.test.mjs']).status, 1);
+  assert.deepEqual(Object.keys(counts()), ['good.test.mjs'], 'the green file of the run is counted, the failed one is not');
+  write("'not on this system'");
+  assert.equal(run(dir, ['skips.test.mjs']).status, 0);
+  assert.equal(counts()['skips.test.mjs'][1], 2);
+});
+
 test('both git hooks run the suite through the runner, and still name every test file twice (the roster)', () => {
   for (const h of ['pre-commit', 'pre-push']) {
     const t = fs.readFileSync(path.join(ROOT, '.githooks', h), 'utf8');
-    assert.match(t, /^node scripts\/gate-test-run\.mjs scripts\/verify-landing\.test\.mjs/m, h);
+    assert.match(t, /^OWED_TESTS_ONLY=1 node scripts\/gate-test-run\.mjs scripts\/verify-landing\.test\.mjs/m, h);
     assert.doesNotMatch(t, /^node --test /m, h + ': no bare node --test left');
   }
 });
@@ -99,7 +188,7 @@ test('both git hooks run the suite through the runner, and still name every test
 // the runaway test child). A hung test file must not hold a hook forever, and its whole process tree dies with it.
 test('the test children run under a heap cap (about 2 GB), not the default of this machine -- RED before the cap', () => {
   const dir = scratchRepo();
-  fs.writeFileSync(path.join(dir, 'heap.test.mjs'), "import v8 from 'node:v8';\nconsole.log('HEAP-LIMIT-MB=' + Math.round(v8.getHeapStatistics().heap_size_limit / 1048576));\n");
+  fs.writeFileSync(path.join(dir, 'heap.test.mjs'), "import v8 from 'node:v8';\nimport test from 'node:test';\ntest('heap', () => console.log('HEAP-LIMIT-MB=' + Math.round(v8.getHeapStatistics().heap_size_limit / 1048576)));\n");
   const r = run(dir, ['heap.test.mjs']);
   assert.equal(r.status, 0, r.stderr);
   const mb = Number(r.stdout.match(/HEAP-LIMIT-MB=(\d+)/)[1]);
@@ -253,6 +342,8 @@ function laidOut(verdictExit, { ceiling, readMs, reader = ["process.stdout.write
   const scaled = readMs === undefined ? source : source.replace(READ_LINE, `const READ_TIMEOUT_MS = ${readMs};`);
   fs.writeFileSync(runner, ceiling === undefined ? scaled : scaled.replace(CEILING_LINE, `const AT_ONCE = ${ceiling};`));
   fs.copyFileSync(path.join(ROOT, 'templates', 'overlay-coal-skill', 'scripts', 'lib', 'wave-run.mjs'), path.join(lib, 'wave-run.mjs'));
+  fs.mkdirSync(path.join(path.dirname(runner), 'lib'));
+  fs.copyFileSync(path.join(ROOT, 'scripts', 'lib', 'owed-tests.mjs'), path.join(path.dirname(runner), 'lib', 'owed-tests.mjs'));
   fs.writeFileSync(path.join(lib, 'machine-reading.mjs'), [...reader, ''].join('\n'));
   // each file marks its start and its end in one trace file and stays up long enough for a second one to start beside it
   for (const n of WAVE_NAMES) fs.writeFileSync(path.join(dir, `${n}.test.mjs`), [
@@ -371,10 +462,12 @@ test('a WAIT that arrives after the last running file has ended starts the next 
 // 1.C: a `node --test` process that dies by a signal has no exit code, and no code is not a pass. A fixture that kills only ITSELF never gets there: it runs in a
 // child of that process, which reports its death as exit 1. So the second fixture kills its parent, the process the runner started, and the last assertion
 // runs the same fixture against the line turned to 0, so that a fixture which stops reaching the line fails here instead of passing for nothing.
-const NO_CODE_LINE = 'code = c === null ? 1 : c;';
+const NO_CODE_LINE = 'if (c !== 0) code = 1;';
 test('a test run that dies by a signal fails the gate: exit 1 -- venue-only: a death by signal is observable on POSIX, so it skips visibly where it is not', (t) => {
   const w = laidOut(0);
   const { dir } = w;
+  const source = fs.readFileSync(w.runner, 'utf8');
+  assert.equal(source.split(NO_CODE_LINE).length, 2, 'the line that reads a missing exit code as a failure, held on every platform');
   const probe = spawnSync(process.execPath, ['--max-old-space-size=64', '-e', "process.kill(process.pid, 'SIGKILL'); setTimeout(() => {}, 5000)"], { timeout: 30000, env: sandboxEnv(dir) });
   if (probe.signal !== 'SIGKILL') { t.skip(`a self-kill is not reported as a signal here (status ${probe.status}, signal ${probe.signal}): the ubuntu and macOS runners clear this`); return; }
   fs.writeFileSync(path.join(w.dir, 'selfkill.test.mjs'), "process.kill(process.pid, 'SIGKILL');\n");
@@ -383,9 +476,7 @@ test('a test run that dies by a signal fails the gate: exit 1 -- venue-only: a d
     const r = runLaid(w, [f]);
     assert.equal(r.status, 1, `${f}: ${r.stdout}${r.stderr}`);
   }
-  const source = fs.readFileSync(w.runner, 'utf8');
-  assert.equal(source.split(NO_CODE_LINE).length, 2, 'the line that reads a missing exit code as a failure');
-  fs.writeFileSync(w.runner, source.replace(NO_CODE_LINE, 'code = c === null ? 0 : c;'));
+  fs.writeFileSync(w.runner, source.replace(NO_CODE_LINE, 'if (c) code = 1;'));
   assert.equal(runLaid(w, ['runkill.test.mjs']).status, 0, 'the second fixture reaches that line');
 });
 
@@ -518,4 +609,49 @@ test('the first stop reason is the one reported: a later one does not replace it
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stderr, /hang\.test\.mjs was killed after 15 seconds \(the time limit of one file\)/);
   assert.doesNotMatch(r.stderr, /\(the time limit\)/, 'the second reason is not printed in its place');
+});
+
+test('a file that ran fewer tests than at its last green run, with the same bytes, fails the run by name', () => {
+  const dir = scratchRepo();
+  fs.writeFileSync(path.join(dir, 'list.txt'), 'a b c');
+  const text = "import test from 'node:test';\nimport fs from 'node:fs';\nfor (const n of fs.readFileSync('list.txt', 'utf8').split(' ')) test(n, () => {});\n";
+  fs.writeFileSync(path.join(dir, 'list.test.mjs'), text);
+  const kept = path.join(dir, '.git', 'tests-counted');
+  const go = (list, files = ['list.test.mjs', 'good.test.mjs']) => { fs.writeFileSync(path.join(dir, 'list.txt'), list); return run(dir, files); };
+  assert.equal(go('a b c').status, 0, 'nothing is known of it yet');
+  for (let i = 0; i < 2; i++) {
+    const r = go('a b');
+    assert.deepEqual([r.status, /^gate-test-run: list\.test\.mjs ran 2 tests, and 3 at its last green run with the same bytes; when that is meant, write 2 in place of 3 beside its name in .*tests-counted$/m.test(r.stderr), /^gate-test-run: 1 of 2 test files failed$/m.test(r.stderr)], [1, true, true], `and it is said again until the count is back: ${r.stderr}`);
+  }
+  assert.match(fs.readFileSync(LOG(dir), 'utf8'), /ran 2 tests, and 3 at/);
+  // two files that fell short in one run are two
+  fs.writeFileSync(path.join(dir, 'list-b.test.mjs'), text); const both = ['list.test.mjs', 'list-b.test.mjs', 'good.test.mjs'];
+  assert.equal(go('a b c', both).status, 0);
+  const two = go('a b', both);
+  assert.deepEqual([two.status, [...two.stderr.matchAll(/^gate-test-run: (\S+) ran 2 tests, and 3 at/gm)].map((m) => m[1]).sort(), /^gate-test-run: 2 of 3 test files failed$/m.test(two.stderr)], [1, ['list-b.test.mjs', 'list.test.mjs'], true], two.stderr);
+  assert.equal(go('a b', ['good.test.mjs']).status, 0, 'a run that leaves it out says nothing of it');
+  assert.equal(go('a b').status, 1, 'and does not forget it');
+  assert.equal(go('a b c d', ['list.test.mjs', 'bad.test.mjs']).status, 1);
+  assert.match(go('a b c').stderr, /ran 3 tests, and 4 at/, 'a green file of a failing run counts');
+  fs.writeFileSync(path.join(dir, 'list.test.mjs'), `${text}// changed\n`);
+  assert.equal(go('a').status, 0, 'other bytes, another count');
+  // a part of a test file that is shared out imports its tests: another branch changes them, and never a byte of the part
+  fs.writeFileSync(path.join(dir, 'list-2.test.mjs'), "await import('./list.test.mjs?part=2');\n");
+  assert.equal(go('a b', ['list-2.test.mjs']).status, 0);
+  assert.match(go('a', ['list-2.test.mjs']).stderr, /list-2\.test\.mjs ran 1 tests, and 2 at/);
+  fs.writeFileSync(path.join(dir, 'list.test.mjs'), `${text}// changed again\n`);
+  assert.equal(go('a', ['list-2.test.mjs']).status, 0, 'the tests it imports have other bytes, so another count');
+  fs.writeFileSync(kept, '{"list.test.mjs":');
+  assert.equal(go('a').status, 0, 'a list that cannot be read is no list');
+  fs.writeFileSync(kept, 'null');
+  assert.equal(go('a b').status, 0);
+  assert.equal(go('a').status, 1);
+  const others = () => JSON.parse(fs.readFileSync(kept, 'utf8'))['good.test.mjs'];
+  const good = others();
+  fs.writeFileSync(kept, fs.readFileSync(kept, 'utf8').replace(/("list\.test\.mjs":\["[0-9a-f]{64}",)2\]/, '$11]'));
+  assert.equal(go('a').status, 0, 'the way out the line names');
+  assert.deepEqual(others(), good, 'and the count of every other file stays');
+  fs.rmSync(kept);
+  assert.equal(go('a').status, 0, 'no list, no count of before');
+  assert.deepEqual(fs.readdirSync(path.join(dir, '.git')).filter((n) => /tests-counted./.test(n)), []);
 });
