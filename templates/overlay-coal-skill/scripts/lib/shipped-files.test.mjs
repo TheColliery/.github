@@ -41,7 +41,7 @@ test('a file that went is missing, and the file that names it is told: one plant
     ['plugin/hooks/end.js', 'plugin/hooks/hooks.json'], // hooks: the SessionEnd hook
     ['plugin/icon.png', 'plugin/.claude-plugin/plugin.json'], // manifests
     ['plugin/scripts/stats.mjs', 'plugin/commands/stats.md'], // texts: the stats command
-    ['plugin/skills/wash/references/method.md', 'plugin/skills/wash/SKILL.md', 'references/method.md'],
+    ['plugin/skills/wash/references/method.md', 'plugin/skills/wash/SKILL.md'],
     ['plugin/skills/wash/scripts/run.mjs', 'plugin/skills/wash/SKILL.md', './scripts/run.mjs'], // the skill's example
     ['plugin/scripts/lib/tables.mjs', 'plugin/skills/wash/SKILL.md', 'tables.mjs'],
     ['plugin/hooks/walk.cjs', 'plugin/hooks/end.js'], // imports
@@ -58,6 +58,53 @@ test('a path from ${CLAUDE_PLUGIN_ROOT} is looked for in the served root alone: 
   const files = { ...without('plugin/scripts/stats.mjs'), 'plugin/skills/wash/scripts/stats.mjs': '' };
   for (const text of ['${CLAUDE_PLUGIN_ROOT}/scripts/stats.mjs', '"$CLAUDE_PLUGIN_ROOT/scripts/stats.mjs"']) assert.deepEqual(ask({ ...files, 'plugin/commands/stats.md': 'Run ' + text + ' now.' }).missing, [{ file: 'plugin/scripts/stats.mjs', by: 'plugin/commands/stats.md' }], text);
   assert.deepEqual(ask({ ...files, 'plugin/commands/stats.md': 'Run ${CLAUDE_SKILL_DIR}/scripts/stats.mjs now.' }).missing, [], 'a path from the skill is looked for in the skills');
+});
+
+test('a file that a platform finds by its place went: no file names it, so the last release tag does, and it is a FAIL unless the room says it meant it', () => {
+  const lost = ['plugin/hooks/hooks.json', 'plugin/skills/wash/SKILL.md', 'plugin/commands/stats.md'], went = { tag: 'v1.0.0', then: [...Object.keys(PLUGIN), 'plugin/scripts/old.mjs'] };
+  for (const f of lost) {
+    const a = ask(without(f), { went }); assert.deepEqual(a.missing.map((m) => m.file), [f]); assert.deepEqual(a.went, ['plugin/scripts/old.mjs'], 'told once, and a leftover is no FAIL');
+    const meant = ask(without(f), { went, gone: [f] }); assert.deepEqual([meant.missing, meant.went], [[], [f, 'plugin/scripts/old.mjs']]);
+  }
+  assert.deepEqual(ask(without(...lost), { went }).missing.map((m) => m.file).sort(), [...lost].sort());
+  assert.equal(ask(without('.claude-plugin/plugin.json'), { went, roots: ['', 'plugin'] }).missing.length, 1, 'a file that every release has is told once');
+  const lines = []; assert.equal(tell(ask(without(lost[0]), { went }), (l) => lines.push(l)), false);
+  assert.ok(lines.includes('FAIL plugin/hooks/hooks.json is not there; v1.0.0 shipped it and a platform finds it by its place, so no file names it (if it is meant, name it in gone)'), lines.join('\n'));
+});
+
+test('the list of what is meant to be gone empties itself: a name that still stands fails, and so does one that the last tag does not hold', () => {
+  const went = { tag: 'v1.1.0', then: Object.keys(PLUGIN) }, gone = ['plugin/icon.png', 'plugin/commands/old.md'], why = (a) => a.missing.map((m) => `${m.file} ${m.why}`);
+  assert.deepEqual(why(ask(PLUGIN, { went, gone })), ['plugin/icon.png stands in gone and is still there', 'plugin/commands/old.md stands in gone and v1.1.0 does not hold it: take it out of the list']);
+  assert.deepEqual(why(ask(PLUGIN, { went: { ...went, here: true }, gone })), ['plugin/icon.png stands in gone and is still there'], 'on the commit of the tag itself the removal is what that release brings');
+  assert.deepEqual(why(ask(PLUGIN, { gone })), ['plugin/icon.png stands in gone and is still there'], 'with no tag to read');
+});
+
+test('a hook config that is empty or not JSON ends the gate by its name; one with lines of comment is read', () => {
+  for (const text of ['', '{']) assert.throws(() => ask({ ...PLUGIN, 'plugin/hooks/hooks.json': text }), /^Error: plugin\/hooks\/hooks\.json is not JSON/);
+  assert.deepEqual(ask({ ...PLUGIN, 'plugin/hooks/hooks.json': '// by hand\n' + hook('hooks/end.js') }).missing, []);
+});
+
+test('the ways to name a file: bold, a table cell, a list without blanks, a yaml or txt page, and the folder of a script by its own name', () => {
+  const page = 'plugin/skills/wash/more.md', script = 'plugin/scripts/stats.mjs', named = (by, text) => ask({ ...PLUGIN, [by]: text }).missing.map((m) => m.file);
+  for (const text of ['Read **references/x.md** now.', '|references/x.md|', '*references/x.md*']) assert.deepEqual(named(page, text), ['references/x.md'], text);
+  assert.deepEqual(named(page, 'references/x.md,references/y.md'), ['references/x.md', 'references/y.md']);
+  for (const end of ['yaml', 'yml', 'txt']) assert.deepEqual(named(page, `\`references/x.${end}\``), ['references/x.' + end]);
+  for (const at of ['<skill folder>', '<skill>', '<plugin root>']) assert.deepEqual(named(page, 'Run `node ' + at + '/scripts/x.mjs`.'), ['scripts/x.mjs'], at);
+  assert.deepEqual(named(page, 'Run `node <clone>/scripts/x.mjs` or `<your repo>/scripts/x.mjs`.'), [], 'a folder of the reader is no folder of the plugin');
+  for (const code of ["path.join(import.meta.dirname, 'x.js')", "const HERE = path.dirname(fileURLToPath(import.meta.url));\nspawn(path.join(HERE, 'x.js'))", "const at = dirname(url.fileURLToPath(import.meta.url));\njoin(at, 'x.js')", "const D = import.meta.dirname;\nresolve(D, 'x.js')"]) assert.deepEqual(named(script, code), ['plugin/scripts/x.js'], code);
+  assert.deepEqual(named(script, "const HERE = process.cwd(); path.join(HERE, 'x.js')"), [], 'a name that is not the folder of the script');
+});
+
+test('a link is looked for from its own page alone, as a reader follows it; a path in the text is looked for in the skill and the plugin too', () => {
+  const files = { ...without('plugin/skills/wash/references/method.md'), 'plugin/references/method.md': '' };
+  assert.deepEqual(ask(files).missing, [{ file: 'plugin/skills/wash/references/method.md', by: 'plugin/skills/wash/SKILL.md' }]);
+  assert.deepEqual(ask({ ...files, 'plugin/skills/wash/SKILL.md': 'Read `references/method.md`.' }).missing, []);
+});
+
+test('an ending that only an import may leave out does not stand for a file that a hook or a text names', () => {
+  const sh = { ...PLUGIN, 'plugin/hooks/hooks.json': hook('hooks/end.sh') };
+  for (const near of ['plugin/hooks/end.sh/index.js', 'plugin/hooks/end.sh.js']) assert.deepEqual(ask({ ...sh, [near]: '' }).missing, [{ file: 'plugin/hooks/end.sh', by: 'plugin/hooks/hooks.json' }], near);
+  assert.deepEqual(ask({ ...PLUGIN, 'plugin/scripts/lib/parts/index.js': '', 'plugin/scripts/stats.mjs': "require('./lib/parts')" }).missing, []);
 });
 
 test('a folder does not stand for a file of its name', () => {
@@ -101,7 +148,7 @@ test('a repository that is installed whole is read as a root too: its own hooks.
   assert.deepEqual(ask(less).missing, [{ file: 'bin/ag.js', by: 'hooks.json' }, { file: 'bin/ag.js', by: 'platform-configs/hooks/x-hooks.json' }]);
   assert.deepEqual(ask(less, { roots: ['plugin'] }).missing, [], 'a room that serves its built folder alone says so');
   const went = { tag: 'v1.0.0', then: ['hooks.json', 'bin/ag.js', 'scripts/dev-only.mjs', 'plugin/scripts/old.mjs'] }, { 'hooks.json': __, ...gone } = less;
-  assert.deepEqual(ask(gone, { went }).went, ['hooks.json', 'bin/ag.js', 'plugin/scripts/old.mjs'], 'what went is compared over every served root, and not over what the repository keeps');
+  assert.deepEqual(ask(gone, { went, gone: ['hooks.json'] }).went, ['hooks.json', 'bin/ag.js', 'plugin/scripts/old.mjs'], 'what went is compared over every served root, and not over what the repository keeps');
   assert.deepEqual(ask(gone, { went, roots: ['plugin'] }).went, ['plugin/scripts/old.mjs']);
   const asked = [], tree = { files: Object.keys(gone), read: (x) => gone[x], went: (roots) => { asked.push(roots); return went; } };
   shippedFiles('.', { tree }); shippedFiles('.', { tree, roots: ['plugin'] });
@@ -130,5 +177,10 @@ test('from the disk: the files are walked, and a file that went together with it
   assert.deepEqual(shippedFiles(repo).went, []);
   fs.rmSync(path.join(repo, 'plugin/scripts/old.mjs')); assert.deepEqual(shippedFiles(repo).missing, [{ file: 'plugin/scripts/old.mjs', by: 'plugin/commands/old.md' }]);
   fs.rmSync(path.join(repo, 'plugin/commands/old.md'));
-  const a = shippedFiles(repo); assert.deepEqual([a.missing, a.went, a.tag], [[], ['plugin/commands/old.md', 'plugin/scripts/old.mjs'], 'v1.0.0']);
+  assert.deepEqual(shippedFiles(repo).missing.map((m) => m.file), ['plugin/commands/old.md'], 'a command that went as a whole');
+  const gone = ['plugin/commands/old.md'], a = shippedFiles(repo, { gone }); assert.deepEqual([a.missing, a.went, a.tag], [[], ['plugin/commands/old.md', 'plugin/scripts/old.mjs'], 'v1.0.0']);
+  git('add', '-A'); git('commit', '-q', '-m', 'two'); assert.deepEqual(shippedFiles(repo, { gone }).missing, [], 'before the release');
+  git('tag', 'lab-1'); const lab = shippedFiles(repo); assert.deepEqual([lab.tag, lab.missing.map((m) => m.file)], ['v1.0.0', gone], 'a tag that is no release hides nothing');
+  git('tag', '-a', 'v1.1.0', '-m', 'v1.1.0'); assert.deepEqual(shippedFiles(repo, { gone }).missing, [], 'at its own tag, where the push of the release runs the gate again');
+  git('commit', '-q', '--allow-empty', '-m', 'three'); assert.deepEqual(shippedFiles(repo, { gone }).missing.map((m) => m.file), gone, 'after it, the name has to leave the list');
 });
