@@ -318,7 +318,9 @@ test('the scanner tells every key of the list in every form of the list, two key
   assert.deepEqual([Object.keys(KEYS).length, Object.keys(FORMS).length], [21, 35], 'a key or a form that leaves the list, or joins it, changes this line in the same commit');
 });
 // the limit is a guard against a hang and no measure: node:vm ends a scan that is still running, and this test fails by its name
-test('a line of one million backslashes is read, as text and before a quote', () => {
-  const run = String.fromCharCode(92).repeat(2 ** 20);
-  for (const text of [run, run + '"', run + '"d' + run + '"']) assert.deepEqual(vm.runInNewContext('go()', { go: () => scanBytes(Buffer.from(text), 'k.txt').length }, { timeout: 60000 }), 0);
+test('a line of one million equal signs is read: backslashes, as text and before a quote, and blanks, # and * under a marker', () => {
+  const run = String.fromCharCode(92).repeat(2 ** 20), marker = '-----BEGIN ' + 'PRIVATE KEY-----\n';
+  const hits = (text) => vm.runInNewContext('go()', { go: () => scanBytes(Buffer.from(text), 'k.txt').length }, { timeout: 60000 });
+  for (const text of [run, run + '"', run + '"d' + run + '"']) assert.equal(hits(text), 0);
+  for (const c of [' ', '#', '*', '-', '+']) assert.equal(hits(marker + c.repeat(2 ** 20) + '!'), 1, 'the marker itself, over a line of ' + c);
 });

@@ -660,7 +660,7 @@ function readKeepingBytes(bytes, read) {
 const MARKERS = new Set(['private-key-pem', 'putty-private-key', 'ssh2-private-key', 'gnupg-private-key', 'private-key-pem-base64', 'pkcs12-key-store-base64']);
 const BODY_RUN = /[A-Za-z0-9+/]{16}[A-Za-z0-9+/]*/g; // no `{16,}`: openRuns says why
 const BODY_FIELD = /^[\s>#*|+"'\x60-]*(?:Proc-Type|DEK-Info|Encryption|Comment|Subject|Version|Hash|Charset|MessageID|(?:Public|Private)-Lines|Private-MAC|Key-Derivation|Argon2-[A-Za-z]+|Created|Key):/;
-const BODY_BLANK = /^[\s>#*|/]*[+-]{0,2}[\s>#*|/]*$/;
+const BODY_BLANK = /^[\s>#*|/]*(?:[+-]{1,2}[\s>#*|/]*)?$/;
 // The base64 runs a line gives to a body, or null when it does not read as one.
 function bodyRuns(line, begun) {
   if (BODY_BLANK.test(line)) return [];
