@@ -59,6 +59,19 @@ test('parseLcov: a repeated DA line sums its hits; a BRDA "-" counts as not take
   assert.deepEqual(mod.branches.get(2), { covered: 1, total: 3 });
 });
 
+test('a record that is cut off is told, never dropped: at the end of the file and before the next SF:', () => {
+  const whole = 'SF:a.js\nDA:1,1\nend_of_record\nSF:b.js\nDA:1,0\n';
+  assert.equal(parseLcov(whole + 'end_of_record\n').length, 2);
+  assert.throws(() => parseLcov(whole), /the record of "b\.js" is cut off: it has no end_of_record/);
+  assert.throws(() => parseLcov('SF:a.js\nDA:1,0\nSF:b.js\nDA:1,1\nend_of_record\n'), /the record of "a\.js" is cut off/);
+  const input = path.join(BOX, 'cut.info'), out = path.join(BOX, 'cut.xml');
+  fs.writeFileSync(input, whole);
+  const r = spawnSync(process.execPath, ['--max-old-space-size=128', CONVERTER, input, out], { encoding: 'utf8', timeout: 30000, env: sandboxEnv(BOX) });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /^lcov-to-cobertura: .*cut\.info: the record of "b\.js" is cut off/);
+  assert.equal(fs.existsSync(out), false, 'a rate that leaves a file out is never written');
+});
+
 test('toCobertura: aggregate line/branch totals and rates recompute from the fixture', () => {
   const xml = toCobertura(parseLcov(LCOV, ROOT), { timestamp: 42 });
   // lines: mod.mjs 3 valid / 2 covered (1 and 3), a&b 1/1, top 1/0 -> 5 valid, 3 covered
