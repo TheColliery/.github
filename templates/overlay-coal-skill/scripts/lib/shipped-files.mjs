@@ -5,7 +5,8 @@
 //   if (!tell(shippedFiles(repo))) failed = true;      // one line for each thing found; false when a file is missing
 //
 // THE SERVED ROOTS are the folders a user gets: each `./folder` that .claude-plugin/marketplace.json names as a plugin's source, and the repository itself
-// when it holds a plugin.json of its own (an installer that takes the whole repository) or names no such folder. A room that serves less says so: `roots`.
+// when it holds a plugin.json of its own (an installer that takes the whole repository) or names no such folder. A room that serves less says so: `roots`. A root
+// under which nothing is served is a FAIL.
 // THE NEEDS are read in four places of a served root:
 //   hooks      the script paths in every hook config (*hooks.json), comments skipped
 //   manifests  icon, logo, source, commands, agents, skills, hooks and mcpServers of plugin.json and marketplace.json
@@ -69,7 +70,7 @@ const each = (text, re) => [...text.matchAll(re)].map((m) => m[1]);
 
 /** Every need one file of a served root states, as { place, bases, name }: the name is looked for from each base in turn. */
 function needsOf(root, file, text, skills) {
-  const here = P.dirname(file), rel = root ? file.slice(root.length + 1) : file, from = (place, bases, names) => names.map((name) => ({ place, bases, name }));
+  const here = P.dirname(file), rel = root ? file.slice(root.length + 1) : file, from = (place, bases, names, how = 'path') => names.map((name) => ({ place, bases, name, how }));
   if (/hooks\.json$/.test(file)) {
     const bare = text.replace(/^\s*\/\/.*$/gm, ''), code = (json(file, bare), bare).replace(/\$\{[^}]*\}[\\/]+|__\w+__[\\/]+/g, './');
     return from('hooks', [root], each(code, /(?:^|["'\s])((?:\.\/)?(?:[\w.-]+\/)+[\w.-]+\.(?:js|mjs|cjs|sh|ps1|cmd|py))(?=["'\s\\]|$)/gm));
@@ -94,7 +95,8 @@ function needsOf(root, file, text, skills) {
   const joined = [...code.matchAll(new RegExp(`(?:join|resolve)\\(\\s*(?:${own})\\s*((?:,\\s*(['"])[^'"]*\\2\\s*)+)\\)`, 'g'))].map((m) => './' + each(m[1], /['"]([^'"]*)['"]/g).join('/'));
   // import(lib('x.mjs')): the file's bare name, handed to a helper that knows the folder
   const helped = each(code, /\b(?:import|require)\s*\(\s*[\w.]+\((?:[^'"()]*,)?\s*['"]([\w.-]+\.(?:js|mjs|cjs))['"]/g);
-  return [...from('imports', [here], [...each(code, /(?:\bfrom|\bimport|\bimport\s*\(|\brequire\s*\(|\bcreateRequire\([^)]*\)\(|\bnew URL\()\s*['"](\.\.?\/[^'"]+)['"]/g)]), ...from('imports', [here], joined).map((n) => ({ ...n, folder: true })), ...from('imports', [here, ...libsOf(root)], helped)];
+  return [...from('imports', [here], each(code, /(?:\bfrom|\bimport|\bimport\s*\()\s*['"](\.\.?\/[^'"]+)['"]/g), 'import'), ...from('imports', [here], each(code, /(?:\brequire\s*\(|\bcreateRequire\([^)]*\)\()\s*['"](\.\.?\/[^'"]+)['"]/g), 'require'),
+    ...from('imports', [here], each(code, /\bnew URL\(\s*['"](\.\.?\/[^'"]+)['"]/g)), ...from('imports', [here], joined, 'join'), ...from('imports', [here, ...libsOf(root)], helped)];
 }
 
 /** What the served files of `root` need, and what of it is not there. */
@@ -104,7 +106,11 @@ export function shippedFiles(root, { always = ALWAYS, roots: asked = null, gone 
   const plain = (s) => P.normalize(s).replace(/\/$/, ''), built = [...new Set((market?.plugins ?? []).map((p) => p.source).filter((s) => typeof s === 'string').map(plain))].filter((s) => s !== '.');
   const roots = asked?.map((s) => plain(s).replace(/^\.$/, '')) ?? (built.length && !has.has('plugin.json') ? built : ['', ...built]);
   const read = { hooks: 0, manifests: 0, texts: 0, imports: 0 }, missing = always.filter((f) => !has.has(f)).map((file) => ({ file, by: 'every release' })), named = new Set();
-  const find = (base, name, place, folder) => { const at = P.normalize(P.join(base, name)).replace(/\/$/, ''); return (place === 'imports' ? [at, at + '.js', at + '.cjs', at + '.json', at + '/index.js'] : [at]).find((f) => has.has(f)) ?? ((place !== 'imports' || folder) && folders.has(at) && !A_FILE.test(at) ? at + '/' : null); };
+  // node adds an ending, an index or the main of a package.json for require alone; what a script joins may be handed to require
+  const ends = (a) => [a, a + '.js', a + '.json', a + '/index.js'], find = (base, name, how) => {
+    const at = P.normalize(P.join(base, name)).replace(/\/$/, ''), module = how === 'require' || how === 'join', pack = at + '/package.json', main = module && has.has(pack) ? json(pack, tree.read(pack)).main : null;
+    return [...(module ? ends(at) : [at]), ...(typeof main === 'string' ? ends(P.join(at, main)) : [])].find((f) => has.has(f)) ?? (how !== 'import' && how !== 'require' && folders.has(at) && !A_FILE.test(at) ? at + '/' : null);
+  };
   const isServed = (r, f) => (r ? f.startsWith(r + '/') : !built.some((b) => f.startsWith(b + '/')) && /^([^/]+\.json|(\.claude-plugin|hooks|platform-configs|skills|commands|agents|bin|lib)\/.*)$/.test(f));
   const served = (r) => tree.files.filter((f) => isServed(r, f));
   const tests = /\.test\.\w+$|(^|\/)fixtures\//;
@@ -113,15 +119,17 @@ export function shippedFiles(root, { always = ALWAYS, roots: asked = null, gone 
     if (market && r === roots[0]) todo.add(MARKET);
     for (const f of todo) { // it grows while it is read: what a file of the root names is read in its turn, wherever it stands
       if (tests.test(f) || !/\.(json|md|js|mjs|cjs)$/.test(f)) continue;
-      for (const { place, bases, name, folder } of needsOf(f === MARKET ? '' : r, f, tree.read(f), skills)) {
+      for (const { place, bases, name, how } of needsOf(f === MARKET ? '' : r, f, tree.read(f), skills)) {
         read[place]++;
-        const all = bases.map((b) => find(b, name, place, folder)).filter(Boolean), at = all.find((a) => !r || f === MARKET || a.startsWith(r + '/')); // a user of a built folder gets that folder alone
+        const all = bases.map((b) => find(b, name, how)).filter(Boolean), at = all.find((a) => !r || f === MARKET || a.startsWith(r + '/')); // a user of a built folder gets that folder alone
         if (at === undefined && all.length) missing.push({ file: all[0], by: f, why: `stands in the repository and is not shipped in ${r}; ${f} needs it` });
         else if (at === undefined) missing.push({ file: bases.length > 1 ? name : P.normalize(P.join(bases[0], name)), by: f });
         else if (at !== f) { named.add(at); if (!at.endsWith('/')) todo.add(at); }
       }
     }
   }
+  if (!roots.length) missing.push({ file: 'roots', by: 'roots', why: 'is an empty list, so nothing was read' });
+  for (const r of roots) if (!served(r).length && !missing.some((m) => m.file === r)) missing.push({ file: r || '.', by: 'roots', why: 'is a root under which no file is served, so nothing was read there' });
   const said = (r, f) => served(r).some((o) => o !== f && !tests.test(o) && /\.(json|md|js|mjs|cjs)$/.test(o) && tree.read(o).includes(P.basename(f)));
   const inNamed = (f) => named.has(f) || [...named].some((n) => n.endsWith('/') && !built.includes(n.slice(0, -1)) && n !== './' && f.startsWith(n));
   const unnamed = built.flatMap((r) => served(r).filter((f) => !BY_PLACE.test(f.slice(r.length + 1)) && !inNamed(f) && !said(r, f)));

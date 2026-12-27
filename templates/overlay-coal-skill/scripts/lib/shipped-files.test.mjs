@@ -107,7 +107,7 @@ test('a link is looked for from its own page alone, as a reader follows it; a pa
   assert.deepEqual(ask({ ...files, 'plugin/skills/wash/SKILL.md': 'Read `references/method.md`.' }).missing, []);
 });
 
-test('an ending that only an import may leave out does not stand for a file that a hook or a text names', () => {
+test('an ending that only a module may leave out does not stand for a file that a hook or a text names', () => {
   const sh = { ...PLUGIN, 'plugin/hooks/hooks.json': hook('hooks/end.sh') };
   for (const near of ['plugin/hooks/end.sh/index.js', 'plugin/hooks/end.sh.js']) assert.deepEqual(ask({ ...sh, [near]: '' }).missing, [{ file: 'plugin/hooks/end.sh', by: 'plugin/hooks/hooks.json' }], near);
   assert.deepEqual(ask({ ...PLUGIN, 'plugin/scripts/lib/parts/index.js': '', 'plugin/scripts/stats.mjs': "require('./lib/parts')" }).missing, []);
@@ -123,6 +123,20 @@ test('an import with a blank before its bracket is read, and a folder with no in
   for (const code of ["await import ('./gone.mjs');", "require ('./gone.mjs');", "await import (lib('gone.mjs'));"]) assert.equal(named(code).length, 1, code);
   assert.deepEqual(named("require('./lib/parts')", { 'plugin/scripts/lib/parts/README.md': '' }), ['plugin/scripts/lib/parts']);
   assert.deepEqual(named("path.join(__dirname, 'lib', 'parts')", { 'plugin/scripts/lib/parts/README.md': '' }), [], 'a folder that a script joins is a folder');
+});
+
+test('a root under which nothing is served fails, however it is written, and so does an empty list', () => {
+  for (const root of ['plugn', './plugn/', '../plugin']) assert.deepEqual(ask(PLUGIN, { roots: ['plugin', root] }).missing.map((m) => m.why), ['is a root under which no file is served, so nothing was read there'], root);
+  assert.deepEqual(ask(PLUGIN, { roots: [] }).missing.map((m) => `${m.file} ${m.why}`), ['roots is an empty list, so nothing was read']);
+});
+
+test('node finds a module without its ending for require alone, and a folder by its index or by the main of its package.json', () => {
+  const named = (code, more = {}) => ask({ ...PLUGIN, 'plugin/scripts/lib/plain.js': '', ...more, 'plugin/scripts/stats.mjs': code }).missing.map((m) => m.file), at = 'plugin/scripts/lib/parts';
+  assert.deepEqual(named("require('./lib/plain')"), []); assert.deepEqual(named("import './lib/plain';"), ['plugin/scripts/lib/plain']); assert.deepEqual(named("path.join(__dirname, 'lib', 'plain')"), [], 'what is joined may be handed to require');
+  assert.deepEqual(named("require('./lib/parts')", { [at + '/index.js']: '' }), []); assert.deepEqual(named("import './lib/parts';", { [at + '/index.js']: '' }), [at]);
+  const pack = { [at + '/package.json']: '{"main":"a"}' }; assert.deepEqual(named("require('./lib/parts')", { ...pack, [at + '/a.js']: "require('./b.js');" }), [at + '/b.js'], 'and it is read in its turn'); assert.deepEqual(named("require('./lib/parts')", pack), [at]);
+  assert.deepEqual(named("new URL('./lib/', import.meta.url)"), [], 'an address may be a folder');
+  assert.deepEqual(named("new URL('./gone.json', import.meta.url)"), ['plugin/scripts/gone.json']);
 });
 
 test('roots as a person writes them', () => {
@@ -161,7 +175,7 @@ test('a manifest that is not JSON ends the gate by its name, never as a manifest
 test('a shipped file whose name stands in no other shipped file is a WARN, and a name put together at run time still counts as a name', () => {
   assert.deepEqual(ask({ ...PLUGIN, 'plugin/scripts/lib/orphan.mjs': '' }).unnamed, ['plugin/scripts/lib/orphan.mjs']);
   assert.deepEqual(ask({ ...PLUGIN, 'plugin/scripts/lib/late.mjs': '', 'plugin/scripts/stats.mjs': "const f = 'late.mjs';" }).unnamed, []);
-  assert.deepEqual(ask({ ...PLUGIN, 'plugin/scripts/lib/plain.cjs': '', 'plugin/scripts/stats.mjs': "require('./lib/plain')" }).unnamed, [], 'a name without its ending');
+  assert.deepEqual(ask({ ...PLUGIN, 'plugin/scripts/lib/plain.js': '', 'plugin/scripts/stats.mjs': "require('./lib/plain')" }).unnamed, [], 'a name without its ending');
   assert.deepEqual(ask({ ...PLUGIN, 'plugin/plugin.json': '{"commands":"./more/"}', 'plugin/more/a.md': '' }).unnamed, [], 'a manifest that names the folder names what is in it');
   assert.deepEqual(ask({ ...PLUGIN, 'scripts/dev-only.mjs': '' }).unnamed, [], 'what the repository keeps beside the built folder is not shipped');
 });
