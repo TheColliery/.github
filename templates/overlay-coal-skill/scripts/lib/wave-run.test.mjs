@@ -967,10 +967,10 @@ test('the outer clock hands on the arguments and the exit code of the run, refus
   assert.deepEqual([r.status, r.stdout.trim().split(/\r?\n/)], [7, ['outer', 'inner an argument']], r.stderr);
   for (const ms of [undefined, 0, 1.5, Infinity]) assert.throws(() => underOuterClock(import.meta.url, ms, { env: {} }), /positive whole number/);
 });
-// The reader says that it is up and then never ends by itself, and its own clock is a day away: only the abort can end it. The limit of the test is a guard against a hang.
+// The reader does not end at a polite signal; it says that it is up and then never ends by itself, and its own clock is a day away: only the abort can end it. The limit of the test is a guard against a hang.
 test('defaultRead ends its reader when the run says so', { timeout: 60000 }, async (t) => {
   const slow = path.join(SANDBOX, 'slow-reader.mjs'), up = path.join(SANDBOX, 'slow-reader.pid');
-  fs.writeFileSync(slow, `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(up + '.new')}, String(process.pid)); fs.renameSync(${JSON.stringify(up + '.new')}, ${JSON.stringify(up)}); setInterval(() => {}, 1000);\n`);
+  fs.writeFileSync(slow, `import fs from 'node:fs'; process.on('SIGTERM', () => {}); fs.writeFileSync(${JSON.stringify(up + '.new')}, String(process.pid)); fs.renameSync(${JSON.stringify(up + '.new')}, ${JSON.stringify(up)}); setInterval(() => {}, 1000);\n`);
   t.after(() => { try { process.kill(Number(fs.readFileSync(up, 'utf8')), 'SIGKILL'); } catch { /* it is gone, as it should be */ } });
   const stop = new AbortController(), reading = defaultRead({ readerPath: slow, timeoutMs: 86400000, env: SANDBOX_ENV })({ running: 1 }, { signal: stop.signal });
   while (!fs.existsSync(up)) await new Promise((r) => setTimeout(r, 50));

@@ -212,7 +212,7 @@ export function defaultRead({ readerPath = path.join(HERE, 'machine-reading.mjs'
     const args = [readerPath, '--json', '--running', String(running)];
     if (cpuMax !== undefined) args.push('--cpu-max', String(cpuMax));
     if (memMin !== undefined) args.push('--mem-min', String(memMin));
-    execFile(process.execPath, args, { timeout: timeoutMs, signal, encoding: 'utf8', windowsHide: true, ...(env ? { env } : {}) }, (err, stdout) => {
+    execFile(process.execPath, args, { timeout: timeoutMs, signal, killSignal: 'SIGKILL', encoding: 'utf8', windowsHide: true, ...(env ? { env } : {}) }, (err, stdout) => {
       const code = err ? (typeof err.code === 'number' ? err.code : null) : 0;
       if (code === EXIT_USAGE) { reject(new UsageError(`machine-reading refused its arguments (usage error ${EXIT_USAGE}): ${args.slice(1).join(' ')}`)); return; }
       let raw = null;
