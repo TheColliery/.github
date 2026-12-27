@@ -30,7 +30,7 @@ const NO_ID = NO_REALPATH + "fs.statSync = () => ({ dev: 0n, ino: 0n });\n";
 
 // what a direct run of each prints without touching the network or the machine: the usage, or the flag-off line
 const CASES = [
-  { name: 'wave-run.mjs', rel: 'lib/wave-run.mjs', args: ['-h'], printed: /usage: wave-run\.mjs/ },
+  { name: 'wave-run.mjs', rel: 'lib/wave-run.mjs', args: ['-h'], printed: /usage: node "[^"]+\/lib\/wave-run\.mjs" --/ },
   // BB-87: machine-reading.mjs is CoalFace's file, adopted by blob id and NEVER edited here; the guard goes to CoalFace's belt as a courier patch
   // (scratchpad/dispatch/courier-coalface-machine-reading-entry-guard-12h.patch) and this folder re-adopts by blob id. Its legs run, visibly skipped, until then.
   { name: 'machine-reading.mjs', rel: 'lib/machine-reading.mjs', args: ['-h'], printed: /usage: machine-reading\.mjs/, pending: 'BB-87: CoalFace builds the guard, then this folder re-adopts it by blob id' },
@@ -117,7 +117,7 @@ test('no canon file compares import.meta.url with the path as typed (the command
 // ---- 28m (queue row UMB4-115, part (a)): the entry guard of the scripts that carry no template copy is ONE text. Ten scripts hold it: the three deploy-payload.mjs, update-readme.mjs,
 // verify-landing.mjs, org-health-watch.mjs, (29b, part (b)) watcher/cold-read.mjs and (29d, ruling B) the two release-notes.mjs the rooms carry and (29e, main's ruling) the carried lcov-to-cobertura.mjs, the fourth shape (it failed closed, with no fallback to file identity). Each copies the same bytes between two marker lines (a copy, not a module: a script that must stay import-free at its top, node/runtime.md
 // section 1, cannot share one), and this test holds them equal. The ruled shape (e0eba02): realpath.native on both sides; if that throws, file identity; last, the plain paths.
-const GUARD_SCRIPTS = ['scripts/inbox/deploy-payload.mjs', 'scripts/mirror/deploy-payload.mjs', 'scripts/watcher/deploy-payload.mjs', 'scripts/update-readme.mjs', 'scripts/verify-landing.mjs', 'scripts/org-health-watch.mjs', 'scripts/watcher/cold-read.mjs', 'templates/overlay-coal-skill/scripts/release-notes.mjs', 'templates/article/scripts/release-notes.mjs', 'templates/published-code/.github/scripts/lcov-to-cobertura.mjs'];
+const GUARD_SCRIPTS = ['scripts/inbox/deploy-payload.mjs', 'scripts/mirror/deploy-payload.mjs', 'scripts/watcher/deploy-payload.mjs', 'scripts/update-readme.mjs', 'scripts/verify-landing.mjs', 'scripts/org-health-watch.mjs', 'scripts/watcher/cold-read.mjs', 'templates/overlay-coal-skill/scripts/release-notes.mjs', 'templates/article/scripts/release-notes.mjs', 'templates/published-code/.github/scripts/lcov-to-cobertura.mjs', 'templates/overlay-coal-skill/scripts/verify-release-shape.mjs', 'templates/article/scripts/verify-release-shape.mjs'];
 const GUARD_BEGIN = '// ENTRY GUARD (one text';
 const GUARD_END = '// END ENTRY GUARD';
 function sharedGuardBlock(rel) {
@@ -144,7 +144,8 @@ test('28m: the scripts without a template copy carry ONE entry-guard text betwee
 });
 // ---- 29d (ruling B on the two release-notes.mjs the rooms carry; they failed OPEN on purpose in UMB3-193 round 3, and the ruled shape fails closed): imported with an argv path that names no file,
 // each copy must run nothing. The old guard answered "the entry" when a side could not be resolved, so the import ran main() and printed an error.
-for (const rel of ['templates/overlay-coal-skill/scripts/release-notes.mjs', 'templates/article/scripts/release-notes.mjs', 'templates/published-code/.github/scripts/lcov-to-cobertura.mjs']) {
+// 13a: the two verify-release-shape.mjs copies joined this list (a carrier's report of 2026-11: importing the file ran the verification).
+for (const rel of ['templates/overlay-coal-skill/scripts/release-notes.mjs', 'templates/article/scripts/release-notes.mjs', 'templates/published-code/.github/scripts/lcov-to-cobertura.mjs', 'templates/overlay-coal-skill/scripts/verify-release-shape.mjs', 'templates/article/scripts/verify-release-shape.mjs']) {
   test(`29d: ${rel} imported with an argv path that names no file does not run: the entry guard fails closed -- RED before 29d`, () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rn-import-'));
     try {

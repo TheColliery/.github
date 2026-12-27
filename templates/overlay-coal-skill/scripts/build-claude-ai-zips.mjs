@@ -30,10 +30,15 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'node:url';
 
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(scriptDir, '..');
 const pluginSkills = path.join(repo, 'plugin', 'skills');
 const outDir = path.join(repo, 'dist-claude-ai');
+// The root's licence and its notice go into every staged folder: whoever passes a skill ZIP on owes both (Apache-2.0, section 4), and can give only what the ZIP held. The workflow's ZIP check looks for
+// this line in a tag's own copy of this script to know whether that tag's ZIPs hold them.
+const LICENCE_FILES = ['LICENSE', 'NOTICE'];
 
 const hasControlChar = (name) => [...name].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
 const byCodeUnit = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
@@ -114,11 +119,12 @@ function sourceDateEpoch(env) {
 // Replace the frontmatter `description:` field (bare/quoted single-line, or
 // a block scalar with indented continuation lines) with a single-line
 // quoted value — the trimmed description is always <= the platform cap and
-// never needs the block-scalar form.
+// never needs the block-scalar form. The rewritten lines end as the file's own first line does.
 function replaceDescriptionField(text, newValue) {
-  const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const m = text.match(/^---(\r?\n)([\s\S]*?)\r?\n---/);
   if (!m) throw new Error('no frontmatter block found');
-  const lines = m[1].split(/\r?\n/);
+  const eol = m[1];
+  const lines = m[2].split(/\r?\n/);
   const i = lines.findIndex((l) => l.startsWith('description:'));
   if (i === -1) throw new Error('no description key in frontmatter');
   let end = i + 1;
@@ -130,7 +136,7 @@ function replaceDescriptionField(text, newValue) {
   }
   const escaped = newValue.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
   const newLines = [...lines.slice(0, i), `description: "${escaped}"`, ...lines.slice(end)];
-  return text.slice(0, m.index) + '---\n' + newLines.join('\n') + '\n---' + text.slice(m.index + m[0].length);
+  return text.slice(0, m.index) + ['---', ...newLines, '---'].join(eol) + text.slice(m.index + m[0].length);
 }
 
 async function main() {
@@ -142,8 +148,8 @@ async function main() {
   let listed;
   try { listed = fs.readdirSync(pluginSkills, { withFileTypes: true }); } catch (e) {
     console.error(e.code === 'ENOENT'
-      ? `FAIL: ${pluginSkills} does not exist — run node scripts/build-plugin.mjs first.`
-      : `FAIL: ${pluginSkills} could not be listed (${e.code || e.message}) — run node scripts/build-plugin.mjs first.`);
+      ? `FAIL: ${pluginSkills} does not exist — run ${startOf(new URL('build-plugin.mjs', import.meta.url))} first.`
+      : `FAIL: ${pluginSkills} could not be listed (${e.code || e.message}) — run ${startOf(new URL('build-plugin.mjs', import.meta.url))} first.`);
     process.exitCode = 1;
     return;
   }
@@ -151,6 +157,13 @@ async function main() {
   let epoch;
   try { epoch = sourceDateEpoch(process.env); } catch (e) {
     console.error(`FAIL: ${e.message}`);
+    process.exitCode = 1;
+    return;
+  }
+  for (const f of LICENCE_FILES) {
+    const st = fs.lstatSync(path.join(repo, f), { throwIfNoEntry: false });
+    if (st?.isFile() && st.size > 0) continue;
+    console.error(`FAIL: the repository root has no ${f} (missing, empty or not a plain file); every skill ZIP carries the root's LICENSE and NOTICE, so nothing was staged.`);
     process.exitCode = 1;
     return;
   }
@@ -167,7 +180,7 @@ async function main() {
   }
   // An EMPTY plugin/skills is a failure too: the loop below would never run and the workflow would attach no asset, reported as a success.
   if (skills.length === 0) {
-    console.error(`FAIL: ${pluginSkills} holds no skill directories -- nothing to stage; run node scripts/build-plugin.mjs first.`);
+    console.error(`FAIL: ${pluginSkills} holds no skill directories -- nothing to stage; run ${startOf(new URL('build-plugin.mjs', import.meta.url))} first.`);
     process.exitCode = 1;
     return;
   }
@@ -183,6 +196,15 @@ async function main() {
       const srcDir = path.join(pluginSkills, skill.name);
       const destDir = path.join(outDir, skill.name);
       copyDirRecursive(srcDir, destDir);
+      for (const f of LICENCE_FILES) {
+        const from = path.join(repo, f), to = path.join(destDir, f);
+        // the listing says how a name is written: `license` is another file than LICENSE on one volume and the same on the next, so it is refused on both
+        for (const e of fs.readdirSync(destDir, { withFileTypes: true })) {
+          if (e.name.toUpperCase() !== f || (e.name === f && e.isFile() && fs.readFileSync(to).equals(fs.readFileSync(from)))) continue;
+          throw new Error(`holds a ${e.isDirectory() ? 'folder' : 'file'} named ${e.name}, which is not the repository root's ${f}: rename it (the root's goes into every ZIP under that name)`);
+        }
+        copyFileOnce(from, to);
+      }
       const skillMdPath = path.join(destDir, 'SKILL.md');
       const text = fs.readFileSync(skillMdPath, 'utf8');
       const description = frontmatterField(text, 'description');

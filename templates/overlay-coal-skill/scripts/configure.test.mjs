@@ -72,6 +72,8 @@ test('a link at the global config, which is the user\'s own, is replaced, never 
   const r = run(dir, ['--global', '--mode', 'auto']);
   assert.strictEqual(r.code, 0, r.out);
   assert.strictEqual(fs.readFileSync(outside, 'utf8'), '{"keep":true}\n');
+  assert.match(fs.readFileSync(cfg, 'utf8'), /"mode": *"auto"/, 'the config holds what was asked for');
+  assert.ok(fs.lstatSync(cfg).isFile(), 'and is a file of its own where the link was');
 });
 
 // A project's config is a file of that project, so a link there is refused before anything is read. The junction row below holds the same rule where no file link can be made

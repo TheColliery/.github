@@ -56,7 +56,8 @@ The set is derived from the workflow, so the list cannot rot. The files it names
   2026-10-02: the Zip step zips each staged skill FOLDER from its parent (the archive holds
   `<name>/SKILL.md`; claude.ai does not recognize a `SKILL.md` at the archive root), and a following step
   lists every archive with `unzip -Z1` and fails the run when one does not, before any Release or asset is
-  written. The description trim to 200 stays until one real upload at the vendor's stated 1,024 is on record.
+  written. Each staged folder also carries the repository root's `LICENSE` and `NOTICE`: the staging script refuses
+  to run where the root lacks one, and the same step asks every archive for both by name. The description trim to 200 stays until one real upload at the vendor's stated 1,024 is on record.
 - `.github/workflows/create-release.yml`—the bare tag-push Release creator for a room
   that ships **no** claude.ai ZIPs. A room carries exactly one of this file and
   `claude-ai-zips.yml`, never both. It runs the same derive, create and re-read steps from
@@ -97,7 +98,8 @@ The set is derived from the workflow, so the list cannot rot. The files it names
     missing file starts a new config. A malformed config is backed up to `.bak` and
     rebuilt, exit 1; a `.bak` that holds anything else is never replaced, and the run is
     refused. The config is read again right before each write, and one that another
-    program changed meanwhile is refused too, never replaced. Every argument is judged
+    program changed meanwhile is refused too; a change made between that read and the
+    write that follows it at once is not seen. Every argument is judged
     first, so a wrong one writes nothing. A HARD kill (the process ended between making
     the temp file and renaming it) leaves `.{{TOOL}}.json.tmp-<pid>` beside the config;
     the old config is intact, and a later run is not blocked (its temp has its own
@@ -129,7 +131,22 @@ The set is derived from the workflow, so the list cannot rot. The files it names
     genericized from `CoalMine/commands/stats.md`. `{{unit}}`/`{{PLACEHOLDER}}` mark
     the per-tool natural metric (savings/findings/fidelity per the umbrella's own
     metric taxonomy)—fill in before shipping.
+  - `commands/update.md`—the `/update` self-update command (5 Standard Systems #3). A room
+    copies its opening from "With no network" on, and the sentence of its step 1, letter for
+    letter, with its own repository name, and keeps its own text for the rest: where its
+    config lives, what its modes do.
+  - **The line a hook prints when an update check is due** has its one place here. A room's
+    hook prints the line of its mode letter for letter, with its own plugin id in lower case;
+    a hook that does not read the mode prints the first. The line sends the agent to the
+    command and tells no check of its own, so the two never say two things. A room whose
+    `ask` only asks how updates are to be handled keeps that question.
 
-These four pieces are real, working code (not prose stubs)—but every one carries a
+    ```text
+    [self-update due] Offer the update check; on a yes, do steps 1 and 2 of the /{{TOOL}}:update command (`commands/update.md` in the plugin's folder) as they are written there, and check in no other way. With no network, or no answer from step 1, say so and name the update of step 2 for later (the command, or on a file-copy install the copy), without asking for it now. The hook only scheduled this.
+    [self-update due] Standing consent for the check (updateMode auto): do now steps 1 and 2 of the /{{TOOL}}:update command (`commands/update.md` in the plugin's folder) as they are written there, and check in no other way. With no network, or no answer from step 1, say so and name the update of step 2 for later (the command, or on a file-copy install the copy), without asking for it now. The hook only scheduled this.
+    [self-update due] Reminder only (updateMode remind): tell the user in one line that an update check is due and that /{{TOOL}}:update runs it. Do not check and do not ask.
+    ```
+
+These five pieces are real, working code (not prose stubs)—but every one carries a
 `{{PLACEHOLDER}}`/`{{TOOL}}` that must be filled with the new room's own real keys
 before it ships. Do not ship any of them with the placeholder still in.

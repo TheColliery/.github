@@ -31,8 +31,9 @@ if [ "$due" != "nothing" ]; then
 
 # The test files, one path a line: scripts/test-files.txt, the one list this hook and .github/workflows/verify-landing.yml read. `node --test` silently ignores a missing path
 # argument, so a renamed test would drop out of the gate with a green exit: every listed file is looked for first, and a list that is missing or empty is refused.
-# scripts/test-roster.test.mjs fails when a test file on the disk is not on the list. (tr: a checkout may give the lines a carriage return.)
+# scripts/test-roster.test.mjs fails when a test file on the disk is not on the list, so a list that does not name that test is refused too. (tr: a checkout may give the lines a carriage return.)
 tests=$(tr -d '\r' < scripts/test-files.txt) && [ -n "$tests" ] || { echo "gate: scripts/test-files.txt is missing or names no test file" >&2; exit 1; }
+case " $(echo $tests) " in *" scripts/test-roster.test.mjs "*) ;; *) echo "gate: scripts/test-files.txt does not name scripts/test-roster.test.mjs" >&2; exit 1;; esac
 for t in $tests; do
   [ -f "$t" ] || { echo "gate: missing $t" >&2; exit 1; }
 done

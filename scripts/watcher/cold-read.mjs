@@ -12,25 +12,31 @@
 // State:   scripts/watcher/cold-state-<instance>.json by default (git-ignored): { v: 1, sources: { <id>: { key, title, link, etag, lastModified } } }, written by a temp file and a rename.
 //          The first run baselines every cold source and reports none as a change. --dry-run reads and prints and writes nothing.
 // Output:  the digest text (Changed, Baselined, then Failing), then the machine-readable change list the digests end with. Report a problem: the repository's issues.
-// Node builtins and watcher.mjs only.
+// GitHub:  a row of kind github is asked with the key GITHUB_PUBLIC_READ_TOKEN where this environment holds it, else with this organization's read token (../lib/read-token.mjs). The output names the one used.
+// Node builtins, watcher.mjs and read-token.mjs only.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { fetchSource, buildDigest } from './watcher.mjs';
+import { fetchSource, buildDigest, datedOut, GITHUB_KEY } from './watcher.mjs';
+import { readTokenFor } from '../lib/read-token.mjs';
+
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const INSTANCES = fs.readdirSync(path.join(HERE, 'sources')).filter((f) => f.endsWith('.mjs')).map((f) => f.slice(0, -4)).sort();
-const USAGE = `usage: node scripts/watcher/cold-read.mjs <instance> [--state=<file>] [--dry-run] | -h\n  instances: ${INSTANCES.join(', ')}\n  example: node scripts/watcher/cold-read.mjs thecolliery`;
+const USAGE = `usage: ${SELF} <instance> [--state=<file>] [--dry-run] | -h\n  instances: ${INSTANCES.join(', ')}\n  example: ${SELF} thecolliery`;
 
-/** Read every cold source of `config` once, in order. Returns { results, next, text } and changes nothing: `next` is the state to write. Never throws for a source (a failure is a result). */
-export async function coldRead({ config, state, fetchFn, now }) {
+/** Read every cold source of `config` that its `until` still lets be asked once, in order. Returns { results, next, text } and changes nothing: `next` is the state to write. Never throws for a source (a failure is a result). */
+export async function coldRead({ config, state, fetchFn, now, github }) {
   const at = new Date(now).toISOString();
   const next = { v: 1, sources: { ...(state?.sources ?? {}) } };
   const results = [];
   const failing = [];
-  for (const s of config.sources.filter((x) => x.tier === 'cold')) {
+  const cold = config.sources.filter((x) => x.tier === 'cold'), asked = cold.filter((x) => !datedOut(x, now)), out = cold.filter((x) => datedOut(x, now));
+  for (const s of asked) {
     const prev = next.sources[s.id];
-    const r = await fetchSource(s, prev, fetchFn);
+    const r = await fetchSource(s, prev, fetchFn, github);
     if (r.status === 'changed' || r.status === 'new') {
       next.sources[s.id] = { key: r.key, title: r.to, link: r.link, etag: r.etag, lastModified: r.lastModified };
       results.push(r);
@@ -43,8 +49,8 @@ export async function coldRead({ config, state, fetchFn, now }) {
   if (failing.length) {
     lines.push('', `Failing (${failing.length}):`, ...failing.map((r) => `  ${r.source.name} - ${r.error} (${r.source.url})`));
   }
-  const cold = config.sources.filter((x) => x.tier === 'cold').length;
-  lines.push('', `${cold} cold source(s) read, ${results.filter((r) => r.status === 'changed').length} changed, ${results.filter((r) => r.status === 'new').length} baselined, ${failing.length} failing`);
+  if (out.length) lines.push('', `Not asked, by their \`until\`: ${out.map((x) => x.id).join(', ')}`);
+  lines.push('', `${asked.length} cold source(s) read, ${results.filter((r) => r.status === 'changed').length} changed, ${results.filter((r) => r.status === 'new').length} baselined, ${failing.length} failing`);
   return { results, failing, next, text: lines.join('\n') + '\n' };
 }
 
@@ -75,8 +81,9 @@ async function main(argv) {
   let state;
   try { state = readState(file); } catch (e) { console.error(`cold-read: the state file ${file} cannot be read (${e.message})`); return 1; }
   const config = (await import(pathToFileURL(path.join(HERE, 'sources', `${instance}.mjs`)).href)).default;
-  const r = await coldRead({ config, state, fetchFn: fetch, now: Date.now() });
-  process.stdout.write(r.text);
+  const github = process.env[GITHUB_KEY] ? { name: GITHUB_KEY, value: process.env[GITHUB_KEY] } : readTokenFor('TheColliery', { ...process.env, GITHUB_TOKEN: '' }); // the rows are public: the write token is never sent for them
+  const r = await coldRead({ config, state, fetchFn: fetch, now: Date.now(), github: { name: github.name || GITHUB_KEY, value: github.value } });
+  process.stdout.write(r.text + `GitHub rows asked with: ${github.name || 'no key'}\n`);
   if (!dry) { try { writeState(file, r.next); } catch (e) { console.error(`cold-read: the state could not be written (${e.message})`); return 1; } }
   return r.failing.length ? 1 : 0;
 }

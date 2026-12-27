@@ -10,6 +10,7 @@ scripts/gitbook-config.test.mjs
 scripts/inbox/deploy-payload.test.mjs
 scripts/inbox/inbox.test.mjs
 scripts/lcov-to-cobertura.test.mjs
+scripts/lib/worker-payload.test.mjs
 scripts/license-check.test.mjs
 scripts/materialize-fixtures.test.mjs
 scripts/mirror/deploy-payload.test.mjs
@@ -21,6 +22,7 @@ scripts/overlay-set.test.mjs
 scripts/owed-tests.test.mjs
 scripts/paginate.test.mjs
 scripts/pin-normalize.test.mjs
+scripts/printed-starts.test.mjs
 scripts/release-conform.test.mjs
 scripts/ruleset-match.test.mjs
 scripts/secret-gate-2.test.mjs
@@ -67,6 +69,7 @@ templates/overlay-coal-skill/scripts/verify-release-shape.test.mjs
 templates/overlay-llm-deploy/scripts/post-deploy-check.test.mjs
 templates/published-code/scripts/front-door-links.test.mjs
 templates/published-code/scripts/lib/link-check.test.mjs
+templates/published-code/scripts/lib/temp-link.test.mjs
 templates/published-code/scripts/macos-legs.test.mjs
 templates/published-code/scripts/owed-tests.test.mjs
 templates/published-code/scripts/secret-gate-2.test.mjs

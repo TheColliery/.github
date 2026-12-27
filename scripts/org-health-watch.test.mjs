@@ -334,6 +334,9 @@ import { newestRun, quoteUrl, quoteWarning, frontDoorRoom, frontDoorSection, COU
 const quotedLines = (text) => text.split('\n').filter((l) => l.startsWith('  - ' + String.fromCharCode(96))).length;
 const FD_NOW = Date.parse('2026-11-30T02:30:00Z'); // a Monday read; the check ran on the Monday before at 06:17
 const fdRun = (over = {}) => ({ id: 501, status: 'completed', conclusion: 'success', created_at: '2026-11-23T06:17:00Z', html_url: 'https://github.com/TheColliery/CoalFace/actions/runs/501', ...over });
+test('COUNT_SHAPE reads the count of a checker that says how many links were not checked, and of one that does not yet', () => {
+  for (const [t, want] of [['1 finding(s), 2 warning(s)', ['1', '2', undefined]], ['1 finding(s), 2 warning(s), 13 not checked', ['1', '2', '13']], ['1 finding(s), 2 warning(s), 13 not checked!', null], ['1 finding(s), 2 warning(s), x not checked', null], ['1 finding(s)', null]]) assert.deepEqual(COUNT_SHAPE.exec(t)?.slice(1) ?? null, want, t);
+});
 const NOTE = (message = '0 finding(s), 2 warning(s)') => ({ annotation_level: 'notice', title: 'front-door-links-count', message, path: '.github', start_line: 1 });
 const WARN = (url = 'https://img.shields.io/badge/x-y-blue', reason = 'no answer (timeout)', p = 'README.md', line = 3) => ({
   annotation_level: 'warning', title: 'front-door-links', path: p, start_line: line,
@@ -615,9 +618,9 @@ test('28f items 2 and 3: the copy at the run\'s commit decides: a room re-copied
   assert.equal(frontDoorRoom({ ...base, annotations: [WARN()], copyHoldsCount: true }).state, 'unreadable', 'warnings without a count from a copy that prints one: unreadable');
 });
 
-test('28f item 2: the header counts the rooms that carry the template\'s current checker, a count and never a verdict -- RED before 28f', () => {
+test('28f item 2: the header counts the rooms that carry the template\'s current front-door-links.mjs and says that its library is not compared, a count and never a verdict -- RED before 28f', () => {
   const s = frontDoorSection([frontDoorRoom({ repo: 'CoalFace', workflowState: 'active', run: fdRun(), annotations: [NOTE(), WARN(), WARN()], copyHoldsCount: true, now: FD_NOW })], [], ['CoalFace']);
-  assert.match(s.text, /- 1 room\(s\) carry the template's current checker: CoalFace/);
+  assert.match(s.text, /- 1 room\(s\) carry the template's current `front-door-links\.mjs` \(its library is not compared\): CoalFace/);
 });
 
 test('28f item 5 (LOW 5): a workflow disabled for inactivity is reported once, by the watcher\'s first class; the other states stay this section\'s findings -- RED before 28f', () => {
@@ -757,9 +760,9 @@ test('pin x27: main counts a room as carrying the template\'s checker only when 
   const same = { ...FD_STATE(), '/repos/TheColliery/CoalFace/contents/scripts/front-door-links.mjs': { sha: gitBlobOf(fs.readFileSync(template)), encoding: 'base64', content: Buffer.from("console.log('::notice title=front-door-links-count::')").toString('base64') } };
   let r = runCli(same);
   assert.equal(r.res.status, 0, r.res.stdout + r.res.stderr);
-  assert.match(r.report, /1 room\(s\) carry the template's current checker: CoalFace/);
+  assert.match(r.report, /1 room\(s\) carry the template's current `front-door-links\.mjs` \(its library is not compared\): CoalFace/);
   r = runCli(FD_STATE());
-  assert.doesNotMatch(r.report, /carry the template's current checker/);
+  assert.doesNotMatch(r.report, /carry the template's current/);
 });
 
 test('pin x29: main reads the annotations of the job NAMED front-door-links, never the first job of the run -- 28g', () => {

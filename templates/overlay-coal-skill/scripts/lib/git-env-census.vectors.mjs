@@ -1151,4 +1151,14 @@ const FROM_21I = [
     `${HEAD}${IMPORT_HELPER}const run = (a) => spawnSync('git', a, { env: gitEnv() });\n`,
   ] },
 ];
-export const VECTORS = [...FROM_TIPPLE, ...ROUND3, ...FROM_FACE, ...FROM_09F, ...FROM_14H, ...FROM_18A, ...FROM_21I];
+// 27b: an import, or the head of a class, longer than the walk that read it; and a write that only the other reading of a slash shows, with the spawn before the slash. The controls show
+// the same import from the room's own helper, and a division behind a spawn that hides nothing, still pass.
+const LONG = Array.from({ length: 199 }, (_, i) => 'x' + i).join(',');
+const FROM_27B = [
+  { id: 'L-import', expect: 'fail', texts: [`import {gitEnv,${LONG}} from './other.mjs';\nspawnSync('git', ['status'], { env: gitEnv() });\n`] },
+  { id: 'P-L-import', expect: 'pass', texts: [`import {gitEnv,${LONG}} from './git-env.mjs';\nspawnSync('git', ['status'], { env: gitEnv() });\n`] },
+  { id: 'L-class', expect: 'fail', texts: [`const n = class extends mix(${LONG}) {} / spawnSync('git', ['status']) / 2;\n`, `const C = class extends ${'mix('.repeat(14)}Object${')'.repeat(14)} {} / 1; spawnSync('git', ['status']); const w = 1 / 1;\n`] },
+  { id: 'L-late', expect: 'fail', texts: ["const env = {};\nfunction run() { spawnSync('git', ['status'], { env }); }\nconst of = 4; const v = of / 2; env.GIT_DIR = 'x'; const w = 4 / 2;\nrun();\n"] },
+  { id: 'P-L-late', expect: 'pass', texts: ["const env = {};\nfunction run() { spawnSync('git', ['status'], { env }); }\nconst of = 4; const v = of / 2; const w = 4 / 2;\nrun();\n"] },
+];
+export const VECTORS = [...FROM_TIPPLE, ...ROUND3, ...FROM_FACE, ...FROM_09F, ...FROM_14H, ...FROM_18A, ...FROM_21I, ...FROM_27B];

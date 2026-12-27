@@ -57,7 +57,7 @@ test('removeTree retries a hold code with fresh calls and returns when one succe
 test('removeTree gives up at the budget with the hold error, so a real leak stays loud', () => {
   let calls = 0;
   let clock = 0;
-  const rm = () => { calls += 1; throw hold('EPERM'); };
+  const rm = () => { calls += 1; if (calls > 50) throw new Error('the budget is not asked'); throw hold('EPERM'); }; // the bound gives this test its own red where the deadline is gone
   assert.throws(() => removeTree(UNUSED, { rm, pollMs: 50, budgetMs: 200, now: () => clock, wait: (ms) => { clock += ms; } }), (e) => e.code === 'EPERM');
   assert.equal(calls, 5, 'one call at each of clock 0, 50, 100, 150 and 200, then the deadline');
   assert.equal(clock, 200, 'it kept trying exactly until the budget, and did not wait past it');

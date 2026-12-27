@@ -13,7 +13,12 @@ const ALL = [OTHER, GATE, WAVE];
 const HOOK = { OWED_TESTS_ONLY: '1' };
 const gatePassed = (root, hook, word, env = {}) => gateEnded(root, hook, word, env); // never this run's own environment: a runner in CI keeps no receipt
 const MADE = [];
-after(() => { for (const d of MADE) fs.rmSync(d, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 }); });
+const OWN = fs.mkdtempSync(path.join(os.tmpdir(), 'owed-tests-own-'));
+MADE.push(OWN);
+// The library asks git in this process's own environment, so that environment is this suite's before the first call: no GIT_ name (a hook's GIT_DIR would send git to another repository), and a home, a config folder and a temp folder of its own.
+for (const k of Object.keys(process.env)) if (/^GIT_/i.test(k)) delete process.env[k];
+Object.assign(process.env, { HOME: OWN, USERPROFILE: OWN, XDG_CONFIG_HOME: OWN, TEMP: OWN, TMP: OWN, TMPDIR: OWN, GIT_CONFIG_NOSYSTEM: '1' });
+after(() => { for (const d of MADE.reverse()) fs.rmSync(d, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 }); });
 
 // a clone whose whole gate passed once at its one commit
 function clone() {
@@ -44,6 +49,28 @@ const due = (root, refs = '', env = {}) => gateDue(root, 'pre-push', refs, env);
 const commit = (root, name) => { git(root, 'add', '-A'); git(root, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--no-verify', '-m', name); return git(root, 'rev-parse', 'HEAD'); };
 const ZERO = '0'.repeat(40);
 
+test('a repository, a home, a config folder, a setting and a temp folder named by the environment this suite is started in are neither read nor written', () => {
+  const [planted, home, config, temp] = ['planted', 'planted-home', 'planted-config', 'planted-temp'].map((n) => path.join(OWN, n));
+  for (const d of [planted, home, path.join(config, 'git'), temp]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(config, 'git', 'config'), '[broken'); // git reads git/config of a config folder, and .gitconfig of a home
+  // every folder the child makes, in its order: the first is its own, in the temp folder it was given, and the others stand in that one
+  const made = path.join(OWN, 'made.txt'), note = path.join(OWN, 'note.cjs');
+  fs.writeFileSync(note, "const fs = require('fs'), real = fs.mkdtempSync; fs.mkdtempSync = (...a) => { const d = real(...a); fs.appendFileSync(require('path').join(__dirname, 'made.txt'), d + String.fromCharCode(10)); return d; };");
+  git(planted, 'init', '-q', '--template=', '.');
+  fs.writeFileSync(path.join(home, '.gitconfig'), '[broken');
+  const files = () => fs.readdirSync(planted, { recursive: true, withFileTypes: true }).map((e) => { const p = path.join(e.parentPath, e.name); return [p, e.isFile() ? fs.readFileSync(p, 'latin1') : '']; }).sort(([a], [b]) => (a < b ? -1 : 1));
+  const before = files();
+  const r = spawnSync(process.execPath, ['--max-old-space-size=256', '--require', note, '--test-name-pattern=^the same tree: nothing of the gate|^a hook that appears', fileURLToPath(import.meta.url)], { cwd: OWN, encoding: 'utf8', timeout: 60000, env: {
+    PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_DIR: path.join(planted, '.git'), GIT_WORK_TREE: planted, GIT_INDEX_FILE: path.join(planted, '.git', 'index'),
+    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: path.join(planted, '.git', 'planted-hooks'), XDG_CONFIG_HOME: config, HOME: home, USERPROFILE: home, TEMP: temp, TMP: temp, TMPDIR: temp } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /pass 2\b/, 'the child ran its two rows: the second changes a hook, which a planted hooks folder would hide');
+  const [own, ...rest] = fs.readFileSync(made, 'utf8').trim().split('\n');
+  assert.deepEqual([path.dirname(own), rest.length > 0, rest.filter((d) => path.dirname(d) !== own)], [temp, true, []]);
+  assert.deepEqual(fs.readdirSync(temp), [], 'and it leaves nothing there');
+  assert.deepEqual(files(), before);
+});
+
 test('the same tree: nothing of the gate is owed, and one line says so and how to run it again', () => {
   const root = clone();
   const owed = due(root);
@@ -66,7 +93,7 @@ test('another tree owes the repository\'s own tests again, and leaves out the ca
   assert.equal(due(root).due, 'nothing');
 });
 
-for (const [what, make] of [['an unstaged change', (r) => change(r, OTHER)], ['a file git does not track', (r) => fs.writeFileSync(path.join(r, 'new.txt'), '')]]) {
+for (const [what, make] of [['an unstaged change', (r) => change(r, OTHER)], ['an unstaged change that a git setting hides', (r) => { git(r, 'config', 'diff.x.textconv', 'echo same #'); fs.mkdirSync(path.join(r, '.git', 'info'), { recursive: true }); fs.writeFileSync(path.join(r, '.git', 'info', 'attributes'), '*.mjs diff=x\n'); change(r, OTHER); }], ['a file git does not track', (r) => fs.writeFileSync(path.join(r, 'new.txt'), '')]]) {
   test(`a checkout that is not one tree has no receipt for the whole gate, and earns none: ${what}`, () => {
     const root = clone();
     make(root);
@@ -211,9 +238,8 @@ test('a sparse checkout is refused with the way out of it, and that way works', 
 });
 
 test('a program beside the files is not taken for git', (t) => {
-  if (process.platform !== 'win32') { t.skip('Windows alone looks in the current folder first'); return; }
   const root = clone();
-  fs.copyFileSync(path.join(process.env.SystemRoot, 'System32', 'whoami.exe'), path.join(root, 'git.exe'));
+  try { fs.copyFileSync(path.join(process.env.SystemRoot ?? '', 'System32', 'whoami.exe'), path.join(root, 'git.exe')); } catch (e) { t.skip(`no whoami.exe here to stand in for git (${e.code}); Windows alone looks beside the files first`); return; }
   const [code, word] = cli(root, '', '--due', 'pre-push');
   assert.deepEqual([code, /^all-[0-9a-f]{40}$/.test(word)], [0, true], word);
 });

@@ -19,6 +19,10 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
 
 const KEEP = 500; // receipts kept, the newest: many more than all gates of one clone write while one of them runs
 const COUNTS_FOR_MS = 7 * 24 * 60 * 60 * 1000; // what a receipt cannot see (the header) is asked again after a week
@@ -30,7 +34,7 @@ const parts = (name, last) => { // the first part reads the others
 export const CARRIED = { // only a test that reads nothing else of the repository: the front-door links test reads every markdown file, so it is not here
   ...parts('secret-gate', 5),
   ...parts('secret-scan', 3),
-  'scripts/lib/link-check.test.mjs': ['scripts/lib/link-check.mjs', 'scripts/front-door-links.mjs', 'scripts/lib/front-door-links.mjs', 'scripts/lib/read-text.cjs'],
+  'scripts/lib/link-check.test.mjs': ['scripts/lib/link-check.mjs', 'scripts/front-door-links.mjs', 'scripts/lib/front-door-links.mjs', 'scripts/lib/link-hosts.mjs', 'scripts/lib/read-text.cjs'],
   'scripts/lib/wave-run.test.mjs': ['scripts/lib/wave-run.mjs', 'scripts/lib/machine-reading.mjs', 'scripts/lib/stdout-sync.mjs'],
 };
 
@@ -70,7 +74,7 @@ function clone(root) {
     leftKey(tree) { return digest(this.base(), 'left out', tree); }, // its line holds the day of the oldest receipt a gate over this tree relied on
     gateKey(hook, tree) { return digest(this.base(), 'gate', bytesOf(path.join(hooks, hook)), tree); },
     // the tree the tracked files on disk are, or '' when they are not one tree: a change that is not staged, or a file git is told not to look at
-    checkout() { try { if (/^[a-zS] /m.test(git('ls-files', '-v'))) return ''; git('diff', '--quiet'); return git('write-tree'); } catch { return ''; } },
+    checkout() { try { if (/^[a-zS] /m.test(git('ls-files', '-v'))) return ''; git('diff', '--quiet', '--no-ext-diff', '--no-textconv'); return git('write-tree'); } catch { return ''; } },
     alone: () => git('ls-files', '-o', '--exclude-standard') === '',
   };
 }
@@ -135,8 +139,8 @@ export function gatePassed(root, hook, due, env = process.env) {
 
 if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1'; // as in secret-gate.mjs: git is looked for on PATH, never beside the files
 
-const USAGE = 'usage: node scripts/lib/owed-tests.mjs --due <pre-commit|pre-push> | --passed <pre-commit|pre-push> <word>\n  a git hook asks what it still owes (a push hands git\'s ref lines on stdin) and says when it finished\n'
-  + '  example: due=$(node scripts/lib/owed-tests.mjs --due pre-commit)\n  exit 0 answered (nothing, or a word to give back) · 1 the push is refused, or changed files were judged, or the question could not be answered · 64 usage error';
+const USAGE = 'usage: ' + SELF + ' --due <pre-commit|pre-push> | --passed <pre-commit|pre-push> <word>\n  a git hook asks what it still owes (a push hands git\'s ref lines on stdin) and says when it finished\n'
+  + '  example: due=$(' + SELF + ' --due pre-commit)\n  exit 0 answered (nothing, or a word to give back) · 1 the push is refused, or changed files were judged, or the question could not be answered · 64 usage error';
 function main([ask, hook, word, ...more]) {
   if (ask === '-h' || ask === '--help') { console.log(USAGE); return 0; }
   if (!['pre-commit', 'pre-push'].includes(hook) || more.length || (ask === '--due' ? word !== undefined : ask !== '--passed' || !word)) { console.error(USAGE); return 64; }

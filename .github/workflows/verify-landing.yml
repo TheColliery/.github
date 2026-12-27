@@ -44,7 +44,7 @@ jobs:
         # so each leg more is one more chance of a run that says nothing about the change. Linux and Windows keep every Node. The other two macOS legs run on main, and the daily run asks them again.
         exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"macos-latest","node":22},{"os":"macos-latest","node":26}]' || github.event_name == 'schedule' && '[{"os":"ubuntu-latest"},{"os":"windows-latest"},{"os":"macos-latest","node":24}]' || '[]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15 # testing.md: every run has a finite clock; a room re-sizes this from its own measured suite time
+    timeout-minutes: 25 # testing.md: every run has a finite clock; a room re-sizes this from its own measured suite time
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,12 +62,13 @@ jobs:
         shell: bash
         # The list is scripts/test-files.txt, the one the two hooks in .githooks/ read too. `node --test` SILENTLY ignores a
         # missing path argument, and the directory form throws MODULE_NOT_FOUND on Node 24 (node/runtime.md section 2), so every
-        # listed file is looked for first, and a list that is missing or empty fails the step.
+        # listed file is looked for first, and a list that is missing, empty or without the test that checks the list fails the step.
         # (tr: the Windows runner's checkout may give the lines a carriage return.)
         run: |
           set -euo pipefail
           tests=$(tr -d '\r' < scripts/test-files.txt)
           [ -n "$tests" ] || { echo "::error::scripts/test-files.txt names no test file"; exit 1; }
+          case " $(echo $tests) " in *" scripts/test-roster.test.mjs "*) ;; *) echo "::error::scripts/test-files.txt does not name scripts/test-roster.test.mjs"; exit 1;; esac
           for t in $tests; do
             [ -f "$t" ] || { echo "::error::listed test file missing: $t"; exit 1; }
           done
