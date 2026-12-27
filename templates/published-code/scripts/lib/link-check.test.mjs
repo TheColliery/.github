@@ -59,6 +59,25 @@ test('a destination is read as CommonMark reads it, in each shape a link has', (
     [`[a](${'('.repeat(32)}${')'.repeat(32)}) [b](${'('.repeat(33)}${')'.repeat(33)})`, ['('.repeat(32) + ')'.repeat(32)]],
   ]) assert.deepEqual(to(text), want, text);
   assert.deepEqual(links('one\n\n[a](x)'), [{ to: 'x', line: 3 }]);
+  assert.deepEqual(to('[a](x\u{a0}"t")'), ['x\u{a0}"t"'], 'a no-break space ends no destination');
+  // a link's text may begin on a line above, in one paragraph only
+  assert.deepEqual(links('see [the\nlong\nname](x) y](z)'), [{ to: 'x', line: 3 }]);
+  // a link holds no other link: the outer brackets are text, on one line or on three; a picture in a link stays, and so does a link in a picture's text
+  for (const nl of ['', '\n']) {
+    assert.deepEqual(to(`[a${nl}[b](x)${nl}](y)`), ['x']);
+    assert.deepEqual(to(`[a${nl}![b](x)${nl}](y)`), ['x', 'y']);
+    assert.deepEqual(to(`![a${nl}[b](x)${nl}](y)`), ['x', 'y']);
+    assert.deepEqual(to(`[a${nl}\\\\![b](x)${nl}](y) [a${nl}\\![b](x)${nl}](y)`), ['x', 'y', 'x']);
+    assert.deepEqual(to(`[a${nl}[b [c](x) d](y) [e](z)${nl}](w) [f](v)`), ['x', 'z', 'v']);
+  }
+  for (const inner of ['', 'z', 'z(z)', 'z (t)']) assert.deepEqual(to(`[a [b](${inner}\nc](x)`), [inner.split(' ')[0], 'x']); // the inner one is no link, so the outer one is
+  // a closed code span ends no paragraph, before the link or in its text; and a < inside an address ends the address
+  assert.deepEqual(to('Run `c` and see [the\nguide](x) [a ``d ` e``\nb](y) <https:[c](z)<b>'), ['x', 'y', 'z']);
+  // a tag or an address binds before a bracket: a bracket in one opens and closes nothing, and a link in an attribute is none
+  assert.deepEqual(to('[a <span title="]">b</span>](x) [<https://e.example/]>](y) <i title="[c](z)">'), ['x', 'y']);
+  assert.deepEqual(to('[a <img src="p.png" alt="]">](x) a < b [c](y) > d'), ['x', 'y', 'p.png']);
+  assert.deepEqual(to('[a\n[b]: x "t"\nc](y)'), ['x', 'y']); // a definition's shape does not end a paragraph
+  for (const t of ['[a\n\nb](x)', '[a\n# b](x)', '[a\n- b](x)', '[a\n1. b](x)', '[a\n***\nb](x)', '[a\n---\nb](x)', '[a\n===\nb](x)', '# [a\nb](x)', '[a\n> b](x)', '`[a\nb](x)`', '[a\n```\n```\nb](x)']) assert.deepEqual(links(t), [], t);
 });
 
 test('an anchor is made as GitHub makes it', () => {
@@ -66,26 +85,48 @@ test('an anchor is made as GitHub makes it', () => {
     ['# Hello, World!\n## Hello, World!\n### Hello World 1', ['hello-world', 'hello-world-1', 'hello-world-1-1']],
     ['# A — B & C\n# \u{1F50C} Plug', ['a--b--c', '-plug']],
     ['# `rot-canary` pilot ##\n# a_b_c and _d_ and **e** and \\_f\\_', ['rot-canary-pilot', 'a_b_c-and-d-and-e-and-_f_']],
-    ['# [text](x.md) and ![alt](y.png) and [r][s] and <b>bold</b> &amp; <https://e.example>', ['text-and-alt-and-r-and-bold--httpseexample']],
+    ['# [text](x.md) and ![alt](y.png) and [r][s] and <b>bold</b> &amp; <https://e.example>', ['text-and--and-r-and-bold--httpseexample']],
     ['# การใช้งาน เบื้องต้น\n# \u{3a3}\u{3a3}', ['การใช้งาน-เบื้องต้น', '\u{3c3}\u{3c3}']],
     ['Under\n===\n\nAlso *under*\n---\n\ntwo\nlines\n---', ['under', 'also-under']],
     ['> ## Quoted\n   # three spaces\n#not a heading\n####### seven', ['quoted', 'three-spaces']],
     ['```\n# code\n```\n<a id="Mine"></a> <a name=\'old\'></a>', ['Mine', 'old']],
-    ['# [API](docs/a(b).md "t") and [![alt](y.png)](z.md)', ['api-and-alt']],
+    ['# [API](docs/a(b).md "t") and [![alt](y.png)](z.md)', ['api-and-']],
     ['<a id="p&#97;rt"></a> <a name=bare></a>\n\n    <a id="no"></a>', ['part', 'bare']],
     ['#', ['']],
+    // read at GitHub's own renderer (POST /markdown, 2026-12-27): letters of any script stay, and one spelling in two forms makes two anchors
+    ['# Caf\u{e9} Menu\n# Cafe\u{301} Menu', ['caf\u{e9}-menu', 'cafe\u{301}-menu']],
+    ['# \u{130}stanbul \u{ff10}\u{ff21} \u{2163} x\u{b2}\n# 日本語・カタカナー\n# हिन्दी शीर्षक', ['i\u{307}stanbul-\u{ff10}\u{ff41}-\u{2173}-x', '日本語カタカナー', 'हिन्दी-शीर्षक']],
+    ['# x <!-- c --> y\n# dir/\\<Tool\\>/ here\n# run (<main / lens models>)\n# a <br/> b <img alt="x>y" src=z>', ['x--y', 'dirtool-here', 'run-main--lens-models', 'a--b-']],
+    ['# [`A1`](https://e.example/a.md#A1) and `a_b` _`c`_ `<b>` \\`', ['a1-and-a_b-c-b-']],
+    ['# <i title="`">x</i> `y`\n# `<b>` <b title=\'`\'>`c`</b> \\`d', ['x-y', 'b-c-d']],
+    ['# [x]\\<(y)\n# a\\<b> \\<c', ['xy', 'ab-c']],
+    ['# ``d_e`_o_`.B c', ['d_e_o_b-c']],
+    ['# [x](a\\<b) [y](a\\_b)\n# \\\\[n](x.md) \\\\![p](x.md) q', ['x-y', 'n--q']],
+    ['# [API]<b></b>(draft) <i>_c_</i>\n# Use `` `a` `` now\n# `  ` z', ['apidraft-c', 'use-a-now', '---z']],
+    ['# ![logo](l.png) Name\n# [![i](l.png) a](b.md) \\![c](d.md)', ['-name', '-a-c']],
+    ['# \\[a](b) [c\\]d](e.md)\n# e\u{301}_f_ _g_', ['ab-cd', 'e\u{301}_f_-g']],
+    ['# Title\r\n\r\nUnder\r\n---\r\n', ['title', 'under']],
   ]) assert.deepEqual([...anchors(text)], want, text);
 });
 
 test('a link that leads somewhere is quiet: file, folder, anchor, picture with a query, from the top, by its encoded name', () => {
   const { run, box, root } = repo({
     'README.md': '# Top\n[a](docs/a.md) [b](docs/a.md#part-two) [c](docs) [d](docs/) [e](/docs/a.md) [f](#top) [g](#) [h](p.png?raw=true) [i](a%20B.md) [j](<a B.md>) [k](ไทย.md#%E0%B8%AB%E0%B8%B1%E0%B8%A7) [l](https://x.example/no) [m](mailto:a@b.example) [n](//x.example) [o](code.js#L10) [p](docs#x)\n',
-    'docs/a.md': '# Part one\n## Part two\n[up](#top) [own](#part-one)\n', 'p.png': '', 'a B.md': '', 'ไทย.md': '# หัว\n', 'code.js': '', 'docs/UPPER.MD': '[x](a.md)\n',
+    'docs/a.md': '# Part one\n## Part two\n[up](#top) [own](#part-one)\n', 'p.png': '', 'a B.md': '', 'ไทย.md': '# หัว\n', 'code.js': '', 'docs/UPPER.MD': '[x](a.md)\n', 'mark.md': '\u{feff}# หัว ข้อ\r\n\r\n[a](#หัว-ข้อ) [b](#%e0%b8%ab%e0%b8%b1%e0%b8%a7-%E0%B8%82%E0%B9%89%E0%B8%AD)\r\n',
   });
   const r = run();
-  assert.deepEqual([r.code, r.out, r.err], [0, '0 finding(s); 16 link(s) in 5 of 5 file(s)\n', '']);
-  assert.match(run([], path.join(root, 'docs')).out, /16 link\(s\) in 5 of 5/, 'from a folder below the top, the same files');
+  assert.deepEqual([r.code, r.out, r.err], [0, '0 finding(s); 18 link(s) in 6 of 6 file(s)\n', '']);
+  assert.match(run([], path.join(root, 'docs')).out, /18 link\(s\) in 6 of 6/, 'from a folder below the top, the same files');
   assert.equal(run(['docs/a.md'], root, { GIT_DIR: path.join(box, 'elsewhere') }).code, 0, 'a git variable of the caller does not move it to another repository');
+});
+
+test('a heading too long to read gives no anchor, and a finding on an anchor of its file names it', () => {
+  const at = 'x'.repeat(1000), over = 'y'.repeat(1001);
+  const { run } = repo({ 'a.md': `# ${at}\n# ${over}\n[a](#${at})\n`, 'b.md': `# T\n# ${over}\n[b](#${over.slice(1)})\n`, 'c.md': `${over}\n---\n[c](#gone)\n` });
+  assert.deepEqual([run(['a.md']).code, run(['a.md']).out], [0, '0 finding(s); 1 link(s) in 1 of 1 file(s)\n']);
+  const r = run(['b.md', 'c.md']);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /^FAIL b\.md:3: [^\n]* \(its heading on line 2 is longer than 1000 characters and was not read\)\nFAIL c\.md:3: [^\n]* \(its heading on line 1 is longer than 1000 characters and was not read\)\n2 finding/);
 });
 
 test('a link that leads nowhere is a finding with its file, line and reason', () => {
@@ -163,7 +204,9 @@ test('the reader comes to an end on lines made to hold it up', () => {
   const n = 20000;
   assert.deepEqual(links(`${'[]('.repeat(100000)} x y`), []);
   // each with the number of links and of headings the reader gives today
-  for (const [s, ...given] of [['> '.repeat(n), 0, 0], ['['.repeat(n), 0, 0], ['[]('.repeat(n), 1, 0], ['[](<'.repeat(n), 0, 0], [`[${'a'.repeat(n)}`, 0, 0], ['href="'.repeat(n), n / 2, 0], [`# a${' '.repeat(n)}b`, 0, 1], [`# ${'<a'.repeat(n)}`, 0, 1], [`# ${'`'.repeat(n)}`, 0, 1], ['# a\n'.repeat(n), 0, n]]) {
+  for (const [s, ...given] of [['> '.repeat(n), 0, 0], ['['.repeat(n), 0, 0], ['[]('.repeat(n), 1, 0], ['[](<'.repeat(n), 0, 0], [`[${'a'.repeat(n)}`, 0, 0], ['href="'.repeat(n), n / 2, 0], [`# a${' '.repeat(n)}b`, 0, 0], [`# ${'<a'.repeat(n)}`, 0, 0], [`# ${'`'.repeat(n)}`, 0, 0], ['# a\n'.repeat(n), 0, n],
+    // the longest heading that is read, in the shapes that cost its patterns most
+    ...['<a', '<a b', '<a b= ', '<!--', '`', '[]x', '_a '].map((x) => [`# ${x.repeat(1000 / x.length)}`, 0, 1]), [`# <a${' '.repeat(996)}b`, 0, 1], [`# <a b${' '.repeat(994)}=`, 0, 1]]) {
     assert.deepEqual([links(s).length, anchors(s).size], given, s.slice(0, 9));
   }
 });
