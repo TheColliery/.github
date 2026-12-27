@@ -2343,8 +2343,8 @@ test('an account id is judged only in its provider\'s shape, 32 hex characters, 
 test('a file pin (a file\'s name beside its git object id or SHA-256) is not a secret; the same value under a secret\'s own name is', () => {
   for (const n of [40, 64]) {
     const id = hexOf(n);
-    for (const name of ['scripts/secret-gate.mjs', 'secret-scan.test.mjs', 'docs/token.md', 'config/api_key.json', 'src/password.py', 'my-token.json']) assert.deepStrictEqual(scanLine(`  '${name}': '${id}',`), [], name);
-    for (const name of ['client_secret', 'secret-gate', 'config.secret', 'app.token', 'config.json.secret', 'mjs_token', 'server.key']) assert.deepStrictEqual(scanLine(`  '${name}': '${id}',`), ['generic-high-entropy-assignment'], name);
+    for (const name of ['scripts/secret-gate.mjs', 'secret-scan.test.mjs', 'docs/token.md', 'config/api_key.json', 'src/password.py', 'my-token.js']) assert.deepStrictEqual(scanLine(`  '${name}': '${id}',`), [], name);
+    for (const name of ['client_secret', 'secret-gate', 'config.secret', 'app.token', 'config.json.secret', 'mjs_token', 'server.key', 'my-token.json', 'client_secret.json', 'stripe_key.txt']) assert.deepStrictEqual(scanLine(`  '${name}': '${id}',`), ['generic-high-entropy-assignment'], name);
   }
   // a name that says nothing but a secret, with no folder before it, and a value glued to its operator, as a text search prints it, are no pin
   for (const name of ['secret.txt', 'token.json', 'api_key.json', 'private_key.toml', 'credentials.py', 'passwords.yml', 'key.html']) assert.strictEqual(scanLine(name + ': ' + hexOf(64)).length, 1, name);
@@ -2723,9 +2723,15 @@ test('a GnuPG key printed over several lines is told, in a text, in wide text an
   for (const under of ['(another list)\n', '\n(another list)\n', 'metadata\n', n('EF') + '\n']) assert.strictEqual(fp(key(n('AB')) + under), fp(key(n('AB'))), 'the key ends where its parenthesis closes: ' + under.trim().slice(0, 14));
   // whatever stands on the lines above the secret part: a quoted name alone on its line, one that holds a parenthesis, a line of words, and the first list on the name's own line
   const list = (body, name, first = '\n (ecc') => '(private' + '-key' + first + '\n  (curve\n   ' + name + ')\n  (d #' + body + '#)))\n';
-  for (const [name, first] of [['"NIST curve"'], ['"a \\" ))) b"'], ['plain words of text here'], ['"NIST curve"', ' (ecc']]) {
+  for (const [name, first, moves] of [['"NIST curve"'], ['"a \\" ))) b"', undefined, true], ['plain words of text here'], ['"NIST curve"', ' (ecc']]) {
     assert.notStrictEqual(fp(list(n('AB'), name, first)), fp(list(n('CD'), name, first)), name + first);
-    assert.strictEqual(fp(list(n('AB'), name, first)), fp(list(n('AB'), name, first).replaceAll('\n', '\r\n') + '(another list)\n'), name + first);
+    assert.strictEqual(fp(list(n('AB'), name, first)), fp(list(n('AB'), name, first).replaceAll('\n', '\r\n') + (moves ? '' : '(another list)\n')), name + first); // moves: one of the three readings of its quotes runs on, so the lines under such a key count too
+  }
+  // two keys are two names, whole or cut, however a quote is written and whatever its own line holds before it: a quoted name may close or open a parenthesis of its own
+  for (const escape of [0, 1, 3]) for (const quoted of ['a )) b', 'a ))) b', 'a ( b', 'a (( b', 'plain']) for (const before of ['', '"', '"k": "', '"a" "']) for (const end of [')))', '']) {
+    const [x, y] = ['AB', 'CD'].map((c) => before + list(n(c), BS.repeat(escape) + '"' + quoted + BS.repeat(escape) + '"').replace(')))\n', end)).map((t) => told(t).map((h) => h.fp));
+    assert.strictEqual(x.length, 1);
+    assert.notDeepStrictEqual(x, y, [escape, quoted, before, end].join(' | '));
   }
   // a key that never closes keeps all there is under it
   assert.notStrictEqual(fp(list(n('AB'), 'x').replaceAll(')', '')), fp(list(n('CD'), 'x').replaceAll(')', '')));
@@ -2772,8 +2778,9 @@ test('a minisign or signify secret key is told where its key line is escaped, wr
     const last = key.slice(0, -1);
     assert.match(key, /[^=]=$/, 'the key ends in one sign, the one the rows below take off or write another way');
     for (const [what, write] of [
-      ...['n', 'r' + slash + 'n', 't', 'u000a', 'x0a'].map((e) => ['behind an escape, ' + e, (k) => '{"a": "' + note('minisign') + slash + e + k + slash + 'n"}']),
+      ...['n', 'r' + slash + 'n', 't', 'u000a', 'x0a', '012', '12', 'v', 'f', 'U0000000a'].map((e) => ['behind an escape, ' + e, (k) => '{"a": "' + note('minisign') + slash + e + k + slash + 'n"}']),
       ['behind an escape, with no comment line', (k) => 'KEY="x' + slash + 'n' + k + '"'], ['behind a percent escape', (k) => 'a=' + note('signify') + '%0A' + k],
+      ...['%250A', '=0A', '/', '+'].map((e) => ['behind its comment and ' + e, (k) => note('signify') + e + k]), ...['+', '++', '> +'].map((e) => ['in a patch, with a comment that names no key: ' + e, (k) => e + 'untrusted' + ' comment: laptop\n' + e + k]),
       ['its last sign left out', (k) => k.slice(0, -1)], ['its last sign in percents', (k) => k.slice(0, -1) + '%3D'], ['its last sign an escape', (k) => '"' + k.slice(0, -1) + slash + 'u003d"'],
       ['wrapped', (k) => note('minisign encrypted') + '\n' + wrap(k, 64).join('\n')], ['wrapped, CRLF, quoted', (k) => '> ' + note('signify') + '\r\n>\r\n' + wrap(k, 70).map((l) => '> ' + l).join('\r\n')],
       ['joined in code', (k) => '"' + note('a') + slash + 'n" +\n' + wrap(k, 50).map((l) => '  "' + l + '"').join(' +\n')], ['joined on one line', (k) => '"' + note('a') + slash + 'n" + "' + k.slice(0, 60) + '" + "' + k.slice(60) + '"'],
@@ -3340,6 +3347,7 @@ const javaStore = (magic, version, tags) => {
   });
   return Buffer.from([...out, ...filler(20)]);
 };
+const PFX_DATA = [0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01, 0xa0]; // id-data, then what it holds
 const CONTAINERS = {
   'der-private-key': [
     derSeq([0x02, 0x01, 0x00, 0x02, 0x81, 0x80, ...filler(128), 0x02, 0x03, 1, 0, 1]), // PKCS#1
@@ -3362,7 +3370,9 @@ const CONTAINERS = {
     ...[13, 1, 3, 4, 6, 10, 11].map((n) => derSeq([0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, n, 0x30, 0x00, 0x04, 0x40, ...filler(64)])),
   ],
   // a PFX: version 3, then the authSafe ContentInfo, whose type is id-data (1.2.840.113549.1.7.1)
-  'pkcs12-key-store': [derSeq([0x02, 0x01, 0x03, ...derSeq([0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01, 0xa0, 0x40, ...filler(64)])])],
+  'pkcs12-key-store': [derSeq([0x02, 0x01, 0x03, ...derSeq([0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01, 0xa0, 0x40, ...filler(64)])]),
+    // the same in BER, a length left open: both of the outer ones, and the inner one alone
+    Buffer.from([0x30, 0x80, 0x02, 0x01, 0x03, 0x30, 0x80, ...PFX_DATA, 0x80, ...filler(64), 0, 0, 0, 0, 0, 0]), derSeq([0x02, 0x01, 0x03, 0x30, 0x80, ...PFX_DATA, 0x80, ...filler(64), 0, 0, 0, 0])],
   // a body the entry walk cannot read keeps the hit (fail closed); a well-formed store with a private-key entry (tag 1) is found too, and so is a
   // truststore with a byte after its digest or its digest cut short: only the exact truststore shape is passed
   'java-key-store': [Buffer.from([0xfe, 0xed, 0xfe, 0xed, 0, 0, 0, 2, ...filler(64)]), Buffer.from([0xce, 0xce, 0xce, 0xce, 0, 0, 0, 2, ...filler(64)]), javaStore(0xfeedfeed, 2, [1, 2]),
@@ -3381,6 +3391,17 @@ test('two spelled keys under one header have two fingerprints, however long the 
     // what follows a body's end is no part of it, near or far
     assert.strictEqual(fp(head + '\n' + a + '\n; the end\n'), fp(head + '\n' + a + '\n; the end\n' + '\n'.repeat(140000) + b + '\n'), how);
   }
+});
+
+test('a JWK kept in a string is told by the name it has as a file, one or two strings deep, and what is no private member stays quiet there too', () => {
+  const v = pickFrom(B62_ALPHA, 43), jwk = (kty, name) => JSON.stringify({ kty, [name]: v }), told = (text) => scanText(text, 'k').filter((h) => h.pattern === 'jwk-private-key').map((h) => h.fp);
+  for (const [kty, name] of [['EC', 'd'], ['oct', 'k'], ['AKP', 'priv']]) {
+    const plain = told(jwk(kty, name)), env = 'KEY="' + jwk(kty, name).replaceAll('"', BS + '"') + '"', deep = JSON.stringify({ a: JSON.stringify({ b: jwk(kty, name) }) });
+    assert.strictEqual(plain.length, 1, kty);
+    for (const text of [env, JSON.stringify({ a: jwk(kty, name) }), deep, '<p title="' + jwk(kty, name).replaceAll('"', '&quot;') + '">']) assert.deepStrictEqual(told(text), plain, kty + ' in ' + text.slice(0, 8));
+    assert.deepStrictEqual(scanPatch(added('k', 1, env)).filter((h) => h.pattern === 'jwk-private-key').map((h) => h.fp), plain, kty + ' at a push');
+  }
+  for (const object of [{ d: v }, { kty: 'EC', k: v }, { kty: 'EC', priv: v }, { kty: 'AKP', pub: v }, { kty: 'AKP', priv: 'short' }]) for (const text of [JSON.stringify(object), JSON.stringify({ a: JSON.stringify(object) })]) assert.deepStrictEqual(told(text), [], text.replaceAll(v, 'v'));
 });
 
 test('a private key kept in a binary container is found from the file\'s own structure, and a certificate or a public key is not', () => {

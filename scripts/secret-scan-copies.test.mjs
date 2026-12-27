@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import vm from 'node:vm';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { sandboxEnv } from './lib/sandbox-env.mjs';
@@ -23,6 +24,8 @@ test.after(() => {
   }
   if (errors.length) throw new AggregateError(errors, `could not remove ${errors.length} scratch folder(s)`);
 });
+import { scanBytes } from './lib/secret-scan.mjs';
+import { FORMS, KEYS, QUIET } from './secret-scan-forms.mjs';
 import { SKELETON_FILES } from './lib/skeleton-check-lib.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -301,4 +304,23 @@ test('a push hook judges what is pushed: a tree that passed is not judged again,
   assert.deepEqual([later.code, ran(), landed('later')], [0, 0, true], later.out);
   const gone = push('w', ':v1');
   assert.deepEqual([gone.code, ran(), landed('v1')], [0, 0, false], gone.out);
+});
+
+test('the scanner tells every key of the list in every form of the list, two keys by two names, but for the pairs the list calls quiet', () => {
+  const ask = (key, form) => scanBytes(Buffer.from(FORMS[form](KEYS[key]())), 'k.txt').map((h) => h.fp).sort().join();
+  const quiet = [], alike = [];
+  for (const key of Object.keys(KEYS)) for (const form of Object.keys(FORMS)) {
+    const [a, b] = [ask(key, form), ask(key, form)];
+    if (!a || !b) quiet.push(key + ' | ' + form); else if (a === b) alike.push(key + ' | ' + form);
+  }
+  assert.deepEqual(alike, []);
+  assert.deepEqual(quiet, QUIET.map(([key, form]) => key + ' | ' + form));
+  assert.deepEqual([Object.keys(KEYS).length, Object.keys(FORMS).length], [21, 35], 'a key or a form that leaves the list, or joins it, changes this line in the same commit');
+});
+// the limit is a guard against a hang and no measure: node:vm ends a scan that is still running, and this test fails by its name
+test('a line of one million equal signs is read: backslashes, as text and before a quote, and blanks, # and * under a marker', () => {
+  const run = String.fromCharCode(92).repeat(2 ** 20), marker = '-----BEGIN ' + 'PRIVATE KEY-----\n';
+  const hits = (text) => vm.runInNewContext('go()', { go: () => scanBytes(Buffer.from(text), 'k.txt').length }, { timeout: 60000 });
+  for (const text of [run, run + '"', run + '"d' + run + '"']) assert.equal(hits(text), 0);
+  for (const c of [' ', '#', '*', '-', '+']) assert.equal(hits(marker + c.repeat(2 ** 20) + '!'), 1, 'the marker itself, over a line of ' + c);
 });
