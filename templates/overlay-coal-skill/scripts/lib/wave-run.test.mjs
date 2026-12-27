@@ -934,7 +934,7 @@ test('the command line writes the floors anew, holds the next run to them, never
   fs.writeFileSync(file, JSON.stringify({ about: 'kept', floors: { 'pass.fixture.mjs': 1, 'exit0-early.fixture.mjs': 3, 'old.fixture.mjs': 9 } }));
   const [status, out] = run(['pass', 'exit0-early'], '--write-floors');
   assert.equal(status, 1);
-  for (const line of [/^FLOOR pass\.fixture\.mjs: 1 to 2$/m, /^FLOOR exit0-early\.fixture\.mjs: 3 stays, the file reported 1: /m, /^FLOOR old\.fixture\.mjs: gone/m, /^wave-run: 2 files · pass 1 · fail 1 \(exit0-early\.fixture\.mjs\).* RED$/m]) assert.match(out, line);
+  for (const line of [/^FLOOR pass\.fixture\.mjs: 1 to 2$/m, /^FAIL exit0-early\.fixture\.mjs: its floor of 3 stays, the file reported 1: /m, /^FLOOR old\.fixture\.mjs: gone/m, /^wave-run: 2 files · pass 1 · fail 1 \(exit0-early\.fixture\.mjs\).* RED$/m]) assert.match(out, line);
   assert.deepEqual(read(), { about: 'kept', floors: { 'pass.fixture.mjs': 2, 'exit0-early.fixture.mjs': 3 } });
   const before = fs.readFileSync(file, 'utf8');
   assert.match(run(['pass', 'fail'], '--write-floors')[1], /nothing written, the run is not green/);
@@ -962,8 +962,18 @@ test('an entry point that opens with the outer clock is ended from outside when 
   try {
     assert.equal(r.status, 1, r.stdout + r.stderr);
     assert.match(r.stderr, /the outer clock \(8000 ms\) ended the run: the runner did not end by itself -- RED/);
+    assert.doesNotMatch(r.stderr, /process list could not be read/);
     assert.ok(await gone(pid), 'the test file under the runner is gone too');
   } finally { if (alive(pid)) { try { process.kill(pid, 'SIGKILL'); } catch { /* it ended meanwhile */ } } }
+});
+test('an outer clock that cannot read the process list ends the runner and says that a test file under it may still run', (t) => {
+  if (process.platform === 'win32') { t.skip('Windows ends the tree without a process list'); return; }
+  const entry = path.join(SANDBOX, 'room-no-ps.mjs'), empty = path.join(SANDBOX, 'no-programs');
+  fs.mkdirSync(empty);
+  fs.writeFileSync(entry, [`import { underOuterClock } from ${JSON.stringify(pathToFileURL(WAVE_RUN).href)};`, 'const outer = underOuterClock(import.meta.url, 1500);', 'if (outer) process.exitCode = await outer;', 'else for (;;) { /* the runner never yields */ }'].join('\n'));
+  const r = spawnSync(process.execPath, [entry], { cwd: SANDBOX, encoding: 'utf8', timeout: 60000, env: { ...sandboxEnv({ PATH: empty }), HOME: SANDBOX, USERPROFILE: SANDBOX, TEMP: SANDBOX, TMP: SANDBOX, TMPDIR: SANDBOX } });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /^wave-run: the process list could not be read \(ENOENT\): only the runner was ended, a test file under it may still run$/m);
 });
 test('the outer clock hands on the arguments and the exit code of the run, refuses a clock that is none, and a grandchild that inherits its mark starts a clock of its own', () => {
   const entry = path.join(SANDBOX, 'room-code.mjs');
