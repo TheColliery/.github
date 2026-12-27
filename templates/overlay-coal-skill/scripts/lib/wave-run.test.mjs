@@ -290,7 +290,7 @@ test('defaultRead maps the exit codes of the core: 0 BREATHE, 1 WAIT, 2 or a gar
   assert.equal((await defaultRead({ readerPath: stubReader('r2.mjs', 2), timeoutMs: t })({ running: 1 })).verdict, 'UNMEASURED');
   assert.equal((await defaultRead({ readerPath: stubReader('rg.mjs', 0, 'process.stdout.write("not json");'), timeoutMs: t })({ running: 1 })).verdict, 'UNMEASURED');
   assert.equal((await defaultRead({ readerPath: path.join(SANDBOX, 'no-such-reader.mjs'), timeoutMs: t })({ running: 1 })).verdict, 'UNMEASURED');
-  await assert.rejects(defaultRead({ readerPath: stubReader('r64.mjs', 64), timeoutMs: t })({ running: 1 }), /usage/);
+  await assert.rejects(defaultRead({ readerPath: stubReader('r64.mjs', 64), timeoutMs: t })({ running: 1 }), (e) => e.constructor.name === 'UsageError' && /usage/.test(e.message));
 });
 
 test('defaultRead passes the running count and the thresholds the room gives to the core as its own flags, and passes nothing it was not given', async () => {
@@ -442,6 +442,21 @@ test('the command line: --help prints usage and exits 0, a missing clock or an u
   const unknown = cli(['--nope']);
   assert.equal(unknown.status, 64);
   assert.match(unknown.stderr, /unknown argument/);
+});
+
+test('the command line: with its output closed before the first write, --help still exits 0, a green run 0 and a red run 1', async () => {
+  const closed = (which, args) => new Promise((resolve) => {
+    const c = spawn(process.execPath, [WAVE_RUN, ...args], { cwd: SANDBOX, env: sandboxEnv(), stdio: ['ignore', 'pipe', 'pipe'], timeout: 90000 });
+    let err = '';
+    c.stderr.on('data', (d) => { err += d; });
+    for (const s of which) c[s].destroy();
+    c.on('close', (code) => resolve([code, err.includes('EPIPE')]));
+  });
+  const clocks = ['--heap-mb', '512', '--file-timeout-ms', '20000', '--deadline-ms', '60000', '--serial', '--'];
+  assert.deepEqual(await closed(['stdout'], ['--help']), [0, false]);
+  assert.deepEqual(await closed(['stdout'], [...clocks, ...fx('pass')]), [0, false]);
+  assert.deepEqual(await closed(['stdout'], [...clocks, ...fx('exit0-before')]), [1, false]);
+  assert.deepEqual(await closed(['stderr'], ['--nope']), [64, false]);
 });
 
 // This test's line count includes a line added by design: a green run with a skipped test now prints that test's SKIPPED line before the one summary line.
@@ -637,7 +652,7 @@ test('the command line: a file clock that never fires does not hold the process 
 });
 
 test('the example in the usage text names files that are there, in the folder it names', () => {
-  const names = /^ *Example, in the folder of this script: (.*)$/m.exec(cli(['--help']).stdout)[1].match(/\S+\.mjs/g);
+  const names = /^ *Example: (.*)$/m.exec(cli(['--help']).stdout)[1].match(/[^\s"\/]+\.mjs/g);
   assert.deepEqual(names, ['wave-run.mjs', 'wave-run.test.mjs']);
   for (const n of names) assert.ok(fs.existsSync(path.join(path.dirname(WAVE_RUN), n)), n);
 });
@@ -652,6 +667,22 @@ test('the command line: a clock a timer cannot hold is a usage error that names 
     }
   }
   assert.equal(cli(['--heap-mb', '512', '--file-timeout-ms', '2147483647', '--deadline-ms', '2147483647', '--file-clock-ms', '2147483647', '--serial', '--', ...fx('pass')]).status, 0, 'the largest a timer holds');
+});
+
+test('the command line: a threshold the reader would refuse is a usage error before any file starts, and each end of its range runs', () => {
+  const clocks = ['--heap-mb', '512', '--file-timeout-ms', '20000', '--deadline-ms', '60000', '--serial'];
+  for (const [flag, value, says] of [['--cpu-max', '0', /cpuMax must be a whole percentage from 1 to 100 \(got 0\)/], ['--cpu-max', '101', /got 101/], ['--mem-min', '100', /memMin must be a whole percentage from 0 to 99 \(got 100\)/]]) {
+    const r = cli([...clocks, flag, value, '--', ...fx('pass')]);
+    assert.deepEqual([r.status, r.stdout], [64, ''], flag + ' ' + value + ': ' + r.stderr);
+    assert.match(r.stderr, says);
+  }
+  for (const [cpu, mem] of [['1', '0'], ['100', '99']]) assert.equal(cli([...clocks, '--cpu-max', cpu, '--mem-min', mem, '--', ...fx('pass')]).status, 0, cpu + ' ' + mem);
+  // the ranges are the reader's own: it takes each end and refuses the number past it
+  const reader = (...args) => spawnSync(process.execPath, [path.join(path.dirname(WAVE_RUN), 'machine-reading.mjs'), ...args], { encoding: 'utf8', timeout: 30000, env: sandboxEnv() }).status;
+  for (const [flag, ok, out] of [['--cpu-max', ['1', '100'], ['0', '101']], ['--mem-min', ['0', '99'], ['100']]]) {
+    for (const v of ok) assert.notEqual(reader(flag, v), 64, flag + ' ' + v);
+    for (const v of out) assert.equal(reader(flag, v), 64, flag + ' ' + v);
+  }
 });
 
 test('the command line: --file-clock-ms is accepted, shown in the usage, and kills a hang before the first test without stopping the run', () => {
@@ -811,14 +842,21 @@ test('every file that ran carries its wall time, and a green run prints one TIME
 
 // Under a file's TIME line, its slow tests. The reader is fed TAP text, so no test here waits ten seconds.
 const tapTest = (ok, n, name, ms, pad = '') => [`${pad}${ok ? 'ok' : 'not ok'} ${n} - ${name}`, `${pad}  ---`, `${pad}  duration_ms: ${ms}`, `${pad}  ...`];
-test('slowTests: the top-level tests at or past SLOW_TEST_MS, slowest first, at most five; a nested test and a duration with no test line are not read -- RED before the slow-test lines', async () => {
+test('slowTests: the top-level tests at or past SLOW_TEST_MS, slowest first; a nested test and a duration with no test line are not read -- RED before the slow-test lines', async () => {
   const { slowTests, SLOW_TEST_MS } = await import(pathToFileURL(WAVE_RUN).href);
   assert.equal(typeof slowTests, 'function', 'wave-run.mjs exports slowTests');
   const text = ['TAP version 13', `  duration_ms: ${SLOW_TEST_MS * 9}`, ...tapTest(true, 1, 'nested', SLOW_TEST_MS * 8, '    '), ...tapTest(true, 1, 'quick', SLOW_TEST_MS - 0.5), ...tapTest(true, 2, 'at the line', SLOW_TEST_MS), ...tapTest(false, 3, 'red and slow', SLOW_TEST_MS + 400.25)];
   for (const eol of ['\n', '\r\n']) assert.deepEqual(slowTests(text.join(eol)), [{ name: 'red and slow', ms: SLOW_TEST_MS + 400.25 }, { name: 'at the line', ms: SLOW_TEST_MS }]);
   const seven = Array.from({ length: 7 }, (_, i) => tapTest(true, i + 1, 't' + i, SLOW_TEST_MS + i)).flat().join('\n');
-  assert.deepEqual(slowTests(seven).map((s) => s.name), ['t6', 't5', 't4', 't3', 't2']);
+  assert.deepEqual(slowTests(seven).map((s) => s.name), ['t6', 't5', 't4', 't3', 't2', 't1', 't0']);
   assert.deepEqual(slowTests(''), []);
+});
+test('timeLines names a file\'s five slowest tests and counts the rest on one line more; with five there is none', async () => {
+  const { timeLines } = await import(pathToFileURL(WAVE_RUN).href);
+  const of = (n) => timeLines([{ name: 'a.test.mjs', ms: 90000, slow: Array.from({ length: n }, (_, i) => ({ name: 't' + i, ms: 20000 - i * 1000 })) }]);
+  assert.equal(of(5).length, 6);
+  assert.deepEqual(of(5), of(6).slice(0, 6));
+  for (const n of [6, 9]) assert.deepEqual(of(n).slice(5), ['TIME a.test.mjs > "t4": 16.0 s', `TIME a.test.mjs > ${n - 5} more of 10 s or longer`]);
 });
 test('a run carries each file\'s slow tests from its TAP to timeLines, under that file\'s own line, the name as a JSON string -- RED before the slow-test lines', async () => {
   const { timeLines } = await import(pathToFileURL(WAVE_RUN).href);

@@ -17,11 +17,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const USAGE = 'usage: node scripts/materialize-fixtures.mjs <suite> <dest> | -h\n'
+const USAGE = 'usage: ' + SELF + ' <suite> <dest> | -h\n'
   + '  copies each fixture\'s src/ of benchmarks/CoalMine/fixtures/<suite>/ into <dest>/<fixture>/src/,\n'
   + '  naming package.fixture.json back to package.json (expected.json is never copied)\n'
-  + '  example: node scripts/materialize-fixtures.mjs supply-chain-audit /tmp/scan-run\n'
+  + '  example: ' + SELF + ' supply-chain-audit /tmp/scan-run\n'
   + '  exit 0 done · 1 refused or failed · 64 usage error';
 const FIXTURE_NAME = 'package.fixture.json';
 const REAL_NAME = 'package.json';

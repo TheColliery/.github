@@ -113,6 +113,17 @@ test('verify-release-shape.mjs: stdin that is JSON but not an object fails loud 
   }
 });
 
+test('verify-release-shape.mjs: an empty derived title or body is refused, though the published one is empty too', () => {
+  const dir = scratch();
+  for (const [title, body, file] of [['', '', 'release-title.txt'], [' \n', 'A fix.\n', 'release-title.txt'], ['v1.0.0 - a fix\n', '\n', 'release-body.md']]) {
+    fs.writeFileSync(path.join(dir, 'release-title.txt'), title);
+    fs.writeFileSync(path.join(dir, 'release-body.md'), body);
+    const res = run(dir, JSON.stringify({ name: title, body }));
+    assert.equal(res.status, 1, res.stdout);
+    assert.ok(res.stderr.startsWith(`verify-release-shape: ${file} is empty`), res.stderr);
+  }
+});
+
 test('verify-release-shape.mjs: a name or a body that is not a string fails loud and names the field, never compared as an empty string', () => {
   const dir = scratch();
   fs.writeFileSync(path.join(dir, 'release-title.txt'), 'v1.0.0 - a fix\n');
@@ -130,7 +141,7 @@ test('verify-release-shape.mjs: a name or a body that is not a string fails loud
     const res = run(dir, JSON.stringify(obj));
     assert.equal(res.status, 1, `${JSON.stringify(obj)}: ${res.stdout}${res.stderr}`);
     assert.match(res.stderr, new RegExp(`verify-release-shape: the published Release's ${field} is not a string`), JSON.stringify(obj));
-    assert.doesNotMatch(res.stderr, /TypeError|\n\s+at /, JSON.stringify(obj));
+    assert.doesNotMatch(res.stderr, /TypeError|undefined|\n\s+at /, JSON.stringify(obj));
   }
   // control: an empty-string body is a string, so it reaches the comparison and fails there as a BODY MISMATCH, not as a type failure
   const empty = run(dir, JSON.stringify({ name: 'v1.0.0 - a fix', body: '' }));

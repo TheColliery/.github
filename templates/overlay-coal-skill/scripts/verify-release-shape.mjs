@@ -38,6 +38,15 @@ function main() {
     return;
   }
 
+  // release-notes.mjs never writes an empty title or body, so an empty one was not derived, and an empty published one would match it
+  for (const [file, text] of [['release-title.txt', intendedTitle], ['release-body.md', intendedBody]]) {
+    if (!text.trim()) {
+      console.error(`verify-release-shape: ${file} is empty -- nothing was derived, so there is nothing to compare the Release with`);
+      process.exitCode = 1;
+      return;
+    }
+  }
+
   const raw = readStdin().trim();
   if (!raw) {
     console.error('verify-release-shape: no published Release JSON on stdin -- feed it `gh release view "$TAG" --json name,body`');
@@ -60,7 +69,7 @@ function main() {
   }
   for (const field of ['name', 'body']) {
     if (typeof published[field] !== 'string') {
-      console.error(`verify-release-shape: the published Release's ${field} is not a string (got ${published[field] === null ? 'null' : Array.isArray(published[field]) ? 'a list' : typeof published[field]}) -- the Release was not read back, so it is not cleared`);
+      console.error(`verify-release-shape: the published Release's ${field} is not a string (got ${published[field] === undefined ? 'nothing' : published[field] === null ? 'null' : Array.isArray(published[field]) ? 'a list' : typeof published[field]}) -- the Release was not read back, so it is not cleared`);
       process.exitCode = 1;
       return;
     }

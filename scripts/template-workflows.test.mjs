@@ -2148,7 +2148,7 @@ const readText = (rel) => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'u
 // The canon secret gate keeps GIT_INDEX_FILE BY DESIGN (commit mode reads the commit's own index, which a hook names through that variable), and GIT_INDEX_FILE is outside the three
 // GIT_ names the rule allows, so its two git spawns are findings the census is right to give. It is the ONE pinned carrier, at this blob; any edit spends the pin. The Bankfire source test was
 // the second until Bankfire returned gitEnv()'s literal alone (bd328f2e, 2026-10-09): it now passes the census with no pin, like the gate test.
-const GATE_PIN = { rel: 'scripts/secret-gate.mjs', blob: 'fe71bb170040265bd7505f7bdc98f409334b07e7', why: 'canon secret gate: keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (its gitEnv() copies process.env minus the other GIT_ names); the census counts gitIn\'s execFileSync, the one finding, and the streamed cat-file child (started by spawn, which the census does not count, its rule 5) takes the same gitEnv()' };
+const GATE_PIN = { rel: 'scripts/secret-gate.mjs', blob: 'b91dc4bcfcaba12c9822b3bbe0e6aaf6d9ba24fb', why: 'canon secret gate: keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (its gitEnv() copies process.env minus the other GIT_ names); the census counts gitIn\'s execFileSync, the one finding, and the streamed cat-file child (started by spawn, which the census does not count, its rule 5) takes the same gitEnv()' };
 
 test('the canon secret-gate test passes the canon census with no pin: it builds every git environment from named keys, in all three places it lives -- RED before 08d D3', () => {
   for (const dir of CARRIER_DIRS) {
@@ -2219,12 +2219,30 @@ test('the canon release-notes.mjs and its test (the list\'s P1 and P2) read clea
   }
 });
 
-test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (blob 8875181c; a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
+test('the three places a secret-scan or secret-gate file lives hold the same bytes, and the secret-scan test is the canon\'s carried file (a room adds its own cases in a file of its own name, 21j): the scanner parity contract -- RED before 08d D3', () => {
   for (const name of ['secret-scan.test.mjs', 'secret-gate.test.mjs', 'secret-gate.mjs', 'secret-gate-2.test.mjs', 'secret-gate-3.test.mjs', 'secret-gate-4.test.mjs', 'secret-gate-5.test.mjs', 'secret-scan-2.test.mjs', 'secret-scan-3.test.mjs']) {
     const blobs = CARRIER_DIRS.map((d) => gitBlobId(readText(`${d}/${name}`)));
     assert.equal(new Set(blobs).size, 1, `${name} differs between the three places: ${blobs.join(' ')}`);
   }
-  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('0b6d0b15'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
+  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('22ebc5ee'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
+});
+
+// THE ONE TEXT of the update step: the two constants and the three lines below, as this file has them on the default branch. A room copies them from there, letter for letter, and from no earlier commit.
+test('the update command and the line a hook prints when a check is due are one agreed text, whole, and neither names another way to check', () => {
+  const text = readText('templates/overlay-coal-skill/commands/update.md').replace(/\s+/g, ' ');
+  const sentence = "Read the newest published version from the repository's GitHub releases page or API. If only git is at hand, change to your home folder first (in cmd with `cd /d \"%USERPROFILE%\"`) and, only if that worked, run `git --git-dir=/dev/null ls-remote --refs --tags --sort=-v:refname https://github.com/TheColliery/{{TOOL}}.git` there, in the same shell call; in PowerShell or cmd on Windows, run the same line with `--git-dir=NUL` instead. Never run it from the folder of the project you are working in; where that is your home folder, do not ask git: step 1 has no answer.";
+  const later = "With no network, or no answer from step 1, say so and name the update of step 2 for later (the command, or on a file-copy install the copy), without asking for it now";
+  assert.equal(text.split(sentence).length, 2, 'the sentence stands once, letter for letter');
+  assert.doesNotMatch(text.replace(sentence, ''), /\bgit (?:-|[a-z])/, 'no second git command beside it');
+  assert.ok(text.includes(later + '; step 3 needs no network. Never assume git, a network or a version.'), 'every reader has a next step, and the cadence can be set with no network');
+  assert.ok(text.includes("with the `version` in the installed plugin's own `.claude-plugin/plugin.json` (the plugin's folder, never the project's)"), 'the installed version is read in the plugin, never in the project');
+  assert.match(text, /OFFER `claude plugin update/, 'the update itself is offered, never run');
+  const steps = 'steps 1 and 2 of the /{{TOOL}}:update command (`commands/update.md` in the plugin\'s folder) as they are written there, and check in no other way. ' + later + '. The hook only scheduled this.';
+  assert.deepEqual(readText('templates/overlay-coal-skill/OVERLAY-README.md').split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith('[self-update due]')), [
+    '[self-update due] Offer the update check; on a yes, do ' + steps,
+    '[self-update due] Standing consent for the check (updateMode auto): do now ' + steps,
+    '[self-update due] Reminder only (updateMode remind): tell the user in one line that an update check is due and that /{{TOOL}}:update runs it. Do not check and do not ask.',
+  ], 'the three lines of the hook, letter for letter: they send the reader to the command and tell no check of their own');
 });
 
 test('the public hooks say what the secret scan does NOT catch, including a token header with a scheme word: the answer to CoalMine LOW-1 -- the scan-limit sentence', () => {
@@ -2686,7 +2704,7 @@ test('gate behaviour (UMB3-193 round 4): with the switch on, a tag GitHub does n
   assert.equal(r.code, 1, r.err); assert.match(r.err, /::error::GitHub reports no verified signature for py-v0\.0\.1 \(its reason: 'unsigned'\).*RELEASE_REQUIRE_SIGNED_TAG/); assert.ok(!r.out.includes('post=true'));
   // GitHub's own service was down: refused as well, and no word says that the tag is not signed
   r = runGate({ EVENT: 'push', REF_TYPE: 'tag', REF_NAME: 'py-v0.0.1', FAKE_TAGS: 'py-v0.0.1', REQUIRE_SIGNED: 'true', FAKE_SIG: 'false gpgverify_unavailable' });
-  assert.equal(r.code, 1, r.err); assert.match(r.err, /\(its reason: 'gpgverify_unavailable'\).*run it again/); assert.ok(!/not signed/.test(r.err) && !r.out.includes('post=true'), r.err);
+  assert.equal(r.code, 1, r.err); assert.match(r.err, /\(its reason: 'gpgverify_unavailable'\).*run it again/); assert.ok(!/not signed|unsigned/i.test(r.err) && !r.out.includes('post=true'), r.err);
   r = runGate({ INPUT_TAG: 'v2.6.0', REQUIRE_SIGNED: 'true', FAKE_SIG: 'false unknown_key' });
   assert.equal(r.code, 1, r.err); assert.match(r.err, /reason: 'unknown_key'/);
   r = runGate({ INPUT_TAG: 'v2.6.0', REQUIRE_SIGNED: 'true', FAKE_SIG: 'true valid' });
@@ -2822,13 +2840,14 @@ const CHILD_ENV_UNREAD = {
   'templates/overlay-coal-skill/scripts/build-claude-ai-zips.test.mjs': 14,
   'templates/overlay-coal-skill/scripts/configure.test.mjs': 6,
   'templates/overlay-coal-skill/scripts/decide-upload.test.mjs': 1,
-  'templates/overlay-coal-skill/scripts/lib/wave-run.test.mjs': 41, // the 41st is refused for its clock before any child starts
+  'templates/overlay-coal-skill/scripts/lib/wave-run.test.mjs': 43, // the 41st is refused for its clock before any child starts; the 42nd asks the reader for its own ranges and the 43rd starts the runner with its output closed, both in the sandbox's environment
   'templates/overlay-coal-skill/scripts/prune-release-zips.test.mjs': 1,
   'templates/overlay-coal-skill/scripts/release-notes.test.mjs': 5, // the fifth asks git, with no home on purpose, whether it still answers; its temp folder is its own
   'templates/overlay-coal-skill/scripts/verify-release-shape.test.mjs': 1,
   'templates/overlay-llm-deploy/scripts/post-deploy-check.test.mjs': 2,
   'templates/published-code/scripts/front-door-links.test.mjs': 9,
   'templates/published-code/scripts/lib/link-check.test.mjs': 1,
+  'templates/published-code/scripts/lib/temp-link.test.mjs': 1, // its one runner, for git and for the command: the home and the temp folder are its own
   'templates/published-code/scripts/macos-legs.test.mjs': 1, // its one runner, for git and for the command: the five keys are its own folder
   'templates/published-code/scripts/owed-tests.test.mjs': 3, // the third starts the suite again with a home and a repository planted on purpose, both in its own folder
   'templates/published-code/scripts/secret-gate.test.mjs': 26,
@@ -4046,4 +4065,23 @@ test('the two template files that guard their sandbox with an exit handler say t
   }
   const gate = fs.readFileSync(path.join(ROOT, 'scripts', 'secret-gate.test.mjs'), 'utf8').replace(/\r?\n\s*\/\/\s*/g, ' ').replace(/\s+/g, ' ');
   assert.match(gate, /test\.after is skipped when the run ends early \(an uncaught error, a call to process\.exit\) or the file throws while it loads; 'exit' still runs, so the sandbox goes then too/, 'the sentence is secret-gate\'s own');
+});
+
+// On Windows a program started by its bare name is looked for in the working folder first, unless the process that starts it says not to. Every script here says so before it starts one.
+// Read as text: a script that reaches child_process by another way than an import, a require or an import() of its name is not seen, nor is a benchmark's own script.
+const STARTS_A_PROGRAM = /^\s*import\b[^'"]*\bfrom\s*['"](?:node:)?child_process['"]|^[^'"`/]*\b(?:require|import)\(\s*['"](?:node:)?child_process['"]\s*\)/m;
+const PATH_ONLY_LINE = /^if \(process\.platform === 'win32'\) process\.env\.NoDefaultCurrentDirectoryInExePath = '1';/m;
+const lacksPathOnly = (text) => STARTS_A_PROGRAM.test(text) && !PATH_ONLY_LINE.test(text);
+
+test('every script of the canon and of its templates that can start a program looks for it on PATH, never beside the files', () => {
+  const line = "if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1';\n";
+  for (const reach of ["import { spawn } from 'node:child_process';\n", 'import cp from "child_process";\n', "const cp = require('child_process');\n", "const { spawn } = await import('node:child_process');\n"]) {
+    assert.ok(lacksPathOnly(reach), reach); assert.ok(!lacksPathOnly(reach + line), reach); assert.ok(lacksPathOnly(reach + '// ' + line), 'a comment is no line of code'); assert.ok(lacksPathOnly(reach + '  ' + line), 'a line inside a function may never run');
+  }
+  assert.ok(!lacksPathOnly("// it reads require('child_process')\nconst s = \"import { x } from 'child_process'\";\n"), 'a comment and a string start nothing');
+  const under = (d) => fs.readdirSync(path.join(ROOT, d), { recursive: true }).map((f) => d + '/' + f.split(path.sep).join('/'));
+  const scripts = ['install.mjs', ...under('scripts'), ...under('templates')].filter((f) => /\.[cm]?js$/.test(f) && !/\.test\.[cm]?js$/.test(f));
+  const starts = scripts.filter((f) => STARTS_A_PROGRAM.test(readText(f)));
+  assert.ok(starts.length >= 12, `only ${starts.length} scripts were read as starting a program`);
+  assert.deepEqual(starts.filter((f) => lacksPathOnly(readText(f))), []);
 });

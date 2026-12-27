@@ -95,6 +95,9 @@ function repo(commits, { withLib = true } = {}) {
 // TEMP, TMP and TMPDIR are written out (the values gitEnv() already gives), so the canon's child-env census reads the sandbox by name.
 const gateEnv = (dir, extraEnv = {}) => ({ ...gitEnv(), NODE_OPTIONS: process.env.NODE_OPTIONS, HOME: dir, USERPROFILE: dir, TEMP: SANDBOX, TMP: SANDBOX, TMPDIR: SANDBOX, ...extraEnv });
 
+// how the gate of that copy prints its own start: by its full path, as node names the file it runs
+const startOf = (dir) => `node "${fs.realpathSync(path.join(dir, 'scripts', 'secret-gate.mjs')).replaceAll('\\', '/')}"`;
+
 function run(dir, args = [], input = '', extraEnv = {}, timeout = 60000, cwd = dir) {
   const r = spawnSync(process.execPath, ['--max-old-space-size=512', path.join(dir, 'scripts', 'secret-gate.mjs'), ...args], {
     cwd, input, encoding: 'utf8', timeout,
@@ -321,11 +324,11 @@ test('--help prints the usage and exits 0; an unknown flag is an error with the 
   const dir = repo([{ 'a.txt': 'x\n' }]);
   const h = run(dir, ['--help']);
   assert.strictEqual(h.code, 0);
-  assert.match(h.out, /^usage: node scripts\/secret-gate\.mjs/);
+  assert.ok(h.out.startsWith(`usage: ${startOf(dir)} [`), h.out);
   const u = run(dir, ['--bogus']);
   assert.strictEqual(u.code, 64);
   assert.match(u.err, /unknown argument "--bogus"/);
-  assert.match(u.err, /usage: node scripts\/secret-gate\.mjs/);
+  assert.ok(u.err.includes(`usage: ${startOf(dir)} [`), u.err);
   assert.strictEqual(u.out, '');
 });
 
@@ -601,6 +604,26 @@ test('a staged binary blob is streamed past, never held: the gate passes, names 
   const grew = big.peak - base.peak;
   t.diagnostic(`peak growth ${(grew / 1048576).toFixed(1)} MiB for a ${BIG_BLOB_BYTES / 1048576} MiB blob, ${big.collected} collections`);
   assert.ok(grew < BIG_BLOB_BYTES, `the peak grew by ${(grew / 1048576).toFixed(1)} MiB for a ${BIG_BLOB_BYTES / 1048576} MiB blob: the blob was held`);
+  // the measurement can fail: the same gate made to keep each piece it streams past goes over the bound
+  const gate = path.join(dir, 'scripts', 'secret-gate.mjs'), source = fs.readFileSync(gate, 'utf8'), past = 'if (cur.keep === false) continue;';
+  assert.strictEqual(source.split(past).length, 2, 'the line that lets a piece go stands once');
+  fs.writeFileSync(gate, source.replace(past, 'if (cur.keep === false) { (globalThis.kept ??= []).push(Buffer.from(piece)); continue; }'));
+  const holding = measured();
+  assert.strictEqual(holding.r.code, 0, holding.r.out + holding.r.err);
+  t.diagnostic(`peak growth of a gate that holds the blob ${((holding.peak - base.peak) / 1048576).toFixed(1)} MiB`);
+  assert.ok(holding.peak - base.peak >= BIG_BLOB_BYTES, 'a gate that holds the blob goes over the bound');
+});
+
+test('a binary file that opens like a key container and cannot be one, by its size, is streamed past; one that can be is held and judged', () => {
+  const dir = repo([{ 'README.md': 'hello\n' }]), tail = Buffer.alloc(3 << 20, 0x11), limit = { SECRET_GATE_MAX_HELD_BYTES: String(2 << 20) };
+  const staged = (head) => { fs.writeFileSync(path.join(dir, 'x.bin'), Buffer.concat([Buffer.from(head), tail])); git(dir, 'add', '-f', 'x.bin'); return run(dir, [], '', limit); };
+  for (const [what, head] of [['a packet longer than the file', [0x96, 0x7f, 0, 0, 0, 4, 0x66, 1, 2, 3, 22]], ['a sequence that ends before the file does', [0x30, 0x81, 200, 2, 1, 0, 2, 0x81, 0x80, 0]], ['a packet of no known number, no time and no packet behind it', [0x95, 0, 32, 4, 0, 1, 2, 3, 99]]]) {
+    const r = staged(head);
+    assert.strictEqual(r.code, 0, what + ': ' + r.out + r.err);
+  }
+  const key = staged([0x95, 1, 0, 4, 0x66, 1, 2, 3, 22]);
+  assert.strictEqual(key.code, 1);
+  assert.match(key.out, /"x\.bin" is too large to hold/);
 });
 
 // git honours a replace ref when it reads an object, so a local `git replace` could show the gate a clean blob in place of the one the commit
@@ -700,6 +723,21 @@ test('started in a subfolder the gate scans the whole repository, never that fol
   const tip = git(dir, 'rev-parse', 'HEAD');
   const push = from('sub', ['--pre-push'], `refs/heads/main ${tip} refs/heads/main ${ZERO}\n`);
   assert.match(push.out, /pushed [0-9a-f]{12} "leak\.txt":1/, push.out);
+});
+
+test('started in a folder that holds nothing tracked the gate says that nothing in it was read, and fails', () => {
+  const dir = repo([{ 'a.txt': 'plain\n', 'sub/b.txt': 'plain\n', '.gitignore': 'out/\n' }]);
+  const from = (folder, args, input) => run(dir, args, input, {}, 60000, path.join(dir, folder));
+  for (const folder of ['new', 'out', 'sub/new']) {
+    fs.mkdirSync(path.join(dir, folder)); fs.writeFileSync(path.join(dir, folder, 'leak.txt'), `id = ${KEY}\n`);
+    const r = from(folder);
+    assert.equal(r.code, 1, r.out);
+    assert.ok(r.out.includes(`git tracks no file in this folder ("${folder}/"), so nothing in it was read; the scan did NOT run`), r.out);
+  }
+  assert.equal(from('sub').code, 0, 'a folder that holds a tracked file is no such folder');
+  assert.equal(from('new', ['--commit']).code, 0, 'a commit is judged by its tree, wherever the gate starts');
+  const tip = git(dir, 'rev-parse', 'HEAD');
+  assert.equal(from('new', ['--pre-push'], `refs/heads/main ${tip} refs/heads/main ${ZERO}\n`).code, 0, 'and a push by its range');
 });
 
 test('an empty list of tracked files is a clean scan only before the first commit', () => {
@@ -1635,8 +1673,8 @@ test('a staged or pushed path that is not valid UTF-8 fails the gate by name ins
   // here as printed (a wildcard that matches only the byte that is not UTF-8, and the blob id), and the renamed index then passes the path check
   assert.ok(r.out.includes('This refusal is about the path, not about a key in it.'), r.out);
   // One command per path, naming it by its bytes as hex and its blob, never a wildcard (which also matched the other path here)
-  assert.ok(r.out.includes('a\\xff.txt: node scripts/secret-gate.mjs --rename-odd=' + odd(0xff).toString('hex') + ':' + sha + ' --to="<new name>"'), r.out);
-  assert.ok(r.out.includes('a\\xfe.txt: node scripts/secret-gate.mjs --rename-odd=' + odd(0xfe).toString('hex') + ':' + sha + ' --to="<new name>"'), r.out);
+  assert.ok(r.out.includes('a\\xff.txt: ' + startOf(dir) + ' --rename-odd=' + odd(0xff).toString('hex') + ':' + sha + ' --to="<new name>"'), r.out);
+  assert.ok(r.out.includes('a\\xfe.txt: ' + startOf(dir) + ' --rename-odd=' + odd(0xfe).toString('hex') + ':' + sha + ' --to="<new name>"'), r.out);
   // the same two files pushed in a commit
   const tree = gitIn(['write-tree']);
   const commit = gitIn(['commit-tree', tree, '-p', 'HEAD', '-m', 'odd names']);
@@ -1701,7 +1739,7 @@ test('a path that is not valid UTF-8 and holds C1, line-separator or bidi charac
 
 // The recovery printed for a path that is not valid UTF-8 was a WILDCARD, and a
 // wildcard cannot be exact: it matched a new name of the same byte shape, and with `git rm --cached -f` a VALID neighbour of the same shape (aé.txt) lost its
-// staged change without a word. The gate now prints one command of its own per path, ASCII only so it pastes in any shell: it removes exactly the entry it named, by
+// staged change without a word. The gate now prints one command of its own per path, which pastes in any shell: it removes exactly the entry it named, by
 // its path bytes (as hex) and its blob, and adds the blob under the new name, in one index update. These tests RUN the printed command, as printed.
 const oddName = Buffer.concat([Buffer.from('a'), Buffer.from([0xff, 0xfe]), Buffer.from('.txt')]);
 const runPrinted = (dir, out, fresh) => {
@@ -1709,7 +1747,7 @@ const runPrinted = (dir, out, fresh) => {
   assert.ok(line, 'the recovery is printed for the path: ' + out);
   for (const cmd of line[1].split(' ; ')) {
     const argv = [...cmd.replace('<new name>', fresh).matchAll(/(?:"[^"]*"|[^\s"])+/g)].map((m) => m[0].split('"').join('')); // a shell word: quotes group and are removed
-    if (argv[0] === 'node' && argv[1] === 'scripts/secret-gate.mjs') { const r = run(dir, argv.slice(2)); assert.strictEqual(r.code, 0, 'the printed command runs: ' + r.out + r.err); continue; }
+    if (cmd.startsWith(startOf(dir) + ' ')) { const r = run(dir, argv.slice(2)); assert.strictEqual(r.code, 0, 'the printed command runs: ' + r.out + r.err); continue; }
     assert.strictEqual(argv[0], 'git', 'each printed command is the gate or git: ' + cmd);
     spawnSync('git', [...GIT_IDENTITY, '-C', dir, ...argv.slice(1)], { timeout: 60000, env: gitEnv() }); // a refusal shows in the index below, as it would for the user
   }
@@ -1959,7 +1997,8 @@ const lockedRemoval = () => faultPreload('lock-removal.preload.mjs', [
   '    try { return real.call(this, file, args, opts); } finally { fs.rmSync(lock, { force: true }); }',
   '  }',
 ].join('\n'));
-const printedCommands = (out) => [...out.matchAll(/^\s*(?:Finish|Undo)[^:]*: (node scripts\/secret-gate\.mjs \S+)$/gm)].map((m) => m[1]);
+const flagsOf = (cmd) => cmd.slice(cmd.lastIndexOf('" ') + 2).split(' '); // what follows the script's quoted path
+const printedCommands = (out) => [...out.matchAll(/^\s*(?:Finish|Undo)[^:]*: (node "[^"\n]+\/scripts\/secret-gate\.mjs" \S+)$/gm)].map((m) => m[1]);
 test('a failure after the add says the new name is staged beside the old one, never "nothing was changed", and its finish command completes the rename', () => {
   const { dir, odd, index } = renameFixture();
   const rows = () => index().toString('latin1').split(String.fromCharCode(0)).filter(Boolean).sort();
@@ -1981,7 +2020,7 @@ test('a failure after the add says the new name is staged beside the old one, ne
   assert.match(again.out, /half-finished earlier run/, again.out);
   assert.deepStrictEqual(printedCommands(again.out), [finish, undo], 'the same two commands');
   // pasting the finish command leaves only the new entry
-  const done = run(dir, finish.split(' ').slice(2));
+  const done = run(dir, flagsOf(finish));
   assert.strictEqual(done.code, 0, done.out + done.err);
   assert.deepStrictEqual(rows(), [...before.filter((x) => x !== oldRow), '100644 ' + odd + ' 0\trenamed.txt'].sort(), 'only the new entry is left');
 });
@@ -1991,7 +2030,7 @@ test('the undo command removes the new entry and leaves the old one; --drop-twin
   const r = run(dir, ['--rename-odd=' + oddName.toString('hex') + ':' + odd, '--to=renamed.txt'], '', lockedRemoval());
   const [, undo] = printedCommands(r.out);
   assert.ok(undo, r.out);
-  assert.strictEqual(run(dir, undo.split(' ').slice(2)).code, 0);
+  assert.strictEqual(run(dir, flagsOf(undo)).code, 0);
   assert.ok(index().equals(before), 'the index is as it was before the rename');
   // the finish pasted after the undo names an entry to keep that is gone, so it is refused
   const alone = run(dir, ['--drop-twin=' + oddName.toString('hex') + ':' + Buffer.from('renamed.txt').toString('hex') + ':' + odd]);
@@ -2048,9 +2087,9 @@ test('an empty odd file beside an empty .gitkeep: after the Finish the Undo is r
     assert.notStrictEqual(r.code, 0, r.out);
     const [finish, undo] = printedCommands(r.out);
     const cmd = { finish, undo };
-    const first = run(dir, cmd[order[0]].split(' ').slice(2));
+    const first = run(dir, flagsOf(cmd[order[0]]));
     assert.strictEqual(first.code, 0, order[0] + ' runs: ' + first.out + first.err);
-    const second = run(dir, cmd[order[1]].split(' ').slice(2));
+    const second = run(dir, flagsOf(cmd[order[1]]));
     assert.strictEqual(second.code, 1, order[1] + ' after ' + order[0] + ' is refused: ' + second.out);
     assert.match(second.out, /FAIL DROP: .*nothing was changed/, second.out);
     const left = names();
@@ -2358,7 +2397,7 @@ test('an address given for one push is the one that counts: a real push through 
   git(dir, 'remote', 'add', 'origin', home);
   git(dir, 'push', '-q', 'origin', 'main'); // no hook yet: the first repository holds the commit with the key
   fs.mkdirSync(path.join(dir, 'hooks'));
-  fs.writeFileSync(path.join(dir, 'hooks', 'pre-push'), '#!/bin/sh\nnode scripts/secret-gate.mjs --pre-push "--remote=$1" "--url=$2" || exit 1\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'hooks', 'pre-push'), '#!/bin/sh\nnode --max-old-space-size=512 scripts/secret-gate.mjs --pre-push "--remote=$1" "--url=$2" || exit 1\n', { mode: 0o755 });
   git(dir, 'config', 'core.hooksPath', 'hooks');
   git(dir, 'checkout', '-q', '-b', 'work');
   git(dir, 'commit', '-q', '--allow-empty', '-m', 'work');

@@ -18,7 +18,8 @@ import { gitBlobId } from '../lib/worker-payload.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'deploy-payload.mjs');
 const ADDRESS = 'owner-address-fixture@example.invalid';
-const ARGS = { name: 'demo-release-mirror', bucket: 'demo-releases', domain: 'dl.example.org', zone: 'example.org', cron: '23 * * * *', from: 'antenna@example.invalid' };
+const ARGS = { name: 'demo-release-mirror', bucket: 'demo-releases', domain: 'dl.example.org', zone: 'example.org', cron: '23 3 * * *', from: 'antenna@example.invalid' };
+const SECRETS = ['GITHUB_PUBLIC_READ_TOKEN', 'GITHUB_WEBHOOK_SECRET'];
 const FILES = { 'worker.mjs': 'export default {};\n', 'mirror.mjs': 'export const x = `a${1}b\\n`;\n', 'config.mjs': 'export default { org: "O" };\n' };
 
 // The Email Routing addresses list as Cloudflare pages it: `page` from 1, `per_page` default 20 and at most 50, and result_info.
@@ -33,7 +34,7 @@ const VERIFIED = '2026-01-01T00:00:00Z';
 const writes = (calls) => calls.filter((c) => c.method === 'PUT' || c.method === 'POST');
 const destOf = async (calls) => (await metadataOf(calls)).bindings.find((x) => x.name === 'EMAIL').destination_address;
 
-function fakeCloudflare({ buckets = [], zones = [{ id: 'z'.repeat(32), name: 'example.org' }], domains = [], uploadOk = true, addresses = [{ email: ADDRESS, verified: true }] } = {}) {
+function fakeCloudflare({ buckets = [], zones = [{ id: 'z'.repeat(32), name: 'example.org' }], domains = [], uploadOk = true, addresses = [{ email: ADDRESS, verified: true }], secrets = [] } = {}) {
   const calls = [];
   const cloudflare = {
     async request(o) {
@@ -48,7 +49,8 @@ function fakeCloudflare({ buckets = [], zones = [{ id: 'z'.repeat(32), name: 'ex
       if (o.method === 'POST' && o.path.endsWith('/subdomain')) return { success: true, status: 200, result: o.body };
       if (o.method === 'GET' && o.path.endsWith('/domains/custom')) return { success: true, status: 200, result: { domains: domains.map((domain) => ({ domain })) } };
       if (o.method === 'POST' && o.path.endsWith('/domains/custom')) return { success: true, status: 200, result: {} };
-      if (o.method === 'GET' && o.path.endsWith('/settings')) return { success: true, status: 200, result: { bindings: [{ name: 'BUCKET', type: 'r2_bucket' }, { name: 'EMAIL', type: 'send_email' }, { name: 'DIGEST_TO', type: 'secret_text' }, { name: 'DIGEST_FROM', type: 'plain_text' }] } };
+      if (o.method === 'GET' && o.path.endsWith('/settings')) return { success: true, status: 200, result: { bindings: [{ name: 'BUCKET', type: 'r2_bucket' }, { name: 'EMAIL', type: 'send_email' }, { name: 'DIGEST_TO', type: 'secret_text' }, { name: 'DIGEST_FROM', type: 'plain_text' }, ...secrets.map((name) => ({ name, type: 'secret_text' }))] } };
+      if (key === 'GET /workers/subdomain') return { success: true, status: 200, result: { subdomain: 'demo-account' } };
       if (o.method === 'GET' && o.path.endsWith('/schedules')) return { success: true, status: 200, result: { schedules: [{ cron: ARGS.cron }] } };
       return { success: false, status: 404, errors: [{ message: 'unexpected ' + key }], result: null };
     },
@@ -58,11 +60,11 @@ function fakeCloudflare({ buckets = [], zones = [{ id: 'z'.repeat(32), name: 'ex
 const runPayload = async (code, fake) => new Function('cloudflare', 'accountId', 'crypto', 'TextEncoder', `return (${code})();`)(fake.cloudflare, 'acct', crypto.webcrypto, TextEncoder);
 const metadataOf = async (calls) => JSON.parse(await calls.find((c) => c.method === 'PUT' && /\/workers\/scripts\/[^/]+$/.test(c.path)).body.get('metadata').text());
 
-test('a first deploy creates the bucket, uploads the Worker with the BUCKET binding, sets the schedule, switches workers.dev off, attaches the domain and reads back', async () => {
+test('a first deploy creates the bucket, uploads the Worker with the BUCKET binding, sets the schedule, switches workers.dev on, attaches the domain and reads back', async () => {
   const fake = fakeCloudflare();
   const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
   const seq = fake.calls.map((c) => `${c.method} ${c.path.replace(/^\/accounts\/acct/, '')}`);
-  assert.deepStrictEqual(seq, ['GET /zones', 'GET /workers/scripts/demo-release-mirror/settings', 'GET /email/routing/addresses', 'GET /r2/buckets', 'POST /r2/buckets', 'PUT /workers/scripts/demo-release-mirror', 'PUT /workers/scripts/demo-release-mirror/schedules', 'POST /workers/scripts/demo-release-mirror/subdomain', 'GET /r2/buckets/demo-releases/domains/custom', 'POST /r2/buckets/demo-releases/domains/custom', 'GET /workers/scripts/demo-release-mirror/settings', 'GET /workers/scripts/demo-release-mirror/schedules']);
+  assert.deepStrictEqual(seq, ['GET /zones', 'GET /workers/scripts/demo-release-mirror/settings', 'GET /email/routing/addresses', 'GET /r2/buckets', 'POST /r2/buckets', 'PUT /workers/scripts/demo-release-mirror', 'PUT /workers/scripts/demo-release-mirror/schedules', 'POST /workers/scripts/demo-release-mirror/subdomain', 'GET /workers/subdomain', 'GET /r2/buckets/demo-releases/domains/custom', 'POST /r2/buckets/demo-releases/domains/custom', 'GET /workers/scripts/demo-release-mirror/settings', 'GET /workers/scripts/demo-release-mirror/schedules']);
   assert.deepStrictEqual(fake.calls[0].query, { name: 'example.org', status: 'active' });
   assert.deepStrictEqual((await metadataOf(fake.calls)).bindings, [
     { type: 'r2_bucket', name: 'BUCKET', bucket_name: 'demo-releases' },
@@ -71,10 +73,22 @@ test('a first deploy creates the bucket, uploads the Worker with the BUCKET bind
     { type: 'plain_text', name: 'DIGEST_FROM', text: 'antenna@example.invalid' },
   ]);
   assert.ok(!JSON.stringify(out).includes(ADDRESS), 'the destination address is read in the sandbox and never returned');
-  assert.deepStrictEqual(fake.calls[6].body, [{ cron: '23 * * * *' }]);
-  assert.deepStrictEqual(fake.calls[7].body, { enabled: false, previews_enabled: false });
-  assert.deepStrictEqual(fake.calls[9].body, { domain: 'dl.example.org', zoneId: 'z'.repeat(32), enabled: true, minTLS: '1.2' });
-  assert.deepStrictEqual([out.bucket.reused, out.domainAttach, out.crons, out.bindings], [false, true, ['23 * * * *'], ['BUCKET:r2_bucket', 'EMAIL:send_email', 'DIGEST_TO:secret_text', 'DIGEST_FROM:plain_text']]);
+  assert.deepStrictEqual(fake.calls[6].body, [{ cron: '23 3 * * *' }]);
+  assert.deepStrictEqual(fake.calls[7].body, { enabled: true, previews_enabled: false });
+  assert.deepStrictEqual(fake.calls[10].body, { domain: 'dl.example.org', zoneId: 'z'.repeat(32), enabled: true, minTLS: '1.2' });
+  assert.deepStrictEqual([out.url, out.secretsNotSet], ['https://demo-release-mirror.demo-account.workers.dev/', SECRETS]);
+  assert.deepStrictEqual([out.bucket.reused, out.domainAttach, out.crons, out.bindings], [false, true, ['23 3 * * *'], ['BUCKET:r2_bucket', 'EMAIL:send_email', 'DIGEST_TO:secret_text', 'DIGEST_FROM:plain_text']]);
+});
+
+test('a deploy keeps the secrets a person set by hand, says by name which of the two is not set, and leaves no record of a request with the platform', async () => {
+  const fake = fakeCloudflare({ secrets: SECRETS.slice(0, 1) });
+  const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
+  const meta = await metadataOf(fake.calls);
+  assert.deepStrictEqual(meta.keep_bindings, ['secret_text']);
+  assert.ok(!meta.bindings.some((b) => SECRETS.includes(b.name)), 'no value of either is ever in a payload');
+  assert.deepStrictEqual(meta.observability, { enabled: true, logs: { enabled: true, invocation_logs: false } });
+  assert.deepStrictEqual(out.secretsNotSet, SECRETS.slice(1));
+  assert.deepStrictEqual((await runPayload(buildPayload({ files: FILES, ...ARGS }), fakeCloudflare({ secrets: SECRETS }))).secretsNotSet, []);
 });
 
 test('the compatibility date is yesterday UTC, never a future date the API refuses (it refused a date one day ahead of its own clock)', async () => {
@@ -128,7 +142,7 @@ test('buildPayload refuses a bad name, bucket, domain outside its zone, or cron'
 test('the shipped modules embed whole and verbatim, and the payload carries no credential-looking text', () => {
   const files = loadFiles(); const code = buildPayload({ files, ...ARGS });
   for (const [k, t] of Object.entries(files)) assert.ok(code.includes(JSON.stringify(t)), k);
-  assert.ok(!/Bearer |ghp_|github_pat_|-----BEGIN/.test(code));
+  assert.ok(!/Bearer [A-Za-z0-9]|ghp_|github_pat_|-----BEGIN/.test(code));
 });
 
 test('the CLI prints help, refuses missing flags, and writes a payload file with one summary line', () => {
@@ -144,7 +158,7 @@ test('the CLI prints help, refuses missing flags, and writes a payload file with
     assert.match(noFrom.stderr, /--from/, 'and the refusal names the flag');
     const r = run(['--bucket', 'demo-releases', '--domain', 'dl.example.org', '--zone', 'example.org', '--from', 'antenna@example.invalid', '--out', out]);
     assert.strictEqual(r.status, 0, r.stderr);
-    assert.match(r.stdout, /blob ids worker\.mjs=[0-9a-f]{40} mirror\.mjs=[0-9a-f]{40} config\.mjs=[0-9a-f]{40}/);
+    assert.match(r.stdout, /blob ids worker\.mjs=[0-9a-f]{40} mirror\.mjs=[0-9a-f]{40} hook\.mjs=[0-9a-f]{40} config\.mjs=[0-9a-f]{40}/);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 

@@ -37,12 +37,17 @@
 // NAMED OPEN (canon TODO, not built): the TAP of a PASS file is kept nowhere, so no room can compare test NAMES after the run.
 // A `not ok ... # TODO` is a known gap, not a failure: Node counts it under `# todo`, reads `# fail 0` and exits 0, and classifyFile agrees.
 //
-// Pure functions (parseTap, classifyFile, summarize, nodeOptionsWithHeap) plus runWaves(); node builtins only (Phoenix #2). Exit: 0 green, 1 red, 64 usage, 128 plus the signal's number when stopped.
+// Pure functions (parseTap, classifyFile, summarize, nodeOptionsWithHeap) plus runWaves(); node builtins only (Phoenix #2). Exit: 0 green, 1 red, 2 the runner itself could not run, 64 usage, 128 plus the signal's number when stopped.
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
+
+if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1'; // a program is looked for on PATH, never beside the files
 
 export const STATUS = Object.freeze({ PASS: 'PASS', FAIL: 'FAIL', VACUOUS: 'VACUOUS', SKIP: 'SKIP', NOT_RUN: 'NOT-RUN' });
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -109,10 +114,11 @@ export function classifyFile({ file, code, signal, stdout, killedBy = null }) {
 // newline in it cannot forge a line a reader of this output would parse. A room that calls runWaves itself prints these lines before its summary, as main() does.
 // One `TIME <file>: <seconds> s` line per file that ran, in roster order, on EVERY run (green included): the wall time from its start to its exit, so a room sizes its
 // per-file clock from a measured file and not a guess. A file that never started (missing, not run) has none.
-// Under it, one line per top-level test of that file that took SLOW_TEST_MS or more, slowest first, at most five, from the duration the TAP already carries, so a file that meets its clock can be
+// Under it, one line per top-level test of that file that took SLOW_TEST_MS or more, slowest first, at most SLOW_SHOWN, and one more line that counts the rest, from the duration the TAP already carries, so a file that meets its clock can be
 // compared with a green run test by test. A file killed at its clock lists only the tests whose lines had ARRIVED: on Windows a busy file's lines reach this process late, so the last one listed is
 // not the one that was running. The name goes out through JSON.stringify, as in skippedLines.
 export const SLOW_TEST_MS = 10000;
+const SLOW_SHOWN = 5;
 export function slowTests(tap) {
   const out = [];
   let name = null;
@@ -122,10 +128,11 @@ export function slowTests(tap) {
     const d = /^ {2}duration_ms: ([\d.]+)$/.exec(line);
     if (d && name !== null) { if (Number(d[1]) >= SLOW_TEST_MS) out.push({ name, ms: Number(d[1]) }); name = null; }
   }
-  return out.sort((a, b) => b.ms - a.ms).slice(0, 5);
+  return out.sort((a, b) => b.ms - a.ms);
 }
 export const timeLines = (results) => results.filter((r) => Number.isFinite(r.ms)).flatMap((r) => [`TIME ${r.name ?? r.file}: ${(r.ms / 1000).toFixed(1)} s`,
-  ...(r.slow ?? []).map((t) => `TIME ${r.name ?? r.file} > ${JSON.stringify(t.name)}: ${(t.ms / 1000).toFixed(1)} s`)]);
+  ...(r.slow ?? []).slice(0, SLOW_SHOWN).map((t) => `TIME ${r.name ?? r.file} > ${JSON.stringify(t.name)}: ${(t.ms / 1000).toFixed(1)} s`),
+  ...(r.slow?.length > SLOW_SHOWN ? [`TIME ${r.name ?? r.file} > ${r.slow.length - SLOW_SHOWN} more of ${SLOW_TEST_MS / 1000} s or longer`] : [])]);
 export const skippedLines = (results) => results.flatMap((r) => (r.skipped ?? []).map((t) => `SKIPPED ${r.name ?? r.file}: ${JSON.stringify(t)}`));
 
 // ---- the summary: one line, five counts, reconciled against the roster ---------------------------------------------------------------------
@@ -154,7 +161,7 @@ export function nodeOptionsWithHeap(caller, heapMb) {
 }
 
 // ---- the reading: the byte-equal core, called as a child -------------------------------------------------------------------------------
-// Exit 0 BREATHE, 1 WAIT, 2 or anything unreadable UNMEASURED (never blocks, counted), 64 the core refused its arguments (a bug of ours, thrown).
+// Exit 0 BREATHE, 1 WAIT, 2 or anything unreadable UNMEASURED (never blocks, counted), 64 the core refused its arguments (thrown as a usage error).
 // env: the reader child's environment (a test hands it the sandbox's); with none the child inherits the runner's, as it always did
 export function defaultRead({ readerPath = path.join(HERE, 'machine-reading.mjs'), timeoutMs, cpuMax, memMin, env } = {}) {
   return ({ running }) => new Promise((resolve, reject) => {
@@ -163,7 +170,7 @@ export function defaultRead({ readerPath = path.join(HERE, 'machine-reading.mjs'
     if (memMin !== undefined) args.push('--mem-min', String(memMin));
     execFile(process.execPath, args, { timeout: timeoutMs, encoding: 'utf8', windowsHide: true, ...(env ? { env } : {}) }, (err, stdout) => {
       const code = err ? (typeof err.code === 'number' ? err.code : null) : 0;
-      if (code === EXIT_USAGE) { reject(new Error(`machine-reading refused its arguments (usage error ${EXIT_USAGE}): ${args.slice(1).join(' ')}`)); return; }
+      if (code === EXIT_USAGE) { reject(new UsageError(`machine-reading refused its arguments (usage error ${EXIT_USAGE}): ${args.slice(1).join(' ')}`)); return; }
       let raw = null;
       try { raw = JSON.parse(String(stdout).trim().split('\n').pop()); } catch { raw = null; }
       if ((code === 0 || code === 1) && raw && typeof raw === 'object') resolve({ verdict: code === 0 ? 'BREATHE' : 'WAIT', raw });
@@ -192,6 +199,8 @@ export async function runWaves(opts) {
   }
   if (fileClockMs !== undefined && !posInt(fileClockMs)) throw new UsageError('fileClockMs must be a positive integer when given: it is the wall clock of one file, in milliseconds');
   for (const [k, v] of [['fileTimeoutMs', fileTimeoutMs], ['deadlineMs', deadlineMs], ['fileClockMs', fileClockMs]]) if (v > MAX_TIMER_MS) throw new UsageError(`${k} must be at most ${MAX_TIMER_MS} milliseconds (got ${v})`);
+  // the reader's own ranges, asked before any file starts: it is called only when a second file waits, and by then a refusal would leave a run with no summary
+  for (const [k, v, min, max] of [['cpuMax', opts.cpuMax, 1, 100], ['memMin', opts.memMin, 0, 99]]) if (v !== undefined && !(Number.isInteger(v) && v >= min && v <= max)) throw new UsageError(`${k} must be a whole percentage from ${min} to ${max} (got ${v})`);
   const dupe = files.find((f, i) => files.indexOf(f) !== i);
   if (dupe) throw new UsageError(`${dupe} is listed twice`);
   const read = opts.read ?? defaultRead({ timeoutMs: fileTimeoutMs, cpuMax: opts.cpuMax, memMin: opts.memMin });
@@ -328,7 +337,7 @@ export async function runWaves(opts) {
 }
 
 // ---- the command line ------------------------------------------------------------------------------------------------------------------
-const USAGE = `usage: wave-run.mjs --heap-mb N --file-timeout-ms N --deadline-ms N [--file-clock-ms N] [--cpu-max N] [--mem-min N] [--serial] [--] <test files...>
+const USAGE = `usage: ${SELF} --heap-mb N --file-timeout-ms N --deadline-ms N [--file-clock-ms N] [--cpu-max N] [--mem-min N] [--serial] [--] <test files...>
   Runs each test file as its own node --test child, admitting the next only while a fresh machine reading says BREATHE (the first always runs).
   --heap-mb N          heap cap for every child and every process a test starts (required: the room's number)
   --file-timeout-ms N  clock per TEST, passed as --test-timeout (required)
@@ -337,8 +346,8 @@ const USAGE = `usage: wave-run.mjs --heap-mb N --file-timeout-ms N --deadline-ms
   --cpu-max N          WAIT when CPU busy is at or above N percent (passed to the core only when given)
   --mem-min N          WAIT when free memory is below N percent (passed to the core only when given)
   --serial             one file at a time, no reading
-  Prints FAIL/VACUOUS/NOT-RUN lines, one SKIPPED line per skipped test (its name as a JSON string) and ONE summary line, last, on stdout; the diagnostics of a red file go to stderr. Exit 0 green, 1 red, 64 usage, 128 plus the signal's number when stopped (Ctrl-C: 130).
-  Example, in the folder of this script: node wave-run.mjs --heap-mb 2048 --file-timeout-ms 240000 --deadline-ms 600000 -- wave-run.test.mjs
+  Prints FAIL/VACUOUS/NOT-RUN lines, one SKIPPED line per skipped test (its name as a JSON string) and ONE summary line, last, on stdout; the diagnostics of a red file go to stderr. Exit 0 green, 1 red, 2 the runner itself could not run (stderr says why, and there is no summary line), 64 usage, 128 plus the signal's number when stopped (Ctrl-C: 130).
+  Example: ${SELF} --heap-mb 2048 --file-timeout-ms 240000 --deadline-ms 600000 -- ${startOf(new URL('wave-run.test.mjs', import.meta.url)).replace(/^node /, '')}
 `;
 
 function parseArgs(argv) {
@@ -410,5 +419,7 @@ function isMainModule(url) {
 }
 
 if (isMainModule(import.meta.url)) {
+  // a reader that closed its end (a pipe into head) is no verdict on the files: the run keeps its own exit code
+  for (const s of [process.stdout, process.stderr]) s.on('error', (e) => { if (e.code !== 'EPIPE') throw e; });
   main().catch((e) => { process.stderr.write(`wave-run: crashed (${e && e.message ? e.message : 'error'})\n`); process.exitCode = 2; });
 }
