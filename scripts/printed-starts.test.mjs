@@ -101,12 +101,16 @@ const elsewhere = path.join(BOX, 'elsewhere'); fs.mkdirSync(elsewhere);
 const ASKED = { 'install.mjs': [], 'benchmarks/CoalTipple/score.mjs': [], 'benchmarks/CoalWash/score.mjs': [], 'scripts/gate-check-source.mjs': ['--nope'], 'templates/overlay-coal-skill/scripts/decide-upload.mjs': [], 'templates/published-code/.github/scripts/lcov-to-cobertura.mjs': [], 'templates/overlay-coal-skill/scripts/configure.mjs': ['--help'] };
 const ALONE = 'benchmarks/CoalLedger/score.mjs'; // it prints its usage only where no results stand beside it, so a copy is asked
 const ownStart = SCRIPTS.filter((f) => read(f).includes('const SELF = startOf(import.meta.url);'));
-for (const f of ownStart) test(`${f}: its usage, asked for from another folder, starts that very file`, () => {
-  const file = f === ALONE ? path.join(BOX, 'score.mjs') : path.join(ROOT, f);
-  if (f === ALONE) fs.copyFileSync(path.join(ROOT, f), file);
-  const r = run(file, f === ALONE ? [] : ASKED[f] ?? ['-h'], elsewhere), out = r.stdout + r.stderr, at = fs.realpathSync(file).replaceAll('\\', '/');
-  assert.ok(out.includes(/^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(at) ? `node "${at}"` : `"the full path of ${path.basename(f)}, started with node"`), out);
-  assert.deepEqual(starts(out), [], out);
+// one test over the list, and not one for each script: the gate keeps how many tests a file ran, and that number must not follow the tree (another branch has other scripts)
+test('the usage of each script that prints its own start, asked for from another folder, starts that very file', () => {
+  assert.ok(ownStart.length >= 28, `${ownStart.length} scripts print their own start`);
+  for (const f of ownStart) {
+    const file = f === ALONE ? path.join(BOX, 'score.mjs') : path.join(ROOT, f);
+    if (f === ALONE) fs.copyFileSync(path.join(ROOT, f), file);
+    const r = run(file, f === ALONE ? [] : ASKED[f] ?? ['-h'], elsewhere), out = r.stdout + r.stderr, at = fs.realpathSync(file).replaceAll('\\', '/');
+    assert.ok(out.includes(/^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(at) ? `node "${at}"` : `"the full path of ${path.basename(f)}, started with node"`), `${f}: ${out}`);
+    assert.deepEqual(starts(out), [], `${f}: ${out}`);
+  }
 });
 
 test('a path that a shell could read as more than a name is not printed: words stand in its place, and a blank or a letter of any script is a name', () => {
