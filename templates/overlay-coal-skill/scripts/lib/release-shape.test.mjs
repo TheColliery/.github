@@ -428,3 +428,9 @@ test('extractChangelogEntry exact: a re-post reads the entry of a tag that canno
   const patched = '## [1.3.0] - 2026-10-02\n\nThe one asked for.\n\n## [1.2.4] - 2026-11-05\n\nA later patch of the older line.\n';
   assert.equal(extractChangelogEntry(patched, '1.3.0', { exact: true }).summary, 'The one asked for.');
 });
+
+test('a line that begins with a code span of three backticks opens no fence: the entry ends at the next heading', () => {
+  const span = '```js```';
+  const { sectionsBody } = extractChangelogEntry(['# Changelog', '', '## [2.0.0] - 2026-01-02', '', 'New.', '', '### Added', '', span, '', '## [1.0.0] - 2026-01-01', '', 'Old.', '', '### Added', '', '- old'].join('\n'), '2.0.0');
+  assert.ok(sectionsBody.includes(span) && !sectionsBody.includes('old'), sectionsBody);
+});
