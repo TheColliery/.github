@@ -13,9 +13,8 @@
 // non-git mechanism (a GitBook change request, e.g.) still belongs in the report; see
 // lib/skeleton-check-lib.mjs's own `hasAnyKindMarker` for the mechanism + exhibit.
 //
-// Usage: node scripts/skeleton-check.mjs [--settings] [--clone <kind>=<path> ...]
-//        node scripts/skeleton-check.mjs --details
-// Exit:  1 on a read or compare error, a LICENSE finding, a workflow with no concurrency group, and, with --settings, a setting that
+// Usage: node scripts/skeleton-check.mjs [--settings] [--clone <kind>=<path>]... | --details | --help
+// Exit:  2 on a command line it does not know (lib/cli-args.mjs of the published-code template reads it), before anything is walked; 1 on a read or compare error, a LICENSE finding, a workflow with no concurrency group, and, with --settings, a setting that
 //        DIFFERS or a settings read that fails; else 0. File drift is a report line and is not counted.
 //   --settings: also diff each live repo's GitHub settings against templates/repo-settings.*.json
 //               via REST GET calls, each repository read with the token of its OWNER (lib/read-token.mjs: TheColliery with
@@ -58,6 +57,7 @@ import { findRepos as findReposLib, SKELETON_FILES, TEMPLATE_DIR_FOR_KIND, parse
 import { isLicenseStub, licenseIdentityMismatches } from './lib/license-check-lib.mjs';
 import { compareOverlaySet } from './lib/overlay-set.mjs';
 import { pinOnlyDifference, pinLine } from './lib/pin-normalize.mjs';
+import { readArgs } from '../templates/published-code/scripts/lib/cli-args.mjs';
 import { rulesetMatchesSpec, gateBypassVerdicts, gateCheckSourceVerdicts, leftoverRulesets, gateDivergence, gateDivergenceVerdicts } from './lib/ruleset-match.mjs';
 import { readRulesetDetails } from './lib/ruleset-read.mjs';
 import { readTokenFor, WRITE_NAME } from './lib/read-token.mjs';
@@ -437,27 +437,41 @@ async function diffSettings(counted, kind, ownerRepo, settingsPath) {
   }
 }
 
-// Parses repeated "--clone kind=path" pairs into a Map<kind, path>.
-function parseCloneArgs(argv) {
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
+const TEMPLATE_KINDS = [...new Set(Object.values(TEMPLATE_DIR_FOR_KIND))];
+const USAGE = `usage: ${SELF} [--settings] [--clone <kind>=<path>]... | --details | --help
+  It compares every clone under the umbrella with the template of its kind and prints one line for each file. It changes nothing.
+  --settings             also compare each repository's GitHub settings (GET calls only; the header of this file names the tokens)
+  --clone <kind>=<path>  also compare a clone of a GitHub template repository; <kind> is ${TEMPLATE_KINDS.join(', ')}; once for each kind
+  --details              instead of all that: the description, website and topics of every repository of the organization
+  example: ${SELF} --settings
+  exit 0 nothing counted · 1 something was · 2 a command line it does not know`;
+
+// The "--clone kind=path" pairs as a Map<kind, path>, or null after the one that cannot be read is named.
+function cloneMap(pairs) {
   const clones = new Map();
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] !== '--clone') continue;
-    const pair = argv[i + 1] || '';
-    const eq = pair.indexOf('=');
-    if (eq === -1) continue;
-    clones.set(pair.slice(0, eq), pair.slice(eq + 1));
+  for (const pair of pairs) {
+    const eq = pair.indexOf('='), kind = pair.slice(0, eq);
+    if (eq === -1 || eq === pair.length - 1 || !TEMPLATE_KINDS.includes(kind) || clones.has(kind)) {
+      console.error(`--clone takes <kind>=<path>, once for each kind (${TEMPLATE_KINDS.join(', ')}), and not ${JSON.stringify(pair)}\n${USAGE.split('\n')[0]}`);
+      return null;
+    }
+    clones.set(kind, pair.slice(eq + 1));
   }
   return clones;
 }
 
 async function main() {
-  const args = process.argv.slice(2);
-  if (args.includes('--details')) {
+  const args = readArgs(process.argv.slice(2), { usage: USAGE, flags: { '--settings': 'flag', '--details': 'flag', '--clone': 'values' } });
+  if (args.end !== null) { process.exitCode = args.end; return; }
+  const clones = cloneMap(args.flags['--clone']);
+  if (!clones) { process.exitCode = 2; return; }
+  if (args.flags['--details']) {
     await runDetails();
     return;
   }
-  const withSettings = args.includes('--settings');
-  const clones = parseCloneArgs(args);
+  const withSettings = args.flags['--settings'];
 
   // UMB-060: findReposLib now enumerates every directory per zone, signal or not
   // (the silent-skip fix) -- "repo(s)" in the summary line keeps meaning what it
@@ -597,7 +611,7 @@ async function main() {
   // Iterates the three REAL template directories only (never `article (private)` -- there
   // is no separate GitHub template repo for it; TEMPLATE_DIR_FOR_KIND's own values are
   // exactly the three real dirs, deduped).
-  for (const kind of new Set(Object.values(TEMPLATE_DIR_FOR_KIND))) {
+  for (const kind of TEMPLATE_KINDS) {
     const templateRepoDir = clones.get(kind);
     if (!templateRepoDir) continue;
     if (!fs.existsSync(path.join(templateRepoDir, '.git'))) {

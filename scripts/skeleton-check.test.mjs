@@ -642,6 +642,8 @@ test('skeleton-check.mjs --details when the list call fails: exit 1 naming the H
 
 // UMB-112 row 22: diffSettings never looked at the repository GET's status, so a 403/404/5xx made every
 // repoPatch/secretScanning line read as ordinary DRIFT (exit 0) instead of a failed read.
+const ARGS_LIB = path.join('templates', 'published-code', 'scripts', 'lib', 'cli-args.mjs'); // the script reads its command line with the template's own copy
+function copyArgsLib(gh) { fs.mkdirSync(path.dirname(path.join(gh, ARGS_LIB)), { recursive: true }); fs.copyFileSync(path.join(path.dirname(SKELETON_SCRIPT), '..', ARGS_LIB), path.join(gh, ARGS_LIB)); }
 function scratchUmbrellaWithRoom(origin = 'TheColliery/Demo') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skel-settings-'));
   MADE.push(root);
@@ -650,6 +652,7 @@ function scratchUmbrellaWithRoom(origin = 'TheColliery/Demo') {
   fs.mkdirSync(path.join(gh, 'scripts', 'lib'), { recursive: true });
   fs.copyFileSync(SKELETON_SCRIPT, path.join(gh, 'scripts', 'skeleton-check.mjs'));
   for (const f of fs.readdirSync(path.join(SRC, 'lib'))) fs.copyFileSync(path.join(SRC, 'lib', f), path.join(gh, 'scripts', 'lib', f));
+  copyArgsLib(gh);
   fs.mkdirSync(path.join(gh, 'templates'), { recursive: true });
   fs.copyFileSync(path.join(SRC, '..', 'templates', 'repo-settings.published-code.json'), path.join(gh, 'templates', 'repo-settings.published-code.json'));
   const room = path.join(root, 'CoalWorks', 'Demo');
@@ -802,6 +805,7 @@ function runWalkOnChangeRequestRoom(gitConfig) {
   fs.mkdirSync(path.join(gh, 'scripts', 'lib'), { recursive: true });
   fs.copyFileSync(SKELETON_SCRIPT, path.join(gh, 'scripts', 'skeleton-check.mjs'));
   for (const f of fs.readdirSync(path.join(SRC, 'lib'))) fs.copyFileSync(path.join(SRC, 'lib', f), path.join(gh, 'scripts', 'lib', f));
+  copyArgsLib(gh);
   fs.cpSync(path.join(SRC, '..', 'templates', 'article'), path.join(gh, 'templates', 'article'), { recursive: true });
   const room = path.join(root, 'Articles', 'Demo');
   write(path.join(room, ARTICLE_CHANGEREQUEST_MARKER), '');
@@ -1768,4 +1772,33 @@ test('skeleton-check.mjs --settings: P7, the control: the owner\'s read holds ev
   assert.match(res.stdout, /bypass_actors: identical/, res.stdout);
   assert.match(res.stdout, /check source: identical/, res.stdout);
   assert.doesNotMatch(res.stdout, /FAIL \(the two reads disagree/, res.stdout);
+});
+
+// ---- the command line (UMB4-1210): a slip is refused before anything is walked; before this a misspelt --settings walked without the settings and exited 0 ----
+const slip = (root, ...argv) => spawnSync(process.execPath, ['--max-old-space-size=512', path.join(root, '.github', 'scripts', 'skeleton-check.mjs'), ...argv], { encoding: 'utf8', timeout: 60000, env: sandboxEnv(root, {}) });
+test('skeleton-check.mjs: a flag it does not know, a stray word and a --clone it cannot read each end 2, with the word named on stderr and nothing walked -- RED before UMB4-1210 (each walked and exited 0)', () => {
+  const root = scratchUmbrellaWithRoom();
+  try {
+    assert.match(slip(root).stdout, /CoalWorks\/Demo/, 'the control: a good line walks the room');
+    for (const [argv, want] of [
+      [['--setings'], /^unknown flag "--setings": did you mean --settings\?\nusage: /],
+      [['settings'], /^"settings" is one word too many: did you mean --settings\?\n/],
+      [['--settings=yes'], /^--settings takes no value\n/],
+      [['--clone'], /^--clone needs a value\n/],
+      [['--clone', 'article'], /^--clone takes <kind>=<path>.*and not "article"\n/],
+      [['--clone', 'artcle=x'], /and not "artcle=x"\n/],
+      [['--clone', 'article='], /and not "article="\n/],
+      [['--clone', 'article=a', '--clone', 'article=b'], /once for each kind .*and not "article=b"\n/],
+    ]) {
+      const r = slip(root, ...argv);
+      assert.equal(r.status, 2, argv.join(' ') + r.stderr); assert.equal(r.stdout, '', argv.join(' ') + ': nothing was walked'); assert.match(r.stderr, want);
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+test('skeleton-check.mjs --help prints its usage on stdout, ends 0 and walks nothing', () => {
+  const root = scratchUmbrellaWithRoom();
+  try {
+    const r = slip(root, '--settings', '--help');
+    assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /^usage: \S.*skeleton-check\.mjs/); assert.match(r.stdout, /<kind> is published-code, private-working, article/); assert.doesNotMatch(r.stdout, /Found \d+ repo/); assert.equal(r.stderr, '');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
