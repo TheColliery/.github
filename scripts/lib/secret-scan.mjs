@@ -34,8 +34,8 @@
 // characters, with dashes, under a name that says hash, or (40 or 64 characters) under a name that is a file's (HEX KEYS, below), a secret passed to a
 // command as a bare word, but for the commands that set a variable (COMMAND_SET, below), an account id of any shape but 32 hex characters, or a
 // single-case `sk-` body (that pattern requires mixed case), and
-// these forms inside a named container: a GnuPG private key with a line
-// break after its first token, an encrypted PKCS#8 key under a PBES1 scheme, a JWK whose `"k"` is shorter than 22 characters, whose `"k"`
+// these forms inside a named container: an OpenPGP secret key packet of an algorithm number in neither
+// registered table, with a time outside 1991 to 2038 and bytes behind it that open no packet (pgpKind, below), a JWK whose `"k"` is shorter than 22 characters, whose `"k"`
 // was added without its `"kty"` in one hunk of a patch that is read without its repository, a `"d"` in a JSON object seen whole when neither that object nor one around it holds a sign of a JWK (JWK MEMBER, below), or whose `"d"` or `"k"` value was pushed without its name in one hunk, or a symmetric key that came before its `"kty"`, in an earlier commit, or that is replaced alone in UTF-16 or UTF-32 text (the tree scan finds each of them), a WireGuard
 // `PresharedKey`, and a Cloudflare token made before its prefixed format; a `password` written in .netrc syntax (no `=` or `:`) in a file not
 // named `.netrc` or `_netrc` (in prose the same words are English, so the rule reads only those files), or, in such a file, a password that is wholly
@@ -112,10 +112,10 @@ const DASH5 = '-'.repeat(5);
 const hasMix = (s) => /[0-9]/.test(s) && /[a-z]/.test(s) && /[A-Z]/.test(s);
 
 // Where a provider key may START: after a non-word character or at the start of the line, and
-// also right after a literal backslash-n/r/t (inside a JSON or C string, where the escape's
-// letter is a word character) or a %XX escape (a URL-encoded value). A key glued to an ordinary
-// word character is still not a key.
-const L = b`(?:(?<![A-Za-z0-9_])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))`;
+// also right after a WRITTEN character (inside a string in code, a URL-encoded value, quoted-printable
+// mail), whose last sign is a word character. A key glued to an ordinary word character is still not a key.
+const WRITTEN_SIGN = b`(?:\\(?:[abefnrtvN]|[0-7]{1,3}|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})|%(?:25){0,2}[0-9A-Fa-f]{2}|=0[AaDd])`;
+const L = b`(?:(?<![A-Za-z0-9_])|(?<=${WRITTEN_SIGN}))`;
 // GLUED KEYS: two keys of one provider written back to back, or joined by `_` or `-`. The start guard also accepts the
 // exact shape of the key just before (`prev`, with an optional `_`), and the end guard, where a key is named, also
 // accepts the next key only when that key is WHOLE, so a prefix alone is not a key. Each adjacency is one alternative
@@ -131,8 +131,12 @@ const GLUE_START = (prev) => b`(?:${L}|(?<=${prev}))`;
 // that cannot open the head is refused at once, so a guard is reached only where a key can begin. No head may end in a second head of another length: the
 // lookbehind would then judge the shorter one's start. With the guard first, Node 22 (V8 12.4) stops at every character: 86 ms a pattern for six million of them, and 1 this way.
 const AT = (head, guard = L) => b`${head}(?<=${guard}${head})`;
-// The start of a base64 text: no base64 character stands before it, but for the last one of a written escape (`\n`, `\u000a`, `%0A`).
-const NOT_B64 = b`(?<=^|[^A-Za-z0-9+/]|\\(?:[nrt]|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2})|%[0-9A-Fa-f]{2})`;
+// The start of a base64 text: no base64 character stands before it, but for the last one of a written character, and for the `+` signs of a patch: one or two that
+// begin a line, or a quoted one, and stand behind no base64 character themselves.
+const NOT_B64 = b`(?<=^|[^A-Za-z0-9+/]|(?<![A-Za-z0-9+/])\+{1,2}|${WRITTEN_SIGN})`;
+// A line end that a text holds as signs: a key in a string in code, in an address, in mail or in a page is read as its lines.
+const WRITTEN_LINE_END = b`(?:(?<!\\)\\+(?:[nrvf]|u(?:000[AaDd]|\{0*[AaDd]\})|U0000000[AaDd]|x0[AaDd]|0?1[25])|%(?:25){0,2}0[AaDd]|=0[AaDd]|&#(?:1[03]|[xX]0?[AaDd]);)`;
+const WRITTEN_LINE_ENDS = new RegExp(WRITTEN_LINE_END);
 const AWS_PREFIX = b`(?:AK` + b`IA|AS` + b`IA)`;
 const AWS_KEY = AWS_PREFIX + b`[0-9A-Z]{16}`;
 const GH_KEY = b`gh[pousr]_[A-Za-z0-9]{36,255}`;
@@ -188,10 +192,10 @@ const GNUPG_HEAD = b`private` + b`-key`;
 // The first token of a GnuPG key: `private-key` or `protected-private-key`, bare in the advanced form and led by its length and a colon in the
 // canonical one (11 and 21), the form gpg-agent wrote before its extended key format and still reads.
 const GNUPG_OPEN = b`\((?:21:protected-|11:|protected-)?` + GNUPG_HEAD;
-// libgcrypt prints the advanced form over several lines, and the name ends its own, in code or in a JSON string with a quote or a written line end behind it: it is a
+// libgcrypt prints the advanced form over several lines, and the name ends its own, in code or in a JSON string with a quote, a table's bar or a written line end behind it: it is a
 // key where what stands first under it opens a parenthesis (gnupgSplit).
 // LIMIT: that form is read in text, not in a file the gate reads as binary.
-const GNUPG_SPLIT = new RegExp(b`\((?:protected-)?` + GNUPG_HEAD + b`(?=[ \t]*(?:\r?$|\\+[nr]|["'\x60]))`);
+const GNUPG_SPLIT = new RegExp(b`\((?:protected-)?` + GNUPG_HEAD + b`(?=[ \t|]*(?:\r?$|["'\x60]|${WRITTEN_LINE_END}))`);
 const GNUPG_SPLITS = new RegExp(GNUPG_SPLIT, 'g');
 // A PKCS#12 store (.p12, .pfx) in base64 with no PEM armour (a dotenv line, a CI variable): the run opens with the base64 of a PFX's own first bytes,
 // the ones pkcs12-key-store reads in a file (RFC 7292: SEQUENCE, INTEGER 3, then an authSafe of PKCS #7 type data or signedData). Each of the two outer
@@ -249,7 +253,7 @@ export const PATTERNS = Object.freeze([
   { name: 'signify-secret-key', re: new RegExp(b`(?:` + AT(SIGNIFY_HEAD, NOT_B64) + b`[A-Za-z0-9+/]{134}|` + AT(MINISIGN_HEAD, NOT_B64) + b`[A-Za-z0-9+/]{203})=?(?![A-Za-z0-9+/=])`) },
   { name: 'bip32-private-key', re: new RegExp(AT(BIP32_HEAD) + BASE58 + b`{100,}`) },
   { name: 'nostr-secret-key', re: new RegExp(AT(NSEC_HEAD) + BECH32_LOWER + b`{58,}`) },
-  { name: 'wireguard-private-key', re: new RegExp(AT(WIREGUARD_HEAD, b`(?<![A-Za-z0-9_])`) + b`[ \t]*=[ \t]*[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=(?![A-Za-z0-9+/=])`) },
+  { name: 'wireguard-private-key', re: new RegExp(AT(WIREGUARD_HEAD) + b`[ \t]*=[ \t]*[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=(?![A-Za-z0-9+/=])`) },
   { name: 'gnupg-private-key', re: new RegExp(GNUPG_OPEN + b`[ \t]*\(`) },
   { name: 'private-key-pem-base64', re: new RegExp(B64_PEM_HEAD + b`[A-Za-z0-9+/]{0,80}?(?:` + B64_PRIVATE_KEY.join('|') + ')') },
   { name: 'pkcs12-key-store-base64', re: new RegExp(AT(B64_PFX_HEAD, NOT_B64) + B64_PFX_BODY), check: opensPfx },
@@ -287,11 +291,13 @@ const nameSegments = (name) => name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLow
 // A FILE PIN is not a key: a name that is a source, script, data or doc file's (it ends in one of these extensions) names a file, and 40 or 64 hex
 // characters beside it are that file's git object id or SHA-256 (`'scripts/secret-gate.mjs': '<40 hex>'`). Both halves are asked for: the same value
 // under a secret's own name is a key, and any other value under a file's name is judged as before. Two forms are no pin: the value glued to its operator
-// (`notes/api_key.txt:<64 hex>`, what a text search prints, or `secret.txt=<64 hex>`), and a name that says nothing but a secret, with no folder before it
-// (`token.json: <40 hex>`). LIMIT: a hex key of 40 or 64 characters beside any other file's name, a quote or a space between, is taken for a pin and is quiet.
+// (`notes/api_key.txt:<64 hex>`, what a text search prints, or `secret.txt=<64 hex>`), and, with no folder before it, a data or doc file's name
+// (`client_secret.json: <40 hex>`) or a name that says nothing but a secret (`token.js`). LIMIT: a hex key of 40 or 64 characters beside any other file's name, a quote or a
+// space between, is taken for a pin and is quiet.
 const FILE_NAME = /\.(?:[cm]?[jt]s|[jt]sx|json[c5]?|ya?ml|toml|ini|md|txt|py|rb|go|rs|java|kt|cs|php|sh|bash|ps[m]?1|bat|cmd|html?|css)$/i;
+const DATA_NAME = /\.(?:json[c5]?|ya?ml|toml|ini|md|txt)$/i;
 const SECRET_STEM = /^[_.-]?(?:secret|token|passw(?:or)?d|passwd|pwd|credential|(?:(?:api|access|private|auth)[_-]?)?key)s?$/i;
-const isFilePin = (v, name, apart, inFolder) => (v.length === 40 || v.length === 64) && apart && FILE_NAME.test(name) && (inFolder || !SECRET_STEM.test(name.replace(FILE_NAME, '')));
+const isFilePin = (v, name, apart, inFolder) => (v.length === 40 || v.length === 64) && apart && FILE_NAME.test(name) && (inFolder || !(DATA_NAME.test(name) || SECRET_STEM.test(name.replace(FILE_NAME, ''))));
 const isHexKey = (v, name, apart, inFolder) => !v.includes('-') && v.length >= HEX_KEY_MIN_LENGTH && !nameSegments(name).some((w) => HASH_WORD.test(w)) && !isFilePin(v, name, apart, inFolder);
 const NAME = String.raw`(?:secret|token|passw(?:or)?d|passwd|pwd|credential|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?key|(?:^|[_.-])key)`;
 // A value ends at whitespace, a quote, `,` `;` `)` or `&`. The `&` matters: in a query string
@@ -638,8 +644,8 @@ function readKeepingBytes(bytes, read) {
 
 // WHAT A LINE'S HIT TAKES FROM THE LINES AROUND IT. Two kinds of hit are not settled by their own line, so a text's lines are read together.
 // (1) A MARKER names a private key by its first line and says nothing of which key, so its fingerprint covers the key's body too: the base64 or hex runs
-// after the marker, on its line and on the lines below while they read as a body, up to the next marker. A line written with `\n` or `\r` in it (a key in a
-// JSON string, in code) is read as its lines. A line reads as a body when it is blank (or holds only marks of a quote or a comment), is one of the formats'
+// after the marker, on its line and on the lines below while they read as a body, up to the next marker. A line with written line ends in it (a key in a
+// JSON string, in code: WRITTEN_LINE_END) is read as its lines. A line reads as a body when it is blank (or holds only marks of a quote, a comment or a patch), is one of the formats'
 // header fields (after such marks too), or is made of base64 for at least half of what is not space: a run of 16 characters or more, or ONE run of 8 or more, or of any length
 // under a body already begun (a key's last line). A line of at most three words with a run of 16 or more is one too. OUT, stated: a body wrapped at fewer
 // than 8 characters a line, and one whose lines hold more other text than base64.
@@ -653,8 +659,8 @@ function readKeepingBytes(bytes, read) {
 // LIMIT: like every body, it ends at the next marker, so of a key that holds another marker inside it only the part above that one is in its fingerprint.
 const MARKERS = new Set(['private-key-pem', 'putty-private-key', 'ssh2-private-key', 'gnupg-private-key', 'private-key-pem-base64', 'pkcs12-key-store-base64']);
 const BODY_RUN = /[A-Za-z0-9+/]{16}[A-Za-z0-9+/]*/g; // no `{16,}`: openRuns says why
-const BODY_FIELD = /^[\s>#*|]*(?:Proc-Type|DEK-Info|Encryption|Comment|Subject|Version|Hash|Charset|MessageID|(?:Public|Private)-Lines|Private-MAC|Key-Derivation|Argon2-[A-Za-z]+|Created|Key):/;
-const BODY_BLANK = /^[\s>#*|/]*$/;
+const BODY_FIELD = /^[\s>#*|+"'\x60-]*(?:Proc-Type|DEK-Info|Encryption|Comment|Subject|Version|Hash|Charset|MessageID|(?:Public|Private)-Lines|Private-MAC|Key-Derivation|Argon2-[A-Za-z]+|Created|Key):/;
+const BODY_BLANK = /^[\s>#*|/]*(?:[+-]{1,2}[\s>#*|/]*)?$/;
 // The base64 runs a line gives to a body, or null when it does not read as one.
 function bodyRuns(line, begun) {
   if (BODY_BLANK.test(line)) return [];
@@ -670,7 +676,7 @@ function bodyRuns(line, begun) {
 function bodyUnder(first, below) {
   const body = [];
   for (let k = 0, line = first; line !== undefined; line = below(k++)) {
-    const parts = line.split(/(?<!\\)\\+[nr]/);
+    const parts = line.split(WRITTEN_LINE_ENDS);
     for (let j = 0; j < parts.length; j++) {
       if (parts.length > 1 && !/[A-Za-z0-9]/.test(parts[j])) continue; // what is left of a quote and a `+` around a line in code
       const runs = bodyRuns(parts[j], body.length > 0);
@@ -681,23 +687,23 @@ function bodyUnder(first, below) {
   return body;
 }
 // A GnuPG key from behind its first token to the parenthesis that closes it, a parenthesis in a quoted string not counted, nor one in a comment line: { closed, text }.
-// opened: how many the token opened. Not closed: all there is, up to the next marker. A key in a double-quoted string has a backslash before its own quotes, and the quotes
-// before it on its line (inString) do not say for sure that it stands in one. So it is read both ways, and of two readings that close the longer one counts; where one of
-// them does not close, the one the line speaks for counts. No part of a key is left out of its fingerprint.
-const GNUPG_REMARK = /^[\s>*|]*(?:;|\/\/|#(?:\s|$))/;
-function keyUnder(opened, inString, first, below) {
-  const [likely, other] = [inString, !inString].map((escaped) => keyRead(opened, escaped, first, below));
-  return likely.closed && other.closed && other.text.length > likely.text.length ? other : likely;
+// opened: how many the token opened. Not closed: all there is, up to the next marker. A key in a string has its own quotes escaped, by one backslash or, in a string in
+// a string, by three, and nothing on its line says for sure which. So it is read in each of the three ways, and the longest reading counts, closed or not: no part of a key is
+// left out of its fingerprint. Closed: one of the three closes. The price: where a quoted name of the key holds a quote, or a parenthesis that nothing in it closes, the lines under the key can move its fingerprint.
+const GNUPG_REMARK = /^[\s>*|+-]*(?:;|\/\/|#(?:\s|$))/;
+function keyUnder(opened, first, below) {
+  const ways = [0, 1, 3].map((escape) => keyRead(opened, escape, first, below));
+  return { closed: ways.some((w) => w.closed), text: ways.reduce((a, w) => (w.text.length > a.length ? w.text : a), '') };
 }
-const QUOTES = /(?<!\\)\\*"/g; // each with the backslashes before it: an odd number of them takes it
-function keyRead(opened, escaped, first, below) {
+// escape: how many backslashes stand before a quote that opens or closes a string of the key
+function keyRead(opened, escape, first, below) {
   const text = [];
   let depth = opened, quoted = false;
   for (let k = 0, line = first; line !== undefined; line = below(k++)) {
     const t = line.endsWith('\r') ? line.slice(0, -1) : line;
     work.under += t.length + 1;
     if (!k || !GNUPG_REMARK.test(t)) for (const m of t.matchAll(/(?<!\\)(\\*)(["()])/g)) {
-      if (m[2] === '"') { if (escaped ? m[1].length === 1 : m[1].length % 2 === 0) quoted = !quoted; }
+      if (m[2] === '"') { if (escape ? m[1].length === escape : m[1].length % 2 === 0) quoted = !quoted; }
       else if (!quoted && (depth += m[2] === '(' ? 1 : -1) === 0) return { closed: true, text: [...text, t.slice(0, m.index + m[0].length)].join('\n') };
     }
     text.push(t);
@@ -708,19 +714,17 @@ function keyRead(opened, escaped, first, below) {
 function markerBodies(lines, found, raw) {
   let asked = 0;
   const marked = found.map((list) => list.filter((h) => MARKERS.has(h.pattern)).sort((a, b) => a.at - b.at));
-  marked.forEach((list, i) => { let quotes = 0, from = 0; list.forEach((h, j) => {
-    quotes += (raw[i].slice(from, h.at).match(QUOTES) ?? []).filter((q) => q.length % 2 === 1).length;
-    from = h.at;
+  marked.forEach((list, i) => list.forEach((h, j) => {
     const whole = /^\(\d/.test(h.value), split = GNUPG_SPLIT.test(h.value);
     const first = raw[i].slice(h.at + h.value.length, list[j + 1]?.at);
     const below = (k) => { asked = Math.max(asked, i + 1 + k); return j === list.length - 1 && !marked[i + 1 + k]?.length ? raw[i + 1 + k] : undefined; };
     let body = first;
     if (whole) { for (let k = 0, line; (line = below(k)) !== undefined; k++) body += '\n' + line; body = body.trimEnd(); } else {
-      const key = h.pattern === 'gnupg-private-key' ? keyUnder(h.value.split('(').length - 1, quotes % 2 === 1, first, below) : null;
+      const key = h.pattern === 'gnupg-private-key' ? keyUnder(h.value.split('(').length - 1, first, below) : null;
       body = split || key?.closed ? key.text : bodyUnder(first, below).join('\n'); // a name with a parenthesis behind it that nothing closes is read as any marker
     }
     if (body) h.value += `\n${body}`;
-  }); });
+  }));
   return asked;
 }
 // (2) A JWK MEMBER is judged by the object it sits in. `"d"` is also an ordinary JSON name: its hit is dropped only when its object is seen whole and neither
@@ -746,7 +750,7 @@ function markerBodies(lines, found, raw) {
 // And in an object with no `kty` at all, another member speaks
 // only in its common spellings: a short name (`x`) in single quotes, in brackets or with no colon says nothing, and neither, inside a string's text, does a
 // name in brackets or in double quotes, or a spread with a space behind it. A real key holds its `kty` (RFC 7517).
-const JWK_NAME = /"(?:\\?[dk]|\\(?:u00|u\{0{0,4}|x)6[4bB]\}?)"[ \t]*(?::|\r?$)/; // "d" or "k" in every spelling the reader decodes: without one there is nothing to judge
+const JWK_NAME = /"(?:\\?[dk]|priv|\\(?:u00|u\{0{0,4}|x)6[4bB]\}?)"[ \t]*(?::|\r?$)/; // "d" or "k" in every spelling the reader decodes, or "priv", the private member of the type AKP and read only beside it: without one there is nothing to judge
 const JWK_TOKEN = /"|\w+|\\u(?:[0-9a-fA-F]{4}|\{[0-9a-fA-F]+\})|\.{3}|\*\*|[^\s\w]/g;
 // Where a string ends: at the first character `stop` finds that no backslash takes, or at a backslash with no character of its line behind it. A pattern with a
 // repeated group keeps something for each escape, and a string of millions of them ended the scan with an error.
@@ -778,7 +782,7 @@ const JWK_LETTER = new Set(['x', 'y', 'n', 'e', 'p', 'q', 'kid', 'alg', 'use', '
 // or a spread only where a name can stand.
 const JWK_KTY_IN = /\bkty\b/;
 const JWK_NEAR_IN = /[{,/][ \t]*(?:['`]?(?:crv|dp|dq|qi)\b|['`]?[xynepq]['`]?[ \t]*:|(?:\.{3}|\*\*)\w)/;
-const JWK_MIN = { d: 40, k: 22 };
+const JWK_MIN = { d: 40, k: 22, priv: 40 };
 const AT_NAME = 0, AT_COLON = 1, AT_VALUE = 2, AT_END = 3, UNREAD = 4; // what an object read member by member holds next
 // The text of a quoted string, or null when it holds an escape this reader does not decode or a NUL byte.
 function unescaped(text) {
@@ -804,6 +808,7 @@ function jwkMembers(lines, found) {
     const read = closed && !o.list && (o.next === AT_NAME || o.next === AT_END);
     const oct = o.oct || ((o.hasOct || o.textOct) && !(read && o.typed)) || (o.inText && !(read && (o.typed || !o.named)));
     const told = oct || (o.odd && !o.named);
+    if (o.akp) o.priv.forEach(report);
     if (told) o.k.forEach(report);
     else if (!read && around) { // the shorter list moves into the longer one, so a deep nest costs no copy a level
       if (o.k.length > around.k.length) [o.k, around.k] = [around.k, o.k];
@@ -813,7 +818,7 @@ function jwkMembers(lines, found) {
     // A brace in single quotes or in a comment can open an object that is none and take the "kty" with it, so a member beside such an object is judged with it
     if (closed) { around.hasKty ||= o.kty || o.hasKty; around.hasOct ||= oct || o.hasOct; around.inText ||= o.textOct || o.inText; if (!read) around.next = UNREAD; }
   };
-  const open = () => ({ kty: false, named: false, typed: false, next: AT_NAME, key: '', list: 0, item: false, oct: false, textOct: false, inText: false, odd: false, near: false, hasKty: false, hasOct: false, from: inner.length, d: [], k: [] });
+  const open = () => ({ kty: false, named: false, typed: false, next: AT_NAME, key: '', list: 0, item: false, oct: false, textOct: false, inText: false, odd: false, near: false, hasKty: false, hasOct: false, akp: false, from: inner.length, d: [], k: [], priv: [] });
   const stack = [open()]; // the first is what stands outside every object seen to open
   let last = null, name = null; // the string just read, and the name whose value comes next, each { text, i, at }
   let word = ''; // the token before this one, a string by its text
@@ -848,7 +853,7 @@ function jwkMembers(lines, found) {
           if (JWK_KTY_IN.test(inside)) { o.kty = true; o.textOct ||= /\boct\b/.test(inside); }
           o.near ||= JWK_NEAR_IN.test(inside);
         }
-        if (name?.text === 'kty') o.oct ||= text === 'oct' || text === null;
+        if (name?.text === 'kty') { o.oct ||= text === 'oct' || text === null; o.akp ||= text === 'AKP'; }
         else if (JWK_MIN[name?.text] <= text?.length && /^[\w-]+$/.test(text) && m[0].endsWith('"')) {
           const here = name.i === i;
           o[name.text].push({ i, at: here ? name.at : m.index, value: here ? line.slice(name.at, m.index + m[0].length) : `"${name.text}": "${text}"` });
@@ -876,12 +881,26 @@ function jwkMembers(lines, found) {
     if (kept.length < list.length) found[i] = kept;
   });
 }
+// A JWK kept as a string (in JSON, in code, in an env line, in a page) has its own quotes escaped, once or, in a string in a string, twice. Each level is read as a text of its
+// own: its quotes stand for quotes, and those of the text around it for blanks.
+const JWK_HELD = /(?:(?<!\\)\\+"|&quot;)(?:[dk]|priv)(?:\\+"|&quot;)/;
+const unheld = (line) => line.replace(/\\(["\\nrt])|&quot;|"/g, (m, c) => (m === '"' ? ' ' : c === BACKSLASH ? c : c === undefined || c === '"' ? '"' : ' '));
+function jwkInStrings(lines, found) {
+  if (!lines.some((l) => JWK_HELD.test(l))) return;
+  const told = found.map(() => null); // the values of a line's hits, once that line has one here
+  for (let level = 0, text = lines; level < 2; level++) {
+    text = text.map(unheld);
+    const held = text.map(() => []);
+    jwkMembers(text, held);
+    held.forEach((list, i) => { if (list.length) told[i] ??= new Set(found[i].map((h) => h.value)); for (const h of list) if (!told[i].has(h.value)) { told[i].add(h.value); found[i].push(h); } });
+  }
+}
 // What stands first in a text under a GnuPG key's name: true, a parenthesis opens; false, anything else; undefined, only blanks, marks of a quote and comment lines.
 // code: the name stands in a string, so quotes and written line ends are marks too, and another key's name (a list of names) is not what opens a key.
 function opensUnder(text, code) {
   work.under += text.length + 1;
-  for (const part of code ? text.split(/(?<!\\)\\+[nr]/) : [text]) {
-    const t = part.replace(code ? /^[\s>*|"'\x60+,.\\]+/ : /^[\s>*|]+/, '');
+  for (const part of code ? text.split(WRITTEN_LINE_ENDS) : [text]) {
+    const t = part.replace(code ? /^[\s>*|"'\x60+,.\\-]+/ : /^[\s>*|+-]+/, '');
     if (t && !GNUPG_REMARK.test(t)) return t[0] === '(' && !(code && /^\((?:protected-|shadowed-)?(?:private|public)-key/.test(t));
   }
   return undefined;
@@ -902,8 +921,9 @@ function gnupgSplit(lines, found) {
 // A minisign or signify key whose key line is not whole: its comment line, and a key line's opening behind it or as the first text under it. The value is the
 // comment and the key's characters, as many as its format has, however they are split.
 const KEY_GAP = 8;
-const KEY_LINE_OPEN = new RegExp(`${NOT_B64}(?:(${SIGNIFY_HEAD})|${MINISIGN_HEAD})`);
-const WRITTEN = /\\(?:[nrt]|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2})|%[0-9A-Fa-f]{2}/g;
+// behind its own comment line a key line needs no guard
+const KEY_LINE_OPEN = new RegExp(`(${SIGNIFY_HEAD})|${MINISIGN_HEAD}`);
+const WRITTEN = new RegExp(WRITTEN_SIGN, 'g');
 function signifySplit(lines, found) {
   const whole = new Map(); // a line: where its whole key lines stand, which are told by themselves; gathered once a line
   const wholeOn = (k) => { if (!whole.has(k)) work.under += found[k].length; if (!whole.has(k)) whole.set(k, new Set(found[k].filter((h) => h.pattern === 'signify-secret-key').map((h) => h.at))); return whole.get(k); };
@@ -936,6 +956,7 @@ function readTogether(lines, raw = lines, generic = true) {
   signifySplit(lines, found);
   markerBodies(lines, found, raw);
   jwkMembers(lines, found);
+  jwkInStrings(lines, found);
   return found;
 }
 
@@ -1706,8 +1727,11 @@ const DER_PAD_MAX = 512;
 const endsFile = (b, end, size) => end === size || (end < size && size - end <= DER_PAD_MAX && b.subarray(end).every((x) => x === 0 || x === 0x0a || x === 0x0d));
 function derKind(b, size) {
   if (b[0] !== 0x30) return null;
-  const outer = derLength(b, 1);
-  if (!outer || (size !== undefined && !endsFile(b, outer.at + outer.len, size))) return null;
+  // a PKCS#12 store may be written in BER (RFC 7292), with a length left open (0x80): the content ids behind it say what the file is
+  const open = b[1] === 0x80, lengthAt = (i) => (b[i] === 0x80 ? { at: i + 1 } : derLength(b, i));
+  const outer = lengthAt(1);
+  if (!outer || (!open && size !== undefined && !endsFile(b, outer.at + outer.len, size))) return null;
+  if (open && !startsWith(b, outer.at, [2, 1, 3])) return null;
   const at = outer.at;
   if (b[at] === 0x02 && b[at + 1] === 0x01) {
     const version = b[at + 2];
@@ -1724,7 +1748,7 @@ function derKind(b, size) {
     // version 3: a PFX (RFC 7292) only when the authSafe ContentInfo follows, typed id-data or id-signedData (1.2.840.113549.1.7.1 or .2); an
     // SNMPv3 message is SEQUENCE { INTEGER 3, SEQUENCE ... } too, and its SEQUENCE opens with an INTEGER
     if (version === 3 && next === 0x30) {
-      const auth = derLength(b, at + 4);
+      const auth = lengthAt(at + 4);
       return auth && startsWith(b, auth.at, PKCS7_CONTENT_OID) && (b[auth.at + PKCS7_CONTENT_OID.length] === 1 || b[auth.at + PKCS7_CONTENT_OID.length] === 2) ? 'pkcs12-key-store' : null;
     }
     return null;
@@ -1897,7 +1921,7 @@ function markerFingerprints(hits, treeHits) {
 // hunk that adds a line with the name of a JWK member or of a GnuPG key, or a minisign or signify key's comment line, { commit, file, from, to, nul }, its lines from `from` to before `to`; nul: it holds a NUL, so the
 // name was looked for in the lines without their NULs too (wide text).
 const NAMED_KEYS = new Set(['jwk-private-key', 'gnupg-private-key', 'signify-secret-key']); // the patterns of those names
-const namesKey = (l) => JWK_NAME.test(l) || GNUPG_SPLIT.test(l) || SIGNIFY_NAMES.test(l);
+const namesKey = (l) => JWK_NAME.test(l) || JWK_HELD.test(l) || GNUPG_SPLIT.test(l) || SIGNIFY_NAMES.test(l);
 function scanPatchText(patch, opts, nulDrop, named) {
   const skip = typeof opts.skipFile === 'function' ? opts.skipFile : null;
   const hits = [];

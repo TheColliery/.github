@@ -13,7 +13,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Suite-TheColliery-blueviolet?style=for-the-badge" alt="Suite">
-  <img src="https://img.shields.io/badge/Downloads-13.3k%2B%20%2F%2014d-orange?style=for-the-badge" alt="Downloads">
+  <img src="https://img.shields.io/badge/Downloads-13.4k%2B%20%2F%2014d-orange?style=for-the-badge" alt="Downloads">
   <img src="https://img.shields.io/badge/Developers-1.6k%2B%20%2F%2014d-brightgreen?style=for-the-badge" alt="Developers">
   <img src="https://img.shields.io/badge/Works_With-Mostly_Cross--Agent-cyan?style=for-the-badge" alt="Mostly Cross-Agent">
   <img src="https://img.shields.io/badge/License-Per_Zone-lightgrey?style=for-the-badge" alt="Licence: per zone, see below">
@@ -41,6 +41,13 @@ To pick single tools, see the Install section below.
 ---
 
 ## 🏗️ What is TheColliery?
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./colliery-mascot-dark.svg">
+    <img src="./colliery-mascot-light.svg" width="160" alt="A yellow bird in a dark brass cap, perched on a bar: the mascot of TheColliery">
+  </picture>
+</p>
 
 A *colliery* is the complete coal mining operation: the mine, the tipple, and the workspace that turns a raw underground seam into clean, burning fuel.
 
@@ -162,6 +169,8 @@ Beyond the doctrine, each tool is built like a proper program—it ships the sam
 ## 📜 License—per zone, not one blanket
 
 TheColliery is a portfolio, not one licence. The Coal\* skill suite above ships **Apache-2.0**—see each repo's own `LICENSE`. Other zones of the series (a code product, a spec, an article, a model's weights) ship whatever licence fits what THAT artifact protects, stated in that artifact's own `LICENSE`/`README`. Never assume Apache-2.0 outside the Coal\* suite; check the repo you're looking at.
+
+This repository: code and documentation under the Apache License 2.0. The bird's drawings are reserved: see [`DRAWINGS.md`](https://github.com/TheColliery/.github/blob/main/profile/DRAWINGS.md).
 
 ---
 

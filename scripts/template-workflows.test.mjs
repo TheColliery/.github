@@ -2224,17 +2224,25 @@ test('the three places a secret-scan or secret-gate file lives hold the same byt
     const blobs = CARRIER_DIRS.map((d) => gitBlobId(readText(`${d}/${name}`)));
     assert.equal(new Set(blobs).size, 1, `${name} differs between the three places: ${blobs.join(' ')}`);
   }
-  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('a8498853'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
+  assert.ok(gitBlobId(readText('scripts/secret-scan.test.mjs')).startsWith('22ebc5ee'), 'the carried secret-scan test changed: the canon owns it, so move this pin in the same unit and re-copy it byte for byte into the three places');
 });
 
-test('the update command the rooms copy asks for the newest version in the one agreed sentence, whole, and names no other way to ask git', () => {
+// THE ONE TEXT of the update step: the two constants and the three lines below, as this file has them on the default branch. A room copies them from there, letter for letter, and from no earlier commit.
+test('the update command and the line a hook prints when a check is due are one agreed text, whole, and neither names another way to check', () => {
   const text = readText('templates/overlay-coal-skill/commands/update.md').replace(/\s+/g, ' ');
-  const sentence = "Read the newest published version from the repository's GitHub releases page or API. If only git is at hand, change to your home folder first and, only if that worked, run `git --git-dir=/dev/null ls-remote --refs --tags --sort=-v:refname https://github.com/TheColliery/{{TOOL}}.git` there, in the same shell call. Never run it from the folder of the project you are working in, even where that is your home folder.";
+  const sentence = "Read the newest published version from the repository's GitHub releases page or API. If only git is at hand, change to your home folder first (in cmd with `cd /d \"%USERPROFILE%\"`) and, only if that worked, run `git --git-dir=/dev/null ls-remote --refs --tags --sort=-v:refname https://github.com/TheColliery/{{TOOL}}.git` there, in the same shell call; in PowerShell or cmd on Windows, run the same line with `--git-dir=NUL` instead. Never run it from the folder of the project you are working in; where that is your home folder, do not ask git: step 1 has no answer.";
+  const later = "With no network, or no answer from step 1, say so and name the update of step 2 for later (the command, or on a file-copy install the copy), without asking for it now";
   assert.equal(text.split(sentence).length, 2, 'the sentence stands once, letter for letter');
   assert.doesNotMatch(text.replace(sentence, ''), /\bgit (?:-|[a-z])/, 'no second git command beside it');
+  assert.ok(text.includes(later + '; step 3 needs no network. Never assume git, a network or a version.'), 'every reader has a next step, and the cadence can be set with no network');
   assert.ok(text.includes("with the `version` in the installed plugin's own `.claude-plugin/plugin.json` (the plugin's folder, never the project's)"), 'the installed version is read in the plugin, never in the project');
   assert.match(text, /OFFER `claude plugin update/, 'the update itself is offered, never run');
-  assert.ok(text.includes('With no network, say so, name the update command below for later, and skip step 2; step 3 needs no network.'), 'the cadence can be set with no network');
+  const steps = 'steps 1 and 2 of the /{{TOOL}}:update command (`commands/update.md` in the plugin\'s folder) as they are written there, and check in no other way. ' + later + '. The hook only scheduled this.';
+  assert.deepEqual(readText('templates/overlay-coal-skill/OVERLAY-README.md').split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith('[self-update due]')), [
+    '[self-update due] Offer the update check; on a yes, do ' + steps,
+    '[self-update due] Standing consent for the check (updateMode auto): do now ' + steps,
+    '[self-update due] Reminder only (updateMode remind): tell the user in one line that an update check is due and that /{{TOOL}}:update runs it. Do not check and do not ask.',
+  ], 'the three lines of the hook, letter for letter: they send the reader to the command and tell no check of their own');
 });
 
 test('the public hooks say what the secret scan does NOT catch, including a token header with a scheme word: the answer to CoalMine LOW-1 -- the scan-limit sentence', () => {
