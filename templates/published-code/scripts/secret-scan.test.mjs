@@ -2343,8 +2343,8 @@ test('an account id is judged only in its provider\'s shape, 32 hex characters, 
 test('a file pin (a file\'s name beside its git object id or SHA-256) is not a secret; the same value under a secret\'s own name is', () => {
   for (const n of [40, 64]) {
     const id = hexOf(n);
-    for (const name of ['scripts/secret-gate.mjs', 'secret-scan.test.mjs', 'docs/token.md', 'config/api_key.json', 'src/password.py', 'my-token.json']) assert.deepStrictEqual(scanLine(`  '${name}': '${id}',`), [], name);
-    for (const name of ['client_secret', 'secret-gate', 'config.secret', 'app.token', 'config.json.secret', 'mjs_token', 'server.key']) assert.deepStrictEqual(scanLine(`  '${name}': '${id}',`), ['generic-high-entropy-assignment'], name);
+    for (const name of ['scripts/secret-gate.mjs', 'secret-scan.test.mjs', 'docs/token.md', 'config/api_key.json', 'src/password.py', 'my-token.js']) assert.deepStrictEqual(scanLine(`  '${name}': '${id}',`), [], name);
+    for (const name of ['client_secret', 'secret-gate', 'config.secret', 'app.token', 'config.json.secret', 'mjs_token', 'server.key', 'my-token.json', 'client_secret.json', 'stripe_key.txt']) assert.deepStrictEqual(scanLine(`  '${name}': '${id}',`), ['generic-high-entropy-assignment'], name);
   }
   // a name that says nothing but a secret, with no folder before it, and a value glued to its operator, as a text search prints it, are no pin
   for (const name of ['secret.txt', 'token.json', 'api_key.json', 'private_key.toml', 'credentials.py', 'passwords.yml', 'key.html']) assert.strictEqual(scanLine(name + ': ' + hexOf(64)).length, 1, name);
@@ -2723,9 +2723,15 @@ test('a GnuPG key printed over several lines is told, in a text, in wide text an
   for (const under of ['(another list)\n', '\n(another list)\n', 'metadata\n', n('EF') + '\n']) assert.strictEqual(fp(key(n('AB')) + under), fp(key(n('AB'))), 'the key ends where its parenthesis closes: ' + under.trim().slice(0, 14));
   // whatever stands on the lines above the secret part: a quoted name alone on its line, one that holds a parenthesis, a line of words, and the first list on the name's own line
   const list = (body, name, first = '\n (ecc') => '(private' + '-key' + first + '\n  (curve\n   ' + name + ')\n  (d #' + body + '#)))\n';
-  for (const [name, first] of [['"NIST curve"'], ['"a \\" ))) b"'], ['plain words of text here'], ['"NIST curve"', ' (ecc']]) {
+  for (const [name, first, moves] of [['"NIST curve"'], ['"a \\" ))) b"', undefined, true], ['plain words of text here'], ['"NIST curve"', ' (ecc']]) {
     assert.notStrictEqual(fp(list(n('AB'), name, first)), fp(list(n('CD'), name, first)), name + first);
-    assert.strictEqual(fp(list(n('AB'), name, first)), fp(list(n('AB'), name, first).replaceAll('\n', '\r\n') + '(another list)\n'), name + first);
+    assert.strictEqual(fp(list(n('AB'), name, first)), fp(list(n('AB'), name, first).replaceAll('\n', '\r\n') + (moves ? '' : '(another list)\n')), name + first); // moves: one of the three readings of its quotes runs on, so the lines under such a key count too
+  }
+  // two keys are two names, whole or cut, however a quote is written and whatever its own line holds before it: a quoted name may close or open a parenthesis of its own
+  for (const escape of [0, 1, 3]) for (const quoted of ['a )) b', 'a ))) b', 'a ( b', 'a (( b', 'plain']) for (const before of ['', '"', '"k": "', '"a" "']) for (const end of [')))', '']) {
+    const [x, y] = ['AB', 'CD'].map((c) => before + list(n(c), BS.repeat(escape) + '"' + quoted + BS.repeat(escape) + '"').replace(')))\n', end)).map((t) => told(t).map((h) => h.fp));
+    assert.strictEqual(x.length, 1);
+    assert.notDeepStrictEqual(x, y, [escape, quoted, before, end].join(' | '));
   }
   // a key that never closes keeps all there is under it
   assert.notStrictEqual(fp(list(n('AB'), 'x').replaceAll(')', '')), fp(list(n('CD'), 'x').replaceAll(')', '')));
@@ -2772,8 +2778,9 @@ test('a minisign or signify secret key is told where its key line is escaped, wr
     const last = key.slice(0, -1);
     assert.match(key, /[^=]=$/, 'the key ends in one sign, the one the rows below take off or write another way');
     for (const [what, write] of [
-      ...['n', 'r' + slash + 'n', 't', 'u000a', 'x0a'].map((e) => ['behind an escape, ' + e, (k) => '{"a": "' + note('minisign') + slash + e + k + slash + 'n"}']),
+      ...['n', 'r' + slash + 'n', 't', 'u000a', 'x0a', '012', '12', 'v', 'f', 'U0000000a'].map((e) => ['behind an escape, ' + e, (k) => '{"a": "' + note('minisign') + slash + e + k + slash + 'n"}']),
       ['behind an escape, with no comment line', (k) => 'KEY="x' + slash + 'n' + k + '"'], ['behind a percent escape', (k) => 'a=' + note('signify') + '%0A' + k],
+      ...['%250A', '=0A', '/', '+'].map((e) => ['behind its comment and ' + e, (k) => note('signify') + e + k]), ...['+', '++', '> +'].map((e) => ['in a patch, with a comment that names no key: ' + e, (k) => e + 'untrusted' + ' comment: laptop\n' + e + k]),
       ['its last sign left out', (k) => k.slice(0, -1)], ['its last sign in percents', (k) => k.slice(0, -1) + '%3D'], ['its last sign an escape', (k) => '"' + k.slice(0, -1) + slash + 'u003d"'],
       ['wrapped', (k) => note('minisign encrypted') + '\n' + wrap(k, 64).join('\n')], ['wrapped, CRLF, quoted', (k) => '> ' + note('signify') + '\r\n>\r\n' + wrap(k, 70).map((l) => '> ' + l).join('\r\n')],
       ['joined in code', (k) => '"' + note('a') + slash + 'n" +\n' + wrap(k, 50).map((l) => '  "' + l + '"').join(' +\n')], ['joined on one line', (k) => '"' + note('a') + slash + 'n" + "' + k.slice(0, 60) + '" + "' + k.slice(60) + '"'],
