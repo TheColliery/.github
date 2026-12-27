@@ -9,8 +9,15 @@ import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { USER_AGENT, extractLinks, probe as probeListed, judge, checkFiles as checkListed, apiRouteOf, proseLines, viaApi } from './lib/front-door-links.mjs';
+import vm from 'node:vm';
+import * as engine from './lib/front-door-links.mjs';
 import { LINK_HOSTS, VERDICTS } from './lib/link-hosts.mjs';
+
+const { USER_AGENT, probe: probeListed, judge, checkFiles: checkListed, apiRouteOf, viaApi } = engine;
+// The two readers walk a text in loops of their own, and no timer runs inside such a loop: with an ending line gone the file would run until something outside stops it. node:vm ends one, and the test then fails by its name
+const BOX = vm.createContext({ go: null }), RUN = new vm.Script('go()');
+const ending = (read) => (...args) => { BOX.go = () => read(...args); return RUN.runInContext(BOX, { timeout: 20000 }); };
+const extractLinks = ending(engine.extractLinks), proseLines = ending(engine.proseLines);
 
 // Most rows below are about what the engine does with an answer, so they run with every host open (github.com keeps its REST route); the rows on the list itself hand in their own, or the real one.
 const ANY_HOST = { get: (h) => ({ verdict: h === 'github.com' ? 'api' : 'open' }) };

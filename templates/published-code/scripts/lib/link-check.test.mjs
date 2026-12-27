@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { anchors, links } from './link-check.mjs';
 
 const CLI = path.join(import.meta.dirname, 'link-check.mjs');
@@ -197,6 +198,25 @@ test('a program beside the files is not taken for git', (t) => {
 test('a forged line cannot be printed from a link', () => {
   const { run } = repo({ 'a.md': '[x](gone&#10;PASS)\n' });
   assert.equal(run().out.split('\n').filter((l) => l.startsWith('PASS')).length, 0);
+});
+
+test('a link whose text goes on over the end of a line is read on from a line of mixed marks, and not on from an empty quoted one', () => {
+  for (const mark of ['*-*', '*_*', '_*_']) assert.deepEqual(to(`[a\n${mark}\nb](x.md)`), ['x.md'], mark);
+  for (const mark of ['***', '- - -', '_ _ _', '---']) assert.deepEqual(to(`[a\n${mark}\nb](x.md)`), [], mark);
+  assert.deepEqual(to('> [a\n>\n> b](x.md)'), []);
+  assert.deepEqual(to('> [a\n> b](x.md)'), ['x.md']);
+  assert.deepEqual([to('[a `b\nc](x.md)'), to('[a `b` \\`\nc](x.md)')], [[], ['x.md']]); // a run that nothing closes, and a closed one beside an escaped backtick
+});
+
+test('a private character in a heading is no part of its anchor, beside a code span too', () => {
+  assert.deepEqual([...anchors('# <\u{f0000}b>Title')], ['btitle'], 'and it still parts the marks on its two sides');
+  for (const c of ['\u{f0000}', '\u{f0400}', '\u{f0401}', '\u{f0404}']) assert.deepEqual([...anchors(`# ${c} Set\\_up \`x_y\``)], ['-set_up-x_y'], c.codePointAt(0).toString(16));
+});
+
+test('a line of code runs that nothing closes costs what its length costs', () => {
+  // the limit is a guard against a hang and no measure: a reader that looks for each run's end again takes minutes here, and node:vm ends it so that this test fails by its name
+  const s = Array.from({ length: 5000 }, (_, i) => '`'.repeat(i + 1)).join(' ');
+  assert.equal(vm.runInNewContext('go()', { go: () => links(s).length }, { timeout: 60000 }), 0);
 });
 
 // A pattern that can match one run of characters in many ways does not end on some of these lines in any time worth waiting for; the runner's own clock on this file is the guard
