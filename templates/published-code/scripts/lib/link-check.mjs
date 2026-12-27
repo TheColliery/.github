@@ -11,9 +11,9 @@
 // ANCHORS are compared as GitHub makes them: the heading's rendered text in lower case, every character but letters, marks, digits, connectors, spaces and hyphens dropped, each space a
 // hyphen, and a repeated one numbered. A picture's words are no part of it.
 // NOT SEEN: a character written by a name other than amp, lt, gt, quot, apos and nbsp (`&eacute;`; its number is read); a destination on another line than its `](`, or one that nests more
-// than PARENS_MAX parentheses; a link whose text runs into a line that begins with a list's number other than 1; a reference that has no definition; an anchor into a folder or into a file that is not markdown; a heading inside a list item, or an
+// than PARENS_MAX parentheses; a link whose text runs into a line that begins with a list's number other than 1, or on from a line with a backtick that nothing there closes; a reference that has no definition; an anchor into a folder or into a file that is not markdown; a heading inside a list item, or an
 // underlined one of more than one line; that an attribute's value began on the line before (the rest of it is read as if it stood alone);
-// an attribute's value without quotes on a later line of its tag, so an `href` or `src` there is not asked; that an `id` or `name` stands in a link's title (it counts as an anchor, so a link to it passes); an emoji name between colons in a heading, or an underscore of an emphasis that touches a link, a picture, an address or a code span there, or a link in a link there. A heading longer than HEADING_MAX characters gets no anchor, and a finding on an
+// an attribute's value without quotes on a later line of its tag, so an `href` or `src` there is not asked; that an `id` or `name` stands in a link's title (it counts as an anchor, so a link to it passes); an emoji name between colons in a heading, or an underscore of an emphasis that touches a link, a picture, an address or a code span there, or a link in a link there. A heading longer than HEADING_MAX characters gets no anchor and is not counted for the number of a repeated one, and a finding on an
 // anchor of its file names it.
 // Where there is no git, or no repository, only the presence of the target is asked, and a line says so. A git that fails in another way ends the run.
 //
@@ -37,8 +37,8 @@ const USAGE = 'usage: ' + SELF + ' [--skip=<folder>]... [<file.md> ...] | -h\n  
 const HEADING_MAX = 1000; // the patterns that render a heading read it more than once
 // what binds before a link or an emphasis in a heading, the first in the line first, as CommonMark reads it: an escaped character, a code span (a run of backticks that closes none is text), an address in angle brackets, and raw HTML (a comment, a closing tag, or an
 // opening one whose attributes are well formed: `<main / lens>` is none, and GitHub keeps its letters)
-const TAG = /<https?:[^>\s]+>|<\/[a-z][a-z0-9-]*\s*>|<[a-z][a-z0-9-]*(?:\s+[a-z_:][\w.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/iy;
-const BINDS = new RegExp(/\\([^])|(`+)(?!`)([^]*?[^`])\2(?!`)|`+|<(https?:[^>\s]+)>|<!--[^]*?-->/.source + '|' + TAG.source, 'gi');
+const TAG = /<https?:[^<>\s]+>|<\/[a-z][a-z0-9-]*\s*>|<[a-z][a-z0-9-]*(?:\s+[a-z_:][\w.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/iy;
+const BINDS = new RegExp(/\\([^])|(`+)(?!`)([^]*?[^`])\2(?!`)|`+|<(https?:[^<>\s]+)>|<!--[^]*?-->/.source + '|' + TAG.source, 'gi');
 const PARENS_MAX = 32; // as in cmark; it also bounds what a line of open parentheses costs
 const LEAVES = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 const PUNCT = '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~';
@@ -124,11 +124,12 @@ export function links(text) {
   const out = [];
   let quotes = 0, ends = false; // how deep the line above is quoted, and whether it ends its paragraph
   let open = [], off = 0, last = 0; // brackets still open, true for a picture's: a link's text may begin on a line above, in one paragraph. It holds no other link, so the first `off` of them begin none
-  for (const { line, n } of proseLines(text)) { // every line that may be text: a link is never lost to a sample
+  for (const { raw, line, n } of proseLines(text)) { // every line that may be text: a link is never lost to a sample
     const add = (to) => out.push({ to: entities(unescape(to)), line: n });
     const deep = /^(?: {0,4}>)*/.exec(line)[0].split('>').length;
     if (n !== last + 1 || !line.trim() || deep > quotes || ends || BLOCK.test(line)) { open = []; off = 0; }
-    last = n; quotes = deep; ends = ATX.test(line);
+    last = n; quotes = deep;
+    ends = ATX.test(line) || raw.replace(/\\[^]|(?<!`)(`+)(?!`)[^]*?(?<!`)\1(?!`)/g, '').includes('`'); // a backtick that nothing closes may begin a code span that ends on a later line
     const def = /^(?: {0,4}>)* {0,4}\[(?!\^)(?:[^\]\\]|\\.)+\]:[ \t]*/.exec(line);
     if (def && def[0].length < line.length) {
       const d = destination(line, def[0].length);
@@ -142,7 +143,6 @@ export function links(text) {
       TAG.lastIndex = p;
       if (line[p] === '\\') p++;
       else if (line[p] === '<' && TAG.test(line)) p = TAG.lastIndex - 1; // a bracket in a tag or an address is none of a link's
-      else if (line[p] === '`') ends = true; // a code span may begin here and end on a later line: no bracket is carried past it
       else if (line[p] === '!' && line[p + 1] === '[') { open.push(true); p++; }
       else if (line[p] === '[') open.push(false);
       else if (line[p] === ']' && open.length) {

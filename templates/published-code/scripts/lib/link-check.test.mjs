@@ -71,6 +71,8 @@ test('a destination is read as CommonMark reads it, in each shape a link has', (
     assert.deepEqual(to(`[a${nl}[b [c](x) d](y) [e](z)${nl}](w) [f](v)`), ['x', 'z', 'v']);
   }
   for (const inner of ['', 'z', 'z(z)', 'z (t)']) assert.deepEqual(to(`[a [b](${inner}\nc](x)`), [inner.split(' ')[0], 'x']); // the inner one is no link, so the outer one is
+  // a closed code span ends no paragraph, before the link or in its text; and a < inside an address ends the address
+  assert.deepEqual(to('Run `c` and see [the\nguide](x) [a ``d ` e``\nb](y) <https:[c](z)<b>'), ['x', 'y', 'z']);
   // a tag or an address binds before a bracket: a bracket in one opens and closes nothing, and a link in an attribute is none
   assert.deepEqual(to('[a <span title="]">b</span>](x) [<https://e.example/]>](y) <i title="[c](z)">'), ['x', 'y']);
   assert.deepEqual(to('[a <img src="p.png" alt="]">](x) a < b [c](y) > d'), ['x', 'y', 'p.png']);
