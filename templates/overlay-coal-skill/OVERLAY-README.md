@@ -131,8 +131,20 @@ The set is derived from the workflow, so the list cannot rot. The files it names
     the per-tool natural metric (savings/findings/fidelity per the umbrella's own
     metric taxonomy)—fill in before shipping.
   - `commands/update.md`—the `/update` self-update command (5 Standard Systems #3). A room
-    copies the sentence of its step 1 letter for letter, with its own repository name, and
-    keeps its own text for the rest: where its config lives, what its modes do.
+    copies its opening from "With no network" on, and the sentence of its step 1, letter for
+    letter, with its own repository name, and keeps its own text for the rest: where its
+    config lives, what its modes do.
+  - **The line a hook prints when an update check is due** has its one place here. A room's
+    hook prints the line of its mode letter for letter, with its own plugin id in lower case;
+    a hook that does not read the mode prints the first. The line sends the agent to the
+    command and tells no check of its own, so the two never say two things. A room whose
+    `ask` only asks how updates are to be handled keeps that question.
+
+    ```text
+    [self-update due] Offer the update check; on a yes, do steps 1 and 2 of the /{{TOOL}}:update command (`commands/update.md` in the plugin's folder) as they are written there, and check in no other way. With no network, or no answer from step 1, say so and name the update of step 2 for later (the command, or on a file-copy install the copy), without asking for it now. The hook only scheduled this.
+    [self-update due] Standing consent for the check (updateMode auto): do now steps 1 and 2 of the /{{TOOL}}:update command (`commands/update.md` in the plugin's folder) as they are written there, and check in no other way. With no network, or no answer from step 1, say so and name the update of step 2 for later (the command, or on a file-copy install the copy), without asking for it now. The hook only scheduled this.
+    [self-update due] Reminder only (updateMode remind): tell the user in one line that an update check is due and that /{{TOOL}}:update runs it. Do not check and do not ask.
+    ```
 
 These five pieces are real, working code (not prose stubs)—but every one carries a
 `{{PLACEHOLDER}}`/`{{TOOL}}` that must be filled with the new room's own real keys
