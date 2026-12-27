@@ -170,7 +170,7 @@ Beyond the doctrine, each tool is built like a proper program—it ships the sam
 
 TheColliery is a portfolio, not one licence. The Coal\* skill suite above ships **Apache-2.0**—see each repo's own `LICENSE`. Other zones of the series (a code product, a spec, an article, a model's weights) ship whatever licence fits what THAT artifact protects, stated in that artifact's own `LICENSE`/`README`. Never assume Apache-2.0 outside the Coal\* suite; check the repo you're looking at.
 
-Code and documentation: Apache License 2.0. The drawings are reserved: see `DRAWINGS.md`.
+This repository: code and documentation under the Apache License 2.0. The bird's drawings are reserved: see [`DRAWINGS.md`](https://github.com/TheColliery/.github/blob/main/profile/DRAWINGS.md).
 
 ---
 
