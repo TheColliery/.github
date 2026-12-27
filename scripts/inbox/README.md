@@ -48,6 +48,15 @@ node scripts/inbox/deploy-payload.mjs --from <sender address> --org <github org>
 
 The output is the body of a Cloudflare MCP `execute` call: the modules embedded (the MCP sandbox cannot fetch from GitHub) behind a git blob guard, the KV namespace `<name>-state` found or created, the Worker uploaded, the schedule set, workers.dev switched on (the Worker has a `fetch` handler), and the bindings, schedule and two probes read back. Bindings: `STATE` (KV), `EMAIL` (`send_email`, restricted to the verified destination address), `DIGEST_TO` (secret), `DIGEST_FROM` and `ORG` (plain text), `WEBHOOK_SECRET` (secret).
 
+**Ask the Worker twice yourself, from your own machine.** The two probes in the answer do not reach it: the sandbox that runs the payload sends nothing to another host and answers them itself with 403, so `getStatus` and `unsignedPostStatus` say nothing about the Worker there. With the `url` of the answer:
+
+```text
+curl -s -o /dev/null -w "%{http_code}\n" <url>
+curl -s -o /dev/null -w "%{http_code}\n" -X POST <url>
+```
+
+The first (a GET) answers 405 and the second (a POST with no signature) 401. Any other answer means that the deploy is not finished: look before you turn the webhook on.
+
 The digest goes to a verified Email Routing destination address of the Cloudflare account, read inside the sandbox (every page of the account's address list, before anything is matched or counted) and never returned. `--to` names it, matched without regard to case; if no verified address matches, the payload returns `destination <address> is not a verified Email Routing address, nothing written` and writes nothing. Without `--to` a redeploy keeps the destination in the running Worker's own `EMAIL` binding; if that address is no longer verified, or the Worker's settings cannot be read, the payload says so without naming the address and writes nothing. Without `--to` and with no such binding (a first deploy), an account with one verified address uses it, and an account with more than one returns `<N> verified destination addresses, name one with --to, nothing written` and writes nothing. The inbox reads those settings with `--to` as well, because they also say whether a webhook secret is in use.
 
 `--server` names the MCP server that runs the payload, `claude-ai` (the default) or `cloudflare-api`; the two take the upload in different shapes ([the watcher's README](../watcher/README.md#deploy-an-instance) says which). Every request after the upload has its own line in the answer: a step that fails is named in `failed` and the steps behind it still run, so the answer always says what is up. An error's text comes back without the addresses it quotes.
