@@ -265,7 +265,7 @@ test('verify-release-shape.mjs: a published title holding a newline is printed e
   const dir = scratch();
   fs.writeFileSync(path.join(dir, 'release-title.txt'), 'v1.0.0 - a fix\n');
   fs.writeFileSync(path.join(dir, 'release-body.md'), 'A fix.\n');
-  const forged = 'verify-release-shape: published title + body match the derived CHANGELOG-sourced text, byte for byte';
+  const forged = 'verify-release-shape: published title + body match the derived CHANGELOG-sourced text byte for byte, one newline at the end aside';
   const res = run(dir, JSON.stringify({ name: 'v1.0.0 - a fix\n' + forged + '\nx', body: 'A fix.' }));
   assert.equal(res.status, 1, res.stdout + res.stderr);
   const lines = res.stderr.split(/\r?\n/);
