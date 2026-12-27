@@ -38,6 +38,7 @@
 //  - No fewer tests than at its last green run here with the same bytes. NOT SEEN: a fall in CI, where a fresh clone has no list to compare with; a fall that comes with a
 //    change of the bytes of the test file or of a test file it imports; a test that turns from run to skipped with a reason, because the count is of all its tests, the skipped among them. Two runs that end
 //    together each write the list from their own reading: the later one stands, and the new counts of the other are lost until the next green run (never a false finding).
+//    A test file that looks through the tree makes ONE test over what it finds, never one for each file: the number would follow the tree, and a branch with one script fewer would be red.
 // Report a problem: TheColliery/.github issues. Zero dependencies: node builtins and this repository's own canon.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';

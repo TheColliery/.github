@@ -55,7 +55,7 @@ curl -s -o /dev/null -w "%{http_code}\n" <url>
 curl -s -o /dev/null -w "%{http_code}\n" -X POST <url>
 ```
 
-The first (a GET) answers 405 and the second (a POST with no signature) 401. Any other answer means that the deploy is not finished: look before you turn the webhook on.
+The first (a GET) answers 405 and the second (a POST with no signature) 401. Any other answer means that the deploy is not finished: look before you turn the webhook on. On a redeploy the Worker that stood before gives the same two answers: they show that the address is reached, and the payload's own answer shows whether the new code went up.
 
 The digest goes to a verified Email Routing destination address of the Cloudflare account, read inside the sandbox (every page of the account's address list, before anything is matched or counted) and never returned. `--to` names it, matched without regard to case; if no verified address matches, the payload returns `destination <address> is not a verified Email Routing address, nothing written` and writes nothing. Without `--to` a redeploy keeps the destination in the running Worker's own `EMAIL` binding; if that address is no longer verified, or the Worker's settings cannot be read, the payload says so without naming the address and writes nothing. Without `--to` and with no such binding (a first deploy), an account with one verified address uses it, and an account with more than one returns `<N> verified destination addresses, name one with --to, nothing written` and writes nothing. The inbox reads those settings with `--to` as well, because they also say whether a webhook secret is in use.
 

@@ -512,21 +512,22 @@ const INSTANCES = fs.readdirSync(path.join(HERE, 'sources')).filter((f) => f.end
 test('the shipped source lists exist (not vacuous)', () => {
   assert.ok(INSTANCES.includes('thecolliery.mjs'), INSTANCES.join(','));
 });
-for (const file of INSTANCES) {
-  test(`sources/${file}: valid, data only, and no hour of the week asks for more than maxPerRun fetches or the 50-subrequest budget`, async () => {
+// one test over the folder, and not one for each file in it: the gate keeps how many tests a file ran, and that number must not follow the tree
+test('each file of sources/: valid, data only, and no hour of the week asks for more than maxPerRun fetches or the 50-subrequest budget', async () => {
+  for (const file of INSTANCES) {
     const config = (await import(pathToFileURL(path.join(HERE, 'sources', file)).href)).default;
-    assert.strictEqual(validateConfig(config), null);
-    assert.deepStrictEqual(JSON.parse(JSON.stringify(config)), config, 'a data-only module: nothing a JSON round trip drops');
-    assert.ok(config.maxPerRun <= 45, 'maxPerRun leaves headroom under 50 external subrequests');
+    assert.strictEqual(validateConfig(config), null, file);
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(config)), config, file + ': a data-only module: nothing a JSON round trip drops');
+    assert.ok(config.maxPerRun <= 45, file + ': maxPerRun leaves headroom under 50 external subrequests');
     let worst = 0;
     for (let h = 0; h < 24 * 7; h++) worst = Math.max(worst, pickRun(config.sources, h, 1e9).run.length);
-    assert.ok(worst <= config.maxPerRun, `worst hour asks for ${worst} > ${config.maxPerRun}`);
+    assert.ok(worst <= config.maxPerRun, `${file}: worst hour asks for ${worst} > ${config.maxPerRun}`);
     for (const s of config.sources) {
       const hours = Array.from({ length: s.everyHours || 1 }, (_, h) => h).filter((h) => isDue(s, config.sources.indexOf(s), h)).length;
-      assert.strictEqual(hours, 1, s.id + ' is due exactly once per its cycle');
+      assert.strictEqual(hours, 1, file + ': ' + s.id + ' is due exactly once per its cycle');
     }
-  });
-}
+  }
+});
 
 test('worker.mjs: the scheduled handler runs the watcher with the env bindings, and as deployed (sources.mjs beside it) imports cleanly', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'watcher-deploy-'));
