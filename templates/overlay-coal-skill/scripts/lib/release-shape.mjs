@@ -80,13 +80,13 @@ export function makeLatestFlag(tagVersion, latestTag, pkg = '') {
 // is judged too: a day of the calendar, not before the entry (of the same package) it follows. No clock is read, so a day in the future is not caught.
 const headingLabel = (line) => line.match(/^##\s*\[([^\]]+)\]/)?.[1];
 // The lines with every fenced code block blanked, the fence lines too (CommonMark: a fence of 3 or more backticks or tildes, indented up to 3 spaces, closed
-// by a fence of the same character at least as long with nothing after it). Every heading search reads these; the entry's text is still cut from the lines as written.
+// by a fence of the same character at least as long with nothing after it; three backticks with another one behind them on the line are a code span). Every heading search reads these; the entry's text is still cut from the lines as written.
 function maskFences(lines) {
   let open = null;
   return lines.map((l) => {
     const m = l.match(/^ {0,3}(`{3,}|~{3,})/);
     if (open) { if (m && m[1][0] === open[0] && m[1].length >= open.length && /^ {0,3}(`+|~+)\s*$/.test(l)) open = null; return ''; }
-    if (m) { open = m[1]; return ''; }
+    if (m && !(m[1][0] === '`' && l.slice(m[0].length).includes('`'))) { open = m[1]; return ''; }
     return l;
   });
 }

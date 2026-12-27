@@ -10,7 +10,7 @@ This repository houses the global configuration, landing page profile, central i
 
 ## ⛏️ Active Repositories
 
-* **[CoalMine](https://github.com/TheColliery/CoalMine)**: Quality-canary skills suite for AI coding agents—nine canaries plus the auto-cadence hooks that run them unprompted.
+* **[CoalMine](https://github.com/TheColliery/CoalMine)**: Nine canary checks for the code an AI agent writes, each a skill, plus the auto-cadence hooks that run them unprompted.
   <br>
   [![Stars](https://img.shields.io/github/stars/TheColliery/CoalMine?style=flat-square&logo=github)](https://github.com/TheColliery/CoalMine)
   [![Forks](https://img.shields.io/github/forks/TheColliery/CoalMine?style=flat-square&logo=github)](https://github.com/TheColliery/CoalMine/network/members)
@@ -46,7 +46,7 @@ This repository houses the global configuration, landing page profile, central i
   [![Forks](https://img.shields.io/github/forks/TheColliery/CoalWash?style=flat-square&logo=github)](https://github.com/TheColliery/CoalWash/network/members)
   [![Downloads](https://img.shields.io/badge/CoalWash_Downloads-2.3k%2B%20%2F%2014d-orange?style=flat-square)](https://github.com/TheColliery/CoalWash)
   [![Developers](https://img.shields.io/badge/CoalWash_Developers-250%2B%20%2F%2014d-brightgreen?style=flat-square)](https://github.com/TheColliery/CoalWash)
-* **[CoalLedger](https://github.com/TheColliery/CoalLedger)** *(beta)*: Docs-health canary suite—CoalMine for documentation (wrong · incomplete · stale · contradictory · broken · unreadable · config-gated leaked), `doc-structure` detecting through a CommonMark+GFM AST engine, plus a quiet docs memory-drift reminder; cross-agent + multilingual.
+* **[CoalLedger](https://github.com/TheColliery/CoalLedger)** *(beta)*: A suite of docs-health canary checks—CoalMine for documentation (wrong · incomplete · stale · contradictory · broken · unreadable · config-gated leaked), `doc-structure` detecting through a CommonMark+GFM AST engine, plus a quiet docs memory-drift reminder; cross-agent + multilingual.
   <br>
   [![Stars](https://img.shields.io/github/stars/TheColliery/CoalLedger?style=flat-square&logo=github)](https://github.com/TheColliery/CoalLedger)
   [![Forks](https://img.shields.io/github/forks/TheColliery/CoalLedger?style=flat-square&logo=github)](https://github.com/TheColliery/CoalLedger/network/members)
@@ -79,7 +79,7 @@ node colliery-install.mjs 6 7         # CoalWash + CoalLedger (beta)
 
 Periodic blind output-quality evaluations and regression tests. To keep them honest, this page **links to each tool's `RESULTS.md` (the single source of truth) and never copies the figures** -- so a number here cannot drift from, or be invented apart from, the measured run.
 
-* **CoalMine** -- defect-detection recall/precision across 7 of the 9 canaries, multiple engines (Claude tiers + Antigravity cross-vendor). Results: [benchmarks/CoalMine/RESULTS.md](benchmarks/CoalMine/RESULTS.md).
+* **CoalMine** -- defect-detection recall/precision across 7 of the 9 canary checks, multiple engines (Claude tiers + Antigravity cross-vendor). Results: [benchmarks/CoalMine/RESULTS.md](benchmarks/CoalMine/RESULTS.md).
 * **CoalTipple** -- ON-vs-OFF paired benchmark (4 tasks × 3 tiers): routing ON = 4/4 task quality on both baselines vs OFF = 3/4, ~23% cheaper from an Opus main / cost-neutral from a Sonnet main; plus a 5-domain (crypto, proof, research, legal, voice) output-correctness matrix, Claude Code. Results: [benchmarks/CoalTipple/RESULTS.md](benchmarks/CoalTipple/RESULTS.md); routing-cost savings: [benchmarks/CoalTipple/ROUTING-SAVINGS.md](benchmarks/CoalTipple/ROUTING-SAVINGS.md).
 * **CoalBoard** -- with-the-board-vs-without on error-not-allowed tasks, two platforms (Claude Code reliability + Antigravity cross-vendor), including the honest correlated-blind-spot ceiling. Results: [benchmarks/CoalBoard/RESULTS.md](benchmarks/CoalBoard/RESULTS.md).
 * **CoalHearth** -- interruption damage: cold restart vs warm resume on a 10-file mid-refactor (token delta + the categorical state-fidelity recovery), Claude Code. Results: [benchmarks/CoalHearth/RESULTS.md](benchmarks/CoalHearth/RESULTS.md).
