@@ -112,7 +112,7 @@ export const CENSUS_EXEMPT = [];
 // The census's own work counter: one step per token or character a scan visits, so its test can show the work grows with the size of a file,
 // not with its square, without reading a clock (Deep Scan 2026-11-01: three scans walked the whole file again for every reference).
 // `helpers` counts the helpers it reads the returns of.
-export const CENSUS_WORK = { steps: 0, helpers: 0 };
+export const CENSUS_WORK = { steps: 0, helpers: 0, bodies: 0 };
 
 // The git blob id of `text` (what `git hash-object` prints for that content), CRLF -> LF first so
 // a Windows autocrlf checkout of the same file pins the same row.
@@ -151,8 +151,9 @@ function closesExpressionBody(toks, prev) {
   if (kw < 0) {
     for (let j = toks.length - 1; j >= 0; j--) { // back to the statement's start, over each closed argument list in one step
       const x = toks[j];
+      CENSUS_WORK.steps++;
       if (x.k === 'p' && x.v === ')' && x.open > 0) { j = x.open; continue; }
-      if (x.k === 'p' && (x.v === ';' || x.v === '{' || x.v === '}')) break;
+      if (x.k === 'p' && (x.v === ';' || x.v === '{' || x.v === '}' || x.v === '(')) break;
       if (x.k === 'id' && x.v === 'class') { kw = j; break; }
     }
   }
@@ -875,6 +876,7 @@ function judgeIdent(ctx, n, st) {
 
 // The returned expressions of a helper defined in this file: [[a,b), ...] or a reason string.
 function helperReturns(ctx, name) {
+  CENSUS_WORK.bodies++;
   const { toks, m } = ctx;
   const ds = ctx.decls.get(name) || [];
   const fs_ = ctx.funcs.get(name) || [];
@@ -949,12 +951,12 @@ function judgeCall(ctx, a, b, st) {
   if (defined && ctx.written.has(name)) return `${name} is assigned again in this file (an assignment, a logical or compound assignment, ++ or --, or a destructuring target), so the call may reach another function than the one the census read`;
   if (defined && ctx.bound.has(name)) return `${name} is also bound as a parameter, a catch binding or a destructured name in this file, so the call may reach another function than the one the census read`;
   if (ctx.memo.has(name)) return `${name} calls itself`;
-  const rets = helperReturns(ctx, name);
-  if (typeof rets === 'string') return rets;
   // A helper accepted once in this judgement is accepted again: it reached no name that was open then, and one it can reach would have come back to it. Without this the walk multiplies with every return.
   const key = `${st.depth} ${name}`;
   const known = st.seen.get(key);
   if (known) { lend(st, known); return null; }
+  const rets = helperReturns(ctx, name);
+  if (typeof rets === 'string') return rets;
   CENSUS_WORK.helpers++;
   ctx.memo.add(name);
   try {

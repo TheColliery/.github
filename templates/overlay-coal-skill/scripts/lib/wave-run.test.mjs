@@ -98,6 +98,10 @@ test('classifyFile: exit 0 and "# pass 1" where the only result line names the F
 test('classifyFile: no plan line, no summary or zero tests with exit 0 is VACUOUS; a signal is FAIL; a non-zero exit with no TAP is FAIL; an all-skipped file is SKIP, never vacuous', () => {
   assert.equal(classifyFile({ file: 'a.test.mjs', code: 0, signal: null, stdout: 'TAP version 13\n' }).status, STATUS.VACUOUS);
   assert.equal(classifyFile({ file: 'a.test.mjs', code: 0, signal: null, stdout: '' }).status, STATUS.VACUOUS);
+  const counts = ['# tests 2', '# suites 0', '# pass 2', '# fail 0', '# cancelled 0', '# skipped 0', '# todo 0'], two = (lines) => classifyFile({ file: 'a.test.mjs', code: 0, signal: null, stdout: tap([...lines, ...counts]) });
+  assert.equal(two(['ok 1 - x', 'ok 2 - y', '1..2']).status, STATUS.PASS);
+  const lost = two(['ok 1 - x', '1..2']);
+  assert.deepEqual([lost.status, lost.reason], [STATUS.FAIL, 'the plan line names 2 results and the report holds 1: a part of it is lost']);
   const none = classifyFile({ file: 'a.test.mjs', code: 0, signal: null, stdout: tap(['1..0', '# tests 0', '# suites 0', '# pass 0', '# fail 0', '# cancelled 0', '# skipped 0', '# todo 0']) });
   assert.equal(none.status, STATUS.VACUOUS);
   assert.match(none.reason, /registered no test/, 'named for what it is, not for the file-name tell');
@@ -910,7 +914,9 @@ test('a file that ends itself after its first passing test is FAIL by its floor 
 });
 test('the floors and the list of files must be one: a file with no floor, a floor with no file and a floor that is no count stop the run before it starts', async () => {
   const run = (floors) => serialRun(fx('pass'), floors, () => assert.fail('nothing may start'));
+  const temps = () => fs.readdirSync(SANDBOX).filter((n) => /^wave-run-/.test(n)), before = temps();
   await assert.rejects(run({}), /no floor for pass\.fixture\.mjs: write them anew/);
+  assert.deepEqual(temps(), before, 'a run that never starts leaves no temporary folder');
   await assert.rejects(run({ 'pass.fixture.mjs': 2, 'gone.fixture.mjs': 1 }), /no test file for gone\.fixture\.mjs/);
   const file = path.join(SANDBOX, 'floors-bad.json');
   for (const [text, want] of [['{', /cannot be read/], ['[]', /must hold a "floors" object/], ['{"floors":[]}', /must hold a "floors" object/], ['{"floors":{"a":0}}', /floor of a in .* at least 1/], ['{"floors":{"a":"2"}}', /floor of a in/]]) {
@@ -928,7 +934,7 @@ test('the command line writes the floors anew, holds the next run to them, never
   fs.writeFileSync(file, JSON.stringify({ about: 'kept', floors: { 'pass.fixture.mjs': 1, 'exit0-early.fixture.mjs': 3, 'old.fixture.mjs': 9 } }));
   const [status, out] = run(['pass', 'exit0-early'], '--write-floors');
   assert.equal(status, 1);
-  for (const line of [/^FLOOR pass\.fixture\.mjs: 1 to 2$/m, /^FLOOR exit0-early\.fixture\.mjs: 3 stays, the file reported 1: /m, /^FLOOR old\.fixture\.mjs: gone/m]) assert.match(out, line);
+  for (const line of [/^FLOOR pass\.fixture\.mjs: 1 to 2$/m, /^FLOOR exit0-early\.fixture\.mjs: 3 stays, the file reported 1: /m, /^FLOOR old\.fixture\.mjs: gone/m, /^wave-run: 2 files · pass 1 · fail 1 \(exit0-early\.fixture\.mjs\).* RED$/m]) assert.match(out, line);
   assert.deepEqual(read(), { about: 'kept', floors: { 'pass.fixture.mjs': 2, 'exit0-early.fixture.mjs': 3 } });
   const before = fs.readFileSync(file, 'utf8');
   assert.match(run(['pass', 'fail'], '--write-floors')[1], /nothing written, the run is not green/);

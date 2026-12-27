@@ -19,6 +19,8 @@
 // A RUN THAT IS TOLD TO STOP (Ctrl-C, Ctrl-Break, SIGTERM, SIGHUP) starts no new file, kills the tree of every running one at once, waits STOP_WAIT_MS at most for them, removes its temp folder and
 // answers with 128 plus the signal's number. Every file gets that one folder as TMPDIR, TMP and TEMP, so what a killed test could not remove goes with it, at the end of any run. runWaves() does all of it,
 // so a room that calls it from a script of its own has it too, and only has to exit with the code it is given.
+// HOW A TREE IS ENDED: on Windows `taskkill /T /F` on the child this process started and still holds, elsewhere the process group it made. A room's tool does the same, and never builds the tree
+// from parent numbers alone or ends a number read from a file: Windows gives a dead program's number out again (a stranger under such a number was spared by /T in 3 of 3 rounds, 2026-12-27).
 // NOT ENDED: a process a test started in a group of its own (detached), and on Windows a process whose parent has already ended. A test keeps its temporary files under os.tmpdir() and detaches nothing.
 //
 // NO NUMBER OF OURS: the heap cap, the clock per test and the whole-run deadline are flags the room passes (a run with no finite clock is refused, not defaulted),
@@ -113,6 +115,7 @@ export function classifyFile({ file, code, signal, stdout, killedBy = null }) {
   if (!p.counts || p.plan === null) return out(STATUS.VACUOUS, 'exit 0 but the runner printed no plan line or no summary: there is no result to count', p);
   if (p.counts.fail > 0 || p.counts.cancelled > 0 || failing.length) return out(STATUS.FAIL, `exit 0 but the summary reports fail ${p.counts.fail}, cancelled ${p.counts.cancelled}`, p, failing);
   if (p.counts.tests === 0 || p.results.length === 0) return out(STATUS.VACUOUS, 'the file registered no test', p);
+  if (p.results.length < p.plan) return out(STATUS.FAIL, `the plan line names ${p.plan} results and the report holds ${p.results.length}: a part of it is lost`, p);
   if (p.results.every((r) => namesFile(r.name, file))) return out(STATUS.VACUOUS, 'no test of its own was reported: the only result line names the file itself (it exited, or registered nothing, before a test ran)', p);
   if (p.counts.pass === 0 && p.counts.skipped > 0) return out(STATUS.SKIP, `all ${p.counts.skipped} test(s) skipped`, p);
   return out(STATUS.PASS, '', p);
@@ -142,16 +145,16 @@ export function writeFloors(file, run) {
   if (run.exitCode !== 0) return { ok: false, lines: [`FLOORS ${file}: nothing written, the run is not green`] };
   const json = floorsJson(file, { floors: {} }), old = json.floors;
   const lines = [], floors = [];
-  let ok = true;
+  const low = [];
   for (const { name, counts: { tests } } of run.results) {
     const was = Object.hasOwn(old, name) ? old[name] : 0;
-    if (tests < was) { ok = false; lines.push(`FLOOR ${name}: ${was} stays, the file reported ${tests}: it ended before its last test, or tests were taken out (then lower it by hand)`); }
+    if (tests < was) { low.push(name); lines.push(`FLOOR ${name}: ${was} stays, the file reported ${tests}: it ended before its last test, or tests were taken out (then lower it by hand)`); }
     else if (tests > was) lines.push(`FLOOR ${name}: ${was || 'none'} to ${tests}`);
     floors.push([name, Math.max(was, tests)]);
   }
   for (const name of Object.keys(old)) if (!run.results.some((r) => r.name === name)) lines.push(`FLOOR ${name}: gone, no such file in the run`);
   fs.writeFileSync(file, JSON.stringify({ ...json, floors: Object.fromEntries(floors) }, null, 2) + '\n');
-  return { ok, lines };
+  return { ok: low.length === 0, low, lines };
 }
 
 // One `SKIPPED <file>: <test name>` line per skipped test, in roster order. The test name is the file's own text, so it goes out through JSON.stringify (CWE-117): a
@@ -212,7 +215,8 @@ export function defaultRead({ readerPath = path.join(HERE, 'machine-reading.mjs'
     const args = [readerPath, '--json', '--running', String(running)];
     if (cpuMax !== undefined) args.push('--cpu-max', String(cpuMax));
     if (memMin !== undefined) args.push('--mem-min', String(memMin));
-    execFile(process.execPath, args, { timeout: timeoutMs, signal, killSignal: 'SIGKILL', encoding: 'utf8', windowsHide: true, ...(env ? { env } : {}) }, (err, stdout) => {
+    const child = execFile(process.execPath, args, { timeout: timeoutMs, killSignal: 'SIGKILL', encoding: 'utf8', windowsHide: true, ...(env ? { env } : {}) }, (err, stdout) => {
+      signal?.removeEventListener('abort', stop);
       const code = err ? (typeof err.code === 'number' ? err.code : null) : 0;
       if (code === EXIT_USAGE) { reject(new UsageError(`machine-reading refused its arguments (usage error ${EXIT_USAGE}): ${args.slice(1).join(' ')}`)); return; }
       let raw = null;
@@ -220,6 +224,9 @@ export function defaultRead({ readerPath = path.join(HERE, 'machine-reading.mjs'
       if ((code === 0 || code === 1) && raw && typeof raw === 'object') resolve({ verdict: code === 0 ? 'BREATHE' : 'WAIT', raw });
       else resolve({ verdict: 'UNMEASURED', raw, error: err ? String(err.code ?? err.message) : 'unparseable reading' });
     });
+    // execFile's own `signal` drops killSignal and sends SIGTERM (its options reach spawn without it), so the reader is ended by hand
+    const stop = () => child.kill('SIGKILL');
+    if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop, { once: true });
   });
 }
 
@@ -256,9 +263,6 @@ export async function runWaves(opts) {
   // The run's own temp folder, inside the one `env` names. Windows reads these names in any case, and of two spellings a child gets only one, so every spelling goes first.
   const tempName = (name) => Object.keys(childEnv).find((k) => (process.platform === 'win32' ? k.toUpperCase() : k) === name && childEnv[k]);
   const given = (process.platform === 'win32' ? ['TEMP', 'TMP'] : ['TMPDIR', 'TMP', 'TEMP']).map(tempName).find(Boolean);
-  const temp = fs.mkdtempSync(path.join(given ? childEnv[given] : os.tmpdir(), 'wave-run-'));
-  for (const k of Object.keys(childEnv)) if (/^(TMPDIR|TMP|TEMP)$/i.test(k)) delete childEnv[k];
-  Object.assign(childEnv, { TMPDIR: temp, TMP: temp, TEMP: temp });
   // A hook of a commit made from a linked worktree gets GIT_DIR and GIT_INDEX_FILE, both absolute: a fixture's git that inherits them works in the repository being committed to, whatever
   // folder it is started in. So no test file gets a GIT_ name; a test that needs one hands it to its own child.
   for (const k of Object.keys(childEnv)) if (/^GIT_/i.test(k)) delete childEnv[k];
@@ -279,6 +283,9 @@ export async function runWaves(opts) {
     const names = files.map(display), bare = names.filter((n) => !Object.hasOwn(floors, n)), stray = Object.keys(floors).filter((n) => !names.includes(n));
     if (bare.length || stray.length) throw new UsageError(`the floors and the list of test files differ${bare.length ? `; no floor for ${bare.join(', ')}` : ''}${stray.length ? `; no test file for ${stray.join(', ')}` : ''}: write them anew with --write-floors`);
   }
+  const temp = fs.mkdtempSync(path.join(given ? childEnv[given] : os.tmpdir(), 'wave-run-'));
+  for (const k of Object.keys(childEnv)) if (/^(TMPDIR|TMP|TEMP)$/i.test(k)) delete childEnv[k];
+  Object.assign(childEnv, { TMPDIR: temp, TMP: temp, TEMP: temp });
   const results = new Map();
   const queue = [];
   for (const f of files) {
@@ -495,12 +502,14 @@ async function main() {
   for (const line of skippedLines(run.results)) process.stdout.write(`${line}\n`);
   for (const line of timeLines(run.results)) process.stdout.write(`${line}\n`);
   process.exitCode = run.exitCode;
+  let { line } = run.summary;
   if (args.writeFloors) {
     const written = writeFloors(args.floorsFile, run);
     for (const line of written.lines) process.stdout.write(`${line}\n`);
     if (!written.ok) process.exitCode ||= 1;
+    if (written.low?.length) line = summarize(run.results.map((r) => (written.low.includes(r.name) ? { ...r, status: STATUS.FAIL } : r)), run.results.length).line; // a file under its floor is a failure in the last line too
   }
-  process.stdout.write(`${run.summary.line}\n`, () => { if (run.stopped) process.exit(); }); // a stopped run waits for nothing that is still open
+  process.stdout.write(`${line}\n`, () => { if (run.stopped) process.exit(); }); // a stopped run waits for nothing that is still open
 }
 
 // dev:ino of what a path names, or null where the volume gives none (stat fails, or answers ino 0: a zero id would make any two files one)
