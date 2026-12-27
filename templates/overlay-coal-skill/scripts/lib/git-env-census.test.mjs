@@ -122,10 +122,11 @@ test('the census does linear work on the five shapes that made it quadratic: rep
   }
 });
 
-test('a helper whose every return calls the next one is judged once, not once for each way through', () => {
+test('a helper whose every return calls the next one is judged once, not once for each way through', async () => {
+  const { CENSUS_WORK } = await import('./git-env-census.mjs');
   const chain = (n) => Array.from({ length: 5 }, (_, h) => { const next = h < 4 ? `h${h + 1}()` : '{}'; return `function h${h}(x) { ${`if (x) return ${next}; `.repeat(n)}return ${next}; }\n`; }).join('') + 'spawn' + "Sync('git', ['status'], { env: h0() });\n";
-  const at = (n) => { const t = performance.now(); assert.deepEqual(scan(chain(n)).findings, []); return performance.now() - t; };
-  assert.ok(at(200) < 20000, '1,000 returns in five helpers: a walk of every way through would take 320 billion steps');
+  const at = (n) => { CENSUS_WORK.helpers = 0; assert.deepEqual(scan(chain(n)).findings, []); return CENSUS_WORK.helpers; };
+  assert.deepEqual([at(3), at(6)], [5, 5], 'each of the five helpers is read once, whatever the number of its returns');
   assert.equal(scan(chain(3).replace("return {}; }", 'return process.env; }')).findings.length, 1, 'one bad return at the end of the chain is still a finding');
 });
 

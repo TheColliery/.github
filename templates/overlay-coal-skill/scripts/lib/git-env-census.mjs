@@ -111,7 +111,8 @@ import { decodeText } from './read-text.cjs';
 export const CENSUS_EXEMPT = [];
 // The census's own work counter: one step per token or character a scan visits, so its test can show the work grows with the size of a file,
 // not with its square, without reading a clock (Deep Scan 2026-11-01: three scans walked the whole file again for every reference).
-export const CENSUS_WORK = { steps: 0 };
+// `helpers` counts the helpers it reads the returns of.
+export const CENSUS_WORK = { steps: 0, helpers: 0 };
 
 // The git blob id of `text` (what `git hash-object` prints for that content), CRLF -> LF first so
 // a Windows autocrlf checkout of the same file pins the same row.
@@ -954,6 +955,7 @@ function judgeCall(ctx, a, b, st) {
   const key = `${st.depth} ${name}`;
   const known = st.seen.get(key);
   if (known) { lend(st, known); return null; }
+  CENSUS_WORK.helpers++;
   ctx.memo.add(name);
   try {
     // each return is judged on its own: with the flags shared, one return's GIT_CONFIG_NOSYSTEM covered every other return of the helper.

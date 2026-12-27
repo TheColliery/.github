@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { STATUS, parseTap, classifyFile, summarize, nodeOptionsWithHeap, withStdoutSync, runWaves, defaultRead, underOuterClock } from './wave-run.mjs';
 
@@ -885,9 +886,8 @@ test('with no clock handed in, a file\'s time is measured as an interval: a time
 });
 
 test('parseTap reads a result line in one pass: a name with a run of 200,000 spaces, and the directive only where it stands', () => {
-  const t = performance.now();
-  assert.equal(parseTap('ok 1 - a' + ' '.repeat(200000) + 'b\n').results.length, 1);
-  assert.ok(performance.now() - t < 5000, 'the square of the run would take minutes');
+  // the limit is a guard against a hang and no measure: the square of the run takes minutes, and node:vm ends it so that this test fails by its name
+  assert.equal(vm.runInNewContext('go()', { go: () => parseTap('ok 1 - a' + ' '.repeat(200000) + 'b\n').results.length }, { timeout: 60000 }), 1);
   const read = (l) => { const [r] = parseTap(l).results; return r && [r.ok, r.name, r.directive]; };
   for (const [line, want] of [['ok 1', [true, '', null]], ['not ok 2 - a # b', [false, 'a # b', null]], ['ok 3 - a   # SKIP why', [true, 'a', 'SKIP']], ['not ok 4 # TODO', [false, '', 'TODO']], ['ok 5 - a # SKIPPED', [true, 'a # SKIPPED', null]],
     ['ok 6 - a # TODO b # SKIP c', [true, 'a', 'TODO']], ['ok 7 - a \\# SKIP', [true, 'a # SKIP', null]], ['ok 8 b', undefined]]) assert.deepEqual(read(line), want, line);
@@ -924,9 +924,14 @@ test('the outer clock hands on the arguments and the exit code of the run, refus
   assert.deepEqual([r.status, r.stdout.trim().split(/\r?\n/)], [7, ['outer', 'inner an argument']], r.stderr);
   for (const ms of [undefined, 0, 1.5, Infinity]) assert.throws(() => underOuterClock(import.meta.url, ms, { env: {} }), /positive whole number/);
 });
-test('defaultRead ends its reader when the run says so', async () => {
-  const slow = path.join(SANDBOX, 'slow-reader.mjs'); fs.writeFileSync(slow, 'setTimeout(() => {}, 30000);\n');
-  const stop = new AbortController(), t = performance.now(); setTimeout(() => stop.abort(), 300);
-  assert.equal((await defaultRead({ readerPath: slow, timeoutMs: 60000, env: SANDBOX_ENV })({ running: 1 }, { signal: stop.signal })).verdict, 'UNMEASURED');
-  assert.ok(performance.now() - t < 20000);
+// The reader says that it is up and then never ends by itself, and its own clock is a day away: only the abort can end it. The limit of the test is a guard against a hang.
+test('defaultRead ends its reader when the run says so', { timeout: 60000 }, async (t) => {
+  const slow = path.join(SANDBOX, 'slow-reader.mjs'), up = path.join(SANDBOX, 'slow-reader.pid');
+  fs.writeFileSync(slow, `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(up + '.new')}, String(process.pid)); fs.renameSync(${JSON.stringify(up + '.new')}, ${JSON.stringify(up)}); setInterval(() => {}, 1000);\n`);
+  t.after(() => { try { process.kill(Number(fs.readFileSync(up, 'utf8')), 'SIGKILL'); } catch { /* it is gone, as it should be */ } });
+  const stop = new AbortController(), reading = defaultRead({ readerPath: slow, timeoutMs: 86400000, env: SANDBOX_ENV })({ running: 1 }, { signal: stop.signal });
+  while (!fs.existsSync(up)) await new Promise((r) => setTimeout(r, 50));
+  stop.abort();
+  assert.equal((await reading).verdict, 'UNMEASURED');
+  assert.ok(await gone(Number(fs.readFileSync(up, 'utf8'))), 'the reader is gone');
 });
