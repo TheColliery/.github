@@ -9,7 +9,7 @@ A Cloudflare Worker that receives the TheColliery org's webhook deliveries and k
 - A delivery whose `X-GitHub-Event` name is not one of the events below is answered 202 and counted, not kept: one KV key, `ig:<delivery id>`, holding the event name (GitHub's names are letters, digits and `_`; any other character is written `?`) and the time only, and expiring on its own after seven days. A known event's own filter (a repository edit) is not counted.
 - `scheduled` (hourly, minute 41) reads the keys in two passes, `ev:` for the kept records and `ig:` for the ignored names, each of at most five list pages; it sends ONE digest email for the batch (at most 50 records; the rest wait for the next tick), then deletes those keys. A failed send deletes nothing, so the next tick retries. The last digest stays readable in KV (`digest:last`). The digest ends with one line, `ignored events: <name> ×<n>, ...`, whenever the tick read any `ig:` key (at most 50 a tick), so a name GitHub renamed or one this Worker spells wrong shows in the next digest; a tick with only ignored deliveries still sends one.
 
-No address of anyone is read from a payload, and the digest holds GitHub logins only.
+No address of anyone is read from a payload, and the digest holds GitHub logins only. The Worker writes its own short log lines; the platform's record of each request is switched off by the deploy.
 
 ## Events
 
