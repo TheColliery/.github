@@ -68,7 +68,8 @@ export const KEYS = {
   'PuTTY': () => ['PuTTY' + '-User-Key-File-3: ssh-ed25519', 'Encryption: none', 'Comment: a', 'Public-Lines: 1', pick(LETTERS, 44), 'Private-Lines: 1', pick(LETTERS, 44)].join(NL),
   'SSH2': () => ['----' + ' BEGIN SSH2 ENCRYPTED PRIVATE KEY ----', 'Comment: "a"', pick(LETTERS, 70), pick(LETTERS, 70)].join(NL),
   'age': () => '# created' + NL + 'AGE-SECRET' + '-KEY-1' + pick('023456789ACDEFGHJKLMNPQRSTUVWXYZ', 58),
-  'WireGuard': () => '[Interface]' + NL + 'Private' + 'Key = ' + randomBytes(32).toString('base64'),
+  // with no digit, so that no other rule tells it in this one's place
+  'WireGuard': () => { for (;;) { const key = randomBytes(32).toString('base64'); if (!/[0-9]/.test(key)) return '[Interface]' + NL + 'Private' + 'Key = ' + key; } },
   'Nostr': () => 'key' + NL + 'nsec' + '1' + pick('023456789acdefghjklmnpqrstuvwxyz', 58),
   'BIP-32': () => 'key' + NL + 'x' + 'prv' + pick('123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz', 107),
   'a JWK over lines': () => { const k = createECDH('prime256v1'); k.generateKeys(); return ['{', '  "kty": "EC",', '  "crv": "P-256",', `  "d": "${k.getPrivateKey('base64url').padEnd(43, 'A')}"`, '}'].join(NL); },

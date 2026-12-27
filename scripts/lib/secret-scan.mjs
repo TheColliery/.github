@@ -253,7 +253,7 @@ export const PATTERNS = Object.freeze([
   { name: 'signify-secret-key', re: new RegExp(b`(?:` + AT(SIGNIFY_HEAD, NOT_B64) + b`[A-Za-z0-9+/]{134}|` + AT(MINISIGN_HEAD, NOT_B64) + b`[A-Za-z0-9+/]{203})=?(?![A-Za-z0-9+/=])`) },
   { name: 'bip32-private-key', re: new RegExp(AT(BIP32_HEAD) + BASE58 + b`{100,}`) },
   { name: 'nostr-secret-key', re: new RegExp(AT(NSEC_HEAD) + BECH32_LOWER + b`{58,}`) },
-  { name: 'wireguard-private-key', re: new RegExp(AT(WIREGUARD_HEAD, b`(?<![A-Za-z0-9_])`) + b`[ \t]*=[ \t]*[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=(?![A-Za-z0-9+/=])`) },
+  { name: 'wireguard-private-key', re: new RegExp(AT(WIREGUARD_HEAD) + b`[ \t]*=[ \t]*[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=(?![A-Za-z0-9+/=])`) },
   { name: 'gnupg-private-key', re: new RegExp(GNUPG_OPEN + b`[ \t]*\(`) },
   { name: 'private-key-pem-base64', re: new RegExp(B64_PEM_HEAD + b`[A-Za-z0-9+/]{0,80}?(?:` + B64_PRIVATE_KEY.join('|') + ')') },
   { name: 'pkcs12-key-store-base64', re: new RegExp(AT(B64_PFX_HEAD, NOT_B64) + B64_PFX_BODY), check: opensPfx },
@@ -883,7 +883,7 @@ function jwkMembers(lines, found) {
 }
 // A JWK kept as a string (in JSON, in code, in an env line, in a page) has its own quotes escaped, once or, in a string in a string, twice. Each level is read as a text of its
 // own: its quotes stand for quotes, and those of the text around it for blanks.
-const JWK_HELD = /(?:\\+"|&quot;)(?:[dk]|priv)(?:\\+"|&quot;)/;
+const JWK_HELD = /(?:(?<!\\)\\+"|&quot;)(?:[dk]|priv)(?:\\+"|&quot;)/;
 const unheld = (line) => line.replace(/\\(["\\nrt])|&quot;|"/g, (m, c) => (m === '"' ? ' ' : c === BACKSLASH ? c : c === undefined || c === '"' ? '"' : ' '));
 function jwkInStrings(lines, found) {
   if (!lines.some((l) => JWK_HELD.test(l))) return;
