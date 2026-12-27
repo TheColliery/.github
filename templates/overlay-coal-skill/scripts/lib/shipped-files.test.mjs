@@ -33,7 +33,7 @@ const ask = (files, { went = null, ...more } = {}) => shippedFiles('.', { ...mor
 const without = (...gone) => Object.fromEntries(Object.entries(PLUGIN).filter(([f]) => !gone.includes(f)));
 
 test('a whole plugin: nothing is missing, nothing is unnamed, and each place says how many needs it gave', () => {
-  assert.deepEqual(ask(PLUGIN), { roots: ['plugin'], read: { hooks: 1, manifests: 2, texts: 6, imports: 4 }, missing: [], unnamed: [], went: null, tag: null });
+  assert.deepEqual(ask(PLUGIN), { roots: ['plugin'], read: { hooks: 1, manifests: 2, texts: 6, imports: 4 }, missing: [], unnamed: [], went: null, tag: null, here: false });
 });
 
 test('a file that went is missing, and the file that names it is told: one planted loss for each place, and the lines that always stand', () => {
@@ -79,6 +79,12 @@ test('the list of what is meant to be gone empties itself: a name that still sta
   assert.deepEqual(why(ask(PLUGIN, { gone })), ['plugin/icon.png stands in gone and is still there'], 'with no tag to read');
 });
 
+test('on the commit of the release tag itself the release is compared with itself: a line says so, and nothing fails for it', () => {
+  const say = (went) => { const lines = []; return [tell(ask(PLUGIN, { went }), (l) => lines.push(l)), lines.filter((l) => /NOT COMPARED/.test(l))]; }, then = Object.keys(PLUGIN);
+  assert.deepEqual(say({ tag: 'v1.1.0', then, here: true }), [true, ['this commit is v1.1.0 itself: what went since the release before it is NOT COMPARED; the gate before the tag was set told it']]);
+  assert.deepEqual(say({ tag: 'v1.1.0', then, here: false }), [true, []]);
+});
+
 test('a hook config that is empty or not JSON ends the gate by its name; one with lines of comment is read', () => {
   for (const text of ['', '{']) assert.throws(() => ask({ ...PLUGIN, 'plugin/hooks/hooks.json': text }), /^Error: plugin\/hooks\/hooks\.json is not JSON/);
   assert.deepEqual(ask({ ...PLUGIN, 'plugin/hooks/hooks.json': '// by hand\n' + hook('hooks/end.js') }).missing, []);
@@ -105,6 +111,26 @@ test('an ending that only an import may leave out does not stand for a file that
   const sh = { ...PLUGIN, 'plugin/hooks/hooks.json': hook('hooks/end.sh') };
   for (const near of ['plugin/hooks/end.sh/index.js', 'plugin/hooks/end.sh.js']) assert.deepEqual(ask({ ...sh, [near]: '' }).missing, [{ file: 'plugin/hooks/end.sh', by: 'plugin/hooks/hooks.json' }], near);
   assert.deepEqual(ask({ ...PLUGIN, 'plugin/scripts/lib/parts/index.js': '', 'plugin/scripts/stats.mjs': "require('./lib/parts')" }).missing, []);
+});
+
+test('a file that only the repository has does not serve a user: a need of the built folder is looked for in the built folder', () => {
+  const out = { ...PLUGIN, 'plugin/scripts/stats.mjs': "import '../../scripts/dev-only.mjs';", 'scripts/dev-only.mjs': '' };
+  assert.deepEqual(ask(out).missing.map((m) => [m.file, m.by, m.why]), [['scripts/dev-only.mjs', 'plugin/scripts/stats.mjs', 'stands in the repository and is not shipped in plugin; plugin/scripts/stats.mjs needs it']]);
+});
+
+test('an import with a blank before its bracket is read, and a folder with no index does not stand for a module', () => {
+  const named = (code, more = {}) => ask({ ...PLUGIN, ...more, 'plugin/scripts/stats.mjs': code }).missing.map((m) => m.file);
+  for (const code of ["await import ('./gone.mjs');", "require ('./gone.mjs');", "await import (lib('gone.mjs'));"]) assert.equal(named(code).length, 1, code);
+  assert.deepEqual(named("require('./lib/parts')", { 'plugin/scripts/lib/parts/README.md': '' }), ['plugin/scripts/lib/parts']);
+  assert.deepEqual(named("path.join(__dirname, 'lib', 'parts')", { 'plugin/scripts/lib/parts/README.md': '' }), [], 'a folder that a script joins is a folder');
+});
+
+test('roots as a person writes them', () => {
+  for (const root of ['./plugin', 'plugin/', './plugin/']) assert.deepEqual(ask(without('plugin/hooks/end.js'), { roots: [root] }), ask(without('plugin/hooks/end.js'), { roots: ['plugin'] }), root);
+  const bad = { ...PLUGIN, '.claude-plugin/plugin.json': '{"icon":"./none.png"}' };
+  for (const root of ['.', './', '']) assert.deepEqual(ask(bad, { roots: [root] }).missing, [{ file: 'none.png', by: '.claude-plugin/plugin.json' }], root);
+  const two = { ...PLUGIN, '.claude-plugin/marketplace.json': '{"plugins":[{"source":"./plugin"},{"source":"./second"}]}', 'second/.claude-plugin/plugin.json': '{}' };
+  assert.deepEqual([ask(two).roots, ask(two).missing], [['plugin', 'second'], []], 'the marketplace itself names every folder it serves');
 });
 
 test('a folder does not stand for a file of its name', () => {

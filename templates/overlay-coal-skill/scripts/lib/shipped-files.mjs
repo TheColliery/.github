@@ -15,15 +15,17 @@
 //
 // A release tag is one that begins with v and a digit; any other tag is not looked at.
 //
-// THE ANSWER: { roots, read, missing, unnamed, went, tag }.
+// THE ANSWER: { roots, read, missing, unnamed, went, tag, here }.
 //   read     how many needs each of the four places gave: a place that suddenly gives none is seen in the line `tell` prints.
-//   missing  a file that is named and is not there, with the file that names it: a FAIL. So is a served file of the last release tag that a platform finds by
+//   missing  a file that is named and is not there, with the file that names it: a FAIL. So is one that stands in the repository and not
+//            in the built folder that names it, since a user gets that folder alone. So is a served file of the last release tag that a platform finds by
 //            its place (a hook config, a SKILL.md, a command, an agent) and that went: no file names it, so no need can miss it. A room that means it says so:
 //            `gone: ['commands/old.md']`. A name in `gone` that still stands, or that the last tag does not hold, is a FAIL too, so the list is empty again soon
 //            after the release that brought the removal; on the commit of that tag itself the name may still stand in it.
 //   unnamed  a file in a folder built to be served whose name stands in no other file there: a WARN, since a skill may be read by its folder.
 //   went     any other served path of the last release tag (`tag`) that is gone: printed, never a FAIL. The needs cannot show a file that went together with
 //            its last mention. With no tag to compare (a shallow clone, no git) `went` is null, a lost file with a place is not seen, and the line says so.
+//   here     this commit is that release itself, so nothing older is compared: a line says so, and it fails nothing.
 //
 // It reads the files on the DISK, so it does not know whether one is committed. It reads names, not code: a path put together at run time is not a need, and
 // two files that name only each other are both named. Not heard: a name with a blank in it, a path with backslashes, a bare `x.md`, a path behind another `<name>/` than <skill...> or <plugin...>,
@@ -91,18 +93,18 @@ function needsOf(root, file, text, skills) {
   const own = ['__dirname', 'import\\.meta\\.dirname', ...each(code, /\b(\w+)\s*=\s*(?:import\.meta\.dirname\b|(?:\w+\.)?dirname\(\s*(?:\w+\.)?fileURLToPath\(\s*import\.meta\.url)/g)].join('|'); // the folder of the script, under the name it gives it
   const joined = [...code.matchAll(new RegExp(`(?:join|resolve)\\(\\s*(?:${own})\\s*((?:,\\s*(['"])[^'"]*\\2\\s*)+)\\)`, 'g'))].map((m) => './' + each(m[1], /['"]([^'"]*)['"]/g).join('/'));
   // import(lib('x.mjs')): the file's bare name, handed to a helper that knows the folder
-  const helped = each(code, /\b(?:import|require)\(\s*[\w.]+\((?:[^'"()]*,)?\s*['"]([\w.-]+\.(?:js|mjs|cjs))['"]/g);
-  return [...from('imports', [here], [...each(code, /(?:\bfrom|\bimport|\bimport\(|\brequire\(|\bcreateRequire\([^)]*\)\(|\bnew URL\()\s*['"](\.\.?\/[^'"]+)['"]/g), ...joined]), ...from('imports', [here, ...libsOf(root)], helped)];
+  const helped = each(code, /\b(?:import|require)\s*\(\s*[\w.]+\((?:[^'"()]*,)?\s*['"]([\w.-]+\.(?:js|mjs|cjs))['"]/g);
+  return [...from('imports', [here], [...each(code, /(?:\bfrom|\bimport|\bimport\s*\(|\brequire\s*\(|\bcreateRequire\([^)]*\)\(|\bnew URL\()\s*['"](\.\.?\/[^'"]+)['"]/g)]), ...from('imports', [here], joined).map((n) => ({ ...n, folder: true })), ...from('imports', [here, ...libsOf(root)], helped)];
 }
 
 /** What the served files of `root` need, and what of it is not there. */
 export function shippedFiles(root, { always = ALWAYS, roots: asked = null, gone = [], tree = diskTree(root) } = {}) {
   const has = new Set(tree.files), folders = new Set(tree.files.flatMap((f) => f.split('/').slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join('/')))).add('.');
   const market = has.has(MARKET) ? json(MARKET, tree.read(MARKET)) : null;
-  const built = [...new Set((market?.plugins ?? []).map((p) => p.source).filter((s) => typeof s === 'string').map((s) => P.normalize(s).replace(/\/$/, '')))].filter((s) => s !== '.');
-  const roots = asked ?? (built.length && !has.has('plugin.json') ? built : ['', ...built]);
+  const plain = (s) => P.normalize(s).replace(/\/$/, ''), built = [...new Set((market?.plugins ?? []).map((p) => p.source).filter((s) => typeof s === 'string').map(plain))].filter((s) => s !== '.');
+  const roots = asked?.map((s) => plain(s).replace(/^\.$/, '')) ?? (built.length && !has.has('plugin.json') ? built : ['', ...built]);
   const read = { hooks: 0, manifests: 0, texts: 0, imports: 0 }, missing = always.filter((f) => !has.has(f)).map((file) => ({ file, by: 'every release' })), named = new Set();
-  const find = (base, name, place) => { const at = P.normalize(P.join(base, name)).replace(/\/$/, ''); return (place === 'imports' ? [at, at + '.js', at + '.cjs', at + '.json', at + '/index.js'] : [at]).find((f) => has.has(f)) ?? (folders.has(at) && !A_FILE.test(at) ? at + '/' : null); };
+  const find = (base, name, place, folder) => { const at = P.normalize(P.join(base, name)).replace(/\/$/, ''); return (place === 'imports' ? [at, at + '.js', at + '.cjs', at + '.json', at + '/index.js'] : [at]).find((f) => has.has(f)) ?? ((place !== 'imports' || folder) && folders.has(at) && !A_FILE.test(at) ? at + '/' : null); };
   const isServed = (r, f) => (r ? f.startsWith(r + '/') : !built.some((b) => f.startsWith(b + '/')) && /^([^/]+\.json|(\.claude-plugin|hooks|platform-configs|skills|commands|agents|bin|lib)\/.*)$/.test(f));
   const served = (r) => tree.files.filter((f) => isServed(r, f));
   const tests = /\.test\.\w+$|(^|\/)fixtures\//;
@@ -111,10 +113,11 @@ export function shippedFiles(root, { always = ALWAYS, roots: asked = null, gone 
     if (market && r === roots[0]) todo.add(MARKET);
     for (const f of todo) { // it grows while it is read: what a file of the root names is read in its turn, wherever it stands
       if (tests.test(f) || !/\.(json|md|js|mjs|cjs)$/.test(f)) continue;
-      for (const { place, bases, name } of needsOf(f === MARKET ? '' : r, f, tree.read(f), skills)) {
+      for (const { place, bases, name, folder } of needsOf(f === MARKET ? '' : r, f, tree.read(f), skills)) {
         read[place]++;
-        const at = bases.map((b) => find(b, name, place)).find(Boolean);
-        if (at === undefined) missing.push({ file: bases.length > 1 ? name : P.normalize(P.join(bases[0], name)), by: f });
+        const all = bases.map((b) => find(b, name, place, folder)).filter(Boolean), at = all.find((a) => !r || f === MARKET || a.startsWith(r + '/')); // a user of a built folder gets that folder alone
+        if (at === undefined && all.length) missing.push({ file: all[0], by: f, why: `stands in the repository and is not shipped in ${r}; ${f} needs it` });
+        else if (at === undefined) missing.push({ file: bases.length > 1 ? name : P.normalize(P.join(bases[0], name)), by: f });
         else if (at !== f) { named.add(at); if (!at.endsWith('/')) todo.add(at); }
       }
     }
@@ -131,15 +134,16 @@ export function shippedFiles(root, { always = ALWAYS, roots: asked = null, gone 
     if (has.has(file)) missing.push({ file, by: 'gone', why: 'stands in gone and is still there' });
     else if (last && !last.here && !last.then.includes(file)) missing.push({ file, by: 'gone', why: `stands in gone and ${last.tag} does not hold it: take it out of the list` });
   }
-  return { roots: roots.map((r) => r || '.'), read, missing, unnamed, went: went && went.filter((f) => !lost.includes(f)), tag: last ? last.tag : null };
+  return { roots: roots.map((r) => r || '.'), read, missing, unnamed, went: went && went.filter((f) => !lost.includes(f)), tag: last ? last.tag : null, here: Boolean(last?.here) };
 }
 
 /** Prints the answer, one line for each thing found. True when nothing is missing. */
-export function tell({ roots, read, missing, unnamed, went, tag }, print = console.log) {
+export function tell({ roots, read, missing, unnamed, went, tag, here }, print = console.log) {
   print(`shipped files: ${Object.entries(read).map(([k, n]) => `${n} from ${k}`).join(', ')}, read in ${roots.join(' and ')}`);
   for (const { file, by, why = `is not there; ${by} needs it` } of missing) print(`FAIL ${file} ${why}`);
   for (const f of unnamed) print(`WARN ${f} is shipped and no other shipped file names it`);
   if (!went) print('what went since the last release is NOT COMPARED: there is no release tag to read here');
-  else for (const f of went) print(`WENT ${f} was in ${tag} and is not shipped any more`);
+  if (here) print(`this commit is ${tag} itself: what went since the release before it is NOT COMPARED; the gate before the tag was set told it`);
+  for (const f of went ?? []) print(`WENT ${f} was in ${tag} and is not shipped any more`);
   return missing.length === 0;
 }
