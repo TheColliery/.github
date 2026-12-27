@@ -970,11 +970,13 @@ test('the outer clock hands on the arguments and the exit code of the run, refus
 // The reader does not end at a polite signal; it says that it is up and then never ends by itself, and its own clock is a day away: only the abort can end it. The limit of the test is a guard against a hang.
 test('defaultRead ends its reader when the run says so', { timeout: 60000 }, async (t) => {
   const slow = path.join(SANDBOX, 'slow-reader.mjs'), up = path.join(SANDBOX, 'slow-reader.pid');
-  fs.writeFileSync(slow, `import fs from 'node:fs'; process.on('SIGTERM', () => {}); fs.writeFileSync(${JSON.stringify(up + '.new')}, String(process.pid)); fs.renameSync(${JSON.stringify(up + '.new')}, ${JSON.stringify(up)}); setInterval(() => {}, 1000);\n`);
-  t.after(() => { try { process.kill(Number(fs.readFileSync(up, 'utf8')), 'SIGKILL'); } catch { /* it is gone, as it should be */ } });
-  const stop = new AbortController(), reading = defaultRead({ readerPath: slow, timeoutMs: 86400000, env: SANDBOX_ENV })({ running: 1 }, { signal: stop.signal });
+  fs.writeFileSync(slow, "import fs from 'node:fs'; process.on('SIGTERM', () => {}); const out = process.env.WAVE_PROBE_OUT; fs.writeFileSync(out + '.new', String(process.pid)); fs.renameSync(out + '.new', out); setInterval(() => {}, 1000);");
+  let ended = false; // once the reader is seen gone, its number may be another program's
+  t.after(() => { if (ended) return; try { process.kill(Number(fs.readFileSync(up, 'utf8')), 'SIGKILL'); } catch { /* it never came up, or it ended meanwhile */ } });
+  const stop = new AbortController(), reading = defaultRead({ readerPath: slow, timeoutMs: 86400000, env: { ...SANDBOX_ENV, WAVE_PROBE_OUT: up } })({ running: 1 }, { signal: stop.signal });
   while (!fs.existsSync(up)) await new Promise((r) => setTimeout(r, 50));
   stop.abort();
   assert.equal((await reading).verdict, 'UNMEASURED');
-  assert.ok(await gone(Number(fs.readFileSync(up, 'utf8'))), 'the reader is gone');
+  ended = await gone(Number(fs.readFileSync(up, 'utf8')));
+  assert.ok(ended, 'the reader is gone');
 });
