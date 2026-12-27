@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { anchors, links } from './link-check.mjs';
 
 const CLI = path.join(import.meta.dirname, 'link-check.mjs');
@@ -208,13 +209,14 @@ test('a link whose text goes on over the end of a line is read on from a line of
 });
 
 test('a private character in a heading is no part of its anchor, beside a code span too', () => {
+  assert.deepEqual([...anchors('# <\u{f0000}b>Title')], ['btitle'], 'and it still parts the marks on its two sides');
   for (const c of ['\u{f0000}', '\u{f0400}', '\u{f0401}', '\u{f0404}']) assert.deepEqual([...anchors(`# ${c} Set\\_up \`x_y\``)], ['-set_up-x_y'], c.codePointAt(0).toString(16));
 });
 
 test('a line of code runs that nothing closes costs what its length costs', () => {
-  const at = (n) => { const s = Array.from({ length: n }, (_, i) => '`'.repeat(i + 1)).join(' '), t = performance.now(); links(s); return [s.length, performance.now() - t]; };
-  const [length, ms] = at(1600);
-  assert.ok(length > 1200000 && ms < 3000, `${length} characters took ${Math.round(ms)} ms`);
+  // the limit is a guard against a hang and no measure: a reader that looks for each run's end again takes minutes here, and node:vm ends it so that this test fails by its name
+  const s = Array.from({ length: 5000 }, (_, i) => '`'.repeat(i + 1)).join(' ');
+  assert.equal(vm.runInNewContext('go()', { go: () => links(s).length }, { timeout: 60000 }), 0);
 });
 
 // A pattern that can match one run of characters in many ways does not end on some of these lines in any time worth waiting for; the runner's own clock on this file is the guard

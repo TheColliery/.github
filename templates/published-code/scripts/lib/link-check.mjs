@@ -185,7 +185,7 @@ function unlinked(s) {
 const HELD = 0xf0000;
 function rendered(source) {
   const spans = [];
-  source = source.replace(/[\u{f0000}-\u{f0404}]/gu, ''); // the private characters used below: GitHub's anchor has none of them (an icon of some fonts is one)
+  source = source.replace(/[\u{f0000}-\u{f0404}]/gu, '\u{f0405}'); // the private characters used below (an icon of some fonts is one) give way to one that is not: it still parts the text on its two sides, and no anchor has it
   const shown = ([all, escaped, , code, address]) => {
     if (escaped) return { _: '\u{f0400}', '*': '\u{f0401}', '<': '\u{f0402}', '\\': '\u{f0403}' }[escaped] ?? all;
     return code ? String.fromCodePoint(HELD + spans.push(/^ .*[^ ].* $/.test(code) ? code.slice(1, -1) : code) - 1) : address ?? (all[0] === '`' ? all : '\u{f0404}');
