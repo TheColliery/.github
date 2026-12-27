@@ -1835,12 +1835,12 @@ test('SKILL-REPO-PATTERN.md Layer 4 carries the wave-run row: waves by the live 
 
 // 08d K1-K3 (order 09f, 2026-10-09): the first POSIX runs of the runner found three defects in it, and the canon's own CI ran no macOS leg to see them first. The row carries what a room
 // learned and two opens that are named and not built; node/runtime.md section 6 makes the three-OS matrix a MUST, and this repo's gate job now has the macOS leg.
-test('the wave-run row names the TODO rule, the process.exitCode wiring and the two named opens; verify-landing.yml runs its tests on macOS too -- RED before 09f', () => {
+test('the wave-run row names the TODO rule, the process.exitCode wiring, the floor and the named open; verify-landing.yml runs its tests on macOS too -- RED before 09f', () => {
   const row = PATTERN.split('\n').find((l) => l.startsWith('| `scripts/lib/wave-run.mjs`'));
   assert.ok(row, 'the row exists');
   assert.match(row, /# TODO/, 'a failing test marked TODO is not a failure');
   assert.match(row, /process\.exitCode/, 'a room entry that ends with process.exit() carries the POSIX pipe hazard itself');
-  assert.match(row, /NAMED OPEN, a canon TODO, not built: [^|]*zero tests/, 'VACUOUS covers only a file with zero tests');
+  assert.match(row, /VACUOUS covers only a file with zero tests; [^|]*caught by its floor/, 'a file that loses some tests is the floor\'s to catch');
   assert.match(row, /NAMED OPEN, a canon TODO, not built: [^|]*TAP of a PASS file/, 'the TAP of a PASS file is kept nowhere');
   const wf = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'verify-landing.yml'), 'utf8').replace(/\r\n/g, '\n');
   // 09g item 12 (d): the Windows leg joins (node/runtime.md section 6 asks for all three), so the matrix names the three and the bash step says it runs under bash
