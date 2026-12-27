@@ -19,6 +19,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
+
 const repo = path.dirname(fileURLToPath(import.meta.url));
 const RESULTS_DIR = path.join(repo, 'results');
 const LINE_TOLERANCE = 3;
@@ -43,7 +46,7 @@ if (!runPaths.length && (suiteFilter || modelFilter)) {
 }
 
 if (!runPaths.length) {
-  if (!fs.existsSync(RESULTS_DIR)) die('usage: node score.mjs results/<run>.json [--write]');
+  if (!fs.existsSync(RESULTS_DIR)) die('usage: ' + SELF + ' results/<run>.json [--write]');
   runPaths = fs.readdirSync(RESULTS_DIR)
     .filter((f) => f.endsWith('.json'))
     .sort()

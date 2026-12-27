@@ -215,6 +215,26 @@ test('release-notes.mjs: the parent\'s RELEASE_TAG, PREVIOUS_STABLE_TAG, LATEST_
 const checkEntry = (summaryLen) => '## [1.2.0] - 2026-10-04\n\n' + 'Word '.repeat(Math.ceil(summaryLen / 5)).slice(0, summaryLen).trimEnd() + '.\n\n### Added\n- x\n';
 
 // A line break inside the top `## [...]` label made the label regex return null, and destructuring it threw a raw stack.
+test('release-notes.mjs: a CHANGELOG.md that opens with a byte-order mark and a version heading is read from that entry, by --check, by the derive step and from the default branch', () => {
+  const text = '\ufeff## [1.3.0] - 2026-09-23\n\nThe newest entry.\n\n### Added\n- new\n\n## [1.2.0] - 2026-09-22\n\nThe older entry.\n\n### Added\n- old\n';
+  const dir = scratchWithLib();
+  fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), text);
+  const checked = run(dir, {}, ['--check', '--repo', 'CoalBoard']);
+  assert.equal(checked.status, 0, checked.stderr);
+  assert.match(checked.stdout, /release-notes --check: v1\.3\.0, announcement title "CoalBoard v1\.3\.0 - the newest entry"/);
+  const older = run(dir, { GITHUB_REF_NAME: 'v1.2.0' });
+  assert.equal(older.status, 1, 'the older entry is not the top one: ' + older.stdout);
+  const derived = run(dir, { GITHUB_REF_NAME: 'v1.3.0', PREVIOUS_STABLE_TAG: 'v1.2.0' });
+  assert.equal(derived.status, 0, derived.stderr);
+  assert.equal(fs.readFileSync(path.join(dir, 'release-title.txt'), 'utf8'), 'v1.3.0 - the newest entry');
+  assert.equal(fs.readFileSync(path.join(dir, 'release-body.md'), 'utf8'), 'The newest entry.\n\n### Added\n- new\n');
+  const back = backfillDir(null);
+  fs.writeFileSync(path.join(back, 'canon', 'CHANGELOG.md'), text);
+  const filled = run(back, { GITHUB_REF_NAME: 'v1.3.0', ...FALLBACK });
+  assert.equal(filled.status, 0, filled.stderr);
+  assert.equal(fs.readFileSync(path.join(back, 'release-title.txt'), 'utf8'), 'v1.3.0 - the newest entry');
+});
+
 test('release-notes.mjs --check: a line break inside the top heading label fails by name, exit 1, with no stack trace', () => {
   const dir = scratchWithLib();
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), '## [1.2\n.0] - 2026-10-04\n\nWord.\n\n### Added\n- x\n');
@@ -455,13 +475,14 @@ test('sandboxEnv: one literal of named keys with GIT_CONFIG_NOSYSTEM the literal
 
 // The CHANGELOG is read only as a regular file under a byte bound, and the four release files are written by replacing their directory entry, never
 // through whatever an existing entry points at (a link left in the tag's tree, or a second name of another file).
-test('release-notes.mjs: a CHANGELOG.md past the byte bound is refused by name before it is read, exit 1, no files written', () => {
-  // read from the script's text: importing it would run it
-  const MAX_CHANGELOG_BYTES = Number((/^const MAX_CHANGELOG_BYTES = ([0-9]+);/m.exec(fs.readFileSync(SCRIPT, 'utf8')) || [])[1]);
-  assert.ok(Number.isInteger(MAX_CHANGELOG_BYTES) && MAX_CHANGELOG_BYTES > 0, 'the bound is a named number');
+test('release-notes.mjs: a CHANGELOG.md of exactly the byte bound is read; one byte past it is refused by name before it is read, exit 1, no files written', () => {
+  const bound = 8 * 1024 * 1024; // the test's own number: one taken from the script would follow a wrong one
   const dir = scratchWithLib();
   const head = '## [1.2.0] - 2026-09-22\n\nA test-only CLI wiring proof.\n\n### Added\n- x\n';
-  fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), head + ' '.repeat(MAX_CHANGELOG_BYTES + 1 - head.length));
+  fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), head + ' '.repeat(bound - head.length));
+  const at = run(dir, { GITHUB_REPOSITORY: 'o/Demo' }, ['--check']);
+  assert.equal(at.status, 0, at.stdout + at.stderr);
+  fs.appendFileSync(path.join(dir, 'CHANGELOG.md'), ' ');
   const res = run(dir, { GITHUB_REF_NAME: 'v1.2.0' });
   assert.equal(res.status, 1, res.stdout + res.stderr);
   assert.match(res.stderr, /CHANGELOG\.md .*byte bound/);

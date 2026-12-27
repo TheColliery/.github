@@ -102,7 +102,7 @@ test('the lexer reads a quote inside a regex and a backtick inside a template wi
 // (1) Work grows with the file, not its square: three scans walked the whole file again for each reference (the assignment-target test and the enclosing-
 // bracket test walked back over every earlier statement; a regex candidate that found no closing slash searched to the end of its line again for every later
 // slash). The counter is the census's own (CENSUS_WORK); the bound is per character and on the doubling, never a clock.
-test('the census does linear work on the five shapes that made it quadratic: repeated reads of a declared name, a spawner named many times, a line of unclosed regex candidates, and two for heads', async () => {
+test('the census does linear work on the six shapes that made it quadratic: repeated reads of a declared name, a spawner named many times, a line of unclosed regex candidates, two for heads, and many objects in calls', async () => {
   const { CENSUS_WORK } = await import('./git-env-census.mjs');
   const shapes = {
     reads: (n) => 'const a = 1;\n' + 'a;\n'.repeat(n),
@@ -112,6 +112,8 @@ test('the census does linear work on the five shapes that made it quadratic: rep
     forOf: (n) => 'const a = 1;\nfor (const x of [' + 'a,'.repeat(n) + ']) {}\n',
     // every reference sits before the head's first `;`: each asks for the head's keyword, which lies past all of them, so it must be found once per head
     forInit: (n) => 'const a = 1;\nfor (' + 'a,'.repeat(n) + 'a;;) {}\n',
+    // each object asks whether its brace is a class body, and every call before it stands on the way back
+    objects: (n) => 'const a = [' + 'f({}),'.repeat(n) + '];\n',
   };
   for (const [name, make] of Object.entries(shapes)) {
     const at = (n) => { const text = make(n); CENSUS_WORK.steps = 0; scan(text); return { chars: text.length, steps: CENSUS_WORK.steps }; };
@@ -120,6 +122,14 @@ test('the census does linear work on the five shapes that made it quadratic: rep
     assert.ok(big.steps / big.chars <= 8, `${name}: ${big.steps / big.chars} steps per character`);
     assert.ok(big.steps / small.steps <= 2.3, `${name}: doubling the file took ${big.steps / small.steps} times the work`);
   }
+});
+
+test('a helper whose every return calls the next one is judged once, not once for each way through', async () => {
+  const { CENSUS_WORK } = await import('./git-env-census.mjs');
+  const chain = (n) => Array.from({ length: 5 }, (_, h) => { const next = h < 4 ? `h${h + 1}()` : '{}'; return `function h${h}(x) { ${`if (x) return ${next}; `.repeat(n)}return ${next}; }\n`; }).join('') + 'spawn' + "Sync('git', ['status'], { env: h0() });\n";
+  const at = (n) => { CENSUS_WORK.helpers = CENSUS_WORK.bodies = 0; assert.deepEqual(scan(chain(n)).findings, []); return [CENSUS_WORK.helpers, CENSUS_WORK.bodies]; };
+  assert.deepEqual([at(3), at(6)], [[5, 5], [5, 5]], 'each of the five helpers is judged once and its body read once, whatever the number of its returns');
+  assert.equal(scan(chain(3).replace("return {}; }", 'return process.env; }')).findings.length, 1, 'one bad return at the end of the chain is still a finding');
 });
 
 // Counts the bytes fs.readSync hands back while `body` runs: a fixture ONE byte over the budget is read to its last byte by a reader that stops at the budget plus one and by one that

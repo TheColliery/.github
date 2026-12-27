@@ -16,6 +16,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ADDRESS_SHAPE, gitBlobId, payloadHead } from '../lib/worker-payload.mjs';
 
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const SECRET_KEY = 'setup:webhook-secret'; // the key the owner reads: it only ever holds a value a Worker was confirmed to hold
 export const SECRET_PENDING_KEY = SECRET_KEY + '-pending'; // where a new value waits for that, with '-' and the run's own id behind it
@@ -92,7 +95,7 @@ export function buildPayload({ files, name, from, org, to = null, cron = '41 * *
 }`;
 }
 
-const USAGE = `usage: node scripts/inbox/deploy-payload.mjs --from <sender> --org <github org> [--to <address>] [--name <worker>] [--cron "<5 fields>"] [--rotate] [--server claude-ai|cloudflare-api] [--out <file>]
+const USAGE = `usage: ${SELF} --from <sender> --org <github org> [--to <address>] [--name <worker>] [--cron "<5 fields>"] [--rotate] [--server claude-ai|cloudflare-api] [--out <file>]
   Prints the body of the Cloudflare MCP execute call that deploys the GitHub event inbox (modules embedded, git blob guard, KV namespace found or created,
   webhook secret drawn in the sandbox and left for the owner in a 3-day KV key, schedule set, workers.dev on, bindings and schedule read back, two probes).
   The digest goes to a verified Email Routing destination address of the account: --to names it (matched without case; an address that is not verified
@@ -101,7 +104,7 @@ const USAGE = `usage: node scripts/inbox/deploy-payload.mjs --from <sender> --or
   --name defaults to <org lowercased>-github-inbox; --cron to "41 * * * *" (hourly digest); --rotate draws a new webhook secret.
   --server names the MCP server that runs it: claude-ai (default, the claude.ai Cloudflare connector, which takes the upload as a FormData) or cloudflare-api (the
   Cloudflare API MCP server, which takes it as a string-built body with its Content-Type in headers).
-  example: node scripts/inbox/deploy-payload.mjs --from inbox@thecolliery.org --org TheColliery --out payload.js
+  example: ${SELF} --from inbox@thecolliery.org --org TheColliery --out payload.js
   exit 0 done · 1 refused`;
 
 function main() {

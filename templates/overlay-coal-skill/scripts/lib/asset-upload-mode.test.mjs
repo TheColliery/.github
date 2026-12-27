@@ -13,6 +13,14 @@ test('decideUpload: a byte-identical re-run (workflow_dispatch retry) is a no-op
   assert.equal(d.action, 'skip');
 });
 
+test('decideUpload: sums of this run that name nothing are never an upload and never a match', () => {
+  for (const fresh of ['', '\n', ' \r\n']) for (const before of [null, fresh, 'abc  X.zip\n']) for (const release of [null, { draft: true, assets: 0, zips: 0 }]) {
+    const d = decideUpload(before, fresh, release);
+    assert.equal(d.action, 'fail', JSON.stringify([before, fresh, release]));
+    assert.match(d.reason, /this run built is empty/);
+  }
+});
+
 test('decideUpload: a DIFFERENT rebuild of a tag that already published assets fails loud -- never a silent overwrite', () => {
   const d = decideUpload('abc  CoalMine.zip\n', 'zzz  CoalMine.zip\n');
   assert.equal(d.action, 'fail');

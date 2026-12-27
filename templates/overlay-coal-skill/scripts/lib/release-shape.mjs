@@ -80,13 +80,13 @@ export function makeLatestFlag(tagVersion, latestTag, pkg = '') {
 // is judged too: a day of the calendar, not before the entry (of the same package) it follows. No clock is read, so a day in the future is not caught.
 const headingLabel = (line) => line.match(/^##\s*\[([^\]]+)\]/)?.[1];
 // The lines with every fenced code block blanked, the fence lines too (CommonMark: a fence of 3 or more backticks or tildes, indented up to 3 spaces, closed
-// by a fence of the same character at least as long with nothing after it). Every heading search reads these; the entry's text is still cut from the lines as written.
+// by a fence of the same character at least as long with nothing after it; three backticks with another one behind them on the line are a code span). Every heading search reads these; the entry's text is still cut from the lines as written.
 function maskFences(lines) {
   let open = null;
   return lines.map((l) => {
     const m = l.match(/^ {0,3}(`{3,}|~{3,})/);
     if (open) { if (m && m[1][0] === open[0] && m[1].length >= open.length && /^ {0,3}(`+|~+)\s*$/.test(l)) open = null; return ''; }
-    if (m) { open = m[1]; return ''; }
+    if (m && !(m[1][0] === '`' && l.slice(m[0].length).includes('`'))) { open = m[1]; return ''; }
     return l;
   });
 }
@@ -165,20 +165,23 @@ export function extractChangelogEntry(changelogText, tagVersion, { previousStabl
 // passes clean, outside the band a named warning that passes. The numbers are the house's own; no formal standard sets one.
 export const SUMMARY_AIM = 60;
 export const SUMMARY_BAND = [45, 75];
+// Characters as a reader counts them: a letter with its accents or Thai marks is one, and so is a joined emoji.
+const reads = (s) => [...new Intl.Segmenter('en').segment(s)].length;
 
 // null when the summary part of a "vX.Y.Z - <summary>" title is inside the band (or there is no summary to measure); else the warning text.
 export function titleBandWarning(title) {
   const at = String(title).indexOf(' - ');
   if (at === -1) return null;
-  const n = Array.from(String(title).slice(at + 3).trim()).length;
+  const n = reads(String(title).slice(at + 3).trim());
   if (n >= SUMMARY_BAND[0] && n <= SUMMARY_BAND[1]) return null;
-  return `release-title-band: the summary in the title is ${n} characters, outside the band ${SUMMARY_BAND[0]} to ${SUMMARY_BAND[1]} (aim ${SUMMARY_AIM}). Shorten the CHANGELOG summary line and put the longer explanation in a lead paragraph under it (it rides into the body), or keep it and state the reason in the checker's return.`;
+  return `release-title-band: the summary in the title is ${n} characters, outside the band ${SUMMARY_BAND[0]} to ${SUMMARY_BAND[1]} (aim ${SUMMARY_AIM}); the title drops a closing period, so it is not counted. Shorten the CHANGELOG summary line and put the longer explanation in a lead paragraph under it (it rides into the body), or keep it and state the reason in the checker's return.`;
 }
 
 // The organisation's Announcements discussion mirrors a Release as "<Repo> <Release title>", and GitHub's discussion-title
 // ceiling is a hard 200 (it stored a 211-character title as 199, n = 1). A title that fits is mirrored whole; one that does not is never cut
 // by a machine and never posted bare: the DRAFTER re-composes the summary BEFORE the tag (release-notes.mjs --check fails it by name), and
-// the announcer holds a post that still overflows. One definition here, used by both. Counted in UTF-16 units, the conservative count.
+// the announcer holds a post that still overflows. One definition here, used by both. Counted in UTF-16 units, the conservative count (GitHub's own unit
+// is not known); where a reader counts fewer characters, the message gives both numbers.
 export const MIRROR_TITLE_CAP = 200;
 
 export function mirroredTitle(repo, tag, releaseName) {
@@ -194,7 +197,8 @@ export function mirroredTitle(repo, tag, releaseName) {
 export function mirroredTitleOverflow(repo, tag, releaseName) {
   const title = mirroredTitle(repo, tag, releaseName);
   if (title.length <= MIRROR_TITLE_CAP) return null;
-  return `release-title-cap: the announcement title "${title}" is ${title.length} characters, over GitHub's ${MIRROR_TITLE_CAP}-character title ceiling. Re-compose the CHANGELOG summary line shorter (aim ${SUMMARY_AIM}) and move the longer explanation to a lead paragraph under it, before the tag.`;
+  const seen = reads(title);
+  return `release-title-cap: the announcement title "${title}" is ${title.length} ${seen === title.length ? 'characters' : `UTF-16 units (${seen} characters to a reader)`}, over GitHub's ${MIRROR_TITLE_CAP}-character title ceiling. Re-compose the CHANGELOG summary line shorter (aim ${SUMMARY_AIM}) and move the longer explanation to a lead paragraph under it, before the tag.`;
 }
 
 // "vX.Y.Z - <summary>" per RELEASE-PATTERN.md "The title": bare version, spaced hyphen,

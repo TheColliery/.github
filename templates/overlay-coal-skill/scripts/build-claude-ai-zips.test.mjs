@@ -290,6 +290,19 @@ const importProbe = (root) => {
   return probe;
 };
 
+test('the staged SKILL.md keeps the line ends of its source: Windows ones or Unix ones, never both', () => {
+  for (const eol of ['\r\n', '\n']) {
+    const source = ['---', 'name: alpha', 'description: ' + 'word '.repeat(60), 'license: MIT', '---', '', '# Alpha', ''].join(eol);
+    const root = repo(['alpha'], (dir) => fs.writeFileSync(path.join(dir, 'SKILL.md'), source));
+    const r = stage(root);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const md = fs.readFileSync(path.join(root, 'dist-claude-ai', 'alpha', 'SKILL.md'), 'utf8');
+    assert.match(md, /^description: "word /m);
+    assert.deepEqual([...new Set(md.match(/\r?\n/g))], [eol]);
+    assert.ok(md.endsWith(['license: MIT', '---', '', '# Alpha', ''].join(eol)), md);
+  }
+});
+
 test('importing the staging script runs nothing: no output of its own, no dist-claude-ai, the importer\'s exit code untouched', () => {
   const root = repo(['alpha']);
   const r = spawnSync(process.execPath, ['--max-old-space-size=256', importProbe(root)], { cwd: root, encoding: 'utf8', timeout: 60000, env: childEnv() });

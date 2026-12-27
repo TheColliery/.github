@@ -9,6 +9,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ADDRESS_SHAPE, gitBlobId, payloadHead } from '../lib/worker-payload.mjs';
 
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const INSTANCES = fs.readdirSync(path.join(HERE, 'sources')).filter((f) => f.endsWith('.mjs')).map((f) => f.slice(0, -4)).sort();
 const MODULES = ['worker.mjs', 'watcher.mjs'];
@@ -49,6 +52,10 @@ export function buildPayload({ files, name, from, to = null, cron = '17 * * * *'
       { type: 'secret_text', name: 'DIGEST_TO', text: picked.dest.email },
       { type: 'plain_text', name: 'DIGEST_FROM', text: ${JSON.stringify(from)} },
     ],
+    // An upload sets the bindings anew, so a secret the owner set by hand, which this payload cannot name a value for, would be lost with each deploy. "List of binding types to preserve from the most
+    // recently uploaded Worker version without re-supplying their values" (cloudflare/cloudflare-docs, workers/configuration/multipart-upload-metadata.mdx, read 2026-12-25). It keeps every secret of the
+    // running Worker, one that is no longer used too: such a one is deleted by hand.
+    keep_bindings: ['secret_text'],
     // invocation_logs false drops the platform's per-run record and keeps the Worker's one console line; the API requires logs.enabled beside it (schema workers_observability-2)
     observability: { enabled: true, head_sampling_rate: 1, logs: { enabled: true, invocation_logs: false } },
   }, texts);
@@ -60,7 +67,7 @@ export function buildPayload({ files, name, from, to = null, cron = '17 * * * *'
 }`;
 }
 
-const USAGE = `usage: node scripts/watcher/deploy-payload.mjs <instance> --from <sender> [--to <destination>] [--name <worker>] [--cron "<5 fields>"] [--kv-id <32 hex>] [--server claude-ai|cloudflare-api] [--create-kv] [--out <file>]
+const USAGE = `usage: ${SELF} <instance> --from <sender> [--to <destination>] [--name <worker>] [--cron "<5 fields>"] [--kv-id <32 hex>] [--server claude-ai|cloudflare-api] [--create-kv] [--out <file>]
   Prints the body of the Cloudflare MCP execute call that deploys a change-watcher instance (the modules embedded, a git blob guard, the KV namespace
   found (created only with --create-kv), the schedule set, workers.dev switched off, bindings and schedule read back). Instances: ${INSTANCES.join(', ')}.
   --to names the verified Email Routing destination address; without it the running Worker's own destination is kept. Where no Worker runs yet, or it has no destination of its own,
@@ -68,7 +75,7 @@ const USAGE = `usage: node scripts/watcher/deploy-payload.mjs <instance> --from 
   --name defaults to <instance>-change-watcher; --cron to "17 * * * *" (hourly). With --out the payload goes to that file and stdout carries one summary line.
   --server names the MCP server that runs it: claude-ai (default, the claude.ai Cloudflare connector, which takes the upload as a FormData) or cloudflare-api (the
   Cloudflare API MCP server, which takes it as a string-built body with its Content-Type in headers). --create-kv lets it create a missing <name>-state KV namespace; without it a missing one answers "nothing written".
-  example: node scripts/watcher/deploy-payload.mjs kolwen --from antenna-llm@kolwen.com --out payload.js
+  example: ${SELF} kolwen --from antenna-llm@kolwen.com --out payload.js
   exit 0 done · 1 refused · 64 usage error`;
 
 function main() {

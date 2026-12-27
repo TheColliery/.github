@@ -16,11 +16,15 @@
 // Exit:    0 done (or a dry run) · 1 a refusal, a failed post or a HELD Release (named in the log and the run summary) · 64 usage error
 // Report a problem: TheColliery/.github issues. Zero dependencies.
 import { run, exitCodeFor } from './lib/announce-release.mjs';
+import { fileURLToPath } from 'node:url';
 
-const USAGE = 'usage: INPUT_REPO=<repo> INPUT_TAG=<vX.Y.Z> [INPUT_POST=true] GH_TOKEN=<token> node scripts/announce-release.mjs | -h\n'
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
+
+const USAGE = 'usage: INPUT_REPO=<repo> INPUT_TAG=<vX.Y.Z> [INPUT_POST=true] GH_TOKEN=<token> ' + SELF + ' | -h\n'
   + '  opens an Announcements discussion on the TheColliery organisation page for a published Release; INPUT_REPO empty = sweep the last INPUT_WINDOW_HOURS (48)\n'
   + '  without INPUT_POST=true it only prints what it would post; INPUT_TITLE (with a repo and a tag) posts a held Release under the room\'s re-composed title\n'
-  + '  example: INPUT_REPO=CoalMine INPUT_TAG=v3.17.3 GH_TOKEN=... node scripts/announce-release.mjs\n'
+  + '  example: INPUT_REPO=CoalMine INPUT_TAG=v3.17.3 GH_TOKEN=... ' + SELF + '\n'
   + '  exit 0 done or dry run · 1 refused or failed · 64 usage error';
 
 async function main(args, env) {

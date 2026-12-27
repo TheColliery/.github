@@ -21,6 +21,9 @@
 // remote (remote.<name>.secretgateaddress in this clone's own config, which git removes with the remote and carries along in a rename), written by the first run that sees
 // the remote with tracking refs, at a commit or a push. Once the address changes, that remote measures nothing until it is removed and added again, or its refs are gone.
 // NOT seen: a change made before the first run that saw the remote's tracking refs, refs filled by a fetch from an address given for that one fetch, and two remotes whose own fetch lines were written by hand into one folder of refs. The cure for the first two: remove the remote, add it, fetch.
+// LIMIT, kept on purpose: a remote made again under its name while a run of the gate is at work can be left with the digest of the address before. That remote then measures
+// nothing, every push to it is read whole, and one that finds an old key is refused, until the remote is removed and added again and fetched. The gate cannot tell that
+// moment from a true change of address, so it takes no digest back by itself: read whole is the safe side.
 // Read whole more often than needed, never less: a remote whose address is an absolute path in the POSIX spelling (/c/...), under Git for Windows, whose shell hands this script another spelling of it.
 //
 // A SCAN THAT CANNOT RUN FAILS: a scanner that will not load, a tracked file that cannot be read, stdin that is a
@@ -41,14 +44,18 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const USAGE = 'usage: node scripts/secret-gate.mjs [--commit | --pre-push [--remote=<name>] [--url=<address>]] | --rename-odd=<hex>:<blob> --to=<new name> | --drop-twin=<drop hex>:<keep hex>:<blob> | -h\n'
+const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
+const SELF = startOf(import.meta.url);
+
+const USAGE = 'usage: ' + SELF + ' [--commit | --pre-push [--remote=<name>] [--url=<address>]] | --rename-odd=<hex>:<blob> --to=<new name> | --drop-twin=<drop hex>:<keep hex>:<blob> | -h\n'
   + '  scans the staged files (the index); with --pre-push also every commit being pushed (git\'s ref lines on stdin)\n'
   + '  --commit, for a commit hook: scans the tree git would commit now, and fails when the staged files change meanwhile\n'
   + '  --rename-odd renames, in the index only, the one staged path that is not valid UTF-8 named by its bytes as hex and its blob (a refusal prints it)\n'
   + '  a rename stopped after its add (a kill prints nothing) leaves both names staged on one blob: run it again, and its refusal prints\n'
   + '  the --drop-twin=<drop hex>:<keep hex>:<blob> commands that finish it or undo it (each names the entry it removes and the one that must remain)\n'
-  + '  example: node scripts/secret-gate.mjs\n'
+  + '  example: ' + SELF + '\n'
   + '  exit 0 clean · 1 a hit or a scan that could not run · 64 usage error';
 const ACKS = 'secret-scan.acks';
 const BINARY = /\.(png|jpe?g|gif|webp|ico|pdf|zip|gz|tgz|7z|woff2?|ttf|otf|eot|mp[34]|mov|xlsx?|docx?|pptx?|gguf|safetensors|bin)$/i;
@@ -179,7 +186,7 @@ function readBlobs(shas, probe, looksBinary, nameOf = new Map(), newProbe = null
           if (held > ceiling) return tooBig(cur.id, 'is too large to hold');
           if (cur.keep === null && (cur.have >= PROBE_BYTES || cur.left === 0)) {
             const prefix = Buffer.concat(cur.parts); // at most PROBE_BYTES
-            cur.keep = !looksBinary(prefix);
+            cur.keep = !looksBinary(prefix, cur.size);
             if (!cur.keep) { held -= cur.have; cur.parts = []; } else {
               cur.z = null; // a blob kept as text needs no counters
               held += cur.size - cur.have;
@@ -320,6 +327,13 @@ async function main() {
         return;
       }
     }
+    // a person in a folder that holds nothing tracked would read a pass as this folder's, and the list above is all of the repository around it; a hook starts at the top
+    const here = tree || prePush ? '' : gitIn(['rev-parse', '--show-prefix']).replace(/\n$/, '');
+    if (here && !gitIn(['ls-files', '-z']).length) {
+      console.log(`FAIL SECRETS: git tracks no file in this folder (${esc(here)}), so nothing in it was read; the scan did NOT run. For the repository around it, start the gate at its top. For this folder, stage its files first, or give it a repository of its own if it is a project of its own`);
+      process.exitCode = 1;
+      return;
+    }
   } catch (e) {
     const err = String((e && e.stderr) || '');
     // git words "no repository above here" two ways, each with a parenthetical (the upward walk reached the root, or stopped
@@ -386,7 +400,7 @@ async function main() {
     const probe = new Set([...allBinaryNamed].filter(([, b]) => b).map(([id]) => id));
     const nameOf = new Map(wanted.map((e) => [e.sha, e.name]));
     // a key container's first bytes keep the blob for a whole read, where the scanner judges it (a scanner copy from before the container rule has no keyContainerAt)
-    const prefixBinary = (b) => scan.looksBinary(b) && !scan.wideKinds(b).length && !(typeof scan.keyContainerAt === 'function' && scan.keyContainerAt(b));
+    const prefixBinary = (b, size) => scan.looksBinary(b) && !scan.wideKinds(b).length && !(typeof scan.keyContainerAt === 'function' && scan.keyContainerAt(b, size)); // size: git's own, so a file that only opens like a container and cannot be one is not held
     try {
       const first = await readBlobs(wanted.map((e) => e.sha), probe, prefixBinary, nameOf, newProbe);
       // A blob whose NUL totals read as wide text is read again, one at a time, and judged on its whole bytes. It is text by the gate's own rule, so the held-bytes
@@ -450,7 +464,7 @@ async function main() {
   // quoted form is not unquoted, and a Windows command line cannot carry the byte), so the commands use the blob id and a wildcard, each checked on a real repository.
   // No wildcard. A wildcard of such a path also matched a valid name of the same byte shape, and the earlier forced removal dropped that
   // name's staged change; the gate's own --rename-odd (renameOdd, below) removes exactly the entry it named, by its bytes and its blob, in one index update.
-  if (oddPaths.length) fails.push(`${oddPaths.length} staged path(s) are not valid UTF-8, so the gate cannot give their hits a fingerprint of their own and did NOT scan them. This refusal is about the path, not about a key in it. Rename each in the index with the command printed for it (git mv cannot name such a path, and a wildcard can also match a valid name): it removes exactly that entry, found by its bytes and its blob, and stages the same blob under the new name; the working tree is not touched: ${oddPaths.slice(0, 3).map((o) => `${o.shown}: node scripts/secret-gate.mjs --rename-odd=${o.hex}:${o.sha} --to="<new name>"`).join(' | ')}${oddPaths.length > 3 ? ' ...' : ''}`);
+  if (oddPaths.length) fails.push(`${oddPaths.length} staged path(s) are not valid UTF-8, so the gate cannot give their hits a fingerprint of their own and did NOT scan them. This refusal is about the path, not about a key in it. Rename each in the index with the command printed for it (git mv cannot name such a path, and a wildcard can also match a valid name): it removes exactly that entry, found by its bytes and its blob, and stages the same blob under the new name; the working tree is not touched: ${oddPaths.slice(0, 3).map((o) => `${o.shown}: ${SELF} --rename-odd=${o.hex}:${o.sha} --to="<new name>"`).join(' | ')}${oddPaths.length > 3 ? ' ...' : ''}`);
 
   let remotes = new Map(), moved = [], unlisted = false;
   try {
@@ -560,8 +574,8 @@ function readIndexEntries() {
   }
   return out;
 }
-// The command that removes one staged entry, named by its exact bytes and blob, ASCII only so it pastes in any shell.
-const dropTwinCmd = (drop, keep, sha) => `node scripts/secret-gate.mjs --drop-twin=${drop.toString('hex')}:${keep.toString('hex')}:${sha}`; // names both entries
+// The command that removes one staged entry, named by its exact bytes as hex and its blob, so it pastes in any shell.
+const dropTwinCmd = (drop, keep, sha) => `${SELF} --drop-twin=${drop.toString('hex')}:${keep.toString('hex')}:${sha}`; // names both entries
 // What a rename stopped after its add leaves: both names staged on one blob, nothing lost, and the two commands that settle it.
 const bothStaged = (raw, toBytes, sha) => [
   `the index now holds ${esc(toBytes.toString('utf8'))} staged beside ${showBytes(raw)}, both on blob ${sha.slice(0, 12)}, so nothing is lost. Run one of these:`,

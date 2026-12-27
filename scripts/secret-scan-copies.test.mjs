@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import vm from 'node:vm';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { sandboxEnv } from './lib/sandbox-env.mjs';
@@ -23,6 +24,8 @@ test.after(() => {
   }
   if (errors.length) throw new AggregateError(errors, `could not remove ${errors.length} scratch folder(s)`);
 });
+import { scanBytes } from './lib/secret-scan.mjs';
+import { FORMS, KEYS, QUIET } from './secret-scan-forms.mjs';
 import { SKELETON_FILES } from './lib/skeleton-check-lib.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -226,7 +229,7 @@ test('a commit holds what its gate scanned: a file staged while the tests run is
   MADE.push(box);
   const git = (...a) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd: path.join(box, 'w'), encoding: 'utf8', timeout: 120000, env: { ...sandboxEnv(box), CI: '', GITHUB_ACTIONS: '', HOME: box, USERPROFILE: box, TEMP: box, TMP: box, TMPDIR: box } }); return { code: r.status, out: r.stdout + r.stderr }; };
   const write = (f, text, o) => { fs.mkdirSync(path.dirname(path.join(box, 'w', f)), { recursive: true }); fs.writeFileSync(path.join(box, 'w', f), text, o); };
-  for (const f of ['scripts/secret-gate.mjs', 'scripts/lib/secret-scan.mjs', 'scripts/lib/owed-tests.mjs']) write(f, read(`templates/published-code/${f}`));
+  for (const f of ['scripts/secret-gate.mjs', 'scripts/lib/secret-scan.mjs', 'scripts/lib/owed-tests.mjs', 'scripts/lib/temp-link.mjs']) write(f, read(`templates/published-code/${f}`));
   write('scripts/verify.mjs', '');
   write('scripts/test.mjs', "import { execFileSync } from 'node:child_process';\nimport fs from 'node:fs';\nif (fs.existsSync('late.txt')) execFileSync('git', ['add', 'late.txt'], { timeout: 60000 });\n");
   for (const h of ['pre-commit', 'pre-push']) write(`.githooks/${h}`, read(`templates/published-code/.githooks/${h}`), { mode: 0o755 });
@@ -270,7 +273,7 @@ test('a push hook judges what is pushed: a tree that passed is not judged again,
   write('scripts/secret-gate.mjs', "import fs from 'node:fs';\nif (process.argv.includes('--pre-push')) console.log('scanned ' + fs.readFileSync(0, 'utf8').trim().split('\\n').length + ' ref(s)');\n");
   write('scripts/verify.mjs', "import fs from 'node:fs';\nfs.appendFileSync(process.env.BOX + '/ran', 'x');\n");
   write('scripts/test.mjs', '');
-  write('scripts/lib/owed-tests.mjs', read('templates/published-code/scripts/lib/owed-tests.mjs'));
+  for (const f of ['owed-tests', 'temp-link']) write(`scripts/lib/${f}.mjs`, read(`templates/published-code/scripts/lib/${f}.mjs`));
   for (const h of ['pre-commit', 'pre-push']) write(`.githooks/${h}`, read(`templates/published-code/.githooks/${h}`), { mode: 0o755 });
   git('init', '-q', '-b', 'main', '.'); git('init', '-q', '--bare', '../to.git'); git('config', 'core.hooksPath', '.githooks'); git('config', 'core.autocrlf', 'false'); git('remote', 'add', 'to', '../to.git');
   const push = (dir, ...refs) => at(dir, 'push', 'to', ...refs);
@@ -301,4 +304,23 @@ test('a push hook judges what is pushed: a tree that passed is not judged again,
   assert.deepEqual([later.code, ran(), landed('later')], [0, 0, true], later.out);
   const gone = push('w', ':v1');
   assert.deepEqual([gone.code, ran(), landed('v1')], [0, 0, false], gone.out);
+});
+
+test('the scanner tells every key of the list in every form of the list, two keys by two names, but for the pairs the list calls quiet', () => {
+  const ask = (key, form) => scanBytes(Buffer.from(FORMS[form](KEYS[key]())), 'k.txt').map((h) => h.fp).sort().join();
+  const quiet = [], alike = [];
+  for (const key of Object.keys(KEYS)) for (const form of Object.keys(FORMS)) {
+    const [a, b] = [ask(key, form), ask(key, form)];
+    if (!a || !b) quiet.push(key + ' | ' + form); else if (a === b) alike.push(key + ' | ' + form);
+  }
+  assert.deepEqual(alike, []);
+  assert.deepEqual(quiet, QUIET.map(([key, form]) => key + ' | ' + form));
+  assert.deepEqual([Object.keys(KEYS).length, Object.keys(FORMS).length], [21, 35], 'a key or a form that leaves the list, or joins it, changes this line in the same commit');
+});
+// the limit is a guard against a hang and no measure: node:vm ends a scan that is still running, and this test fails by its name
+test('a line of one million equal signs is read: backslashes, as text and before a quote, and blanks, # and * under a marker', () => {
+  const run = String.fromCharCode(92).repeat(2 ** 20), marker = '-----BEGIN ' + 'PRIVATE KEY-----\n';
+  const hits = (text) => vm.runInNewContext('go()', { go: () => scanBytes(Buffer.from(text), 'k.txt').length }, { timeout: 60000 });
+  for (const text of [run, run + '"', run + '"d' + run + '"']) assert.equal(hits(text), 0);
+  for (const c of [' ', '#', '*', '-', '+']) assert.equal(hits(marker + c.repeat(2 ** 20) + '!'), 1, 'the marker itself, over a line of ' + c);
 });
