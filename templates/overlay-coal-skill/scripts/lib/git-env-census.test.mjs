@@ -122,6 +122,13 @@ test('the census does linear work on the five shapes that made it quadratic: rep
   }
 });
 
+test('a helper whose every return calls the next one is judged once, not once for each way through', () => {
+  const chain = (n) => Array.from({ length: 5 }, (_, h) => { const next = h < 4 ? `h${h + 1}()` : '{}'; return `function h${h}(x) { ${`if (x) return ${next}; `.repeat(n)}return ${next}; }\n`; }).join('') + 'spawn' + "Sync('git', ['status'], { env: h0() });\n";
+  const at = (n) => { const t = performance.now(); assert.deepEqual(scan(chain(n)).findings, []); return performance.now() - t; };
+  assert.ok(at(200) < 20000, '1,000 returns in five helpers: a walk of every way through would take 320 billion steps');
+  assert.equal(scan(chain(3).replace("return {}; }", 'return process.env; }')).findings.length, 1, 'one bad return at the end of the chain is still a finding');
+});
+
 // Counts the bytes fs.readSync hands back while `body` runs: a fixture ONE byte over the budget is read to its last byte by a reader that stops at the budget plus one and by one that
 // reads on to the end, so a bound test needs a file well past the budget and a count of what was actually read.
 function countRead(body) {

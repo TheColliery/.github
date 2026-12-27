@@ -41,7 +41,7 @@
 //      the rest of that line was lost, and so was every line the string or template then ran onto (a template, or a string
 //      continued by a backslash at the end of a line, crosses lines), so a whole spawn could hide (N17, N24, N25, N28-N30). So
 //      every such slash that has a closing slash on its line is read BOTH ways: as lexed, and again as the start of a regex, and
-//      every spawn after it, to the end of the file, is judged under either reading (a spawn found by either is counted, a
+//      every spawn of the file is judged under either reading, one before the slash too, since the reading can show a write to its env (a spawn found by either is counted, a
 //      finding from either is a finding). A second ambiguous slash that shows only once the first is forced is forced in turn
 //      (N26), and a file with more than MAX_READINGS (16) readings is refused as a whole (N27). The other way is read too: a '/' the
 //      lexer read as a REGEX after `of`, `yield` or `await` (plain names in some files) or after the '}' of a function or class written as an
@@ -50,7 +50,7 @@
 //      block it recognised as a statement that is really followed by division, or read a slash with no closing slash on
 //      its line (a regex holds no newline, so such a slash is division). A // comment ends at CR, U+2028 and U+2029 as well as LF, and a file
 //      that ends inside a template, a template hole or a block comment is a finding, not a silent pass. The cost is a false finding on genuine division that
-//      is followed, later on its line, by a quote, a backtick or another slash, in a file that names a git spawn after it: a
+//      is followed, later on its line, by a quote, a backtick or another slash, in a file that names a git spawn: a
 //      visible refusal, never a silent pass (re-derive how many a tree holds: import scanGitSpawns and collectScriptsMjs from this file
 //      in a node -e over a clone, no pin; a measurement found none of this class in nine trees, the org repository and eight rooms);
 //   2. identifier lookups are FILE-WIDE, not scope-aware: every declaration and use of a name counts, so two
@@ -148,8 +148,9 @@ function closesExpressionBody(toks, prev) {
     else if (a && a.k === 'id' && toks[o - 2] && toks[o - 2].v === '*' && toks[o - 3] && toks[o - 3].v === 'function') kw = o - 3;
   }
   if (kw < 0) {
-    for (let j = toks.length - 1; j >= 0 && j > toks.length - 40; j--) {
+    for (let j = toks.length - 1; j >= 0; j--) { // back to the statement's start, over each closed argument list in one step
       const x = toks[j];
+      if (x.k === 'p' && x.v === ')' && x.open > 0) { j = x.open; continue; }
       if (x.k === 'p' && (x.v === ';' || x.v === '{' || x.v === '}')) break;
       if (x.k === 'id' && x.v === 'class') { kw = j; break; }
     }
@@ -382,8 +383,9 @@ function collectImports(toks, m) {
       let j = n + 1;
       let inBrace = false;
       const pending = [];
-      for (; j < toks.length && j < n + 400 && !isP(toks[j], ';'); j++) {
+      for (; j < toks.length; j++) {
         const x = toks[j];
+        if (x.k === 'id' ? !inBrace && x.v === 'import' : x.k !== 'str' && !isP(x, ',') && !isP(x, '{') && !isP(x, '}') && !isP(x, '*')) break; // no part of an import
         if (isId(x, 'from') && toks[j + 1] && toks[j + 1].k === 'str') break;
         if (isP(x, '{')) inBrace = true;
         else if (isP(x, '}')) inBrace = false;
@@ -928,6 +930,7 @@ function helperReturns(ctx, name) {
   return out;
 }
 
+const lend = (st, from) => { for (const k of ['ambient', 'nosys', 'trusted']) st[k] = st[k] || from[k]; };
 function judgeCall(ctx, a, b, st) {
   const name = ctx.toks[a].v;
   const defined = (ctx.decls.get(name) || []).length + (ctx.funcs.get(name) || []).length > 0;
@@ -947,6 +950,10 @@ function judgeCall(ctx, a, b, st) {
   if (ctx.memo.has(name)) return `${name} calls itself`;
   const rets = helperReturns(ctx, name);
   if (typeof rets === 'string') return rets;
+  // A helper accepted once in this judgement is accepted again: it reached no name that was open then, and one it can reach would have come back to it. Without this the walk multiplies with every return.
+  const key = `${st.depth} ${name}`;
+  const known = st.seen.get(key);
+  if (known) { lend(st, known); return null; }
   ctx.memo.add(name);
   try {
     // each return is judged on its own: with the flags shared, one return's GIT_CONFIG_NOSYSTEM covered every other return of the helper.
@@ -960,8 +967,9 @@ function judgeCall(ctx, a, b, st) {
       if (rets.length > 1 && sub.ambient && !sub.nosys && !sub.trusted) return `${name}() has a return that reads process.env but sets no GIT_CONFIG_NOSYSTEM: '1' (the helper has ${rets.length} returns, and each is judged alone)`;
       ambient = ambient || sub.ambient; nosys = nosys || sub.nosys; trusted = trusted || sub.trusted; covered = covered && (sub.nosys || sub.trusted);
     }
-    st.ambient = st.ambient || ambient;
-    if (covered) { st.nosys = st.nosys || nosys; st.trusted = st.trusted || trusted; }
+    const got = { ambient, nosys: covered && nosys, trusted: covered && trusted };
+    st.seen.set(key, got);
+    lend(st, got);
   } finally { ctx.memo.delete(name); }
   return null;
 }
@@ -991,7 +999,7 @@ function judgeExpr0(ctx, a, b, st) {
 
 // The whole judgement of one env value starting at token a, ending before b.
 function judgeEnv(ctx, a, b, sites, at) {
-  const st = { depth: 0, ambient: false, nosys: false, trusted: false, sites, at };
+  const st = { depth: 0, ambient: false, nosys: false, trusted: false, sites, at, seen: new Map() };
   const r = judgeExpr(ctx, a, b, st);
   if (r) return r;
   if (ctx.envTainted) {
@@ -1113,13 +1121,13 @@ function scanOne(rel, ctx, accept) {
 // The census of one file reads it more than once where a slash is ambiguous (ceiling item 1): once as lexed, and again for each '/' the
 // lexer took for division after a ')' or '}' that is not a block head, with that slash read as the start of a regex. The two readings
 // can part ways past the slash's own line, because the division reading may open a template or a backslash-continued string that
-// runs onto later lines and swallows a spawn there (X1-X3), so every spawn after the slash, to the end of the file, is judged again;
+// runs onto later lines and swallows a spawn there (X1-X3), or a write to the env of a spawn that stands before it (L-late), so every spawn of the file is judged again;
 // a spawn found by either reading is counted, and a finding from either reading is a finding. A second ambiguous slash that only
 // appears once the first is read as a regex is forced in turn, and a file whose readings pass MAX_READINGS is itself a finding. The
 // cost is a false finding on genuine division followed by a quote or a backtick, in a file that names a git spawn after it, never
 // a silent pass.
 const MAX_READINGS = 16;
-const hasSpawner = (text, from) => { const tail = text.slice(from); return [...SPAWNERS].some((s) => tail.includes(s)); };
+const hasSpawner = (text) => [...SPAWNERS].some((s) => text.includes(s));
 
 export function scanGitSpawns(files, exempt = CENSUS_EXEMPT) {
   const findings = [];
@@ -1134,15 +1142,16 @@ export function scanGitSpawns(files, exempt = CENSUS_EXEMPT) {
     // a file that ends inside a template, a template hole or a block comment is not read whole (unless an ambiguous slash before it explains the misreading: the readings below cover that)
     if (ctx.bad && !ctx.amb.some((a) => a.i < ctx.bad.i)) findings.push(`${rel}:${ctx.bad.ln} the file ends inside an unterminated ${ctx.bad.kind}, so the census cannot read it whole`);
     const state = new Map(base.calls);
-    const queue = ctx.amb.filter((a) => hasSpawner(text, a.i)).map((a) => ({ force: [[a.i, a.dir]], ln: a.ln }));
+    const spawner = hasSpawner(text);
+    const queue = (spawner ? ctx.amb : []).map((a) => ({ force: [[a.i, a.dir]], ln: a.ln }));
     for (let r = 0; r < queue.length; r++) {
       const { force, ln } = queue[r];
       if (r >= MAX_READINGS) { findings.push(`${rel}:${ln} more than ${MAX_READINGS} ways to read the slashes that precede a spawn (a '/' after a ')' or '}' may be division or a regex) -- the census stops reading and refuses the file`); break; }
       const alt = buildCtx(text, new Map(force), rel);
-      const res = scanOne(rel, alt, (t) => t.i > force[0][0]);
+      const res = scanOne(rel, alt, () => true);
       for (const f of res.findings) if (!findings.includes(f)) findings.push(f);
       for (const [i, ok] of res.calls) state.set(i, (state.has(i) ? state.get(i) : true) && ok);
-      for (const a of alt.amb) if (a.i > force[force.length - 1][0] && hasSpawner(text, a.i)) queue.push({ force: [...force, [a.i, a.dir]], ln });
+      for (const a of alt.amb) if (a.i > force[force.length - 1][0]) queue.push({ force: [...force, [a.i, a.dir]], ln });
     }
     calls += state.size;
     for (const ok of state.values()) if (ok) safe++;

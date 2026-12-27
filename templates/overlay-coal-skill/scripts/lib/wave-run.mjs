@@ -53,6 +53,7 @@ export const STATUS = Object.freeze({ PASS: 'PASS', FAIL: 'FAIL', VACUOUS: 'VACU
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const EXIT_USAGE = 64;
 const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'];
+const END_WAIT_MS = 30000; // after the whole-run deadline: how long the ends of the killed files are waited for
 const STOP_WAIT_MS = 5000; // GitHub's runner gives a cancelled step 7.5 s before its next signal
 
 class UsageError extends Error {}
@@ -67,8 +68,12 @@ export function parseTap(text) {
   const found = {};
   let plan = null;
   for (const line of String(text).split(/\r?\n/)) {
-    let m = /^(not )?ok \d+(?: - (.*?))?(?:\s+# (SKIP|TODO)\b.*)?$/.exec(line);
-    if (m) { results.push({ ok: !m[1], name: unescapeTap(m[2] ?? '').trim(), directive: m[3] ?? null }); continue; }
+    let m = /^(not )?ok \d+(?= - |$|\s+# (?:SKIP|TODO)\b)(?: - )?/.exec(line);
+    if (m) { // the directive is looked for in one pass over the rest: one pattern for the whole line takes the square of a long run of spaces
+      const rest = line.slice(m[0].length), d = /\s# (SKIP|TODO)\b/.exec(rest);
+      results.push({ ok: !m[1], name: unescapeTap(d ? rest.slice(0, d.index) : rest).trim(), directive: d ? d[1] : null });
+      continue;
+    }
     m = /^1\.\.(\d+)$/.exec(line);
     if (m) { plan = Number(m[1]); continue; }
     m = /^# (tests|suites|pass|fail|cancelled|skipped|todo) (\d+)$/.exec(line);
@@ -164,11 +169,11 @@ export function nodeOptionsWithHeap(caller, heapMb) {
 // Exit 0 BREATHE, 1 WAIT, 2 or anything unreadable UNMEASURED (never blocks, counted), 64 the core refused its arguments (thrown as a usage error).
 // env: the reader child's environment (a test hands it the sandbox's); with none the child inherits the runner's, as it always did
 export function defaultRead({ readerPath = path.join(HERE, 'machine-reading.mjs'), timeoutMs, cpuMax, memMin, env } = {}) {
-  return ({ running }) => new Promise((resolve, reject) => {
+  return ({ running }, { signal } = {}) => new Promise((resolve, reject) => {
     const args = [readerPath, '--json', '--running', String(running)];
     if (cpuMax !== undefined) args.push('--cpu-max', String(cpuMax));
     if (memMin !== undefined) args.push('--mem-min', String(memMin));
-    execFile(process.execPath, args, { timeout: timeoutMs, encoding: 'utf8', windowsHide: true, ...(env ? { env } : {}) }, (err, stdout) => {
+    execFile(process.execPath, args, { timeout: timeoutMs, signal, encoding: 'utf8', windowsHide: true, ...(env ? { env } : {}) }, (err, stdout) => {
       const code = err ? (typeof err.code === 'number' ? err.code : null) : 0;
       if (code === EXIT_USAGE) { reject(new UsageError(`machine-reading refused its arguments (usage error ${EXIT_USAGE}): ${args.slice(1).join(' ')}`)); return; }
       let raw = null;
@@ -208,6 +213,7 @@ export async function runWaves(opts) {
   const syncEnv = withStdoutSync(env);
   const childEnv = { ...syncEnv, NODE_OPTIONS: nodeOptionsWithHeap(syncEnv.NODE_OPTIONS, heapMb) };
   delete childEnv.NODE_TEST_CONTEXT;
+  delete childEnv[OUTER_NAME];
   // The run's own temp folder, inside the one `env` names. Windows reads these names in any case, and of two spellings a child gets only one, so every spelling goes first.
   const tempName = (name) => Object.keys(childEnv).find((k) => (process.platform === 'win32' ? k.toUpperCase() : k) === name && childEnv[k]);
   const given = (process.platform === 'win32' ? ['TEMP', 'TMP'] : ['TMPDIR', 'TMP', 'TEMP']).map(tempName).find(Boolean);
@@ -246,11 +252,13 @@ export async function runWaves(opts) {
   let stopped = null; // the signal that ended it
   let release;
   const over = new Promise((resolve) => { release = resolve; });
+  const reader = new AbortController(); // a reading still open when the run ends is ended with it
   const endRun = (killed, unstarted) => {
     if (ended) return;
     ended = [killed, unstarted];
     for (const entry of running.values()) { entry.killed = killed; killTree(entry.child); }
     release(false);
+    reader.abort();
     bump();
   };
   const onStop = (signal) => { stopped ??= signal; endRun(`stopped by ${signal}`, `the run was stopped by ${signal}`); };
@@ -299,7 +307,7 @@ export async function runWaves(opts) {
   const admission = async () => {
     const t0 = performance.now();
     try {
-      const r = await read({ running: running.size });
+      const r = await read({ running: running.size }, { signal: reader.signal });
       if (r.verdict === 'UNMEASURED') { readings.unmeasured++; return true; }
       return r.verdict === 'BREATHE';
     } finally { readings.n++; readings.ms.push(Math.round(performance.now() - t0)); }
@@ -321,11 +329,16 @@ export async function runWaves(opts) {
       if (tick !== seen) continue; // a file exited while this pass was deciding
       await new Promise((resolve) => { waiter = resolve; });
     }
-    // after a kill the closes arrive at once; wait for them for as long as one file may take, never longer, and after a stop no longer than its own wait
-    await Promise.race([Promise.all(closes), new Promise((resolve) => setTimeout(resolve, stopped ? Math.min(STOP_WAIT_MS, fileTimeoutMs) : fileTimeoutMs).unref())]);
+    // after a kill the closes arrive at once: wait for them, each kind of end by its own clock and never longer than one file may take
+    await Promise.race([Promise.all(closes), new Promise((resolve) => setTimeout(resolve, Math.min(stopped ? STOP_WAIT_MS : END_WAIT_MS, fileTimeoutMs)).unref())]);
   } finally {
     clearTimeout(timer);
-    for (const entry of running.values()) killTree(entry.child);
+    for (const { child } of running.values()) { // a child the kill did not reach is reported below; its pipes and its handle no longer hold this process open
+      killTree(child);
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.unref();
+    }
     try { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { process.stderr.write(`wave-run: its temp folder ${temp} could not be removed (${e.code ?? e.message})\n`); }
     for (const s of STOP_SIGNALS) process.off(s, onStop); // last: until here a second Ctrl-C would leave the folder
   }
@@ -334,6 +347,43 @@ export async function runWaves(opts) {
   const ordered = files.map((f) => results.get(f));
   const summary = summarize(ordered, files.length);
   return { results: ordered, summary, exitCode: stopped ? 128 + os.constants.signals[stopped] : summary.red ? 1 : 0, stopped, readings };
+}
+
+// ---- the outer clock --------------------------------------------------------------------------------------------------------------------
+// Every clock above runs in the runner's own process, so a loop there that never yields (a room's entry point, a hook of its own, a reader of a long line) stops them all. The entry point
+// therefore starts ITSELF once more as a child, does nothing but wait, and at its own deadline ends that child with everything under it: the run is RED.
+//   const outer = underOuterClock(import.meta.url, deadlineMs + OUTER_MARGIN_MS);
+//   if (outer) process.exitCode = await outer; else { ...the run... }
+// A room's scripts/test.mjs opens with these two lines, before it reads anything else; the command line below does the same. It answers null in the child, which goes on and does the work.
+// NOT ENDED: what NOT ENDED says at the top, and an entry point that is itself killed from outside takes nothing with it.
+export const OUTER_MARGIN_MS = 60000; // over the whole-run deadline: the kill of every file, the wait for their ends and the summary
+const OUTER_NAME = 'WAVE_RUN_OUTER';
+export function underOuterClock(entry, ms, { args = process.argv.slice(2), env = process.env } = {}) {
+  if (env[OUTER_NAME] === String(process.ppid)) return null; // the name holds the parent's own id, so a copy that a grandchild inherits says nothing
+  if (!posInt(ms)) throw new UsageError('the outer clock must be a positive whole number of milliseconds');
+  return new Promise((resolve) => {
+    let late = false;
+    const child = spawn(process.execPath, [...process.execArgv, fileURLToPath(entry), ...args], { stdio: 'inherit', windowsHide: true, env: { ...env, [OUTER_NAME]: String(process.pid) } });
+    const forward = (signal) => { if (process.platform !== 'win32') child.kill(signal); }; // a Windows console tells every process in it by itself
+    const end = (code) => { clearTimeout(clock); for (const s of STOP_SIGNALS) process.off(s, forward); resolve(late ? 1 : code); };
+    const clock = setTimeout(() => {
+      late = true;
+      process.stderr.write(`wave-run: the outer clock (${ms} ms) ended the run: the runner did not end by itself -- RED\n`);
+      killUnder(child);
+      setTimeout(() => { child.unref(); end(1); }, STOP_WAIT_MS).unref();
+    }, Math.min(ms, MAX_TIMER_MS));
+    for (const s of STOP_SIGNALS) process.on(s, forward);
+    child.on('error', (e) => { process.stderr.write(`wave-run: the runner could not start (${e.code ?? e.message})\n`); end(2); });
+    child.on('exit', (code, signal) => end(code ?? 128 + (os.constants.signals[signal] ?? 0)));
+  });
+}
+// The child and every process under it. On POSIX each test file leads a group of its own, so the tree is read from ps, and each of its processes is ended with the group it leads.
+function killUnder(child) {
+  if (process.platform === 'win32') { killTree(child); return; }
+  const rows = String(spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', timeout: 10000 }).stdout ?? '').split('\n').map((l) => l.trim().split(/\s+/).map(Number));
+  const tree = [child.pid];
+  for (let i = 0; i < tree.length; i++) for (const [pid, parent] of rows) if (parent === tree[i] && pid > 1 && !tree.includes(pid)) tree.push(pid);
+  for (const pid of tree) for (const target of pid === child.pid ? [pid] : [-pid, pid]) { try { process.kill(target, 'SIGKILL'); } catch { /* it leads no group, or it has ended */ } }
 }
 
 // ---- the command line ------------------------------------------------------------------------------------------------------------------
@@ -377,6 +427,8 @@ async function main() {
     return;
   }
   if (args.help) { process.stdout.write(USAGE); return; }
+  const outer = posInt(args.deadlineMs) ? underOuterClock(import.meta.url, args.deadlineMs + OUTER_MARGIN_MS) : null;
+  if (outer) { process.exitCode = await outer; return; }
   let run;
   try { run = await runWaves({ ...args, cwd: process.cwd(), env: process.env }); } catch (e) {
     process.stderr.write(`wave-run: ${e.message}\n${e instanceof UsageError ? USAGE : ''}`);

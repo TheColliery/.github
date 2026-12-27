@@ -510,13 +510,14 @@ jobs:
           [[ "${state}" == "false" ]] || { echo "::error::${RELEASE_TAG} is still a draft after the publish step" >&2; exit 1; }
 
       # Keeps
-      # the ZIP assets of the newest stable Release plus ONE previous, prunes the ZIPs (never
+      # the ZIP assets of the newest stable Release plus ONE previous (in a repository of several
+      # packages, two for each package), prunes the ZIPs (never
       # the Release record, never the tag) off everything older. OFF by default -- a room's
       # head opts in per repo via the `PRUNE_OLD_RELEASE_ZIPS` Actions variable (Settings ->
       # Secrets and variables -> Actions -> Variables); nothing here prunes anything until
       # that variable reads exactly "true", checked twice (the `if:` below, and again inside
       # the script itself -- never trust one gate alone for a destructive action).
-      - name: Prune older stable release ZIP assets (kept latest + 1 previous; flag-gated, default OFF)
+      - name: Prune older stable release ZIP assets (kept latest + 1 previous of each package; flag-gated, default OFF)
         if: steps.gate.outputs.post == 'true' && vars.PRUNE_OLD_RELEASE_ZIPS == 'true'
         working-directory: tag-src
         env:
