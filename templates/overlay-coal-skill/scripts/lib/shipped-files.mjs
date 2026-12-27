@@ -73,7 +73,7 @@ function needsOf(root, file, text, skills) {
   const here = P.dirname(file), rel = root ? file.slice(root.length + 1) : file, from = (place, bases, names, how = 'path') => names.map((name) => ({ place, bases, name, how }));
   if (/hooks\.json$/.test(file)) {
     const bare = text.replace(/^\s*\/\/.*$/gm, ''), code = (json(file, bare), bare)
-      .replace(/(?<!\w)CLAUDE_PLUGIN_ROOT[}%]?(?:\\*["'])?[\\/]+([\w.-]+(?:[\\/]+[\w.-]+)*)/g, (_, p) => ' ./' + p.replace(/\\+/g, '/')) // the root, however the shell line writes it
+      .replace(/(?:\$\{?(?:env:)?|%)CLAUDE_PLUGIN_ROOT[}%]?(?:\\*["'])?[\\/]+([\w.-]+(?:[\\/]+[\w.-]+)*)/g, (_, p) => ' ./' + p.replace(/\\+/g, '/')) // the root, however the shell line writes it
       .replace(/\$\{[^}]*\}[\\/]+|__\w+__[\\/]+/g, './');
     return from('hooks', [root], each(code, /(?:^|["'\s])((?:\.\/)?(?:[\w.-]+\/)+[\w.-]+\.(?:js|mjs|cjs|sh|ps1|cmd|py))(?=["'\s\\]|$)/gm));
   }

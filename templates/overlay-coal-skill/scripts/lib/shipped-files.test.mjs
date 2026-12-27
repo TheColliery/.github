@@ -147,6 +147,7 @@ test('the plugin root in a hook command, as a shell line writes it: with or with
     }
   }
   for (const command of ['node $CLAUDE_PLUGIN_ROOTS/hooks/gone.js', 'node $MY_CLAUDE_PLUGIN_ROOT/hooks/gone.js', 'node $HOME/hooks/gone.js', 'echo $CLAUDE_PLUGIN_ROOT']) assert.deepEqual(told(command), [], command);
+  assert.deepEqual(told('node ./scripts/CLAUDE_PLUGIN_ROOT/gone.js'), ['plugin/scripts/CLAUDE_PLUGIN_ROOT/gone.js'], 'a folder of that name is no variable');
 });
 
 test('a marketplace that serves the repository itself beside a folder is read at both, and a page of the repository that went is told', () => {
