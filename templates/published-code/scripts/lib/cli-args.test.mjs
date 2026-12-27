@@ -55,6 +55,24 @@ test('a word too many is refused by its name, with the flag it was meant for whe
   refused(['docs', '--', '--all'], '"--all" is one word too many: did you mean --all?');
 });
 
+test('an empty word is refused, never taken for the folder the person stands in: a variable that was not set hands one over', () => {
+  for (const argv of [[''], ['  '], ['--all', ''], ['--', ''], ['', 'docs']]) refused(argv, 'one word is empty: is it a variable that was not set?');
+  refused(['--out', '  '], '--out needs a value'); refused(['--out= '], '--out needs a value');
+});
+
+test('a long dash, as a web page writes it, is refused where a word is allowed too, and is a word behind --', () => {
+  for (const dash of ['\u{2014}', '\u{2013}', '\u{2212}']) refused([dash + 'all', 'docs'], `"${dash}all" begins with a long dash: a flag begins with -`);
+  assert.deepEqual(read(['--', '\u{2014}all']).words, ['\u{2014}all']);
+});
+
+test('a kind the script misspelt is an error of the script, and never a flag that swallows the next word', () => {
+  for (const kind of ['flags', 'Value', true, undefined]) assert.throws(() => read(['docs'], { usage: USAGE, flags: { '--all': kind }, words: 1 }), { name: 'TypeError', message: /^readArgs: --all is declared as / });
+});
+
+test('--help, -h and --version take no value, and say that and not that they are unknown', () => {
+  refused(['--help=1'], '--help takes no value'); refused(['-h=1'], '-h takes no value'); refused(['--version=1'], '--version takes no value', { ...SPEC, version: 'report 1.2.3' });
+});
+
 test('a value that is missing, not wanted or given twice is refused by the name of its flag', () => {
   refused(['--out'], '--out needs a value'); refused(['--out='], '--out needs a value'); refused(['--out', ''], '--out needs a value'); refused(['--out=', '--all'], '--out needs a value');
   refused(['--out', '--all'], '--out needs a value (one that begins with a dash is written --out=<value>)');

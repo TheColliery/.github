@@ -465,6 +465,7 @@ function cloneMap(pairs) {
 async function main() {
   const args = readArgs(process.argv.slice(2), { usage: USAGE, flags: { '--settings': 'flag', '--details': 'flag', '--clone': 'values' } });
   if (args.end !== null) { process.exitCode = args.end; return; }
+  if (args.flags['--details'] && (args.flags['--settings'] || args.flags['--clone'].length)) { console.error(`--details stands alone, without --settings and --clone\n${USAGE.split('\n')[0]}`); process.exitCode = 2; return; }
   const clones = cloneMap(args.flags['--clone']);
   if (!clones) { process.exitCode = 2; return; }
   if (args.flags['--details']) {
@@ -615,7 +616,8 @@ async function main() {
     const templateRepoDir = clones.get(kind);
     if (!templateRepoDir) continue;
     if (!fs.existsSync(path.join(templateRepoDir, '.git'))) {
-      console.log(`## template-${kind}: --clone path ${templateRepoDir} has no .git — skipped\n`);
+      console.log(`## template-${kind}: FAIL, --clone path ${templateRepoDir} has no .git: nothing was compared\n`);
+      counted.compare++;
       continue;
     }
     console.log(`## template-${kind} (GitHub template repo, local clone at ${templateRepoDir}) vs templates/${kind}/`);

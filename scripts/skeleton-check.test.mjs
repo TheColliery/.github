@@ -1795,6 +1795,18 @@ test('skeleton-check.mjs: a flag it does not know, a stray word and a --clone it
     }
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+test('skeleton-check.mjs: --details beside another flag is refused, and a --clone that is no clone is counted: before this the first dropped the flag and the second compared nothing, each with exit 0', () => {
+  const root = scratchUmbrellaWithRoom();
+  try {
+    for (const argv of [['--settings', '--details'], ['--details', '--clone', 'article=x']]) {
+      const r = slip(root, ...argv);
+      assert.equal(r.status, 2, argv.join(' ') + r.stderr); assert.equal(r.stdout, ''); assert.match(r.stderr, /^--details stands alone, without --settings and --clone\nusage: /);
+    }
+    assert.equal(slip(root).status, 0, 'the control: nothing else in this room is counted');
+    const r = slip(root, '--clone', 'article=' + path.join(root, 'no-such-clone'));
+    assert.equal(r.status, 1, r.stdout); assert.match(r.stdout, /template-article: FAIL, --clone path .*no-such-clone has no \.git: nothing was compared/); assert.match(r.stderr, /1 counted -- 1 read or compare error/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
 test('skeleton-check.mjs --help prints its usage on stdout, ends 0 and walks nothing', () => {
   const root = scratchUmbrellaWithRoom();
   try {

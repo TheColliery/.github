@@ -13,8 +13,9 @@
 //
 // What the user sees:
 //   -h or --help, anywhere before a `--`: the usage on stdout, nothing else is done, exit 0.
-//   a flag nobody declared, a word too many, a flag with no value, one that takes none, one given twice: one line on stderr that names it (and the
-//   nearest flag there is), then the first line of the usage. Nothing is done, exit 2.
+//   a flag nobody declared, a word too many or an empty one, a flag with no value, one that takes none, one given twice, one behind a long dash: one line on
+//   stderr that names it (and the nearest flag there is), then the first line of the usage. Nothing is done, exit 2.
+// A script that takes words gets `help` and `/?` as words.
 // A value stands behind a space or a `=`. One that begins with a dash needs the `=`, so a forgotten value never swallows the next flag. A lone `-` is a word;
 // behind a `--` everything is.
 //
@@ -49,6 +50,7 @@ const quoted = (s) => `"${(s.length > 80 ? s.slice(0, 77) + '...' : s).replace(/
 
 /** Reads argv (without node and the script). Answers { end: null, flags, words }, or { end: 0 | 2 } after it has printed. */
 export function readArgs(argv, { usage, flags = {}, words: most = 0, version = null }, { out = console.log, err = console.error } = {}) {
+  for (const [k, kind] of Object.entries(flags)) if (!['flag', 'value', 'values'].includes(kind)) throw new TypeError(`readArgs: ${k} is declared as ${kind}, which is no kind of flag`);
   const known = [...Object.keys(flags), '--help', ...(version ? ['--version'] : [])];
   const stop = argv.indexOf('--'), ours = stop < 0 ? argv : argv.slice(0, stop);
   const refuse = (why) => { err(`${why}\n${usage.split('\n')[0]}\nRun it with --help for the rest.`); return { end: 2 }; };
@@ -59,17 +61,20 @@ export function readArgs(argv, { usage, flags = {}, words: most = 0, version = n
   const words = [];
   for (let i = 0; i < ours.length; i++) {
     const a = ours[i];
+    if (/^[\p{Pd}\u{2212}]/u.test(a) && !a.startsWith('-')) return refuse(`${quoted(a)} begins with a long dash: a flag begins with -`);
     if (!a.startsWith('-') || a === '-') { words.push(a); continue; }
     const eq = a.indexOf('='), name = eq < 0 ? a : a.slice(0, eq);
+    if (!Object.hasOwn(flags, name) && ['-h', ...known].includes(name)) return refuse(`${name} takes no value`);
     if (!Object.hasOwn(flags, name)) { const n = nearest(name, known); return refuse(`unknown flag ${quoted(name)}${n ? `: did you mean ${n}?` : ''}`); }
     if (flags[name] === 'flag') { if (eq >= 0) return refuse(`${name} takes no value`); got[name] = true; continue; }
     const value = eq >= 0 ? a.slice(eq + 1) : ours[i + 1] !== undefined && !/^-./.test(ours[i + 1]) ? ours[++i] : '';
-    if (!value) return refuse(`${name} needs a value${/^-./.test(ours[i + 1] ?? '') && eq < 0 ? ` (one that begins with a dash is written ${name}=<value>)` : ''}`);
+    if (!value.trim()) return refuse(`${name} needs a value${/^-./.test(ours[i + 1] ?? '') && eq < 0 ? ` (one that begins with a dash is written ${name}=<value>)` : ''}`);
     if (flags[name] === 'values') got[name].push(value);
     else if (got[name] !== null) return refuse(`${name} is given twice`);
     else got[name] = value;
   }
   if (stop >= 0) words.push(...argv.slice(stop + 1));
+  if (words.some((w) => !w.trim())) return refuse('one word is empty: is it a variable that was not set?');
   if (words.length > most) { const w = words[most], n = nearest(w, known); return refuse(`${quoted(w)} is one word too many${n ? `: did you mean ${n}?` : ''}`); }
   return { end: null, flags: got, words };
 }
