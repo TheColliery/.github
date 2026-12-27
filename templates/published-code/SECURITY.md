@@ -14,13 +14,15 @@ The shipped code is in scope: what this project installs and runs for a user, in
 
 ## Commit & Tag Signatures
 
-Release tags and maintainer commits are SSH-signed (`gpg.format=ssh`); GitHub shows the Verified badge on them. Automated Dependabot / CI commits are unsigned by design (they carry no maintainer key), so verify a signed release tag — the artifact a release consumer trusts:
+Release tags are SSH-signed (`gpg.format=ssh`) with the key below, and a release tag is what to check before you trust a release:
 
 ```bash
 echo "* ssh-ed25519 {{SSH_PUBLIC_KEY}}" > {{REPO_NAME}}_signers
 git config gpg.ssh.allowedSignersFile ./{{REPO_NAME}}_signers
 git tag -v "$(git describe --tags --abbrev=0)"
 ```
+
+A good answer covers the tag, the commit it names and every file in that commit. A single commit needs no check of its own, and many do not verify with this key: a commit merged on GitHub carries GitHub's own signature, which shows that GitHub made the commit and that nobody has changed it since, and does not show that the maintainer looked at it.
 
 When the signing key changes, the older key stays listed here beside the new one, as a second `echo` line that ends in `>> {{REPO_NAME}}_signers`: a tag signed before the change verifies only against the key that signed it. A key that was replaced because somebody else may hold it is taken out instead, and this section says from which date. The check above then refuses every tag that key signed; go by it and not by GitHub's badge, which may still read Verified.
 
