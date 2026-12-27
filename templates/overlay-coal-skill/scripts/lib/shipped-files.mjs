@@ -11,7 +11,8 @@
 //   hooks      the script paths in every hook config (*hooks.json), comments skipped
 //   manifests  icon, logo, source, commands, agents, skills, hooks and mcpServers of plugin.json and marketplace.json
 //   texts      what skills/, commands/ and agents/ name: a relative link, a path in one of the folders a plugin is made of, and `[LIB]/x.mjs`
-//   imports    every relative import, require and path.join(<the script's own folder>, ...) of every script, so a library's own libraries too, and import(lib('x.mjs'))
+//   imports    every relative import, require and path.join(<the script's own folder>, ...) of every script, so a library's own libraries too, and import(lib('x.mjs'));
+//              a `new URL` whose base is not written `import.meta.url` in that place is not read, since it may be an address
 // and LICENSE, NOTICE and the two manifests always (`always`, for a repository that ships another set).
 //
 // A release tag is one that begins with v and a digit; any other tag is not looked at.
@@ -73,7 +74,7 @@ function needsOf(root, file, text, skills) {
   const here = P.dirname(file), rel = root ? file.slice(root.length + 1) : file, from = (place, bases, names, how = 'path') => names.map((name) => ({ place, bases, name, how }));
   if (/hooks\.json$/.test(file)) {
     const bare = text.replace(/^\s*\/\/.*$/gm, ''), code = (json(file, bare), bare)
-      .replace(/(?:\$\{?(?:env:)?|%)CLAUDE_PLUGIN_ROOT[}%]?(?:\\*["'])?[\\/]+([\w.-]+(?:[\\/]+[\w.-]+)*)/g, (_, p) => ' ./' + p.replace(/\\+/g, '/')) // the root, however the shell line writes it
+      .replace(/(?:\$\{?(?:env:)?|%)CLAUDE_PLUGIN_ROOT[}%]?(?:\\*["'])?(?:\\\\|\\?\/)+([\w.-]+(?:(?:\\\\|\\?\/)+[\w.-]+)*)/g, (_, p) => ' ./' + p.replace(/[\\/]+/g, '/')) // the root, however the shell line writes it; in JSON a slash of Windows is two backslashes, and one is a line break
       .replace(/\$\{[^}]*\}[\\/]+|__\w+__[\\/]+/g, './');
     return from('hooks', [root], each(code, /(?:^|["'\s])((?:\.\/)?(?:[\w.-]+\/)+[\w.-]+\.(?:js|mjs|cjs|sh|ps1|cmd|py))(?=["'\s\\]|$)/gm));
   }

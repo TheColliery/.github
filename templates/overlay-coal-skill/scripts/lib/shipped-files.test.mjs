@@ -149,6 +149,8 @@ test('the plugin root in a hook command, as a shell line writes it: with or with
   }
   for (const command of ['node $CLAUDE_PLUGIN_ROOTS/hooks/gone.js', 'node $MY_CLAUDE_PLUGIN_ROOT/hooks/gone.js', 'node $HOME/hooks/gone.js', 'echo $CLAUDE_PLUGIN_ROOT']) assert.deepEqual(told(command), [], command);
   assert.deepEqual(told('node ${CLAUDE_PLUGIN_ROOT}/hooks/gone.js --config ${HOME}/config.json'), ['plugin/hooks/gone.js'], 'another variable behind it hides nothing');
+  for (const end of ['\necho ok', '\r\necho ok', '\t--quiet']) assert.deepEqual(told('node ${CLAUDE_PLUGIN_ROOT}/hooks/gone.js' + end), ['plugin/hooks/gone.js'], 'a line break or a tab ends the name');
+  assert.deepEqual(told('node $CLAUDE_PLUGIN_ROOT/hooks/gone.js\nnode $CLAUDE_PLUGIN_ROOT/hooks/two.js'), ['plugin/hooks/gone.js', 'plugin/hooks/two.js'], 'two scripts on two lines');
   assert.deepEqual(told('node ./scripts/CLAUDE_PLUGIN_ROOT/gone.js'), ['plugin/scripts/CLAUDE_PLUGIN_ROOT/gone.js'], 'a folder of that name is no variable');
 });
 
