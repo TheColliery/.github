@@ -887,11 +887,12 @@ const JWK_HELD = /(?:\\+"|&quot;)(?:[dk]|priv)(?:\\+"|&quot;)/;
 const unheld = (line) => line.replace(/\\(["\\nrt])|&quot;|"/g, (m, c) => (m === '"' ? ' ' : c === BACKSLASH ? c : c === undefined || c === '"' ? '"' : ' '));
 function jwkInStrings(lines, found) {
   if (!lines.some((l) => JWK_HELD.test(l))) return;
+  const told = found.map(() => null); // the values of a line's hits, once that line has one here
   for (let level = 0, text = lines; level < 2; level++) {
     text = text.map(unheld);
     const held = text.map(() => []);
     jwkMembers(text, held);
-    held.forEach((list, i) => { for (const h of list) if (!found[i].some((o) => o.value === h.value)) found[i].push(h); });
+    held.forEach((list, i) => { if (list.length) told[i] ??= new Set(found[i].map((h) => h.value)); for (const h of list) if (!told[i].has(h.value)) { told[i].add(h.value); found[i].push(h); } });
   }
 }
 // What stands first in a text under a GnuPG key's name: true, a parenthesis opens; false, anything else; undefined, only blanks, marks of a quote and comment lines.
