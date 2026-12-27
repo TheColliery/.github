@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // wave-run.mjs -- run a room's enumerated test files in waves admitted by the LIVE machine reading.
 //
-//   node scripts/lib/wave-run.mjs --heap-mb N --file-timeout-ms N --deadline-ms N [--file-clock-ms N] [--cpu-max N] [--mem-min N] [--serial] -- <test files...>
+//   node scripts/lib/wave-run.mjs --heap-mb N --file-timeout-ms N --deadline-ms N [--file-clock-ms N] [--cpu-max N] [--mem-min N] [--serial] [--floors FILE [--write-floors]] -- <test files...>
 //   (--file-timeout-ms is the clock of one TEST, passed to node --test as --test-timeout; --file-clock-ms is the wall clock of one FILE)
 //
 // WHY: a serial runner is safe and slow; every file at once saturates the box (AGENTS.md THE MACHINE BOUND). This runs each file as its own child,
@@ -30,14 +30,17 @@
 // never folded into FAIL (a file that never ran its checks needs a different fix from one that failed them), listed by name, and the run is RED. The summary
 // reconciles the five counts against the roster and prints a mismatch as RED, so a file can never leave the denominator unseen. A legitimate platform skip
 // uses t.skip, which reports a named skipped test: an all-skipped file is SKIP, a skipped leg beside a real pass leaves the file a PASS.
-// NAMED OPEN: a file whose test exits 0 AFTER another test already passed, from a timer or an async step the runner never sees finish, reports only the tests
-// that completed ("# pass 1" for the first) and is a PASS here; no TAP reader can see a test that vanished before it reported. Node 22 spells the file-level line
+// THE FLOORS: a file that ends itself with exit 0 AFTER another test already passed reports only the tests that completed ("# pass 1" for the first), and its TAP is whole in form, so no
+// reader of it can see the tests that vanished. The room therefore keeps a floor for each file, the fewest tests it may report, in one tracked JSON file ({"floors": {"<file>": N}}), and
+// hands it over (--floors, or `floors: readFloors(file)` to runWaves): a file under its floor is FAIL, and a file with no floor, or a floor with no file, stops the run before it starts.
+// --write-floors writes them anew from a green run. It never lowers one, because an early end and a test taken out look the same from here: that floor a person lowers by hand.
+// WITHOUT A FLOORS FILE SUCH A FILE STILL READS PASS. A floor says nothing of a test added since it was written, so write them anew with each new test; and a test that is registered on one
+// platform only counts there only, so its file's floor is the smallest count of the room's platforms, lowered by hand. Node 22 spells the file-level line
 // with the absolute path, which the identity check accepts; the Node 22 shape is covered by a captured sample, not by a run on Node 22.
-// NAMED OPEN (canon TODO, not built): VACUOUS covers only a file with zero tests, so a file that loses SOME tests still reads PASS; a per-file count floor or an expected-names manifest closes it.
 // NAMED OPEN (canon TODO, not built): the TAP of a PASS file is kept nowhere, so no room can compare test NAMES after the run.
 // A `not ok ... # TODO` is a known gap, not a failure: Node counts it under `# todo`, reads `# fail 0` and exits 0, and classifyFile agrees.
 //
-// Pure functions (parseTap, classifyFile, summarize, nodeOptionsWithHeap) plus runWaves(); node builtins only (Phoenix #2). Exit: 0 green, 1 red, 2 the runner itself could not run, 64 usage, 128 plus the signal's number when stopped.
+// Pure functions (parseTap, classifyFile, summarize, nodeOptionsWithHeap), readFloors() and writeFloors(), plus runWaves(); node builtins only (Phoenix #2). Exit: 0 green, 1 red, 2 the runner itself could not run, 64 usage, 128 plus the signal's number when stopped.
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -113,6 +116,42 @@ export function classifyFile({ file, code, signal, stdout, killedBy = null }) {
   if (p.results.every((r) => namesFile(r.name, file))) return out(STATUS.VACUOUS, 'no test of its own was reported: the only result line names the file itself (it exited, or registered nothing, before a test ran)', p);
   if (p.counts.pass === 0 && p.counts.skipped > 0) return out(STATUS.SKIP, `all ${p.counts.skipped} test(s) skipped`, p);
   return out(STATUS.PASS, '', p);
+}
+
+// ---- the floors ------------------------------------------------------------------------------------------------------------------------
+const isTable = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+export const readFloors = (file) => floorsJson(file).floors;
+function floorsJson(file, ifNone) {
+  let json;
+  try { json = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {
+    if (e.code === 'ENOENT' && ifNone) return ifNone;
+    throw new UsageError(`the floors file ${file} cannot be read (${e.code ?? e.message}): take it back from git, or write it with --write-floors`);
+  }
+  if (!isTable(json) || !isTable(json.floors)) throw new UsageError(`the floors file ${file} must hold a "floors" object: the fewest tests of each test file`);
+  for (const [name, n] of Object.entries(json.floors)) if (!posInt(n)) throw new UsageError(`the floor of ${name} in ${file} must be a whole number of at least 1`);
+  return json;
+}
+// A file under its floor. Only one that would be good is judged: a red or vacuous file keeps the reason it has.
+function underFloor(r, floor) {
+  if (r.status !== STATUS.PASS && r.status !== STATUS.SKIP || r.counts.tests >= floor) return r;
+  return { ...r, status: STATUS.FAIL, reason: `reported ${r.counts.tests} test(s), under its floor of ${floor}: it ended before its last test, or tests were taken out (then lower its floor by hand)` };
+}
+// The floors anew from a run: every file's count, and no file that is not in the run. A run that is not green writes nothing, and a floor is never lowered. Answers the lines to print and whether
+// every floor now holds its file's count; what else the JSON file holds stays.
+export function writeFloors(file, run) {
+  if (run.exitCode !== 0) return { ok: false, lines: [`FLOORS ${file}: nothing written, the run is not green`] };
+  const json = floorsJson(file, { floors: {} }), old = json.floors;
+  const lines = [], floors = [];
+  let ok = true;
+  for (const { name, counts: { tests } } of run.results) {
+    const was = Object.hasOwn(old, name) ? old[name] : 0;
+    if (tests < was) { ok = false; lines.push(`FLOOR ${name}: ${was} stays, the file reported ${tests}: it ended before its last test, or tests were taken out (then lower it by hand)`); }
+    else if (tests > was) lines.push(`FLOOR ${name}: ${was || 'none'} to ${tests}`);
+    floors.push([name, Math.max(was, tests)]);
+  }
+  for (const name of Object.keys(old)) if (!run.results.some((r) => r.name === name)) lines.push(`FLOOR ${name}: gone, no such file in the run`);
+  fs.writeFileSync(file, JSON.stringify({ ...json, floors: Object.fromEntries(floors) }, null, 2) + '\n');
+  return { ok, lines };
 }
 
 // One `SKIPPED <file>: <test name>` line per skipped test, in roster order. The test name is the file's own text, so it goes out through JSON.stringify (CWE-117): a
@@ -197,7 +236,7 @@ const posInt = (n) => Number.isInteger(n) && n > 0;
 export async function runWaves(opts) {
   // timers: the setTimeout/clearTimeout pair the FILE clock runs on: a test hands its own, fired by the run's events, so the clock's policy is tested with no wall time;
   // timers.now times each file; its default is performance.now, an interval clock, so a time of day stepped back never prints a negative TIME
-  const { files, cwd = process.cwd(), env = process.env, heapMb, fileTimeoutMs, deadlineMs, fileClockMs, serial = false, onEvent = () => {}, timers = { setTimeout, clearTimeout } } = opts;
+  const { files, cwd = process.cwd(), env = process.env, heapMb, fileTimeoutMs, deadlineMs, fileClockMs, floors, serial = false, onEvent = () => {}, timers = { setTimeout, clearTimeout } } = opts;
   if (!Array.isArray(files) || files.length === 0) throw new UsageError('no test files were given');
   for (const [k, v] of [['heapMb', heapMb], ['fileTimeoutMs', fileTimeoutMs], ['deadlineMs', deadlineMs]]) {
     if (!posInt(v)) throw new UsageError(`${k} must be a positive integer: the heap cap, the clock per test (node --test's --test-timeout) and the whole-run deadline are the room's numbers, and a run with no finite clock is refused`);
@@ -236,6 +275,10 @@ export async function runWaves(opts) {
     return rel && !escapes ? rel.split(path.sep).join('/') : f;
   };
 
+  if (floors !== undefined) {
+    const names = files.map(display), bare = names.filter((n) => !Object.hasOwn(floors, n)), stray = Object.keys(floors).filter((n) => !names.includes(n));
+    if (bare.length || stray.length) throw new UsageError(`the floors and the list of test files differ${bare.length ? `; no floor for ${bare.join(', ')}` : ''}${stray.length ? `; no test file for ${stray.join(', ')}` : ''}: write them anew with --write-floors`);
+  }
   const results = new Map();
   const queue = [];
   for (const f of files) {
@@ -287,9 +330,10 @@ export async function runWaves(opts) {
         finished = true;
         if (clock) timers.clearTimeout(clock);
         running.delete(file);
-        const r = startError
+        let r = startError
           ? { file, status: STATUS.FAIL, reason: `could not start: ${startError}`, counts: null, failing: [] }
           : classifyFile({ file, code, signal, stdout: out, killedBy: entry.killed });
+        if (floors !== undefined) r = underFloor(r, floors[display(file)]);
         r.name = display(file);
         r.ms = Math.round((timers.now ?? (() => performance.now()))() - t0);
         r.slow = slowTests(out);
@@ -387,7 +431,7 @@ function killUnder(child) {
 }
 
 // ---- the command line ------------------------------------------------------------------------------------------------------------------
-const USAGE = `usage: ${SELF} --heap-mb N --file-timeout-ms N --deadline-ms N [--file-clock-ms N] [--cpu-max N] [--mem-min N] [--serial] [--] <test files...>
+const USAGE = `usage: ${SELF} --heap-mb N --file-timeout-ms N --deadline-ms N [--file-clock-ms N] [--cpu-max N] [--mem-min N] [--serial] [--floors FILE [--write-floors]] [--] <test files...>
   Runs each test file as its own node --test child, admitting the next only while a fresh machine reading says BREATHE (the first always runs).
   --heap-mb N          heap cap for every child and every process a test starts (required: the room's number)
   --file-timeout-ms N  clock per TEST, passed as --test-timeout (required)
@@ -396,18 +440,22 @@ const USAGE = `usage: ${SELF} --heap-mb N --file-timeout-ms N --deadline-ms N [-
   --cpu-max N          WAIT when CPU busy is at or above N percent (passed to the core only when given)
   --mem-min N          WAIT when free memory is below N percent (passed to the core only when given)
   --serial             one file at a time, no reading
+  --floors FILE        the fewest tests of each file, {"floors": {"<file>": N}}: a file that reports fewer is FAIL, and a list that differs from the test files is refused (optional)
+  --write-floors       with --floors: judge the run without them, then write them anew from it; one that would go down stays, is named, and the exit is 1
   Prints FAIL/VACUOUS/NOT-RUN lines, one SKIPPED line per skipped test (its name as a JSON string) and ONE summary line, last, on stdout; the diagnostics of a red file go to stderr. Exit 0 green, 1 red, 2 the runner itself could not run (stderr says why, and there is no summary line), 64 usage, 128 plus the signal's number when stopped (Ctrl-C: 130).
   Example: ${SELF} --heap-mb 2048 --file-timeout-ms 240000 --deadline-ms 600000 -- ${startOf(new URL('wave-run.test.mjs', import.meta.url)).replace(/^node /, '')}
 `;
 
 function parseArgs(argv) {
-  const out = { files: [], serial: false, help: false };
+  const out = { files: [], serial: false, help: false, floorsFile: null, writeFloors: false };
   const num = { '--heap-mb': 'heapMb', '--file-timeout-ms': 'fileTimeoutMs', '--deadline-ms': 'deadlineMs', '--file-clock-ms': 'fileClockMs', '--cpu-max': 'cpuMax', '--mem-min': 'memMin' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--') { out.files.push(...argv.slice(i + 1)); break; }
     if (a === '--help' || a === '-h') out.help = true;
     else if (a === '--serial') out.serial = true;
+    else if (a === '--write-floors') out.writeFloors = true;
+    else if (a === '--floors') { out.floorsFile = argv[++i]; if (!out.floorsFile || out.floorsFile.startsWith('-')) throw new UsageError('--floors needs a file'); }
     else if (a in num) {
       const raw = argv[++i];
       if (!/^\d+$/.test(raw ?? '')) throw new UsageError(`${a} needs a whole number`);
@@ -416,6 +464,7 @@ function parseArgs(argv) {
     } else if (a.startsWith('-')) throw new UsageError(`unknown argument: ${a}`);
     else out.files.push(a);
   }
+  if (out.writeFloors && !out.floorsFile) throw new UsageError('--write-floors needs --floors FILE');
   return out;
 }
 
@@ -430,7 +479,10 @@ async function main() {
   const outer = posInt(args.deadlineMs) ? underOuterClock(import.meta.url, args.deadlineMs + OUTER_MARGIN_MS) : null;
   if (outer) { process.exitCode = await outer; return; }
   let run;
-  try { run = await runWaves({ ...args, cwd: process.cwd(), env: process.env }); } catch (e) {
+  try {
+    const floors = args.floorsFile && !args.writeFloors ? readFloors(args.floorsFile) : undefined;
+    run = await runWaves({ ...args, floors, cwd: process.cwd(), env: process.env });
+  } catch (e) {
     process.stderr.write(`wave-run: ${e.message}\n${e instanceof UsageError ? USAGE : ''}`);
     process.exitCode = e instanceof UsageError ? EXIT_USAGE : 2;
     return;
@@ -443,6 +495,11 @@ async function main() {
   for (const line of skippedLines(run.results)) process.stdout.write(`${line}\n`);
   for (const line of timeLines(run.results)) process.stdout.write(`${line}\n`);
   process.exitCode = run.exitCode;
+  if (args.writeFloors) {
+    const written = writeFloors(args.floorsFile, run);
+    for (const line of written.lines) process.stdout.write(`${line}\n`);
+    if (!written.ok) process.exitCode ||= 1;
+  }
   process.stdout.write(`${run.summary.line}\n`, () => { if (run.stopped) process.exit(); }); // a stopped run waits for nothing that is still open
 }
 

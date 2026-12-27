@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { STATUS, parseTap, classifyFile, summarize, nodeOptionsWithHeap, withStdoutSync, runWaves, defaultRead, underOuterClock } from './wave-run.mjs';
+import { STATUS, parseTap, classifyFile, summarize, nodeOptionsWithHeap, withStdoutSync, runWaves, defaultRead, underOuterClock, readFloors, writeFloors } from './wave-run.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WAVE_RUN = path.join(HERE, 'wave-run.mjs');
@@ -35,6 +35,8 @@ const FIXTURES = {
   // exit 0 before any test registers, and exit 0 inside a test before its assert: both read "# pass 1" and exit 0 on Node 24.19 (main's measurement, 2026-10-08)
   'exit0-before.fixture.mjs': "import { test } from 'node:test'; import assert from 'node:assert/strict';\nprocess.exit(0);\ntest('never registered', () => assert.equal(1, 2));\n",
   'exit0-inside.fixture.mjs': "import { test } from 'node:test'; import assert from 'node:assert/strict';\ntest('exits before its assert', () => { process.exit(0); assert.equal(1, 2); });\n",
+  // exit 0 inside the SECOND of three tests, from a step the runner does not wait for: the first has passed, and the TAP is whole in form
+  'exit0-early.fixture.mjs': "import { test } from 'node:test';\ntest('one', () => {});\ntest('two', async () => { setImmediate(() => process.exit(0)); await new Promise(() => {}); });\ntest('three', () => {});\n",
   'no-tests.fixture.mjs': '// registers no test at all\nconst x = 1;\n',
   'throws-at-load.fixture.mjs': "throw new Error('load failure');\n",
   // a test that finishes but leaves a handle open: only --test-force-exit lets the file end
@@ -874,13 +876,15 @@ test('a run carries each file\'s slow tests from its TAP to timeLines, under tha
 });
 
 // The default file clock was Date.now, the time of day, so a clock stepped back during a file printed a negative TIME.
+// one file at a time, with no reading of the machine
+const serialRun = (files, floors, onEvent) => runWaves({ files, cwd: SANDBOX, env: SANDBOX_ENV, ...LIMITS, serial: true, floors, onEvent });
 // Here the time of day runs BACKWARDS a second at each reading; the default clock measures the interval, so every time is a finite number at or above zero.
 test('with no clock handed in, a file\'s time is measured as an interval: a time of day stepping backwards never makes it negative', async () => {
   const realNow = Date.now;
   let back = 0;
   Date.now = () => realNow() - (back += 1000);
   try {
-    const r = await runWaves({ files: fx('pass', 'fail'), cwd: SANDBOX, env: SANDBOX_ENV, ...LIMITS, serial: true, read: scripted('BREATHE') });
+    const r = await serialRun(fx('pass', 'fail'));
     for (const x of r.results) assert.ok(Number.isFinite(x.ms) && x.ms >= 0, `${x.name}: ${x.ms} ms`);
   } finally { Date.now = realNow; }
 });
@@ -891,6 +895,45 @@ test('parseTap reads a result line in one pass: a name with a run of 200,000 spa
   const read = (l) => { const [r] = parseTap(l).results; return r && [r.ok, r.name, r.directive]; };
   for (const [line, want] of [['ok 1', [true, '', null]], ['not ok 2 - a # b', [false, 'a # b', null]], ['ok 3 - a   # SKIP why', [true, 'a', 'SKIP']], ['not ok 4 # TODO', [false, '', 'TODO']], ['ok 5 - a # SKIPPED', [true, 'a # SKIPPED', null]],
     ['ok 6 - a # TODO b # SKIP c', [true, 'a', 'TODO']], ['ok 7 - a \\# SKIP', [true, 'a # SKIP', null]], ['ok 8 b', undefined]]) assert.deepEqual(read(line), want, line);
+});
+
+// THE FLOORS: the early file reads PASS by its TAP alone, which is the hole; the sound file beside it stays green.
+test('a file that ends itself after its first passing test is FAIL by its floor and the run is RED, with a sound file green beside it', async () => {
+  const run = (floors) => serialRun(fx('pass', 'exit0-early'), floors);
+  const blind = await run(undefined);
+  assert.deepEqual(blind.results.map((r) => [r.status, r.counts.tests]), [['PASS', 2], ['PASS', 1]], 'no floors: the hole');
+  const r = await run({ 'pass.fixture.mjs': 2, 'exit0-early.fixture.mjs': 3 });
+  assert.deepEqual(r.results.map((x) => x.status), ['PASS', 'FAIL']);
+  assert.match(r.results[1].reason, /^reported 1 test\(s\), under its floor of 3: /);
+  assert.ok(r.results[1].stdout, 'the output of a file under its floor is kept');
+  assert.deepEqual([r.exitCode, r.summary.red], [1, true]);
+});
+test('the floors and the list of files must be one: a file with no floor, a floor with no file and a floor that is no count stop the run before it starts', async () => {
+  const run = (floors) => serialRun(fx('pass'), floors, () => assert.fail('nothing may start'));
+  await assert.rejects(run({}), /no floor for pass\.fixture\.mjs: write them anew/);
+  await assert.rejects(run({ 'pass.fixture.mjs': 2, 'gone.fixture.mjs': 1 }), /no test file for gone\.fixture\.mjs/);
+  const file = path.join(SANDBOX, 'floors-bad.json');
+  for (const [text, want] of [['{', /cannot be read/], ['[]', /must hold a "floors" object/], ['{"floors":[]}', /must hold a "floors" object/], ['{"floors":{"a":0}}', /floor of a in .* at least 1/], ['{"floors":{"a":"2"}}', /floor of a in/]]) {
+    fs.writeFileSync(file, text); assert.throws(() => readFloors(file), want, text);
+  }
+  assert.throws(() => readFloors(path.join(SANDBOX, 'no-such.json')), /cannot be read \(ENOENT\)/);
+});
+test('the command line writes the floors anew, holds the next run to them, never lowers one and writes nothing from a red run', () => {
+  const file = path.join(SANDBOX, 'floors.json'), read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const run = (names, ...more) => { const r = cli(['--heap-mb', '512', '--file-timeout-ms', '20000', '--deadline-ms', '60000', '--serial', '--floors', file, ...more, '--', ...fx(...names)]); return [r.status, r.stdout, r.stderr]; };
+  assert.equal(run(['pass', 'mixed'], '--write-floors')[0], 0);
+  assert.deepEqual(read(), { floors: { 'pass.fixture.mjs': 2, 'mixed.fixture.mjs': 2 } });
+  assert.equal(run(['pass', 'mixed'])[0], 0);
+  assert.equal(run(['pass'])[0], 64, 'a floor with no file');
+  fs.writeFileSync(file, JSON.stringify({ about: 'kept', floors: { 'pass.fixture.mjs': 1, 'exit0-early.fixture.mjs': 3, 'old.fixture.mjs': 9 } }));
+  const [status, out] = run(['pass', 'exit0-early'], '--write-floors');
+  assert.equal(status, 1);
+  for (const line of [/^FLOOR pass\.fixture\.mjs: 1 to 2$/m, /^FLOOR exit0-early\.fixture\.mjs: 3 stays, the file reported 1: /m, /^FLOOR old\.fixture\.mjs: gone/m]) assert.match(out, line);
+  assert.deepEqual(read(), { about: 'kept', floors: { 'pass.fixture.mjs': 2, 'exit0-early.fixture.mjs': 3 } });
+  const before = fs.readFileSync(file, 'utf8');
+  assert.match(run(['pass', 'fail'], '--write-floors')[1], /nothing written, the run is not green/);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  assert.deepEqual(writeFloors(file, { exitCode: 1, results: [] }).ok, false);
 });
 
 // THE OUTER CLOCK: every other clock of the runner lives in its own process, so a loop there that never yields stops them all; the entry point waits outside it.
