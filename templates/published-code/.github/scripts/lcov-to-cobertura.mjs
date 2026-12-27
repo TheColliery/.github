@@ -10,7 +10,8 @@
 // Usage: node .github/scripts/lcov-to-cobertura.mjs <lcov-in> <cobertura-out> [--root <dir>]
 //   --root  the repo root that file paths are made relative to (default: the cwd).
 // Exit 1, with a one-line message and no stack, on a missing/unreadable input or an lcov
-// holding no source-file records (nothing to report is a loud fact, never an empty green).
+// holding no source-file records (nothing to report is a loud fact, never an empty green), or an
+// lcov with a record that has no end_of_record: a file left out would raise the rate.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -28,13 +29,15 @@ function relPath(file, root) {
   return f.replace(/^\.\//, '');
 }
 
-/** lcov text -> [{ file, lines: Map<lineNo, hits>, branches: Map<lineNo, {covered, total}> }] */
+/** Throws on a record that is cut off. lcov text -> [{ file, lines: Map<lineNo, hits>, branches: Map<lineNo, {covered, total}> }] */
 export function parseLcov(text, root = '') {
   const records = [];
   let cur = null;
+  const whole = () => { if (cur) throw new Error(`the record of ${JSON.stringify(cur.file)} is cut off: it has no end_of_record, so the file is not whole`); };
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (line.startsWith('SF:')) {
+      whole();
       cur = { file: relPath(line.slice(3), root), lines: new Map(), branches: new Map() };
     } else if (!cur) {
       continue;
@@ -54,6 +57,7 @@ export function parseLcov(text, root = '') {
       cur = null;
     }
   }
+  whole();
   return records;
 }
 
@@ -134,7 +138,12 @@ function main(argv) {
     process.exitCode = 1;
     return;
   }
-  const records = parseLcov(text, root);
+  let records;
+  try { records = parseLcov(text, root); } catch (e) {
+    console.error(`lcov-to-cobertura: ${inFile}: ${e.message}`);
+    process.exitCode = 1;
+    return;
+  }
   if (records.length === 0) {
     console.error(`lcov-to-cobertura: ${inFile} holds no source-file records -- nothing to report.`);
     process.exitCode = 1;
