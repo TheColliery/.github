@@ -52,7 +52,7 @@ const FENCE_OPEN = /^(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE = /^(`{3,}|~{3,})[ \t]*$/;
 
 /** The prose of a markdown text, line by line: [{ raw, line, n, deep }] where `deep` says that the line stands four columns or more past its item (it may be code: scripts/lib/link-check.mjs asks), `n` is the 1-based line number, `raw` the line as written and `line` the same with each inline code span replaced
- * by one backtick; a fenced block is skipped whole, and so is each line of an indented one (four columns in, behind a blank line, where nothing above can make it text). Shared by the reader and by the test's reference reader, so what counts as code is decided in one place.
+ * by one backtick, `open` says that a run of backticks on it is closed by none; a fenced block is skipped whole, and so is each line of an indented one (four columns in, behind a blank line, where nothing above can make it text). Shared by the reader and by the test's reference reader, so what counts as code is decided in one place.
  * A fence is read relative to the list item it sits in (CommonMark): its opener and closer sit at most three spaces past the item's content column, so a fenced sample under "1. Install" is
  * code at four spaces in, and a line less indented than that column ends the item and, with it, an unclosed fence.
  * Two named approximations, so that no link is lost to them: an indented line behind a list item or a footnote that may still hold it, in a raw HTML block or with no blank line before it is read as text, code or not;
@@ -102,7 +102,8 @@ export function proseLines(text, counter) {
     }
     const open = !blank && !html && at - (mark ? items[items.length - 1] : base) <= 3 ? FENCE_OPEN.exec(body) : null;
     if (open && !(open[1][0] === '`' && open[2].includes('`'))) { fence = { ch: open[1][0], len: open[1].length, base: mark ? items[items.length - 1] : base }; continue; }
-    out.push({ raw, line: maskCodeSpans(raw, counter), n: i + 1, deep: !blank && at - (items.length ? items[items.length - 1] : 0) > 3 });
+    const runs = { open: false };
+    out.push({ raw, line: maskCodeSpans(raw, counter, runs), open: runs.open, n: i + 1, deep: !blank && at - (items.length ? items[items.length - 1] : 0) > 3 });
   }
   return out;
 }
@@ -138,7 +139,7 @@ export function extractLinks(text, counter) {
 
 // A code span is a run of backticks closed by the next run of the SAME length (CommonMark); each span is replaced by one backtick so the text around it does not join. A run with no closer
 // is literal text, and so is a backtick behind a backslash, outside a span. A span is read within one line, as a link is: one that runs over a line break is not seen.
-const maskCodeSpans = (line, counter) => {
+const maskCodeSpans = (line, counter, runs) => {
   let out = '';
   let i = 0;
   const last = new Map(); // where the last run of each length begins, so that no run is looked for that is not there
@@ -157,7 +158,7 @@ const maskCodeSpans = (line, counter) => {
       if (m === 0) { j++; continue; }
       if (m === n) close = j; else j += m;
     }
-    if (close < 0) { out += line.slice(i, i + n); i += n; } else { out += '`'; i = close + n; }
+    if (close < 0) { runs.open = true; out += line.slice(i, i + n); i += n; } else { out += '`'; i = close + n; }
   }
   return out;
 };

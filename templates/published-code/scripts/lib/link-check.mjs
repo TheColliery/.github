@@ -11,7 +11,7 @@
 // ANCHORS are compared as GitHub makes them: the heading's rendered text in lower case, every character but letters, marks, digits, connectors, spaces and hyphens dropped, each space a
 // hyphen, and a repeated one numbered. A picture's words are no part of it.
 // NOT SEEN: a character written by a name other than amp, lt, gt, quot, apos and nbsp (`&eacute;`; its number is read); a destination on another line than its `](`, or one that nests more
-// than PARENS_MAX parentheses; a link whose text runs into a line that begins with a list's number other than 1, or on from a line with a backtick that nothing there closes; a reference that has no definition; an anchor into a folder or into a file that is not markdown; a heading inside a list item, or an
+// than PARENS_MAX parentheses; a link whose text runs into a line that begins with a list's number other than 1, or on from a line with a backtick that nothing there closes (one inside a tag, an address or a title counts as such a one); the outer of two links where plain brackets stand behind the inner one, `[a [b](x) and [c] d](y)`; a reference that has no definition; an anchor into a folder or into a file that is not markdown; a heading inside a list item, or an
 // underlined one of more than one line; that an attribute's value began on the line before (the rest of it is read as if it stood alone);
 // an attribute's value without quotes on a later line of its tag, so an `href` or `src` there is not asked; that an `id` or `name` stands in a link's title (it counts as an anchor, so a link to it passes); an emoji name between colons in a heading, or an underscore of an emphasis that touches a link, a picture, an address or a code span there, or a link in a link there. A heading longer than HEADING_MAX characters gets no anchor and is not counted for the number of a repeated one, and a finding on an
 // anchor of its file names it.
@@ -117,19 +117,19 @@ function attributes(line, names) {
 
 // a heading's line, and a line that begins another block or underlines the text above: neither goes on with the paragraph before it
 const ATX = /^(?: {0,4}>)* *#{1,6}(?:[ \t]|$)/;
-const BLOCK = /^(?: {0,4}>)* *(?:#{1,6}(?:[ \t]|$)|[-+*][ \t]|\d{1,9}[.)][ \t]|(?:[-*_][ \t]*){3,}$|(?:=+|-+)[ \t]*$)/;
+const BLOCK = /^(?: {0,4}>)* *(?:#{1,6}(?:[ \t]|$)|[-+*][ \t]|\d{1,9}[.)][ \t]|(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$|(?:=+|-+)[ \t]*$)/;
 
 /** The destinations of a markdown text, as written but for escapes and entities: [{ to, line }]. */
 export function links(text) {
   const out = [];
   let quotes = 0, ends = false; // how deep the line above is quoted, and whether it ends its paragraph
   let open = [], off = 0, last = 0; // brackets still open, true for a picture's: a link's text may begin on a line above, in one paragraph. It holds no other link, so the first `off` of them begin none
-  for (const { raw, line, n } of proseLines(text)) { // every line that may be text: a link is never lost to a sample
+  for (const { line, open: unclosed, n } of proseLines(text)) { // every line that may be text: a link is never lost to a sample
     const add = (to) => out.push({ to: entities(unescape(to)), line: n });
-    const deep = /^(?: {0,4}>)*/.exec(line)[0].split('>').length;
-    if (n !== last + 1 || !line.trim() || deep > quotes || ends || BLOCK.test(line)) { open = []; off = 0; }
+    const quote = /^(?: {0,4}>)*/.exec(line)[0], deep = quote.split('>').length;
+    if (n !== last + 1 || !line.slice(quote.length).trim() || deep > quotes || ends || BLOCK.test(line)) { open = []; off = 0; }
     last = n; quotes = deep;
-    ends = ATX.test(line) || raw.replace(/\\[^]|(?<!`)(`+)(?!`)[^]*?(?<!`)\1(?!`)/g, '').includes('`'); // a backtick that nothing closes may begin a code span that ends on a later line
+    ends = ATX.test(line) || unclosed; // a backtick that nothing closes may begin a code span that ends on a later line
     const def = /^(?: {0,4}>)* {0,4}\[(?!\^)(?:[^\]\\]|\\.)+\]:[ \t]*/.exec(line);
     if (def && def[0].length < line.length) {
       const d = destination(line, def[0].length);
@@ -185,6 +185,7 @@ function unlinked(s) {
 const HELD = 0xf0000;
 function rendered(source) {
   const spans = [];
+  source = source.replace(/[\u{f0000}-\u{f0404}]/gu, ''); // the private characters used below: GitHub's anchor has none of them (an icon of some fonts is one)
   const shown = ([all, escaped, , code, address]) => {
     if (escaped) return { _: '\u{f0400}', '*': '\u{f0401}', '<': '\u{f0402}', '\\': '\u{f0403}' }[escaped] ?? all;
     return code ? String.fromCodePoint(HELD + spans.push(/^ .*[^ ].* $/.test(code) ? code.slice(1, -1) : code) - 1) : address ?? (all[0] === '`' ? all : '\u{f0404}');

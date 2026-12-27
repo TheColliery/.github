@@ -199,6 +199,24 @@ test('a forged line cannot be printed from a link', () => {
   assert.equal(run().out.split('\n').filter((l) => l.startsWith('PASS')).length, 0);
 });
 
+test('a link whose text goes on over the end of a line is read on from a line of mixed marks, and not on from an empty quoted one', () => {
+  for (const mark of ['*-*', '*_*', '_*_']) assert.deepEqual(to(`[a\n${mark}\nb](x.md)`), ['x.md'], mark);
+  for (const mark of ['***', '- - -', '_ _ _', '---']) assert.deepEqual(to(`[a\n${mark}\nb](x.md)`), [], mark);
+  assert.deepEqual(to('> [a\n>\n> b](x.md)'), []);
+  assert.deepEqual(to('> [a\n> b](x.md)'), ['x.md']);
+  assert.deepEqual([to('[a `b\nc](x.md)'), to('[a `b` \\`\nc](x.md)')], [[], ['x.md']]); // a run that nothing closes, and a closed one beside an escaped backtick
+});
+
+test('a private character in a heading is no part of its anchor, beside a code span too', () => {
+  for (const c of ['\u{f0000}', '\u{f0400}', '\u{f0401}', '\u{f0404}']) assert.deepEqual([...anchors(`# ${c} Set\\_up \`x_y\``)], ['-set_up-x_y'], c.codePointAt(0).toString(16));
+});
+
+test('a line of code runs that nothing closes costs what its length costs', () => {
+  const at = (n) => { const s = Array.from({ length: n }, (_, i) => '`'.repeat(i + 1)).join(' '), t = performance.now(); links(s); return [s.length, performance.now() - t]; };
+  const [length, ms] = at(1600);
+  assert.ok(length > 1200000 && ms < 3000, `${length} characters took ${Math.round(ms)} ms`);
+});
+
 // A pattern that can match one run of characters in many ways does not end on some of these lines in any time worth waiting for; the runner's own clock on this file is the guard
 test('the reader comes to an end on lines made to hold it up', () => {
   const n = 20000;
