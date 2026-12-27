@@ -350,10 +350,18 @@ jobs:
       - name: Check each ZIP holds its skill folder as the top level (the vendor's own unzip -l check)
         if: steps.pkg.outputs.package == 'true'
         working-directory: tag-src
+        env:
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
           cd -- dist-claude-ai
           shopt -s nullglob
+          # Every ZIP holds LICENSE and NOTICE beside its SKILL.md. A tag cut before its own staging script put them there keeps the bytes it has: posted by hand it is told so, and a PUSHED tag is refused.
+          files=(SKILL.md LICENSE NOTICE)
+          if ! grep -Fq "['LICENSE', 'NOTICE']" ../scripts/build-claude-ai-zips.mjs; then
+            [[ "${EVENT}" != "push" ]] || { echo "::error::scripts/build-claude-ai-zips.mjs of this tag puts no LICENSE and no NOTICE into a ZIP: the room's copy is older than this workflow, so take the overlay's"; exit 1; }
+            files=(SKILL.md); echo "::notice::this tag's own staging script puts no LICENSE and no NOTICE into its ZIPs; they are posted as that tag builds them"
+          fi
           zips=(*.zip)
           [[ ${#zips[@]} -gt 0 ]] || { echo "::error::no ZIP was built"; exit 1; }
           for z in "${zips[@]}"; do
@@ -363,9 +371,9 @@ jobs:
             if [[ -n "$outside" ]]; then
               echo "::error::$z has an entry outside ${name}/ ('$outside'): the ZIP must hold the skill folder itself as its top level (zip the folder, not its contents)"; exit 1
             fi
-            printf '%s\n' "$entries" | grep -Fxq -- "${name}/SKILL.md" || { echo "::error::$z has no ${name}/SKILL.md"; exit 1; }
+            for f in "${files[@]}"; do grep -Fxq -- "${name}/${f}" <<< "$entries" || { echo "::error::$z has no ${name}/${f}"; exit 1; }; done
           done
-          echo "every ZIP holds <name>/SKILL.md as its top level"
+          echo "every ZIP holds under <name>/: ${files[*]}"
 
       - name: Generate SHA256SUMS.txt for the ZIPs
         if: steps.pkg.outputs.package == 'true'
