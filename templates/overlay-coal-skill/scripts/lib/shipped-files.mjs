@@ -87,7 +87,7 @@ function needsOf(root, file, text, skills) {
     const skill = /^skills\/[^/]+/.exec(rel), bases = [here, ...(skill ? [P.join(root, skill[0])] : []), root];
     const tail = `((?:\\./)?(?:${PARTS})/(?:[\\w.-]+/)*[\\w-][\\w.-]*\\.(?:js|mjs|cjs|json|md|ya?ml|txt|sh|ps1|py))(?![\\w/<{-])`;
     const links = each(text, /\]\(<?((?!\w+:|#|\/)[^)\s>#?]+\.\w+)[^)]*\)/g), paths = each(text, new RegExp(`(?:^|[\\s"'\`(,*|]|(?<!CLAUDE_PLUGIN_ROOT)\\}/|<(?:skill|plugin)[^>]*>/)` + tail, 'gm'));
-    const rooted = each(text, new RegExp('CLAUDE_PLUGIN_ROOT\\}?["\']?/' + tail, 'g'));
+    const rooted = each(text, new RegExp('(?<!\\w)CLAUDE_PLUGIN_ROOT\\}?["\']?/' + tail, 'g'));
     const libs = each(text, /\[[A-Z_]+\]\/([\w.-]+\.(?:js|mjs|cjs))/g);
     return [...from('texts', [here], [...new Set(links)]), ...from('texts', skill ? bases : [...bases, ...skills], [...new Set(paths)].filter((p) => !links.includes(p))), ...from('texts', [root], [...new Set(rooted)]), ...from('texts', libsOf(root), [...new Set(libs)])];
   }
@@ -98,7 +98,7 @@ function needsOf(root, file, text, skills) {
   // import(lib('x.mjs')): the file's bare name, handed to a helper that knows the folder
   const helped = each(code, /\b(?:import|require)\s*\(\s*[\w.]+\((?:[^'"()]*,)?\s*['"]([\w.-]+\.(?:js|mjs|cjs))['"]/g);
   return [...from('imports', [here], each(code, /(?:\bfrom|\bimport|\bimport\s*\()\s*['"](\.\.?\/[^'"?#]+)(?:[?#][^'"]*)?['"]/g), 'import'), ...from('imports', [here], each(code, /(?:\brequire\s*\(|\bcreateRequire\([^)]*\)\()\s*['"](\.\.?\/[^'"]+)['"]/g), 'require'),
-    ...from('imports', [here], each(code, /\bnew URL\(\s*['"](\.\.?\/[^'"]+)['"]\s*,\s*import\.meta\.url/g)), ...from('imports', [here], joined, 'join'), ...from('imports', [here, ...libsOf(root)], helped)];
+    ...from('imports', [here], each(code, /\bnew URL\(\s*['"](\.\.?\/[^'"]+)['"]\s*,[\s(]*import\s*\.\s*meta\s*\.\s*url/g)), ...from('imports', [here], joined, 'join'), ...from('imports', [here, ...libsOf(root)], helped)];
 }
 
 /** What the served files of `root` need, and what of it is not there. */

@@ -57,6 +57,7 @@ test('a file that went is missing, and the file that names it is told: one plant
 test('a path from ${CLAUDE_PLUGIN_ROOT} is looked for in the served root alone: a file of the same name in a skill does not stand for it', () => {
   const files = { ...without('plugin/scripts/stats.mjs'), 'plugin/skills/wash/scripts/stats.mjs': '' };
   for (const text of ['${CLAUDE_PLUGIN_ROOT}/scripts/stats.mjs', '"$CLAUDE_PLUGIN_ROOT/scripts/stats.mjs"', '"${CLAUDE_PLUGIN_ROOT}"/scripts/stats.mjs']) assert.deepEqual(ask({ ...files, 'plugin/commands/stats.md': 'Run ' + text + ' now.' }).missing, [{ file: 'plugin/scripts/stats.mjs', by: 'plugin/commands/stats.md' }], text);
+  for (const text of ['"${MY_CLAUDE_PLUGIN_ROOT}"/scripts/stats.mjs', '$MY_CLAUDE_PLUGIN_ROOT/scripts/stats.mjs']) assert.deepEqual(ask({ ...files, 'plugin/commands/stats.md': 'Run ' + text + ' now.' }).missing, [], text);
   assert.deepEqual(ask({ ...files, 'plugin/commands/stats.md': 'Run ${CLAUDE_SKILL_DIR}/scripts/stats.mjs now.' }).missing, [], 'a path from the skill is looked for in the skills');
 });
 
@@ -147,6 +148,7 @@ test('the plugin root in a hook command, as a shell line writes it: with or with
     }
   }
   for (const command of ['node $CLAUDE_PLUGIN_ROOTS/hooks/gone.js', 'node $MY_CLAUDE_PLUGIN_ROOT/hooks/gone.js', 'node $HOME/hooks/gone.js', 'echo $CLAUDE_PLUGIN_ROOT']) assert.deepEqual(told(command), [], command);
+  assert.deepEqual(told('node ${CLAUDE_PLUGIN_ROOT}/hooks/gone.js --config ${HOME}/config.json'), ['plugin/hooks/gone.js'], 'another variable behind it hides nothing');
   assert.deepEqual(told('node ./scripts/CLAUDE_PLUGIN_ROOT/gone.js'), ['plugin/scripts/CLAUDE_PLUGIN_ROOT/gone.js'], 'a folder of that name is no variable');
 });
 
@@ -162,6 +164,7 @@ test('a marketplace that serves the repository itself beside a folder is read at
 test('an address on another base is no file, and what follows ? or # in an import is no part of its name', () => {
   const named = (code) => ask({ ...PLUGIN, 'plugin/scripts/stats.mjs': code }).missing.map((m) => m.file);
   assert.deepEqual(named("new URL('./status.json', 'https://example.invalid/')"), []);
+  for (const base of ['import.meta.url', '(import.meta.url)', 'import . meta . url']) assert.deepEqual(named(`new URL('./gone.json', ${base})`), ['plugin/scripts/gone.json'], base);
   for (const tail of ['?n=1', '#a']) { assert.deepEqual(named(`await import('./lib/deep.mjs${tail}')`), []); assert.deepEqual(named(`await import('./gone.mjs${tail}')`), ['plugin/scripts/gone.mjs']); }
 });
 
