@@ -148,7 +148,7 @@ export function writeFloors(file, run) {
   const low = [];
   for (const { name, counts: { tests } } of run.results) {
     const was = Object.hasOwn(old, name) ? old[name] : 0;
-    if (tests < was) { low.push(name); lines.push(`FLOOR ${name}: ${was} stays, the file reported ${tests}: it ended before its last test, or tests were taken out (then lower it by hand)`); }
+    if (tests < was) { low.push(name); lines.push(`FAIL ${name}: its floor of ${was} stays, the file reported ${tests}: it ended before its last test, or tests were taken out (then lower it by hand)`); }
     else if (tests > was) lines.push(`FLOOR ${name}: ${was || 'none'} to ${tests}`);
     floors.push([name, Math.max(was, tests)]);
   }
@@ -431,7 +431,9 @@ export function underOuterClock(entry, ms, { args = process.argv.slice(2), env =
 // The child and every process under it. On POSIX each test file leads a group of its own, so the tree is read from ps, and each of its processes is ended with the group it leads.
 function killUnder(child) {
   if (process.platform === 'win32') { killTree(child); return; }
-  const rows = String(spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', timeout: 10000 }).stdout ?? '').split('\n').map((l) => l.trim().split(/\s+/).map(Number));
+  const ps = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', timeout: 10000 });
+  if (ps.status !== 0) process.stderr.write(`wave-run: the process list could not be read (${ps.error?.code ?? ps.signal ?? `exit ${ps.status}`}): only the runner was ended, a test file under it may still run\n`);
+  const rows = String(ps.stdout ?? '').split('\n').map((l) => l.trim().split(/\s+/).map(Number));
   const tree = [child.pid];
   for (let i = 0; i < tree.length; i++) for (const [pid, parent] of rows) if (parent === tree[i] && pid > 1 && !tree.includes(pid)) tree.push(pid);
   for (const pid of tree) for (const target of pid === child.pid ? [pid] : [-pid, pid]) { try { process.kill(target, 'SIGKILL'); } catch { /* it leads no group, or it has ended */ } }

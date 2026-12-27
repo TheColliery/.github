@@ -203,7 +203,7 @@ async function main() {
           if (e.name.toUpperCase() !== f || (e.name === f && e.isFile() && fs.readFileSync(to).equals(fs.readFileSync(from)))) continue;
           throw new Error(`holds a ${e.isDirectory() ? 'folder' : 'file'} named ${e.name}, which is not the repository root's ${f}: rename it (the root's goes into every ZIP under that name)`);
         }
-        copyFileOnce(from, to);
+        if (!fs.existsSync(to)) copyFileOnce(from, to); // one that is there is the root's own text, looked at above; a read-only one could not be written again
       }
       const skillMdPath = path.join(destDir, 'SKILL.md');
       const text = fs.readFileSync(skillMdPath, 'utf8');

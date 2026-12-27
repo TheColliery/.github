@@ -72,14 +72,14 @@ test('every staged skill holds the root\'s own LICENSE and NOTICE; where the roo
   assert.equal(stage(root).status, 0);
   for (const s of ['alpha', 'beta']) for (const f of ['LICENSE', 'NOTICE']) assert.equal(fs.readFileSync(path.join(root, 'dist-claude-ai', s, f), 'utf8'), `the root's ${f}\n`, s + ' ' + f);
   for (const f of ['LICENSE', 'NOTICE']) for (const [how, spoil] of Object.entries({ gone: () => {}, empty: (p) => fs.writeFileSync(p, ''), 'a folder': (p) => fs.mkdirSync(p) })) {
-    const bad = repo(['alpha']); fs.mkdirSync(path.join(bad, 'dist-claude-ai')); fs.rmSync(path.join(bad, f)); spoil(path.join(bad, f));
+    const bad = repo(['alpha']); fs.mkdirSync(path.join(bad, 'dist-claude-ai')); fs.writeFileSync(path.join(bad, 'dist-claude-ai', 'old'), 'old'); fs.rmSync(path.join(bad, f)); spoil(path.join(bad, f));
     const r = stage(bad);
-    assert.deepEqual([r.status, r.stderr.trim(), fs.readdirSync(path.join(bad, 'dist-claude-ai'))], [1, `FAIL: the repository root has no ${f} (missing, empty or not a plain file); every skill ZIP carries the root's LICENSE and NOTICE, so nothing was staged.`, []], f + ' ' + how);
+    assert.deepEqual([r.status, r.stderr.trim(), fs.readdirSync(path.join(bad, 'dist-claude-ai'))], [1, `FAIL: the repository root has no ${f} (missing, empty or not a plain file); every skill ZIP carries the root's LICENSE and NOTICE, so nothing was staged.`, ['old']], f + ' ' + how);
   }
 });
 
 test('a skill with a LICENSE or a NOTICE of its own is staged when it is the root\'s, and refused by name when it says something else: neither text is dropped in silence', () => {
-  const root = repo(['alpha', 'beta'], (dir) => fs.writeFileSync(path.join(dir, 'NOTICE'), dir.endsWith('alpha') ? "the root's NOTICE\n" : 'another notice\n'));
+  const root = repo(['alpha', 'beta'], (dir) => fs.writeFileSync(path.join(dir, 'NOTICE'), dir.endsWith('alpha') ? "the root's NOTICE\n" : 'another notice\n', { mode: 0o444 })); // read-only: the copy keeps the mode, so it cannot be written twice
   const r = stage(root);
   assert.deepEqual([r.status, r.stderr.trim()], [1, "FAIL beta: holds a file named NOTICE, which is not the repository root's NOTICE: rename it (the root's goes into every ZIP under that name)"]);
   assert.match(r.stdout, /^staged alpha /m);
