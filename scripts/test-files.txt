@@ -61,6 +61,7 @@ templates/overlay-coal-skill/scripts/lib/hook-node.test.mjs
 templates/overlay-coal-skill/scripts/lib/read-text.test.mjs
 templates/overlay-coal-skill/scripts/lib/release-prune.test.mjs
 templates/overlay-coal-skill/scripts/lib/release-shape.test.mjs
+templates/overlay-coal-skill/scripts/lib/shipped-files.test.mjs
 templates/overlay-coal-skill/scripts/lib/test-teardown.test.mjs
 templates/overlay-coal-skill/scripts/lib/wave-run.test.mjs
 templates/overlay-coal-skill/scripts/prune-release-zips.test.mjs
