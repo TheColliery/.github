@@ -149,7 +149,7 @@ Ship-text states the CONDITION ("has hooks → wire hooks; no hooks → agent-dr
 
 When a skill must govern a substrate's PAST + PRESENT + FUTURE, look for the substrate's **chokepoint**—a point every unit, of every age, must flow through:
 
-- **Chokepoint exists** → ONE standing gauge there covers all three axes by construction (CoalWash: memory is LOADED every session, so a session-start caliper sees the accumulated past, measures the present, and inescapably catches everything written later). No phases, no sweeps.
+- **Chokepoint exists** → ONE standing gauge there covers all three axes by construction (CoalWash: memory is LOADED every session, so a session-start caliper sees the accumulated past, measures the present, and inescapably catches everything written later; it reads and names, and a cut waits for the user's consent). No phases, no sweeps.
 - **No chokepoint** → three explicit motions, gold-standard style: install-scan the past + trigger on the present + template-bind the future (CoalLedger: docs are not loaded per-session; gold-standard: rules aren't either).
 
 ## Variant matrix—which layers a tool type ships
