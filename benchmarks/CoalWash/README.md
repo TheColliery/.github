@@ -48,7 +48,7 @@ Protocol: loop the Full tier well past the round where all planted fat is gone (
 
 Protocol: two arms from the same starting store, over N simulated sessions (N ≥ 20 recommended):
 
-- **Arm A (sawtooth):** each session, append the scripted growth feed, then run CoalWash exactly when its band gauge fires (and only then—the gauge's own cadence, no operator override).
+- **Arm A (sawtooth):** each session, append the scripted growth feed, then run CoalWash exactly when its band gauge fires (and only then—the gauge's own cadence, no operator override). Since v2.0.0 the free pass changes no file, so the run here is the paid Full pass, made only in a session where the gauge asks for it.
 - **Arm B (bloat):** identical growth feed, no CoalWash ever.
 
 After each session, record each arm's always-loaded size (`score.mjs --size` on the index + governance files, or the CoalWash caliper). The cumulative always-loaded token cost over all N sessions is each arm's total; **Δ% = (B − A) / B** is the headline saving. Arm A's total must INCLUDE the runs' own one-time costs (a saver that ignores its own spend is a fraud). Growth feed: reusable chunks in the fat classes above; whatever feed you use, commit it with the dated record so a stranger reproduces the run.
