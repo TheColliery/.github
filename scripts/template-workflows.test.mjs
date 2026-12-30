@@ -2315,18 +2315,37 @@ test('every action this repository\'s workflows and the canon templates use is o
 
 // 2026-11-02b (AR-71 (b) VM-01.01, the owner's 2026-09-29 signature, and the absence line of BB-386 (d)): the response-time sentence, word for word, in every file that
 // states the security response line; the fixed-SLA wording is gone from all of them.
-test('the response-time sentence (AR-71 (b) VM-01.01) is word for word in the org default SECURITY.md, the published-code SECURITY.md and DOC-PATTERN row 2, and no fixed-SLA wording remains there -- RED before 2026-11-02b', () => {
-  const SENT = "We acknowledge a report within 5 days, send an assessment within 10 days, and disclose publicly once the fix ships, or at 90 days at most. During an absence announced on the maintainer's GitHub profile, the 5 days count from the first day back.";
+test('the response-time sentence (AR-71 (b) VM-01.01) is word for word in the org default SECURITY.md, the published-code SECURITY.md and DOC-PATTERN row 2, the sentence on a vulnerability still unfixed stands right behind it, and no fixed-SLA wording remains there -- RED before 2026-11-02b, and before 2026-12-30g for the second sentence', () => {
+  const SENT = "We acknowledge a report within 5 days, send an assessment within 10 days, and disclose publicly once the fix ships, or at 90 days at most. During an absence announced on the maintainer's GitHub profile, the 5 days count from the first day back."
+    + " A vulnerability still unfixed at 90 days is disclosed in the same places and by the same rule as a fixed one, and the entry says that no fix exists yet.";
   for (const rel of [path.join('.github', 'SECURITY.md'), path.join('templates', 'published-code', 'SECURITY.md'), 'DOC-PATTERN.md']) {
     const t = fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
-    assert.ok(t.includes(SENT), rel + ' carries the sentence word for word');
+    assert.ok(t.includes(SENT), rel + ' carries the two sentences word for word');
     assert.doesNotMatch(t, /fixed[ -]SLA|fixed response[ -]time/i, rel + ' keeps no fixed-SLA wording');
   }
+});
+test('DOC-PATTERN: contributions come under the outbound licence, and a repository under a proprietary licence states its own terms -- RED before 2026-12-30g', () => {
+  const row = fs.readFileSync(path.join(ROOT, 'DOC-PATTERN.md'), 'utf8').split('\n').filter((l) => l.startsWith('| 7 | License & Conduct |'));
+  assert.equal(row.length, 1);
+  assert.match(row[0], /inbound contributions are licensed under that same outbound licence.*; a repository under a proprietary licence states its own terms for contributions instead, /);
 });
 
 // 2026-12-03h (UMB4-168): the two-gate advisory rule. Gate one decides the CHANGELOG heading, gate two whether an advisory is drafted too; the two SECURITY.md files say it to a reporter.
 const TWO_GATE_PROMISE = 'disclosed once a fix ships: every fixed vulnerability is named under Security in the changelog, and one that breaks a security promise the project makes is also published as a GitHub security advisory, unless its impact is limited or it reaches a niche configuration only.';
 const TWO_GATE_SCOPE = 'A vulnerability an outsider can reach is always named under Security in the changelog; it gets an advisory as well when it breaks a security promise the project states or plainly implies, its impact is not limited, and it reaches more than a niche configuration.';
+
+// SECURITY.md promises that a vulnerability still unfixed at 90 days is disclosed by the same rule as a fixed one, so the advisory's own pattern has to let one out without a patched version.
+test('ADVISORY-PATTERN.md carries an advisory for a vulnerability that is still unfixed at 90 days -- RED before 2026-12-31a', () => {
+  const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/\r\n/g, '\n'); const text = read('ADVISORY-PATTERN.md');
+  for (const s of [
+    'Never empty for a fixed vulnerability. For one still unfixed at 90 days it stays empty, the body says that no fix exists yet, and it is set the day a fix ships.',
+    'for the patched version of a fixed vulnerability, for at least one CWE',
+    'and to any other vulnerability a room would announce, fixed or still unfixed at 90 days.',
+    'every field set (the patched version is empty only for a vulnerability still unfixed at 90 days, and the body then says that no fix exists yet)',
+  ]) assert.ok(text.includes(s), s);
+  assert.doesNotMatch(text, /no house advisory leaves it empty/);
+  assert.ok(read('DOC-PATTERN.md').includes('A security advisory a room drafts follows [ADVISORY-PATTERN.md]'));
+});
 
 test('ADVISORY-PATTERN.md holds two gates, cites the CVE program\'s rules 4.2.1 and names the five rulings -- RED before UMB4-168', () => {
   const text = fs.readFileSync(path.join(ROOT, 'ADVISORY-PATTERN.md'), 'utf8').replace(/\r\n/g, '\n');
