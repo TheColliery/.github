@@ -1,11 +1,11 @@
 # Change watcher
 
-One Cloudflare Cron Worker per Cloudflare account (owner ruling BB-28, UMB-445). The code is the same for every instance; the source list is the only thing that differs.
+One Cloudflare Cron Worker per Cloudflare account (owner ruling, UMB-445). The code is the same for every instance; the source list is the only thing that differs.
 
 | Instance | List | Watches |
 | --- | --- | --- |
 | TheColliery | `sources/thecolliery.mjs` | every AI agent platform the Coal* skills support, GitHub's own changelog, CodeRabbit's changelog and Claude's product-wide changelog, and the open-source forge's toolchain (Node.js security, Git for Windows, the MCP specification, SkillSpector); the sources a machine updates itself carry `tier: 'cold'` and are read by hand |
-| Kolwen | `sources/kolwen.mjs` (the LLM chief deploys it) | the commercial hub's beat: the whole Cloudflare family (status, changelog, limits and pricing pages), the model vendors and the open-weight organisations (rows from `LLMWorks/warehouse/antenna-beat-2026-10.md`), the Paddle and Supabase changelogs, the Claude builder blog, the Groq status watch, and the providers' legal pages, so a change to a provider's terms is an event: most are keyed on the page's own "Last updated" or "Effective" date; `terms-google-antigravity` and `terms-nvidia-api-trial` have no `keyPattern` and are keyed on a hash of the page, as `terms-cloudflare` was (it is not asked since 2026-12-24, nor `terms-nvidia-api-trial` since 2026-12-30); GitHub's site policy is read from its list of commits. They are asked once a day, but for the terms pages of OpenRouter, OpenAI, Anthropic and CodeRabbit, asked once a week. A terms row of a card is compared by its paragraphs, or by one hash where it carries `keep: 'hash'` (Card rows, below) |
+| Kolwen | `sources/kolwen.mjs` (the LLM chief deploys it) | the commercial hub's beat: the whole Cloudflare family (status, changelog, limits and pricing pages), the model vendors and the open-weight organisations (rows from `LLMWorks/warehouse/antenna-beat-2026-10.md`), the Paddle and Supabase changelogs, the Claude builder blog, the Groq status watch, and the providers' legal pages, so a change to a provider's terms is an event: most are keyed on the page's own "Last updated" or "Effective" date; `terms-google-antigravity` and `terms-nvidia-api-trial` have no `keyPattern` and are keyed on a hash of the page, as `terms-cloudflare` was (it is not asked since 2026-12-24, nor `terms-nvidia-api-trial` since 2026-12-30); GitHub's site policy is read from its list of commits. They are asked once a day, but for the terms pages of OpenRouter, OpenAI, Anthropic and CodeRabbit, asked once a week. A terms row that carries `card` is compared by its paragraphs, or by one hash where it carries `keep: 'hash'` (Card rows, below) |
 
 A new website joins as ONE data row in the instance's list, appended at the END (the order is the stagger). The busiest hour of the week stays under `maxPerRun` and the Free plan's 50 subrequests: a test prints the worst hour and holds it near the mean. A feed URL appears once across both lists. A source count is never written here: `watcher.test.mjs` fails on a number of sources in this file or in a registry's header, so it cannot drift again (16m's README said 41 and 63 against a live 37 and 64).
 
@@ -31,11 +31,13 @@ A source that fails three runs in a row, or four times within its last eight run
 
 ### Card rows
 
-A row with `card: 'BB-<number>'` is a page read under the owner's named exception, which is not a passed check. Three cards stand today, and `watcher.test.mjs` names each row with its card:
+A row that carries `card` is asked at a set pace and keeps little of what it reads, as below. `watcher.test.mjs` names each such row:
 
-- **BB-915:** the terms pages of OpenRouter, OpenAI, Anthropic and CodeRabbit, once a week each; those of MEGA, RunPod and FourCorners, once a day each; and one public model list, once a day. The FourCorners row carries `keep: 'hash'`.
-- **BB-963:** news and changelog pages of Anthropic, CodeRabbit and Devin, once a day each. These rows carry `keep: 'headings'`: only headings are kept and mailed.
-- **BB-968:** six more, once a day each: the release notes of the Claude Platform, Claude's status, the `claude.dev` feed, DeepSeek's change log, Groq's incidents and Kiro's change log. They carry `keep: 'headings'` too.
+- **Terms pages and one model list:** the terms pages of OpenRouter, OpenAI, Anthropic and CodeRabbit, once a week each; those of MEGA, RunPod and FourCorners, once a day each; and one public model list, once a day. The FourCorners row carries `keep: 'hash'`.
+- **News and changelog pages:** of Anthropic, CodeRabbit and Devin, once a day each. These rows carry `keep: 'headings'`: only headings are kept and mailed.
+- **Six more, once a day each:** the release notes of the Claude Platform, Claude's status, the `claude.dev` feed, DeepSeek's change log, Groq's incidents and Kiro's change log. They carry `keep: 'headings'` too.
+
+The value of `card` says what the row reads: `terms`, `models`, `news`, `changelog` or `status`. It changes no bound; `validateConfig` refuses any other.
 
 What a card row keeps, and what it can mail, by its kind:
 
@@ -63,7 +65,7 @@ The watcher holds these bounds for such a row alone:
 
 ### GitHub rows
 
-A row of kind `github` reads GitHub's REST API, never a page or a feed of github.com. It is the one kind that carries a credential: the Worker secret `GITHUB_PUBLIC_READ_TOKEN` (card BB-947), a token that reads public data and writes nothing. The value goes into the `Authorization` header of a request to `api.github.com` and nowhere else: no redirect is followed with it, and no digest, error, log line or stored record holds it.
+A row of kind `github` reads GitHub's REST API, never a page or a feed of github.com. It is the one kind that carries a credential: the Worker secret `GITHUB_PUBLIC_READ_TOKEN`, a token that reads public data and writes nothing. The value goes into the `Authorization` header of a request to `api.github.com` and nowhere else: no redirect is followed with it, and no digest, error, log line or stored record holds it.
 
 - A 401 or a 403 fails that row alone, in words that name the key and never its value; it is reported at the pace of any failing source. A missing key, or a value that is no key, refuses the github rows with no request made. The other rows run.
 - Releases are compared by the day they were published, because the list is not always in that order. An entry whose notes were cut by `bodyCap` still counts: only its name, its tag and its day are read.
