@@ -2334,6 +2334,19 @@ test('DOC-PATTERN: contributions come under the outbound licence, and a reposito
 const TWO_GATE_PROMISE = 'disclosed once a fix ships: every fixed vulnerability is named under Security in the changelog, and one that breaks a security promise the project makes is also published as a GitHub security advisory, unless its impact is limited or it reaches a niche configuration only.';
 const TWO_GATE_SCOPE = 'A vulnerability an outsider can reach is always named under Security in the changelog; it gets an advisory as well when it breaks a security promise the project states or plainly implies, its impact is not limited, and it reaches more than a niche configuration.';
 
+// SECURITY.md promises that a vulnerability still unfixed at 90 days is disclosed by the same rule as a fixed one, so the advisory's own pattern has to let one out without a patched version.
+test('ADVISORY-PATTERN.md carries an advisory for a vulnerability that is still unfixed at 90 days -- RED before 2026-12-31a', () => {
+  const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/\r\n/g, '\n'); const text = read('ADVISORY-PATTERN.md');
+  for (const s of [
+    'Never empty for a fixed vulnerability. For one still unfixed at 90 days it stays empty, the body says that no fix exists yet, and it is set the day a fix ships.',
+    'for the patched version of a fixed vulnerability, for at least one CWE',
+    'and to any other vulnerability a room would announce, fixed or still unfixed at 90 days.',
+    'every field set (the patched version is empty only for a vulnerability still unfixed at 90 days, and the body then says that no fix exists yet)',
+  ]) assert.ok(text.includes(s), s);
+  assert.doesNotMatch(text, /no house advisory leaves it empty/);
+  assert.ok(read('DOC-PATTERN.md').includes('A security advisory a room drafts follows [ADVISORY-PATTERN.md]'));
+});
+
 test('ADVISORY-PATTERN.md holds two gates, cites the CVE program\'s rules 4.2.1 and names the five rulings -- RED before UMB4-168', () => {
   const text = fs.readFileSync(path.join(ROOT, 'ADVISORY-PATTERN.md'), 'utf8').replace(/\r\n/g, '\n');
   const lines = text.split('\n');
