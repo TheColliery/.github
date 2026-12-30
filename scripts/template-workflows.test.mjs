@@ -2481,6 +2481,14 @@ test('the org default SECURITY.md carries the same "What counts as a vulnerabili
 // `hooks/hooks.json` is the EXEC form (the program in `command`, the script in `args`, no shell), because a command STRING runs under the host's shell, and on Windows without Git for Windows that shell is PowerShell, where
 // `${CLAUDE_PLUGIN_ROOT}` comes out empty and the hook fails (closed, from Claude Code 2.1.299, for a guard). The Antigravity `plugin/hooks.json` KEEPS the shell string: the exec form did not fire on agy 1.3.2 (0 of 3,
 // measured by CoalMine's head) and AG's `args` schema is unmeasured. The canon names both forms, so a new sibling inherits them.
+test('SKILL-REPO-PATTERN.md Layer 2 says that plugin/ carries the root\'s LICENSE and NOTICE, who copies and compares them, and that a room\'s page on its drawings goes with them -- RED before 2026-12-31d', () => {
+  const layer = PATTERN.replace(/\r\n/g, '\n').split('\n## ').find((s) => s.startsWith('Layer 2'));
+  for (const s of [
+    '**Every room\'s `plugin/` carries the root\'s `LICENSE` and `NOTICE`, byte for byte, at its top level. `build-plugin.mjs` copies them, refuses to build where the root lacks one, and the dist check compares them like any other file.**',
+    'The rule reaches the two texts and not the drawings. Where a room keeps its drawings out of the licence, as CoalMine does, the page that says so has to stand in `plugin/` too, beside them.',
+  ]) assert.ok(layer.includes(s), s);
+});
+
 test('SKILL-REPO-PATTERN.md Layer 2 states the hook wiring in both forms: the exec form for hooks/hooks.json, the shell string kept for the Antigravity plugin/hooks.json, each with its reason -- RED before 15h (2b)', () => {
   const bullet = PATTERN.split('\n').find((l) => l.startsWith('- `hooks/hooks.json` wires'));
   assert.ok(bullet, 'the Layer 2 hooks.json bullet exists');
