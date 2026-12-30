@@ -27,11 +27,16 @@ const UNSAFE = new RegExp('[\\x00-\\x20\\x7f-\\x9f' + String.fromCharCode(0x2028
 const UNTIDY = new RegExp('[\\x00-\\x1f\\x7f-\\x9f' + String.fromCharCode(0x2028, 0x2029) + ']|  ');
 const oneLine = (s) => { const t = String(s); return (UNTIDY.test(t) ? t.replace(UNSAFE, ' ').replace(/ +/g, ' ') : t).trim(); };
 const KINDS = ['atom', 'rss', 'headings', 'raw', 'incidents', 'github'];
-const SOURCE_FIELDS = ['id', 'name', 'url', 'kind', 'everyHours', 'ignoreTitle', 'tier', 'keyPattern', 'until', 'bodyCap', 'card', 'cleared', 'keep'];
+const SOURCE_FIELDS = ['id', 'name', 'url', 'kind', 'everyHours', 'ignoreTitle', 'tier', 'keyPattern', 'until', 'bodyCap', 'card', 'cleared', 'keep', 'robots'];
 // A CARD ROW (`card: 'BB-<n>'`) is a page read under the owner's named exception, never a passed check, and the exception's bounds are held here, for such a row alone:
 // one request a read and one a UTC day, whatever the answer · no redirect followed · of a read the state keeps hashes and the day, so no validator is kept or sent · the page is hashed by paragraph, the
-// paragraph hashes decide whether it changed, and only the paragraphs that are new go into the digest, from that one request (card BB-962); with `keep: 'headings'` only its new headings do, and of a feed or a list of incidents the titles of its new entries · a refusal, a challenge or a redirect HOLDS the row: it is named in the digest at once and asked no more, until `cleared` on the row names the
+// paragraph hashes decide whether it changed, and only the paragraphs that are new go into the digest, from that one request (card BB-962); with `keep: 'headings'` only its new headings do, and of a feed or a list of incidents the titles of its new entries, and with `keep: 'hash'` no word at all: the state keeps one hash of the readable text · a refusal, a challenge or a redirect HOLDS the row: it is named in the digest at once and asked no more, until `cleared` on the row names the
 // day it was held (the owner has been told and has answered).
+// A ROBOTS ROW (`robots: '<sha256>'`) stands on one robots file that a seat read by eye: before each read of the row the host's robots file is asked, and the page only where the file's bytes have
+// this hash. Any other file, and any answer that is no file, STOPS the row: told once, then neither address is asked until a commit gives the row another hash or, where the file is again the one the row stands on (a 403 or a 429 passes), a `cleared` with the day of the stop. Trouble (a 5xx, a 408, no answer) is an
+// error of that read, and the page is not asked either. A redirect of the robots address is followed inside the host alone (RFC 9309 section 2.3.1.2 has five followed), each hop one request more, and never
+// to the row's own address; one of the page is not followed, because the hash answers for this host alone.
+const ROBOTS_HOPS = 5;
 export const PAGE_TEXT_CAP = 60000; // characters of one changed page's new paragraphs in the digest (ours)
 // What holds a row. A 4xx is a no to this request (RFC 9110 section 15.5: 401 and 403; RFC 6585 section 4: 429; RFC 7725: 451; 402 is Cloudflare's pay per crawl, asking an agent to pay), so every
 // 4xx holds, one nobody has listed too, but these three: 404 and 410 say the page is not there, 408 that the request came late (RFC 9110 sections 15.5.5, 15.5.9, 15.5.11). A 5xx is trouble, not a no.
@@ -46,7 +51,7 @@ const holdOf = (r) => {
 // A GITHUB ROW (`kind: 'github'`) reads GitHub's REST API with one credential, a Worker secret of this name (card BB-947). Its value goes into the Authorization header of a request to this one host and
 // nowhere else: no redirect is followed with it, and it stands in no error, no digest, no log line and no stored record.
 export const GITHUB_KEY = 'GITHUB_PUBLIC_READ_TOKEN';
-const GITHUB_URL = /^https:\/\/api\.github\.com\/repos\/([\w.-]+\/[\w.-]+)\/(releases|tags|commits)(?:\/latest)?(?:\?[\w.&=-]*)?$/;
+const GITHUB_URL = /^https:\/\/api\.github\.com\/repos\/([\w.-]+\/[\w.-]+)\/(releases|tags|commits|issues)(?:(?<=releases)\/latest)?(?:\?[\w.&=/-]*)?$/;
 const DAY_MS = 86400000;
 // until: 'YYYY-MM-DD', the last UTC day the cron reads a source (a dated drop, 19c): the row stays in the registry and pickRun leaves it from the next day on
 const untilEnd = (s) => Date.parse(s.until + 'T00:00:00Z') + DAY_MS;
@@ -139,11 +144,11 @@ export function incidentsKey(text, prevKey = '') {
   };
 }
 
-// A list of GitHub's REST API (releases, tags, commits), or the one object of releases/latest. Each entry is found by the first field it is named by and walked from there, token by token, until the others
+// A list of GitHub's REST API (releases, tags, commits, issues), or the one object of releases/latest. Each entry is found by the first field it is named by and walked from there, token by token, until the others
 // are read; the walk then jumps to the next entry, so its notes and assets cost nothing. A quote inside a JSON string is escaped, so `"tag_name"` is never found in the words of a release's notes, and a
 // string is one token whatever it holds. The body may be cut by its cap: an entry counts once its fields were read, whether or not its end was.
 const JSON_TOKEN = /"[^"\\]*(?:\\.[^"\\]*)*"|"[^]*$|[{}[\]]|\bnull\b/g;
-const GITHUB_FIELDS = { releases: ['tag_name', 'name', 'published_at'], tags: ['name'], commits: ['sha', 'commit.message'] };
+const GITHUB_FIELDS = { releases: ['tag_name', 'name', 'published_at'], tags: ['name'], commits: ['sha', 'commit.message'], issues: ['html_url', 'title'] };
 export function githubEntries(url, text) {
   const [, repo, list] = GITHUB_URL.exec(url) ?? [];
   const want = GITHUB_FIELDS[list] ?? []; const first = `"${want[0]}"`;
@@ -161,12 +166,12 @@ export function githubEntries(url, text) {
     }
     if (!want.every((k) => k in e)) continue;
     const key = String(e[want[0]]).slice(0, TITLE_CAP);
-    const title = oneLine(list === 'commits' ? e['commit.message'].split('\n')[0] : e.name || e.tag_name);
-    if (key) found.push({ key, title, link: `https://github.com/${repo}/${list === 'commits' ? 'commit' : 'releases/tag'}/${key.split('/').map(encodeURIComponent).join('/')}`, updated: e.published_at ?? '' });
+    const title = oneLine(list === 'commits' ? e['commit.message'].split('\n')[0] : e.title ?? (e.name || e.tag_name));
+    if (key) found.push({ key, title, link: list === 'issues' ? key.replace(UNSAFE, '') : `https://github.com/${repo}/${list === 'commits' ? 'commit' : 'releases/tag'}/${key.split('/').map(encodeURIComponent).join('/')}`, updated: e.published_at ?? '' });
   }
   return found;
 }
-// the newest entry by its publication day, else (a tag, a commit) by the list's own order: a list of releases is not always in the order they were published
+// the newest entry by its publication day, else (a tag, a commit, an issue) by the list's own order: a list of releases is not always in the order they were published
 const githubKey = (source, text) => {
   const skip = source.ignoreTitle ? new RegExp(source.ignoreTitle, 'i') : null;
   return githubEntries(source.url, text).filter((x) => !skip?.test(x.title)).reduce((best, x) => (best && best.updated >= x.updated ? best : x), null);
@@ -217,7 +222,7 @@ async function readCapped(response, cap = BODY_CAP) {
   const all = new Uint8Array(got);
   let at = 0;
   for (const c of chunks) { all.set(c, at); at += c.length; }
-  return { text: new TextDecoder().decode(all.subarray(0, cap)), cut: got > cap };
+  return { text: new TextDecoder().decode(all.subarray(0, cap)), cut: got > cap, bytes: all.subarray(0, cap) };
 }
 
 // "No new entry" against "no entry found" (UMB4-388): a feed whose entries are all ignored has no news, but only when every entry the reader is
@@ -361,6 +366,24 @@ const cardParts = (source, body, line) => {
   const shown = [...marks, ...pageHeadings(body)].map((h) => '# ' + h); // so a heading is not taken for a line of the text that reads the same
   return { all: source.keyPattern ? shown : [...shown, ...lines()], shown };
 };
+// '' where the robots file is the one the row stands on, else why it is not. Trouble throws.
+async function robotsFault(source, fetchFn) {
+  let url = new URL('/robots.txt', source.url);
+  for (let hop = 0; ; hop++) {
+    const r = await fetchFn(url.href, { headers: { 'user-agent': USER_AGENT }, redirect: 'manual', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    if (r.status >= 500 || r.status === 408) throw new Error(`robots.txt: HTTP ${r.status}, so the page was not asked`);
+    if (r.status >= 300 && r.status < 400) {
+      const to = r.headers.get('location'); let next = null; try { next = to ? new URL(to, url) : null; } catch { /* no address */ }
+      if (!next || next.protocol !== 'https:' || next.host !== url.host || next.href === url.href || next.href === new URL(source.url).href || hop === ROBOTS_HOPS) return `robots.txt answers HTTP ${r.status}, a redirect that is not followed`;
+      url = next; continue;
+    }
+    if (r.status !== 200) return `robots.txt answers HTTP ${r.status}`;
+    const { bytes, cut } = await readCapped(r);
+    if (cut) return `robots.txt is longer than ${BODY_CAP} bytes and was not read whole`;
+    const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
+    return hash === source.robots ? '' : `robots.txt is another file than the one the row stands on (its sha256 is now ${hash})`;
+  }
+}
 async function readCard(source, prev, body, found, cut, cap) {
   const line = source.keyPattern ? (source.keep === 'headings' ? '# ' : '') + oneLine(found.key) : '';
   const { all, shown } = cardParts(source, body, line);
@@ -368,6 +391,13 @@ async function readCard(source, prev, body, found, cut, cap) {
   const isList = LIST_KINDS.has(source.kind); const say = (p) => (isList ? '# ' + (p.slice(p.indexOf('\n') + 1).slice(0, TITLE_CAP) || '(an entry without a title)') : p); // the whole title decides, its first letters are shown
   const title = source.keep === 'headings' && !line ? say(shown[0] ?? '').slice(2) : found?.title ?? ''; // the raw reader can name a page by a line that is no heading
   const row = { source, ...(cut ? { readTo: cap } : {}), ...(cut && isList ? { part: true } : {}), key: (await rawKey(paras.join(' '))).key, paras, to: title.slice(0, TITLE_CAP), link: '' };
+  if (source.keep === 'hash') {
+    const { paras: _, part: __, ...one } = row; one.key = 'page:' + row.key; one.to = '';
+    if (!prev?.key) return { ...one, status: 'new' };
+    // once, the first read after the row kept something else: the hash of its paragraphs, its date line, or the hash of that line
+    const still = prev.key === one.key || (prev.paras ? prev.key === row.key : !prev.key.startsWith('page:') && Boolean(found) && (prev.key === found.key || prev.key === (await rawKey(found.key)).key));
+    return still ? { ...one, status: 'same' } : { ...one, status: 'changed', from: '', page: {} };
+  }
   if (!prev?.key) return { ...row, status: 'new' };
   if (!prev.paras) { // a state from before the paragraphs: it holds the hash of the row's line or page, or the line itself, and is compared by that once
     if (found && (prev.key === found.key || prev.key === (await rawKey(found.key)).key)) return { ...row, status: 'same' };
@@ -397,11 +427,14 @@ export async function fetchSource(source, prev, fetchFn, github = {}) {
   if (isGithub && !GITHUB_URL.test(source.url)) return { source, status: 'error', error: 'no list of GitHub\'s REST API: not asked' }; // the key goes to that host alone, whoever calls
   // the shape is asked before the request: a value a header cannot carry comes back quoted in the runtime's own error
   if (isGithub && !/^[\w-]{8,255}$/.test(keyValue)) return { source, status: 'error', error: `${keyName} is not set, or is no key: not asked` };
+  if (source.robots) {
+    try { const fault = await robotsFault(source, fetchFn); if (fault) return { source, status: 'held', error: fault }; } catch (e) { return { source, status: 'error', error: oneLine(e?.message ?? e).slice(0, 120) }; }
+  }
   const headers = isGithub ? { 'user-agent': 'change-watcher', accept: 'application/vnd.github+json', authorization: 'Bearer ' + keyValue } : { 'user-agent': USER_AGENT };
   if (prev?.etag && !source.card) headers['if-none-match'] = prev.etag;
   if (prev?.lastModified && !source.card) headers['if-modified-since'] = prev.lastModified;
   try {
-    const r = await fetchFn(source.url, { headers, redirect: source.card || isGithub ? 'manual' : 'follow', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    const r = await fetchFn(source.url, { headers, redirect: source.card || isGithub || source.robots ? 'manual' : 'follow', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
     const hold = source.card ? holdOf(r) : '';
     if (hold) return { source, status: 'held', error: hold };
     if (r.status === 304) return { source, status: 'same' };
@@ -445,6 +478,7 @@ export async function fetchSource(source, prev, fetchFn, github = {}) {
 
 // what a changed card row says of itself
 const cardLine = ({ source, to, page }) => {
+  if (source.keep === 'hash') return 'the page changed; which words, this watcher does not keep';
   if (page.fresh === null) return 'the page changed since the last read, which kept no paragraphs: which ones are new cannot be told';
   const what = source.keep === 'headings' ? 'heading' : 'paragraph';
   if (LIST_KINDS.has(source.kind)) return `${page.fresh} new ${page.fresh === 1 ? 'entry' : 'entries'}`;
@@ -467,9 +501,15 @@ export function buildDigest({ at, instance, results }) {
     lines.push('');
   }
   if (baselined.length) lines.push(`Baselined ${baselined.length} source(s), no earlier state to compare: ${baselined.map((r) => `${r.source.name} (${r.to || 'seen'})${readTo(r)}`).join(', ')}`, '');
-  if (held.length) {
-    lines.push(`Held (${held.length}), asked no more until the owner has been told and has answered:`);
-    for (const r of held) lines.push(`  ${r.source.name} - ${r.error} (${r.source.url})`, `    to ask it again: cleared: '${day}' on the row ${r.source.id}`);
+  const stopped = held.filter((r) => r.source.robots); const refused = held.filter((r) => !r.source.robots);
+  if (stopped.length) {
+    lines.push(`Stopped (${stopped.length}), asked no more until a seat has read the host's robots file and a commit puts its hash on the row:`);
+    for (const r of stopped) lines.push(`  ${r.source.name} - ${r.error} (${r.source.url})`, `    the row ${r.source.id}: the new hash, or, where the file is again the one it stands on, cleared: '${day}'`);
+    lines.push('');
+  }
+  if (refused.length) {
+    lines.push(`Held (${refused.length}), asked no more until the owner has been told and has answered:`);
+    for (const r of refused) lines.push(`  ${r.source.name} - ${r.error} (${r.source.url})`, `    to ask it again: cleared: '${day}' on the row ${r.source.id}`);
     lines.push('');
   }
   if (failing.length) {
@@ -509,8 +549,9 @@ async function pooled(items, worker) {
 
 // a source's stored entry after a run: an answered run ends the failure streak and moves the window on; hist and rep are kept only while they say something
 const tidy = (e) => { const o = { ...e }; if (!o.hist) delete o.hist; if (!o.rep) delete o.rep; return o; };
-const answered = (e) => {
-  if (!e) return e;
+const answered = (row) => {
+  if (!row) return row;
+  const { held: _, ...e } = row; // an answered read of a plain row ends its stop
   const hist = ((e.hist ?? '') + '.').slice(-HIST_LEN);
   return tidy({ ...e, fails: 0, hist: hist.includes('f') ? hist : '', rep: hist.endsWith('...') ? false : !!e.rep });
 };
@@ -519,8 +560,10 @@ const answered = (e) => {
 const CARD_DAYS = 'card-days'; // { <row id>: the UTC day of its last request }, a key of its own: KV takes one write a second to one key (kv/platform/limits), and a run may write 'state' right after
 const cardEntry = ({ key, paras, part, fails, hist, rep, held } = {}) => JSON.parse(JSON.stringify(tidy({ key, paras, part, fails, hist, rep, held }))); // part: the list of entries was cut by its cap
 
+// a card row is held until `cleared` names the day of the hold; a robots row until then too, or until it carries another hash than the one it was stopped on
+const holds = (h, s) => Boolean(h) && h.robots === s?.robots && s?.cleared !== h.day;
 // KV can answer a second read with an older value, or with none: what this run saw at its start then stands, a hold above all (the owner ends one, by `cleared`, and no stale read does)
-const keepSeen = (rows, seen, stored) => { const all = { ...seen, ...stored }; for (const [id, e] of Object.entries(seen)) if (e?.held && !all[id].held && rows.find((s) => s.id === id)?.cleared !== e.held.day) all[id] = { ...all[id], held: e.held }; return all; };
+const keepSeen = (rows, seen, stored) => { const all = { ...seen, ...stored }; for (const [id, e] of Object.entries(seen)) if (!all[id].held && holds(e?.held, rows.find((s) => s.id === id))) all[id] = { ...all[id], held: e.held }; return all; };
 
 // Another run committed this item while this one was fetching: the source already holds the key this run found, or the failure spell this run was about to report has been reported.
 function committedElsewhere(r, prev, fresh) {
@@ -541,7 +584,7 @@ export async function runOnce({ config, kv, fetchFn, send, now, to, from, github
   const day = at.slice(0, 10);
   const state = (await kv.get('state', 'json')) ?? { v: 1, sources: {} };
   const days = config.sources.some((s) => s.card) ? (await kv.get(CARD_DAYS, 'json')) ?? {} : {};
-  const waits = (s) => { if (!s.card) return false; const { held: h } = state.sources[s.id] ?? {}; return days[s.id] === day || (Boolean(h) && h.day !== s.cleared); };
+  const waits = (s) => { if (!s.card && !s.robots) return false; return (Boolean(s.card) && days[s.id] === day) || holds(state.sources[s.id]?.held, s); };
   const { run, deferred } = pickRun(config.sources, Math.floor(now / 3600000), config.maxPerRun, waits);
   // a card row's day is written BEFORE its request, so a run that dies after it, or a second run of the same hour, does not ask again that day; no write, no request
   const cards = run.filter((s) => s.card);
@@ -558,7 +601,7 @@ export async function runOnce({ config, kv, fetchFn, send, now, to, from, github
     const prev = state.sources[id];
     let entry;
     if (r.status === 'held') {
-      entry = cardEntry({ ...prev, held: { day, why: r.error } });
+      entry = r.source.robots ? { ...prev, held: { day, why: r.error, robots: r.source.robots } } : cardEntry({ ...prev, held: { day, why: r.error } });
       report.push(r);
     } else if (r.source.card && r.status !== 'error') {
       entry = cardEntry({ key: r.key, paras: r.paras, part: r.part });
@@ -630,6 +673,7 @@ export function validateConfig(config) {
   if (!config || typeof config.instance !== 'string' || !/^[a-z0-9-]+$/.test(config.instance)) return 'instance must be a lowercase name';
   if (!Number.isInteger(config.maxPerRun) || config.maxPerRun < 1 || config.maxPerRun > 45) return 'maxPerRun must be an integer 1-45 (the Free plan allows 50 external subrequests per run)';
   if (!Array.isArray(config.sources) || !config.sources.length) return 'sources must be a non-empty list';
+  if (config.maxPerRun + (ROBOTS_HOPS + 1) * config.sources.filter((s) => s?.robots !== undefined).length > 45) return 'maxPerRun and six requests for each robots row must stay at 45 or less together';
   const ids = new Set();
   for (const s of config.sources) {
     const bad = Object.keys(s).find((k) => !SOURCE_FIELDS.includes(k));
@@ -652,9 +696,14 @@ export function validateConfig(config) {
       if (!(s.everyHours >= 24)) return `${s.id}: a card row is asked at most once a day, so everyHours must be 24 or more`;
       if (s.tier !== undefined) return `${s.id}: a card row is read by the cron alone, so it carries no tier`;
     }
-    if (s.keep !== undefined && (s.card === undefined || s.keep !== 'headings')) return `${s.id}: keep belongs to a card row and is 'headings'`;
-    if (s.kind === 'github' && !GITHUB_URL.test(s.url)) return `${s.id}: a github row is a releases, tags or commits list of api.github.com`;
-    if (s.cleared !== undefined && (s.card === undefined || !isCalendarDate(s.cleared))) return `${s.id}: cleared belongs to a card row and is the day it was held, YYYY-MM-DD`;
+    if (s.keep !== undefined && (s.card === undefined || !['headings', 'hash'].includes(s.keep))) return `${s.id}: keep belongs to a card row and is 'headings' or 'hash'`;
+    if (s.robots !== undefined) {
+      if (typeof s.robots !== 'string' || !/^[0-9a-f]{64}$/.test(s.robots)) return `${s.id}: robots must be the sha256 of the host's robots file, 64 small hex digits`;
+      if (s.card !== undefined || s.kind === 'github' || s.tier !== undefined) return `${s.id}: a robots row is a plain page or feed of the cron: no card, no github row, no tier`;
+      if (!(s.everyHours >= 24)) return `${s.id}: a robots row is asked at most once a day, so everyHours must be 24 or more`;
+    }
+    if (s.kind === 'github' && !GITHUB_URL.test(s.url)) return `${s.id}: a github row is a releases, tags, commits or issues list of api.github.com`;
+    if (s.cleared !== undefined && ((s.card === undefined && s.robots === undefined) || !isCalendarDate(s.cleared))) return `${s.id}: cleared belongs to a card row or a robots row and is the day it was held, YYYY-MM-DD`;
     if (s.tier !== undefined && !TIERS.includes(s.tier)) return `${s.id}: tier must be one of ${TIERS.join(', ')}`;
     if (s.until !== undefined && !isCalendarDate(s.until)) return `${s.id}: until must be a calendar date, YYYY-MM-DD`;
     if (s.keyPattern !== undefined) {
