@@ -6,6 +6,7 @@
 // pre-release noise (nightly, alpha, SDK or desktop tags that share a repository with the platform itself).
 // NOT ASKED SINCE 2026-12-24, by `until: '2026-12-23'`: `github-changelog`, the one row of github.blog.
 // It stays, with its slot. It is asked again when its `until` is deleted, and that is the house's decision.
+// NOT ASKED SINCE 2026-12-30, by `until: '2026-12-29'`: `gitbook-changelog`. It stays, with its slot. It is asked again when its `until` is deleted, and that is the house's decision.
 // GITHUB, since 2026-12-25 (card BB-947): the rows that read feeds of github.com, the cold ones too, read GitHub's REST API, kind `github`, with the Worker secret GITHUB_PUBLIC_READ_TOKEN.
 // ASKED BY CARD BB-963 (2026-12-25), the owner's named exception, not a passed check: `windsurf`, `devin`, `coderabbit-changelog` and `claude-changelog`, once a day each; only headings are kept (`keep`). By card BB-968, in the same way: `kiro`.
 export default {
@@ -22,7 +23,7 @@ export default {
     { id: 'windsurf', name: 'Windsurf (Devin Desktop)', url: 'https://docs.devin.ai/desktop/changelog.md', kind: 'raw', keyPattern: '\\*\\*v\\d+\\.\\d+\\.\\d+\\*\\*', everyHours: 24, card: 'BB-963', keep: 'headings' },
     { id: 'devin', name: 'Devin', url: 'https://docs.devin.ai/release-notes/overview.md', kind: 'raw', everyHours: 24, card: 'BB-963', keep: 'headings' },
     { id: 'kiro', name: 'Kiro', url: 'https://kiro.dev/changelog/', kind: 'headings', everyHours: 24, card: 'BB-968', keep: 'headings' },
-    { id: 'augment', name: 'Augment Code', url: 'https://www.augmentcode.com/changelog', kind: 'headings', everyHours: 6 },
+    { id: 'augment', name: 'Augment Code', url: 'https://www.augmentcode.com/changelog', kind: 'headings', everyHours: 24 },
     { id: 'goose', name: 'Goose', url: 'https://api.github.com/repos/aaif-goose/goose/releases?per_page=10', kind: 'github', everyHours: 6, ignoreTitle: '^gdk-|^windows-installer-test', bodyCap: 196608 },
     { id: 'amp', name: 'Amp', url: 'https://ampcode.com/news.rss', kind: 'rss', everyHours: 6 },
     { id: 'opencode', name: 'OpenCode', url: 'https://api.github.com/repos/anomalyco/opencode/releases?per_page=10', kind: 'github', everyHours: 2, ignoreTitle: '^vscode-|^github-v|^process-daemon', bodyCap: 196608 },
@@ -48,7 +49,7 @@ export default {
     { id: 'git-for-windows', name: 'Git for Windows releases', url: 'https://api.github.com/repos/git-for-windows/git/releases?per_page=10', kind: 'github', everyHours: 24, tier: 'cold' },
     { id: 'mcp-spec', name: 'Model Context Protocol specification releases', url: 'https://api.github.com/repos/modelcontextprotocol/modelcontextprotocol/releases?per_page=10', kind: 'github', everyHours: 24, tier: 'cold' },
     { id: 'nodejs-security', name: 'Node.js security releases', url: 'https://nodejs.org/en/feed/vulnerability.xml', kind: 'rss', everyHours: 24, tier: 'cold' },
-    { id: 'gitbook-changelog', name: 'GitBook changelog', url: 'https://gitbook.com/docs/changelog/rss.xml', kind: 'rss', everyHours: 24, tier: 'cold' },
+    { id: 'gitbook-changelog', name: 'GitBook changelog', url: 'https://gitbook.com/docs/changelog/rss.xml', kind: 'rss', everyHours: 24, tier: 'cold', until: '2026-12-29' },
     // the Coal* editor's survey (2026-11-19a): the releases feed (claude-code, cold) omits the hook and -p lines that CHANGELOG.md carries; keyed on its newest version heading, so an edit inside an entry is no news
     { id: 'claude-code-changelog', name: 'Claude Code (CHANGELOG.md)', url: 'https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md', kind: 'raw', keyPattern: '## \\d+\\.\\d+\\.\\d+', everyHours: 24 },
     // CWK3-020 (a), main's ruling 2026-11-27 (order 27e): the detector for the SkillEvaluator mover row; only a release title is news, a `stable:` channel commit and a bare tag are not
@@ -63,5 +64,7 @@ export default {
     // .md and /rss each 404, read 2026-12-06). One HTML page of ~700 KB whose first entry link stands at ~78 KB, so the row reads further than the default 64 KB (bodyCap) and keys on the newest entry's OWN slug
     // (an entry is news once while it is among the source's last eight keys, whatever its heading says; the watcher keeps eight, so a slug that falls out of them and becomes newest again is reported again; since 2026-12-25 it is a card row, compared with its last read alone, on every slug and heading it reads: `keep: 'headings'` in the README); a page whose first link leaves the cap is a loud "no entry found". The page lists newest first (read 2026-12-06: Dec 4, 2026 first). Once a day, as its card allows.
     { id: 'claude-changelog', name: 'Claude changelog (all products)', url: 'https://claude.com/changelog', kind: 'raw', keyPattern: '(?<=href="/changelog/)[a-z0-9][a-z0-9-]*(?=")', bodyCap: 163840, everyHours: 24, card: 'BB-963', keep: 'headings' },
+    // 2026-12-30: what will change on GitHub's hosted runners (a shell, a tool's version, an image's end), told in issues with this label weeks ahead and in no release. Newest first, open and closed ones alike.
+    { id: 'runner-images-announcements', name: 'GitHub Actions runner images (announcements)', url: 'https://api.github.com/repos/actions/runner-images/issues?labels=Announcement&state=all&per_page=10', kind: 'github', everyHours: 12 },
   ],
 };
