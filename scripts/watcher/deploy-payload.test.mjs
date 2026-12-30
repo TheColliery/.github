@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 // the folder a child of these tests takes for its home and temp folder when a test has none of its own
 const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'watcher-deploy-box-'));
 test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
+import * as tool from './deploy-payload.mjs';
 import { buildPayload, loadInstance, INSTANCES } from './deploy-payload.mjs';
 import { gitBlobId } from '../lib/worker-payload.mjs';
 
@@ -20,6 +21,12 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, 'deploy-payload.mjs');
 const ADDRESS = 'owner-address-fixture@example.invalid';
 const ARGS = { name: 'demo-change-watcher', from: 'watcher@example.invalid', cron: '17 * * * *' };
+// What --running takes when the Worker runs the committed files: their blob ids, which every clone holds, a shallow one too. Null where git is absent, and those tests are skipped by name.
+const committed = (instance) => {
+  const ids = ['worker.mjs', 'watcher.mjs', 'sources/' + instance + '.mjs'].map((f) => spawnSync('git', ['rev-parse', 'HEAD:./' + f], { cwd: HERE, encoding: 'utf8', env: sandboxEnv(BOX), timeout: 30000 }).stdout?.trim());
+  return ids.every((id) => /^[0-9a-f]{40}$/.test(id ?? '')) ? `worker.mjs=${ids[0]},watcher.mjs=${ids[1]},sources.mjs=${ids[2]}` : null;
+};
+const NO_GIT = committed('thecolliery') === null && 'git not available';
 const FILES = { 'worker.mjs': 'export default { async scheduled() {} };\n', 'watcher.mjs': 'export const x = `a${1}b\\n`;\n// back\\slash "quotes" \'single\'\n', 'sources.mjs': 'export default { instance: "demo", maxPerRun: 1, sources: [] };\n' };
 
 // A fake Cloudflare client: records every request, answers the few the payload makes. `existing` = KV namespaces already on the account.
@@ -48,12 +55,13 @@ const metaOf = async (fake) => JSON.parse((await partsOf(fake)).metadata.text);
 const destOf = async (fake) => (await metaOf(fake)).bindings.find((x) => x.name === 'EMAIL').destination_address;
 
 // `running` = the bindings of the Worker already deployed under the name (null = no such Worker yet, which the connector answers by throwing).
-function fakeCloudflare({ existing = [], addresses = [{ email: ADDRESS, verified: true }], uploadOk = true, running = null } = {}) {
+function fakeCloudflare({ existing = [], addresses = [{ email: ADDRESS, verified: true }], uploadOk = true, running = null, content = null } = {}) {
   const calls = [];
   const cloudflare = {
     async request(o) {
       calls.push(o);
       const key = `${o.method} ${o.path.replace(/^\/accounts\/[^/]+/, '')}`;
+      if (o.method === 'GET' && o.path.endsWith('/content/v2')) { if (content instanceof Error) throw content; return content; }
       if (key === 'GET /storage/kv/namespaces') return { success: true, status: 200, result: existing };
       if (key === 'POST /storage/kv/namespaces') return { success: true, status: 200, result: { id: 'a'.repeat(32), title: o.body.title } };
       if (key === 'GET /email/routing/addresses') return addressPage(addresses, o.query);
@@ -219,8 +227,8 @@ test('CLI: -h exits 0 with usage and an example; an unknown flag and a missing r
   assert.doesNotMatch(missing.stderr, /\bat .*\.mjs:\d+/);
 });
 
-test('CLI: the payload goes to stdout by default and to --out when given; the real thecolliery payload carries the shipped blob ids', () => {
-  const r = cli(['thecolliery', '--from', 'watcher@example.invalid']);
+test('CLI: the payload goes to stdout by default and to --out when given; the real thecolliery payload carries the shipped blob ids', { skip: NO_GIT }, () => {
+  const r = cli(['thecolliery', '--from', 'watcher@example.invalid', '--running', committed('thecolliery')]);
   assert.strictEqual(r.status, 0, r.stderr);
   assert.match(r.stdout, /^async \(\) => \{/);
   const f = loadInstance('thecolliery');
@@ -228,7 +236,7 @@ test('CLI: the payload goes to stdout by default and to --out when given; the re
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'payload-out-'));
   try {
     const out = path.join(tmp, 'p.js');
-    const w = cli(['kolwen', '--from', 'watcher@example.invalid', '--out', out]);
+    const w = cli(['kolwen', '--from', 'watcher@example.invalid', '--running', committed('kolwen'), '--out', out]);
     assert.strictEqual(w.status, 0, w.stderr);
     assert.strictEqual(w.stdout.trim().split('\n').length, 1, 'stdout carries only the summary line');
     assert.match(fs.readFileSync(out, 'utf8'), /kolwen-change-watcher/);
@@ -307,8 +315,8 @@ test('a KV namespace is created only when asked: by default a missing one answer
   assert.ok(made.calls.some((c) => c.method === 'POST' && c.path.endsWith('/storage/kv/namespaces')));
 });
 
-test('CLI: --server takes claude-ai or cloudflare-api and --create-kv asks for the create; any other server is exit 1 naming the flag -- RED before 20a', () => {
-  const cliRun = (...a) => spawnSync(process.execPath, ['--max-old-space-size=256', SCRIPT, 'thecolliery', '--from', 'antenna-coal@thecolliery.org', ...a], { encoding: 'utf8', timeout: 30000, env: sandboxEnv(BOX, {}, { PATH: process.env.PATH }) });
+test('CLI: --server takes claude-ai or cloudflare-api and --create-kv asks for the create; any other server is exit 1 naming the flag -- RED before 20a', { skip: NO_GIT }, () => {
+  const cliRun = (...a) => spawnSync(process.execPath, ['--max-old-space-size=256', SCRIPT, 'thecolliery', '--from', 'antenna-coal@thecolliery.org', '--running', committed('thecolliery'), ...a], { encoding: 'utf8', timeout: 30000, env: sandboxEnv(BOX, {}, { PATH: process.env.PATH }) });
   const api = cliRun('--server', 'cloudflare-api', '--create-kv');
   assert.strictEqual(api.status, 0, api.stderr);
   assert.match(api.stdout, /const SERVER = "cloudflare-api";/);
@@ -450,11 +458,117 @@ test('buildPayload refuses a malformed --to or --from: an empty label, a hyphen 
   }
 });
 
-test('the CLI takes --to and carries it into the payload as data; a malformed one is exit 1', () => {
-  const ok = spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, 'thecolliery', '--from', 'antenna-coal@example.invalid', '--to', ADDRESS], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 30000 });
+test('the CLI takes --to and carries it into the payload as data; a malformed one is exit 1', { skip: NO_GIT }, () => {
+  const ok = spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, 'thecolliery', '--from', 'antenna-coal@example.invalid', '--running', committed('thecolliery'), '--to', ADDRESS], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 30000 });
   assert.strictEqual(ok.status, 0, ok.stderr);
   assert.ok(ok.stdout.includes(JSON.stringify(ADDRESS)));
-  const bad = spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, 'thecolliery', '--from', 'antenna-coal@example.invalid', '--to', 'a@x..com'], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 30000 });
+  const bad = spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, 'thecolliery', '--from', 'antenna-coal@example.invalid', '--running', committed('thecolliery'), '--to', 'a@x..com'], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 30000 });
   assert.strictEqual(bad.status, 1);
   assert.match(bad.stderr, /to must be/);
+});
+
+// ---- 2026-12-31c: a deploy that fits one call. The payload carries the difference to the Worker that runs, compares its own text first, and is not printed over a stated length.
+// What the content endpoint answers: one multipart text, a part for each module (the shape seats of this house read on both servers, 2026-11-23 to 2026-12-24).
+const contentOf = (files) => {
+  const parts = Object.entries(files).map(([n, t], i) => `--mark0123\r\nContent-Disposition: form-data; ${i % 2 ? `filename="x-${n}"; name="${n}"` : `name="${n}"; filename="${n}"`}\r\nContent-Type: application/javascript+module\r\n\r\n${t}\r\n`);
+  return parts.join('') + '--mark0123--\r\n';
+};
+const long = (n, word) => Array.from({ length: n }, (_, i) => `const ${word}${i} = 'a line of the module, number ${i}, long enough to be a piece of its own';`).join('\n') + '\n';
+const OLD = { 'worker.mjs': FILES['worker.mjs'], 'watcher.mjs': long(60, 'kept') + FILES['watcher.mjs'], 'sources.mjs': FILES['sources.mjs'] };
+const NEW = { ...OLD, 'watcher.mjs': OLD['watcher.mjs'].replace("kept30 = 'a line", "kept30 = 'กข another ${line}\\u0041").replace('// back', '  // a comment line of the module\n// back'), 'sources.mjs': 'export default { instance: "new", maxPerRun: 2, sources: [] };\n' };
+const idsOf = (files) => Object.fromEntries(Object.entries(files).map(([k, t]) => [k, gitBlobId(t)]));
+const textOf = (id) => Object.values(OLD).find((t) => gitBlobId(t) === id);
+const changed = (o = {}) => tool.differencePayload({ files: NEW, ...ARGS, running: idsOf(OLD), textOf, ...o });
+const KV = [{ id: 'b'.repeat(32), title: 'demo-change-watcher-state' }];
+
+test('the difference put on the base is the new text, exactly, for texts with moved, repeated, cut and new pieces and for empty ones -- RED before 31c', () => {
+  let seed = 7; const rnd = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+  const joined = (base, d) => d.map((c) => (typeof c === 'string' ? c : base.slice(c[0], c[0] + c[1]))).join('');
+  for (let round = 0; round < 300; round++) {
+    const line = () => ['ab'.repeat(1 + rnd(40)), 'กข "q" \\ ' + rnd(1e6), '', 'const value = ' + rnd(50) + '; // the same words again and again'][rnd(4)];
+    const base = Array.from({ length: rnd(40) }, line); const text = base.flatMap((l) => [[l], [], [l, l], [line()], [l.slice(rnd(9))]][rnd(5)]);
+    if (rnd(3) === 0) text.push(...base.slice(0, rnd(9)));
+    const [a, b] = [base.join('\n'), text.join('\n')]; const d = tool.difference(a, b);
+    assert.strictEqual(joined(a, d), b, 'round ' + round); assert.ok(d.every((c) => typeof c === 'string' || (c[0] >= 0 && c[0] + c[1] <= a.length)));
+  }
+  assert.deepStrictEqual(tool.difference('x', ''), []); assert.deepStrictEqual(tool.difference('', 'new'), ['new']);
+  const big = long(300, 'word'); assert.deepStrictEqual(tool.difference(big, big), [[0, big.length]], 'an unchanged module costs one pair');
+});
+
+test('--read: a small payload that asks once, writes nothing, and answers with the line for --running and no text of a module -- RED before 31c', async () => {
+  const code = tool.sealed(tool.readPayload({ name: ARGS.name }), ''); assert.ok(code.length < 2500, String(code.length));
+  const fake = fakeCloudflare({ content: contentOf(OLD) }); const out = await runPayload(code, fake);
+  assert.deepStrictEqual(out, { worker: ARGS.name, running: Object.entries(idsOf(OLD)).map(([k, v]) => k + '=' + v).join(',') });
+  assert.deepStrictEqual(fake.calls.map((c) => c.method + ' ' + c.path), ['GET /accounts/acct/workers/scripts/demo-change-watcher/content/v2']);
+  assert.deepStrictEqual(tool.runningIds(out.running, Object.keys(OLD)), idsOf(OLD));
+  assert.throws(() => tool.readPayload({ name: "x'y" }), /name must be/);
+  const r = cli(['kolwen', '--read']); assert.strictEqual(r.status, 0, r.stderr); assert.match(r.stdout, /kolwen-change-watcher/); assert.ok(!/PUT|POST/.test(r.stdout));
+  for (const more of [['--from', 'a@b.co'], ['--running', 'x'], ['--create-kv']]) { const no = cli(['kolwen', '--read', ...more]); assert.deepStrictEqual([no.status, no.stdout], [1, '']); assert.ok(no.stderr.includes('and not ' + more[0]), 'a flag of the deploy is named, not passed over'); }
+});
+
+test('the deploy with a difference uploads what the whole one uploads, byte for byte, with the same calls behind one read, and does not carry the unchanged text -- RED before 31c', async () => {
+  for (const server of ['claude-ai', 'cloudflare-api']) {
+    const bound = [{ name: 'EMAIL', type: 'send_email', destination_address: ADDRESS }];
+    const a = fakeCloudflare({ existing: KV, running: bound }); const whole = await runPayload(tool.sealed(buildPayload({ files: NEW, ...ARGS, server }), ''), a);
+    const b = fakeCloudflare({ existing: KV, running: bound, content: contentOf(OLD) }); const code = tool.sealed(changed({ server }), ''); const cut = await runPayload(code, b);
+    assert.deepStrictEqual(cut, whole); assert.strictEqual(cut.upload.ok, true); assert.deepStrictEqual(cut.blobs, idsOf(NEW));
+    assert.deepStrictEqual(await partsOf(b), await partsOf(a)); assert.strictEqual((await partsOf(b))['watcher.mjs'].text, NEW['watcher.mjs']);
+    const seq = (f) => f.calls.map((c) => c.method + ' ' + c.path); assert.deepStrictEqual(seq(b), ['GET /accounts/acct/workers/scripts/demo-change-watcher/content/v2', ...seq(a)]);
+    assert.ok(!code.includes('number 12,') && code.includes('another ${line}'), 'the changed text is in the call and the unchanged text is not');
+    assert.ok(!JSON.stringify(cut).includes(ADDRESS) && !code.includes(ADDRESS));
+  }
+});
+
+test('a Worker that runs other modules than the ones the difference was made for, or whose modules cannot be read, is not written to -- RED before 31c', async () => {
+  const code = tool.sealed(changed(), '');
+  const other = { ...OLD, 'sources.mjs': OLD['sources.mjs'] + '\n' }; const { 'worker.mjs': gone, ...less } = OLD; assert.ok(gone);
+  for (const [content, part] of [[contentOf(other), 'sources.mjs'], [contentOf(NEW), 'watcher.mjs'], [contentOf(less), 'worker.mjs']]) {
+    const fake = fakeCloudflare({ existing: KV, content }); const out = await runPayload(code, fake);
+    assert.match(out.stage, /is not the one this payload was made for, nothing written/); assert.deepStrictEqual([out.part, out.expected], [part, idsOf(OLD)[part]]); assert.strictEqual(fake.calls.length, 1);
+  }
+  const refused = Object.assign(new Error(`Cloudflare API error: GET /x returned HTTP 404.\n\nfor ${ADDRESS}`), { apiStatus: 404 });
+  for (const [content, status] of [[refused, 404], [{ success: false, status: 403, errors: [{ message: ADDRESS }] }, 403], [null, undefined], ['', undefined], [{ base64: 'AAAA', byteLength: 3 }, undefined]]) {
+    for (const payload of [code, tool.sealed(tool.readPayload({ name: ARGS.name }), '')]) {
+      const fake = fakeCloudflare({ existing: KV, content }); const out = await runPayload(payload, fake);
+      assert.match(out.stage, /modules could not be read, nothing written/); assert.strictEqual(out.status, status); assert.strictEqual(fake.calls.length, 1); assert.ok(!JSON.stringify(out).includes(ADDRESS), 'the provider\'s text stays inside');
+    }
+  }
+});
+
+test('a difference that does not give the new module is caught by the blob ids before any write, with the check of the payload\'s own text passed -- RED before 31c', async () => {
+  const bad = changed().replace('another ${line}', 'another ${lime}'); assert.notStrictEqual(bad, changed());
+  const fake = fakeCloudflare({ existing: KV, content: contentOf(OLD) }); const out = await runPayload(tool.sealed(bad, ''), fake);
+  assert.match(out.stage, /blob mismatch, nothing written/); assert.deepStrictEqual(out.mismatch, ['watcher.mjs']); assert.deepStrictEqual(writes(fake.calls), []);
+});
+
+test('one changed character anywhere in what a payload does stops it before its first request, or it does not run at all -- RED before 31c', async () => {
+  const code = tool.sealed(changed(), ''); const end = code.indexOf('\n  const blobOf = '); assert.ok(end > 10000);
+  let stopped = 0; let broken = 0;
+  for (let i = code.indexOf('async (blobOf)'); i < end - 1; i += 41) {
+    const fake = fakeCloudflare({ existing: KV, content: contentOf(OLD) }); const slip = code.slice(0, i) + (code[i] === 'x' ? 'y' : 'x') + code.slice(i + 1);
+    let out; try { out = await runPayload(slip, fake); } catch (e) { assert.ok(e instanceof SyntaxError, `at ${i}: ${e}`); broken++; }
+    if (out) { assert.match(out.stage, /not the one that was made: nothing read, nothing written/, 'at ' + i); assert.strictEqual(out.characters[0], out.characters[1]); stopped++; }
+    assert.deepStrictEqual(fake.calls, [], 'at ' + i);
+  }
+  assert.ok(stopped > 100 && broken > 0, `${stopped} stopped, ${broken} did not parse`);
+  const cut = await runPayload(code.replace("keep_bindings: ['secret_text'],", ''), fakeCloudflare({ existing: KV, content: contentOf(OLD) })); assert.ok(cut.characters[0] < cut.characters[1], 'a line left out shows in the count');
+});
+
+test('a payload over the length one call carries is refused with both numbers and the way on, and one at that length is printed -- RED before 31c', () => {
+  const pad = (n) => `async () => { return '${'x'.repeat(n)}'; }`; const frame = tool.sealed(pad(10000), '').length - 10000; const most = tool.MAX_CALL - frame;
+  assert.strictEqual(tool.sealed(pad(most), '').length, tool.MAX_CALL);
+  assert.throws(() => tool.sealed(pad(most + 1), 'THE WAY ON'), (e) => e.message.includes(String(tool.MAX_CALL + 1)) && e.message.includes('at most ' + tool.MAX_CALL) && e.message.endsWith('THE WAY ON'));
+  const tmp = fs.mkdtempSync(path.join(BOX, 'over-'));
+  for (const instance of INSTANCES) {
+    const out = path.join(tmp, instance + '.js'); const r = cli([instance, '--from', 'watcher@example.invalid', '--out', out]);
+    assert.deepStrictEqual([r.status, r.stdout, fs.existsSync(out)], [1, '', false], instance); assert.match(r.stderr, /characters and one call carries at most \d+, so it is not printed\. .*--read.*--running/);
+  }
+  const readme = fs.readFileSync(path.join(HERE, 'README.md'), 'utf8'); assert.ok(readme.includes('One call holds at most ' + tool.MAX_CALL.toLocaleString('en-US') + ' characters'), 'the README states the bound the tool holds');
+});
+
+test('--running takes the three modules, each once, with a full blob id; one that is not in the history prints nothing and names it -- RED before 31c', { skip: NO_GIT }, () => {
+  const good = committed('thecolliery'); const [w, m, s] = good.split(','); const run = (line) => cli(['thecolliery', '--from', 'watcher@example.invalid', '--running', line]);
+  for (const line of ['x', `${w},${m}`, `${w},${m},${m}`, `${good},${w}`, `${w},${m},other.mjs=${'a'.repeat(40)}`, `${w},${m},sources.mjs=abc`, good.toUpperCase()]) { const r = run(line); assert.deepStrictEqual([r.status, r.stdout], [1, ''], line); assert.match(r.stderr, /--running takes the line/); }
+  const lost = run(`${w},${m},sources.mjs=${'0'.repeat(40)}`); assert.deepStrictEqual([lost.status, lost.stdout], [1, '']); assert.match(lost.stderr, /sources\.mjs runs as blob 0{40}, which is not in this repository's history/);
+  const any = run([s, w, m].join(',')); assert.strictEqual(any.status, 0, any.stderr); // in any order
 });

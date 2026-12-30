@@ -73,15 +73,33 @@ No other row carries a credential. A source that needs one of its own is a gap t
 
 ## Deploy an instance
 
-One command prints the whole deploy as the body of a Cloudflare MCP `execute` call. The MCP sandbox cannot fetch from GitHub, so the modules travel inside the payload, and the payload checks each module's git blob id before it writes anything.
+A deploy is the body of a Cloudflare MCP `execute` call, and the seat that sends it types the whole body. So the payload carries what changed and not the modules, and a deploy takes two calls:
+
+1. **Read what runs.** `--read` prints a small payload. It reads the modules of the running Worker, writes nothing, and answers with their git blob ids as one line, `running`. No text of a module comes back.
+2. **Deploy the difference.** Give that line with `--running`. The tool takes the running modules from this repository's history by their blob ids and prints a payload that holds the difference to the files here. In the sandbox the payload reads the running modules again, stops when one is not the blob it was made for, puts the difference on them, and writes only when every module has the git blob id of the file here.
 
 ```text
-node scripts/watcher/deploy-payload.mjs <instance> --from <sender address> [--to <destination address>] [--name <worker>] [--cron "<5 fields>"] [--kv-id <32 hex>] [--server claude-ai|cloudflare-api] [--create-kv] [--out <file>]
+node scripts/watcher/deploy-payload.mjs <instance> --read [--name <worker>] [--out <file>]
+node scripts/watcher/deploy-payload.mjs <instance> --from <sender address> --running "<the line of the first call>" [--to <destination address>] [--name <worker>] [--cron "<5 fields>"] [--kv-id <32 hex>] [--server claude-ai|cloudflare-api] [--create-kv] [--out <file>]
 ```
+
+**One call holds at most 60,000 characters.** The tool counts what it would print, and prints nothing over that. The number comes from the calls that seats had sent by 2026-12-31: the longest that arrived whole and deployed had 75,075 characters (one call; the next four had 37,517 to 45,708), and a seat that was handed 90,799 sent nothing. One family of models typed those five; the longest from any other had 25,163, so a longer payload is not yet tried there. The bound is four fifths of the longest. It is no limit that Cloudflare states.
+
+**Send the text as it is printed.** Each payload holds a digest of everything it would do, and its first act is to compare it. A payload that was changed on its way answers `the payload is not the one that was made`, with the length it has and the length it should have, before it reads or writes anything. This proves that the text which runs is the text the tool printed: the modules, the bindings, the upload and the schedule. It does not cover the few lines that make the comparison, and it is a guard against a slip, not against a person who changes the text and the digest together.
+
+**When the tool or a payload refuses:**
+
+| It says | What to do |
+| --- | --- |
+| more characters than one call carries, without `--running` | Send the `--read` payload first. A first deploy has no running Worker, so it has no way in this tool: ask whoever ordered it. |
+| more characters than one call carries, with `--running` | Deploy a commit between the two first, one that has this tool, then this one. Where there is none, ask whoever ordered it. |
+| a blob `is not in this repository's history` | Fetch the whole history (a shallow clone lacks it). If it is still missing, somebody deployed a file that was never committed: stop and say so. |
+| `is not the one this payload was made for` | The Worker was deployed since the read. Start again at the first call. |
+| `the payload is not the one that was made` | Nothing was read or written. Print the payload again and send it again, whole. |
 
 The payload finds the KV namespace `<name>-state` (creates it only with `--create-kv`), uploads `worker.mjs`, `watcher.mjs` and `sources/<instance>.mjs` (as `sources.mjs`), sets the schedule (default hourly, `17 * * * *`), switches the workers.dev route off, and reads the bindings and the schedule back. Every request after the upload has its own line in the answer: a step that fails is named in `failed` and the steps behind it still run. An error's text comes back without the addresses it quotes. It reads no credential: the MCP session holds the grant, and the destination address is read inside the sandbox and never returned.
 
-| Instance | Command | Account |
+| Instance | Command (add `--running`) | Account |
 | --- | --- | --- |
 | `thecolliery` | `node scripts/watcher/deploy-payload.mjs thecolliery --from antenna-coal@thecolliery.org` | TheColliery |
 | `kolwen` | `node scripts/watcher/deploy-payload.mjs kolwen --from antenna-llm@kolwen.com` | Kolwen |
