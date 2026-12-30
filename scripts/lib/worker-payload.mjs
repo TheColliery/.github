@@ -166,11 +166,12 @@ export function workerKit({ cloudflare, acct, NAME, TO, SERVER }) {
   return { say, hide, ask, blobIds, running, destination, stateNamespace, upload, step, schedule, workersDev, readBack };
 }
 
-/** The first lines of a payload: the texts, the names, the toolbox, and the guard that writes nothing when a text was damaged on its way. The generator's own lines follow, and "}". */
-export function payloadHead({ files, name, to, server }) {
+/** The first lines of a payload: the texts, the names, the toolbox, and the guard that writes nothing when a text was damaged on its way. The generator's own lines follow, and "}".
+ * `texts` is the source of the expression that gives the texts: the files themselves, unless the generator lets the payload rebuild them. The guard asks for the blob ids of `files` either way. */
+export function payloadHead({ files, name, to, server, texts = JSON.stringify(files) }) {
   if (!SERVERS.includes(server)) throw new Error('server must be claude-ai or cloudflare-api');
   return `async () => {
-  const texts = ${JSON.stringify(files)};
+  const texts = ${texts};
   const expected = ${JSON.stringify(Object.fromEntries(Object.entries(files).map(([k, t]) => [k, gitBlobId(t)])))};
   const NAME = ${JSON.stringify(name)};
   const TO = ${JSON.stringify(to)};

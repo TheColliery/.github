@@ -422,7 +422,7 @@ test('mirror: zones and buckets that could not be read stop the deploy before an
 });
 
 test('the CLI of each generator takes --server and refuses another one by name', () => {
-  const args = { inbox: ['--org', 'DemoOrg'], mirror: ['--bucket', 'demo-releases', '--domain', 'dl.demo.example', '--zone', 'demo.example'], watcher: ['thecolliery'] };
+  const args = { inbox: ['--org', 'DemoOrg'], mirror: ['--bucket', 'demo-releases', '--domain', 'dl.demo.example', '--zone', 'demo.example'], watcher: ['thecolliery', '--running', ['worker', 'watcher', 'sources'].map((p) => p + '.mjs=' + spawnSync('git', ['rev-parse', 'HEAD:scripts/watcher/' + (p === 'sources' ? 'sources/thecolliery' : p) + '.mjs'], { cwd: ROOT, encoding: 'utf8', env: sandboxEnv(BOX), timeout: 30000 }).stdout.trim()).join(',')] }; // the watcher's prints a deploy as the difference to what runs: here, to the committed files
   for (const [g, own] of Object.entries(args)) {
     const cli = (...a) => spawnSync(process.execPath, ['--max-old-space-size=256', path.join(ROOT, 'scripts', g, 'deploy-payload.mjs'), ...own, '--from', FROM, ...a], { encoding: 'utf8', timeout: 30000, env: sandboxEnv(BOX) });
     assert.match(cli().stdout, /const SERVER = "claude-ai";/, g);
