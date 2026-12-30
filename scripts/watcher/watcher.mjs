@@ -563,11 +563,12 @@ const cardEntry = ({ key, paras, part, fails, hist, rep, held } = {}) => JSON.pa
 // a card row is held until `cleared` names the day of the hold; a robots row until then too, or until it carries another hash than the one it was stopped on
 const holds = (h, s) => Boolean(h) && h.robots === s?.robots && s?.cleared !== h.day;
 // KV can answer a second read with an older value, or with none: what this run saw at its start then stands, a hold above all (the owner ends one, by `cleared`, and no stale read does)
-// `mine` is what this run found and lies over the rest; but a stop that another run wrote, and told, while this one was fetching stays on the row
+// `mine` is what this run found and lies over the rest; but a stop that another run wrote, and told, while this one was fetching stays on the row,
+// and a stop that `cleared` has ended, which a failed read carries along and a stale read can bring back, never takes the place of one that stands
 const keepSeen = (rows, seen, stored, mine) => {
   const all = { ...seen, ...stored }; const row = (id) => rows.find((s) => s.id === id);
-  for (const [id, e] of Object.entries(seen)) if (!all[id].held && holds(e?.held, row(id))) all[id] = { ...all[id], held: e.held };
-  for (const [id, e] of Object.entries(mine)) { const s = row(id), h = all[id]?.held; all[id] = !e.held && (s.card || s.robots) && holds(h, s) ? { ...e, held: h } : e; }
+  for (const [id, e] of Object.entries(seen)) if (!holds(all[id].held, row(id)) && holds(e?.held, row(id))) all[id] = { ...all[id], held: e.held };
+  for (const [id, e] of Object.entries(mine)) { const s = row(id), h = all[id]?.held; all[id] = !holds(e.held, s) && (s.card || s.robots) && holds(h, s) ? { ...e, held: h } : e; }
   return all;
 };
 

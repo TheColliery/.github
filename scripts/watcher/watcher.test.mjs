@@ -870,6 +870,23 @@ test('two runs of one hour that overlap: a stop that one writes and tells stays 
   }
 });
 
+test('a stop that cleared has ended never comes back over one that stands: not with a slow run that fails, not with a stale read -- RED before 2026-12-31g', async () => {
+  const turn = () => new Promise((r) => { setTimeout(r, 5); }); const other = { id: 'pl', name: 'Plain', url: 'https://example.invalid/plain', kind: 'raw', everyHours: 1 };
+  for (const robots of [true, false]) {
+    const what = robots ? 'robots' : 'card'; const w = robots ? robotsWorld(() => ({ body: ROBOTS }), () => ({ body: PAGE(1) }), { beside: other }) : cardWorld(() => ({ body: PAGE(1) }), { beside: other }); await w.days(0, 1);
+    const row = w.config.sources[0]; row.cleared = '2026-12-20'; const ended = JSON.parse(w.kv.store.state); ended.sources.tm.held = { day: '2026-12-20', why: 'HTTP 403', robots: row.robots }; w.kv.store.state = JSON.stringify(ended);
+    const days = w.kv.store['card-days']; let open; const gate = new Promise((r) => { open = r; });
+    const run = (slow) => { let first = true; const kv = { put: w.kv.put, get: async (k, t) => (k === 'card-days' && first ? (first = false, days ? JSON.parse(days) : null) : w.kv.get(k, t)) };
+      return runOnce({ config: w.config, kv, now: D0 + 24 * HOURS, to: 't', from: 'f', send: async () => {}, fetchFn: async (url) => { if (url === other.url) return new Response('x'); if (url === ROBOTS_U && slow) return new Response(ROBOTS); if (slow) await gate; return new Response('', { status: slow ? 500 : 403 }); } }); };
+    const A = run(true); await turn(); await run(false); assert.strictEqual(w.state().held.day, '2026-12-29', what); open(); await A; assert.strictEqual(w.state().held.day, '2026-12-29', what + ': the slow run that failed leaves the new stop');
+    // the next run changes another row, and its second read of the state answers with the older value
+    let reads = 0; const stale = { put: w.kv.put, get: async (k, t) => (k === 'state' && ++reads === 2 ? structuredClone(ended) : w.kv.get(k, t)) };
+    await runOnce({ config: w.config, kv: stale, now: D0 + 25 * HOURS, to: 't', from: 'f', send: async () => {}, fetchFn: async () => new Response('new words') }); assert.ok(reads >= 2);
+    assert.strictEqual(w.state().held.day, '2026-12-29', what + ': a stale read does not bring the ended stop back');
+    const n = w.asked.length; await w.days(2, 4); assert.strictEqual(w.asked.slice(n).filter((x) => x.url !== other.url).length, 0, what + ': nothing is asked');
+  }
+});
+
 test('a card row that is refused is named at the first refusal and asked no more, on that day or later, until `cleared` names the day it was held', async () => {
   for (const status of [401, 402, 403, 429, 451, 400, 405, 406, 418]) {
     const w = cardWorld(() => ({ status, body: 'no' })); await w.days(0, 4);
