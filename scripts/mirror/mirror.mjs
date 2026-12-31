@@ -244,7 +244,7 @@ export async function runOnce({ config, bucket, fetchFn, now, token, tag: told, 
       // a note over an empty place guards nothing
       for (const n of all) if ((n.file ? !have.has(n.file) : !have.size) && !n.bad && ripe(n)) await note(repo, tag, n.file, { lifted: today });
       const mine = all.filter((n) => (n.file ? have.has(n.file) : have.size) && !n.bad);
-      if (mine.length) open.push({ repo, tag, have, asked: mine.map((n) => n.asked ?? '').sort()[0], since: mine.map((n) => n.since).sort()[0] });
+      if (mine.length) open.push({ repo, tag, have, asked: mine.map((n) => n.asked ?? '').sort().at(-1), since: mine.map((n) => n.since).sort()[0] });
     }
     if (!asks) return;
     open.sort((a, b) => less(a.asked, b.asked) || less(a.since, b.since)); // the one longest not asked first
