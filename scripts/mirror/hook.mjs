@@ -1,5 +1,4 @@
-// The Release mirror's door: which request starts a run; anything else gets a bare status. The body is read to a cap and signed over its raw bytes;
-// no word of it but the repository and the tag, and none of the signature or the secret, is kept or logged.
+// The Release mirror's door (README.md): which request starts a run.
 // readCapped and verifySignature are the event inbox's own text (mirror.test.mjs holds the two equal), because each Worker's modules travel alone.
 import { safeSegment } from './mirror.mjs';
 
@@ -33,12 +32,10 @@ async function readCapped(request) {
   return all;
 }
 
-// The actions the mirror acts on: is the release taken away by it? A stable release brings `published` and `released` together; the second alone comes when a pre-release becomes stable.
+// Is the release taken away by it? `published` and `released` come together for a stable release; the second alone when a pre-release becomes stable.
 const GONE = new Map([['published', false], ['released', false], ['deleted', true], ['unpublished', true]]);
 
-// { status }, and { status: 202, repo, tag, gone, listed } only for a signed `release` event with one of those actions, of a repository on the list, that names a release.
-// One taken away is handed on for a repository off the list too: worker.mjs looks whether the bucket holds files of it.
-// Order matters: method, secret present, size, MAC, and only then anything the body says. 204: signed, and of no use here (GitHub's first `ping` too).
+// Order matters: method, secret present, size, MAC, and only then anything the body says.
 export async function accept(request, { secret, config }) {
   if (request.method !== 'POST') return { status: 405 };
   if (!secret) return { status: 500 };

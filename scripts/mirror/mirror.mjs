@@ -28,7 +28,7 @@ const TOLD = '.mirror/told.json';
 const PLAN = '.mirror/plan.json';
 const NO_KEY = `the secret ${TOKEN_NAME} is not set, or is no key: nothing was asked`;
 const LINE = 400; // characters of one line of the mail
-const NOTES_LINE = 1500; // and of one repository's line of withdrawn releases
+const NOTES_LINE = 2000; // and of one repository's line of withdrawn releases
 const MAIL_LINES = 50; // what does not fit is not marked as told, so the next run's mail names it
 
 export const safeSegment = (s) => typeof s === 'string' && SEGMENT.test(s) && s !== '.' && s !== '..' && !s.includes('..');
@@ -120,7 +120,8 @@ const noteKey = (repo, tag, file) => `${NOTES}${repo}/${tag}${file ? '/' + file 
 const lookKey = (repo, tag) => `.mirror/look/${repo}${tag ? '/' + tag : ''}.json`;
 const standing = (n) => !!n && !n.lifted;
 // what every later writing of a note takes along. `look`: its look file was written. `mark`: its release came back, or the file was replaced: no prune
-const bodyOf = ({ since, how, on, asked, mailed, look, mark }) => ({ since, how, on, asked, mailed, look, mark });
+// `saw`: what GitHub last showed by a file's name; something else there is a new act, whatever a person ended before
+const bodyOf = ({ since, how, on, asked, mailed, look, mark, saw }) => ({ since, how, on, asked, mailed, look, mark, saw });
 const wordsOf = (n) => JSON.stringify({ ...n, id: crypto.randomUUID() });
 const keysUnder = async (bucket, prefix, more = {}) => { const all = []; let cursor; do { const page = await bucket.list({ prefix, cursor, limit: 1000, ...more }); all.push(...(more.delimiter ? page.delimitedPrefixes : page.objects.map((o) => o.key))); cursor = page.truncated ? page.cursor : undefined; } while (cursor); return all; };
 
@@ -197,39 +198,41 @@ export async function runOnce({ config, bucket, fetchFn, now, token, tag: told, 
   const noteOf = (repo, tag, file) => notes.get(noteKey(repo, tag, file));
   const notesOf = (repo, tag) => [...notes.values()].filter((n) => n.repo === repo && n.tag === tag);
   const ripe = (n) => now - Date.parse(n.since) >= DAY_MS; // GitHub can still name a release for a while after it told that it is gone
-  // Over the version that was read and no other. A lifted note begins anew. false: the store refused
-  const note = async (repo, tag, file, change) => {
+  // Over the version that was read and no other. A lifted note begins anew, and so does one of a new act. false: the store refused
+  const note = async (repo, tag, file, { anew, ...change }) => {
     const key = noteKey(repo, tag, file); const was = notes.get(key);
     if (was?.bad) return true;
-    const body = { ...(standing(was) ? bodyOf(was) : { since: at }), ...change };
+    const act = standing(was) && (anew || (change.how && was.saw && was.saw !== change.saw));
+    const body = { ...(standing(was) && !act ? bodyOf(was) : { since: at }), ...change, ...(act ? { mark: true } : {}) };
     let stored;
     try { stored = await bucket.put(key, wordsOf(body), { onlyIf: was ? { etagMatches: was.etag } : { etagDoesNotMatch: '*' } }); } catch { return false; }
     if (stored) notes.set(key, { ...body, key, repo, tag, file, etag: stored.etag });
     return true;
   };
-  const seenAs = (how) => ({ how, on: today, asked: at, ...(how === 'other' ? { mark: true } : {}) });
-  const withdraw = async (repo, tag, file, how) => {
-    const n = noteOf(repo, tag, file); if (standing(n) && n.how === how && n.on === today) return true;
-    const kept = await note(repo, tag, file, seenAs(how));
+  const seenAs = (how, saw) => ({ how, saw, on: today, asked: at, ...(how === 'other' ? { mark: true } : {}) });
+  const sight = (rel, name) => { const a = rel.assets.find((x) => x.name === name); return a ? `${a.digest} ${a.url}` : 'nothing'; };
+  const withdraw = async (repo, tag, file, how, saw) => {
+    const n = noteOf(repo, tag, file); if (standing(n) && n.how === how && n.on === today && n.saw === saw) return true;
+    const kept = await note(repo, tag, file, seenAs(how, saw));
     if (!kept) say(`${repo}@${tag}`, `folder ${repo}/${tag}/: ${file ? `${file} is no longer the file GitHub names` : 'GitHub no longer names this release'}, and the mirror could not write that down (${today}). If it was withdrawn for harm, delete it now`);
     return kept;
   };
   const same = (rel, name, sum) => rel.assets.some((a) => a.name === name && a.digest && a.digest === sum);
   const howOf = (rel, name, sum) => { const a = rel.assets.find((x) => x.name === name); return !a ? 'gone' : !a.digest ? 'bare' : !sum ? 'unrecorded' : 'other'; };
   const deleted = async (repo, tag) => { try { return !(await bucket.head(lookKey(repo, tag))); } catch { return false; } }; // asked only where the look file was written; no answer: the mail goes
-  const answered = new Set(); // by name, in this run
+  const answered = new Map(); // by name, in this run
   const weigh = async (repo, tag, rel, have) => {
     if (!rel) return withdraw(repo, tag, undefined, '404');
     const bad = [...have].filter(([name, sum]) => !same(rel, name, sum));
     if (standing(noteOf(repo, tag))) {
       if (!ripe(noteOf(repo, tag))) return;
       let all = true; // the files' notes come first: if one cannot be written, the release's own stays
-      for (const [name, sum] of bad) if (!(await note(repo, tag, name, { ...seenAs(howOf(rel, name, sum)), mark: true }))) all = false;
+      for (const [name, sum] of bad) if (!(await note(repo, tag, name, { ...seenAs(howOf(rel, name, sum), sight(rel, name)), mark: true, anew: true }))) all = false;
       return all && note(repo, tag, undefined, { lifted: today });
     }
     for (const n of notesOf(repo, tag).filter((x) => x.file && standing(x) && have.has(x.file))) {
-      if (bad.some(([name]) => name === n.file)) await note(repo, tag, n.file, seenAs(howOf(rel, n.file, have.get(n.file))));
-      else await note(repo, tag, n.file, { ...(ripe(n) ? { lifted: today } : { asked: at }), mark: undefined });
+      if (bad.some(([name]) => name === n.file)) await note(repo, tag, n.file, seenAs(howOf(rel, n.file, have.get(n.file)), sight(rel, n.file)));
+      else await note(repo, tag, n.file, { ...(ripe(n) ? { lifted: today } : { asked: at }), mark: undefined, saw: 'our file' });
     }
   };
   const weighAll = async (asks) => {
@@ -248,7 +251,7 @@ export async function runOnce({ config, bucket, fetchFn, now, token, tag: told, 
     for (const { repo, tag, have } of open.slice(0, MOST_NOTES)) {
       let rel;
       try { rel = await byName(repo, tag); } catch { continue; } // no answer is no word: the note stays as it is, letter for letter
-      answered.add(`${repo}@${tag}`);
+      answered.set(`${repo}@${tag}`, rel);
       await weigh(repo, tag, rel, have);
     }
   };
@@ -275,11 +278,11 @@ export async function runOnce({ config, bucket, fetchFn, now, token, tag: told, 
     // seen half done: the young notes go, an old one is told on
     for (const n of notesOf(repo, tag).filter((x) => standing(x) && !x.bad && prune.includes(x.file) && now - Date.parse(x.since) < 2 * DAY_MS)) await note(repo, tag, n.file, { lifted: today });
     prune = prune.filter((n) => !standing(noteOf(repo, tag, n)));
-    for (const name of more.filter((n) => !prune.includes(n))) await withdraw(repo, tag, name, 'gone');
+    for (const name of more.filter((n) => !prune.includes(n))) await withdraw(repo, tag, name, 'gone', 'nothing');
     if (prune.length) say(pruned(at_), `${folder}: ${notesOf(repo, tag).length ? `look whether these files were taken for harm: ${names(prune)}. If not, the` : 'nothing to do. The'} house's own prune took ${notesOf(repo, tag).length ? 'them' : names(prune)} from this older release at GitHub, and the mirror keeps them`);
     else if (toldBefore?.[pruned(at_)]) out.said[pruned(at_)] = { text: '' };
     const held = rel.assets.filter((a) => have.has(a.name));
-    for (const a of held.filter((x) => x.digest && have.get(x.name) && have.get(x.name) !== x.digest)) await withdraw(repo, tag, a.name, 'other');
+    for (const a of held.filter((x) => x.digest && have.get(x.name) && have.get(x.name) !== x.digest)) await withdraw(repo, tag, a.name, 'other', sight(rel, a.name));
     for (const n of notesOf(repo, tag)) if (n.mark && n.lifted && same(rel, n.file, have.get(n.file))) await note(repo, tag, n.file, { lifted: n.lifted, mark: undefined }); // copied anew since: the mark is over
     const bare = rel.assets.filter((a) => !a.digest); const unknown = held.filter((a) => !have.get(a.name)); const shut = '; nothing is added to this folder';
     if (bare.length) say(at_, `GitHub names no checksum for ${names(bare)}: not copied and not compared${bare.some((a) => have.has(a.name)) ? shut : ''}`);
@@ -359,10 +362,10 @@ export async function runOnce({ config, bucket, fetchFn, now, token, tag: told, 
     if (hundred) {
       let whole = false;
       await guard('the bucket', async () => {
-        const held = await heldOf(bucket, `${turn}/`); const unnamed = []; whole = known;
+        const held = await heldOf(bucket, `${turn}/`); const unnamed = []; whole = known && !!toldBefore;
         const sound = (tag) => { if (out.said[`${turn}@${tag}`]?.fault) whole = false; };
         for (const [tag, have] of [...held].sort((a, b) => less(a[0], b[0]))) {
-          const rel = hundred.releases.find((r) => r.tag === tag);
+          const rel = hundred.releases.find((r) => r.tag === tag) ?? answered.get(`${turn}@${tag}`);
           if (rel || answered.has(`${turn}@${tag}`)) done.add(`${turn}@${tag}`); else unnamed.push(tag);
           if (rel) { const n = rankIn(tag); await look(turn, tag, rel, have, n, n); sound(tag); }
         }
@@ -421,7 +424,7 @@ function noteLines({ notes = [] }) {
     const mine = notes.filter((n) => n.repo === repo).sort(oldest); const named = [];
     let text = `folder ${repo}/<version>/ of a withdrawn release, or the one file named: delete only what was withdrawn for harm; the mirror may hold the last copy. `;
     for (const n of mine) {
-      const item = `${named.length ? ', ' : ''}${n.tag}${n.file ? '/' + n.file : ''} (${(HOW[n.how] ?? HOW.told)(n.on)})`;
+      const item = `${named.length ? ', ' : ''}${n.tag}${n.file ? '/' + n.file : ''} (${(HOW[n.how] ?? HOW.told)(n.on)}) since ${n.since.slice(0, 10)}`;
       if (named.length && text.length + item.length > NOTES_LINE) break;
       text += item; named.push(n);
     }

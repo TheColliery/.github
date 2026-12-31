@@ -220,7 +220,7 @@ test('(7) with no key, and with a refused one, every standing withdrawal whose f
   for (const over of [{ token: '' }, { token: undefined }, {}]) {
     const refuse = () => new Response('{}', { status: 401 }); const { bucket, step, last, gh } = world({}, { 'alpha/v3/a.zip': 'A', 'alpha/v4/a.zip': 'A' }, 'token' in over ? undefined : refuse);
     for (const tag of ['v3', 'v4', 'v5']) await remember({ bucket, repo: 'alpha', tag, now: NOW, listed: true });
-    await step(1, over); assert.ok(last().includes('v3 (GitHub told us on 2024-10-04; not confirmed), v4 (') && !last().includes('v5'), last()); assert.equal(gh.seen.length > 0, !('token' in over));
+    await step(1, over); assert.ok(last().includes('v3 (GitHub told us on 2024-10-04; not confirmed) since 2024-10-04, v4 (') && !last().includes('v5'), last()); assert.equal(gh.seen.length > 0, !('token' in over));
   }
 });
 
@@ -298,7 +298,7 @@ test('(8 of the rule) a repository whose list answers 404 is told each day with 
 
 // ---- how a daily mail ends: the look file; and what tells the house's own prune from a withdrawal ----
 const LOOK = (tag, repo = 'alpha') => `.mirror/look/${repo}${tag ? '/' + tag : ''}.json`; const ends = (key) => `Looked, and no harm? Delete this one file, ${key}, and the daily mail ends.`;
-test('(look 1) the look file deleted: no mail from the next day on, whatever word GitHub has for it, while the note still keeps every file out and the record still counts it', async () => {
+test('(look 1) the look file deleted: for a whole release: no mail from the next day on, whatever word GitHub has for it, while the note still keeps every file out and the record still counts it', async () => {
   const { gh, bucket, mail, step, last } = world({ alpha: [R('v3')] }); await step(0); const [v3] = gh.state.alpha; gh.state.alpha = []; await step(0.1, { tag: 'v3', gone: true }); assert.ok(last().includes(ends(LOOK('v3'))), last()); assert.ok(bucket.objects.has(LOOK('v3')));
   await step(0.2); assert.equal(mail.sent.length, 2); assert.ok(last().includes(ends(LOOK('v3')))); bucket.objects.delete(LOOK('v3'));
   gh.state.alpha = [R('v3', { ...v3.files, 'new.zip': 'N' })]; await step(0.5); gh.state.alpha = []; for (const d of [1, 2, 3]) await step(d); assert.equal(mail.sent.length, 2, 'GitHub\'s 404 is a new word for the same withdrawal'); assert.equal(bucket.json(NOTE('v3')).how, '404');
@@ -416,6 +416,99 @@ test('(16) no mail says that anything comes back or asks for the delete of what 
   const c = world({ alpha: [R('v1', { 'a.zip': { body: 'A', bare: true }, 'b.zip': 'B' })] }); await c.step(0); assert.match(c.last(), /not copied and not compared\n/); assert.ok(c.bucket.objects.has('alpha/v1/b.zip'));
 });
 
+// ---- a second act on the same file, and the day on which an act began ----
+const dayOf = (n) => new Date(NOW + n * DAY).toISOString().slice(0, 10);
+const since = (text, item) => text.split(` ${item} (`)[1]?.match(/^[^)]*\) since ([\d-]{10})/)?.[1]; // undefined: the mail does not name it
+const held1 = async (files = { 'a.zip': 'A', 'b.zip': 'B' }) => { const w = world({ alpha: [R('v1', files)] }); await w.step(0); return { ...w, files: w.gh.state.alpha[0].files, end: () => assert.ok(w.bucket.objects.delete(LOOK('v1')), 'a look file stands'), count: () => w.mail.sent.length }; };
+
+test('(act 1) a second act on one file, by three ways, after a person ended the first: a new mail with its own day and a new look file; the same act seen again stays silent', async () => {
+  for (const [way, first, second] of [['replaced, taken away', 'X', undefined], ['taken away, another file', undefined, 'X'], ['replaced, replaced again', 'X', 'Y'], ['replaced, the same bytes uploaded anew', { body: 'X' }, { body: 'X', upload: 2 }]]) {
+    const { files, end, count, step, last, bucket } = await held1(); const set = (v) => { if (v) files['a.zip'] = v; else delete files['a.zip']; };
+    set(first); await step(1); assert.equal(count(), 1); end(); for (const d of [2, 3, 4]) await step(d); assert.equal(count(), 1, way + ': the same act');
+    set(second); await step(5); assert.equal(count(), 2, way); assert.equal(since(last(), 'v1/a.zip'), dayOf(5), last()); assert.ok(last().includes(ends(LOOK('v1')))); await step(6); assert.equal(count(), 3); assert.equal(since(last(), 'v1/a.zip'), dayOf(5));
+    end(); for (const d of [7, 8, 9]) await step(d); assert.equal(count(), 3, way + ': ended'); assert.deepEqual(bucket.files(), ['alpha/v1/a.zip', 'alpha/v1/b.zip']);
+  }
+  const t = await held1(); t.files['a.zip'] = 'X'; await t.step(1.1, { tag: 'v1' }); t.end(); t.files['a.zip'] = 'Y'; await t.step(1.2, { tag: 'v1' }); assert.equal(t.count(), 2, 'on one day too, at once');
+});
+
+test('(act 2) two files ended and a new act on one: that one alone on the first day, both from the second on, because the release has one look file', async () => {
+  const { files, end, count, step, last } = await held1(); files['a.zip'] = 'X'; delete files['b.zip']; await step(1); end(); await step(2); assert.equal(count(), 1);
+  files['a.zip'] = 'Y'; await step(3); assert.equal(count(), 2); assert.deepEqual([since(last(), 'v1/a.zip'), since(last(), 'v1/b.zip')], [dayOf(3), undefined]); await step(4); assert.deepEqual([since(last(), 'v1/a.zip'), since(last(), 'v1/b.zip')], [dayOf(3), dayOf(1)]);
+});
+
+test('(act 3) a file ended, then its release withdrawn, ended, and back without the file: the file is mailed anew', async () => {
+  const { gh, files, end, count, step, last } = await held1(); delete files['a.zip']; await step(1); end(); await step(2); const { alpha } = gh.state; gh.state.alpha = []; await step(2.5, { tag: 'v1', gone: true }); assert.equal(count(), 2); end(); await step(3); assert.equal(count(), 2);
+  gh.state.alpha = alpha; await step(4); assert.equal(count(), 3); assert.equal(since(last(), 'v1/a.zip'), dayOf(4)); assert.equal(since(last(), 'v1'), undefined);
+});
+
+test('(act 4) a daily look that finds our own file there again keeps that and begins nothing; the next taking is a new act. The price: one old answer of GitHub on that day costs one mail', async () => {
+  const { files, end, count, step, last, bucket } = await held1(); const ours = files['a.zip']; delete files['a.zip']; await step(1.5, { tag: 'v1' }); assert.equal(count(), 1); const first = bucket.json(NOTE('v1', 'a.zip')); end();
+  files['a.zip'] = ours; await step(2); assert.equal(count(), 1); assert.ok(stands(bucket, 'v1', 'a.zip'), 'too young to lift'); assert.deepEqual([bucket.json(NOTE('v1', 'a.zip')).since, bucket.json(NOTE('v1', 'a.zip')).look], [first.since, true]);
+  delete files['a.zip']; await step(3); assert.equal(count(), 2); assert.equal(since(last(), 'v1/a.zip'), dayOf(3)); end(); for (const d of [4, 5, 6]) await step(d); assert.equal(count(), 2);
+  const e = await held1(); delete e.files['a.zip']; await e.step(1.5, { tag: 'v1' }); e.end(); e.files['a.zip'] = ours; await e.step(1.6, { tag: 'v1' }); delete e.files['a.zip']; await e.step(1.7, { tag: 'v1' }); for (const d of [2, 3]) await e.step(d); assert.equal(e.count(), 1, 'a return that only an event\'s run saw is a loss, and the README names it');
+});
+
+test('a note that an older version wrote holds no sight: the first look keeps one and begins nothing, and the next other sight is a new act', async () => {
+  const { files, end, count, step, last, bucket } = await held1(); files['a.zip'] = 'X'; await step(1); const { saw, ...old } = bucket.json(NOTE('v1', 'a.zip')); assert.ok(saw); bucket.set(NOTE('v1', 'a.zip'), JSON.stringify(old)); end();
+  for (const d of [2, 3]) await step(d); assert.equal(count(), 1); assert.equal(bucket.json(NOTE('v1', 'a.zip')).saw, saw); files['a.zip'] = 'Y'; await step(4); assert.equal(count(), 2); assert.equal(since(last(), 'v1/a.zip'), dayOf(4));
+});
+
+test('(act 5) a new act whose first mail fails is told by the next daily run, with the day on which it began', async () => {
+  const { gh, bucket, mail, files, end, count, step, last } = await held1(); files['a.zip'] = 'X'; await step(1); end(); files['a.zip'] = 'Y'; await live(bucket, gh, { ...mail, send: async () => { throw new Error('no'); } })(2); assert.equal(count(), 1);
+  await step(3); assert.equal(count(), 2); assert.equal(since(last(), 'v1/a.zip'), dayOf(2));
+});
+
+test('(act 6) a file for which GitHub names no checksum: where a note stood each other one is a new act; with no note it is told once, and a second one is told to nobody', async () => {
+  const { files, end, count, step, last } = await held1(); files['a.zip'] = 'X'; await step(1); end(); files['a.zip'] = { body: 'Y', bare: true }; await step(2); assert.equal(since(last(), 'v1/a.zip'), dayOf(2), last()); assert.match(last(), /v1\/a\.zip \(GitHub names no checksum for this file/); const n = count(); end(); await step(3); assert.equal(count(), n);
+  files['a.zip'] = { body: 'Z', bare: true }; await step(4); assert.equal(count(), n + 1); assert.equal(since(last(), 'v1/a.zip'), dayOf(4));
+  const w = await held1(); for (const [i, body] of ['X', 'Y'].entries()) { w.files['a.zip'] = { body, bare: true }; for (const d of [1, 2]) await w.step(2 * i + d); assert.equal(w.count(), 1, 'a loss, and the README names it'); assert.ok(!stands(w.bucket, 'v1', 'a.zip')); }
+  delete w.files['a.zip']; await w.step(5); assert.equal(since(w.last(), 'v1/a.zip'), dayOf(5));
+});
+
+test('(act 7) a second act carries the mark: when all archives go afterwards, nothing of that release is told as the house\'s own prune', async () => {
+  const { gh, mail, step, last } = await older(); const r = gh.state.alpha[2]; const ours = r.files['a.zip']; take(r, 'a.zip'); await step(0.6, { tag: 'v1' }); r.files['a.zip'] = ours; await step(1); take(r, 'a.zip'); await step(2); take(r, ...ALL);
+  for (const d of [3, 4, 5]) { await step(d); for (const f of ALL) assert.ok(since(last(), 'v1/' + f), f); } assert.ok(!mail.sent.some((m) => m.text.includes('own prune')));
+});
+
+test('(act 8) a release told of again names the new day, also when that event\'s mail failed and GitHub answers 404 since', async () => {
+  const { gh, bucket, mail, end, count, step, last } = await held1(); gh.state.alpha = []; await step(1, { tag: 'v1', gone: true }); end(); await step(2); assert.equal(count(), 1);
+  await live(bucket, gh, { ...mail, send: async () => { throw new Error('no'); } })(3.2, { tag: 'v1', gone: true }); await step(4); assert.equal(count(), 2); assert.match(last(), /v1 \(GitHub answered 404 on /); assert.equal(since(last(), 'v1'), dayOf(3));
+});
+
+// ---- what the turn compares ----
+test('(turn 1) the hundred-and-first release has a note for one file and loses another: its repository\'s turn names it, the first one ended or not, at no request more', async () => {
+  const many = Array.from({ length: 101 }, (_, i) => R(i === 100 ? 'v1' : 'n' + i, {})); const paths = [];
+  for (const kind of ['stands', 'ended', 'no older note']) {
+    const files = { 'a.zip': 'A', 'b.zip': 'B' }; const { step, gh, last, bucket } = world({ alpha: many.map((r) => (r.tag === 'v1' ? { ...r, files } : r)) }, { 'alpha/v1/a.zip': 'A', 'alpha/v1/b.zip': 'B' });
+    if (kind !== 'no older note') delete files['a.zip']; await step(0); if (kind !== 'no older note') assert.equal(since(last(), 'v1/a.zip'), dayOf(0)); if (kind === 'ended') bucket.objects.delete(LOOK('v1')); await step(1);
+    delete files['b.zip']; gh.seen.length = 0; await step(2); assert.equal(since(last(), 'v1/b.zip'), dayOf(2), kind); paths.push(gh.paths().sort().join(' '));
+  }
+  assert.deepEqual(new Set(paths), new Set(['alpha/releases/tags/v1 alpha/releases?per_page=100 beta/releases?per_page=10']));
+});
+
+test('(turn 2) while the record of what was told cannot be read a comparison is not whole and is put off', async () => {
+  const { bucket, step } = world({ alpha: [R('v1')] }); bucket.fail = (op, key) => op === 'get' && key === '.mirror/told.json'; await step(0); assert.equal(plan(bucket).turns.alpha.whole, undefined); assert.equal(plan(bucket).later.alpha, dayOf(0));
+  bucket.fail = () => false; await step(1); await step(2); assert.equal(plan(bucket).turns.alpha.whole, dayOf(2)); assert.deepEqual(plan(bucket).later, {});
+});
+
+test('(turn 3) a release with its own standing note, and a held pre-release, do not keep a comparison from being whole', async () => {
+  const { gh, bucket, step } = world({ alpha: [R('v3'), R('v2'), R('v1')] }); await step(0); await step(1); gh.state.alpha[1].pre = true; await step(1.5, { tag: 'v1', gone: true }); await step(2); assert.ok(stands(bucket, 'v1'), 'GitHub names it, and the note is too young to be lifted'); assert.equal(plan(bucket).turns.alpha.whole, dayOf(2));
+});
+
+// ---- sentences of the README that no other test holds ----
+test('a first line that is cut in the mail stands whole in the record; an event\'s run writes the record too, and the day of the last try does not move', async () => {
+  const repo = 'r'.repeat(60); const name = 'n'.repeat(120); const { bucket, step, last } = world({ alpha: [R('v1')] }); bucket.set(`.mirror/gone/${repo}/${name}/${name}.json`, 'not json'); await step(0);
+  assert.match(last(), /and \d+ more characters\n/); const { first, at } = bucket.json('.mirror/last-run.json'); assert.match(first[0], /^the note .*n{120}\.json cannot be read\. .* in the bucket$/); assert.equal(at, new Date(NOW).toISOString());
+  const { tried } = plan(bucket).turns.alpha; await step(0.5, { tag: 'v1' }); assert.equal(bucket.json('.mirror/last-run.json').at, new Date(NOW + DAY / 2).toISOString()); assert.equal(plan(bucket).turns.alpha.tried, tried);
+});
+
+test('of thirty withdrawn releases the eight that were not asked are neither counted as put off nor remembered; a warning that was not sent goes when its matter is over', async () => {
+  const tags = Array.from({ length: 30 }, (_, i) => 'v' + i); const { bucket, gh } = world({}, Object.fromEntries(tags.map((t) => [`alpha/${t}/a.zip`, t]))); for (const tag of tags) await remember({ bucket, repo: 'alpha', tag, now: NOW, listed: true });
+  const out = await run(bucket, gh, { now: NOW + DAY, config: cfg({ repos: ['beta'] }) }); assert.equal(gh.paths().filter((p) => p.includes('/tags/')).length, MOST_NOTES); assert.equal(out.deferred, 0); assert.deepEqual(plan(bucket).later, {});
+  const w = world({ alpha: [R('v1', { 'a.zip': { body: 'A', bare: true } })] }); await live(w.bucket, w.gh, { ...w.mail, send: async () => { throw new Error('no'); } })(0); assert.equal(w.bucket.json('.mirror/told.json')['alpha@v1'].sent, undefined);
+  w.gh.state.alpha[0].files['a.zip'] = 'A'; await w.step(1); await w.step(2); assert.equal(w.mail.sent.length, 0);
+});
+
 // ---- told once ----
 function outcome(said_, more = {}) { return { at: '2026-12-30T03:23:00.000Z', daily: true, said: Object.fromEntries(Object.entries(said_).map(([s, t]) => [s, typeof t === 'string' ? { text: t } : t])), ...more }; }
 test('settle: a thing is mailed once, again when it says something else or was well in between, and a clean run writes nothing', async () => {
@@ -455,8 +548,15 @@ const settled = async (go, answer = async () => new Response('down', { status: 5
 
 test('the Worker entry runs the whole list on the cron tick, mails once through its EMAIL binding from DIGEST_FROM to DIGEST_TO, and writes the record', async () => {
   const bucket = fakeBucket(); const mails = []; const env = { BUCKET: bucket, GITHUB_PUBLIC_READ_TOKEN: TOKEN, EMAIL: { send: async (m) => { mails.push(m); } }, DIGEST_TO: 'dest-fixture', DIGEST_FROM: 'from-fixture' };
-  for (let i = 0; i < 3; i++) assert.equal((await settled((ctx) => worker.scheduled({ scheduledTime: NOW + i * DAY }, env, ctx))).waits, 1);
+  for (let i = 0; i < 3; i++) assert.equal((await settled((ctx) => worker.scheduled({ scheduledTime: NOW + i * DAY }, env, ctx))).waits, 0);
   assert.deepEqual([bucket.json('.mirror/last-run.json').repos, bucket.json('.mirror/last-run.json').errors, mails.length, mails[0].to, mails[0].from], [8, 9, 2, 'dest-fixture', 'from-fixture'], 'the eight lists on the first day, the comparison that was put off on the third'); assert.match(mails[0].text, /CoalMine: release list HTTP 503/);
+});
+
+test('the daily run keeps its promise open until its mail is taken, and hands nothing to waitUntil', async () => {
+  let open; const held = new Promise((r) => { open = r; }); const bucket = fakeBucket(); const { list } = bucket; bucket.list = async (o) => { await held; return list(o); }; const order = [];
+  const env = { BUCKET: bucket, GITHUB_PUBLIC_READ_TOKEN: TOKEN, EMAIL: { send: async () => { order.push('mail'); } }, DIGEST_TO: 'dest-fixture', DIGEST_FROM: 'from-fixture' };
+  const { waits } = await settled(async (ctx) => { const run_ = worker.scheduled({ scheduledTime: NOW }, env, ctx).then(() => order.push('settled')); await new Promise((r) => setImmediate(r)); assert.deepEqual(order, [], 'the store still holds the run'); open(); await run_; });
+  assert.deepEqual(order, ['mail', 'settled']); assert.equal(waits, 0);
 });
 
 // ---- the webhook door ----

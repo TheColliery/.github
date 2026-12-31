@@ -1,5 +1,4 @@
-// The Worker entry. `fetch` is the payload URL of the organization's webhook (hook.mjs decides, and every answer is a bare status), `scheduled` the daily run. The bucket has its own domain, not here.
-// Bindings: BUCKET; GITHUB_PUBLIC_READ_TOKEN and GITHUB_WEBHOOK_SECRET (set by hand); EMAIL, DIGEST_TO and DIGEST_FROM for the mail, which is skipped when EMAIL is not bound.
+// The Worker entry (README.md). The bucket has its own domain, not here.
 import config from './config.mjs';
 import { accept } from './hook.mjs';
 import { remember, runOnce, settle, validateConfig } from './mirror.mjs';
@@ -21,12 +20,10 @@ export default {
   async fetch(request, env, ctx) {
     let seen;
     try { seen = await accept(request, { secret: env.GITHUB_WEBHOOK_SECRET, config }); } catch { seen = { status: 500 }; }
-    // a withdrawal is written down before the answer: GitHub is told 202 only where the note stands. If the store refuses it the answer is 500, and the run mails that at once
     if (seen.gone) try { if (!(await remember({ bucket: env.BUCKET, repo: seen.repo, tag: seen.tag, now: Date.now(), listed: seen.listed }))) seen = { status: 204 }; } catch { seen = { ...seen, status: 500, lost: true }; }
     console.log(JSON.stringify({ mirror: config.org, hook: seen.status }));
-    // the copy goes on after the answer, for at most 30 seconds (Cloudflare, workers/runtime-apis/context); what it does not finish is the daily run's
     if (seen.repo) ctx.waitUntil(tick(Date.now(), env, seen));
     return new Response(null, { status: seen.status });
   },
-  async scheduled(event, env, ctx) { ctx.waitUntil(tick(event.scheduledTime, env)); },
+  async scheduled(event, env) { await tick(event.scheduledTime, env); }, // the platform's time is promised to the promise that is returned
 };
