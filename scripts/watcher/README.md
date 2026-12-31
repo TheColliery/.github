@@ -71,7 +71,7 @@ A row of kind `github` reads GitHub's REST API, never a page or a feed of github
 
 - A 401 or a 403 fails that row alone, in words that name the key and never its value; it is reported at the pace of any failing source. A missing key, or a value that is no key, refuses the github rows with no request made. The other rows run.
 - Releases are compared by the day they were published, because the list is not always in that order. An entry whose notes were cut by `bodyCap` still counts: only its name, its tag, its day and, with `stable`, its mark are read.
-- A row of releases with `stable: true` leaves out what GitHub marks as a pre-release, whatever its title says.
+- A row of releases with `stable: true` leaves out what GitHub marks as a pre-release, whatever its title says. One that loses the mark after a smaller release came out is named then, where the row's state holds both the newest release and the one shown before it.
 - A row that was a feed of github.com takes over its old state quietly while its newest entry is the one last seen.
 
 No other row carries a credential. A source that needs one of its own is a gap to report, never an entry.

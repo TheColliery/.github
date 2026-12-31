@@ -175,9 +175,15 @@ export function githubEntries(url, text, stable) { // stable: read GitHub's own 
   return found;
 }
 // the newest entry by its publication day, else (a tag, a commit, an issue) by the list's own order: a list of releases is not always in the order they were published
-const githubKey = (source, text) => {
+// A stable row can meet a release that lost its mark after a smaller one came out: once the newest is known, one that was never shown and came out after the one shown before it is named too
+const githubKey = (source, text, prev) => {
   const skip = source.ignoreTitle ? new RegExp(source.ignoreTitle, 'i') : null;
-  return githubEntries(source.url, text, source.stable).filter((x) => !x.pre && !skip?.test(x.title)).reduce((best, x) => (best && best.updated >= x.updated ? best : x), null);
+  const kept = githubEntries(source.url, text, source.stable).filter((x) => !x.pre && !skip?.test(x.title));
+  const newest = (of) => of.reduce((best, x) => (best && best.updated >= x.updated ? best : x), null);
+  const best = newest(kept); const seen = [...(prev?.seen ?? []), prev?.key];
+  if (!source.stable || !seen.includes(best?.key)) return best;
+  const before = newest(kept.filter((x) => x !== best && seen.includes(x.key)));
+  return newest(kept.filter((x) => before && x.updated > before.updated && !seen.includes(x.key))) ?? best;
 };
 
 export async function keyFor(source, text, prev) {
@@ -186,7 +192,7 @@ export async function keyFor(source, text, prev) {
     case 'headings': return headingsKey(text);
     case 'raw': return source.keyPattern ? patternKey(text, source.keyPattern) : rawKey(text);
     case 'incidents': return incidentsKey(text, prev?.key);
-    case 'github': return githubKey(source, text);
+    case 'github': return githubKey(source, text, prev);
     default: throw new Error('unknown kind ' + source.kind);
   }
 }

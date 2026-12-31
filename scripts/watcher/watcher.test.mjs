@@ -1283,8 +1283,25 @@ test('OpenCode\'s native previews and Zed\'s pre-releases are no news, whatever 
   assert.strictEqual(await pick('zed', ghRelease('v1.34.0-pre', { name: 'v1.34.0', pre: true, ...day(17) }), ghRelease('v1.33.0', day(16))), 'v1.33.0', 'GitHub\'s own mark counts, not the title alone');
   assert.strictEqual(await pick('zed', ghRelease('v1.34.0', day(18)), ghRelease('v1.34.0-pre', { name: 'v1.34.0', pre: true, ...day(17) })), 'v1.34.0');
   const alone = await fetchSource(ghRow({ stable: true }), { key: 'old', title: 'v0' }, fakeFetch({ [GH]: { body: JSON.stringify([ghRelease('v2', { pre: true })]) } }), { value: KEY }); assert.strictEqual(alone.status, 'same', 'a list of pre-releases alone is quiet, no error');
+  // the native line is news again once it is stable: only a version with a pre-release part is left out
+  assert.strictEqual(await pick('opencode', ghRelease('cli-rs-v1.0.0', { name: 'opencode-native 1.0.0', ...day(30) }), ghRelease('v2.7.0', day(29))), 'cli-rs-v1.0.0');
+  // a list in which GitHub's mark is missing is not read as a quiet day
+  const unmarked = ghRelease('v2'); delete unmarked.prerelease; const blind = await fetchSource(ghRow({ stable: true }), { key: 'old', title: 'v0' }, fakeFetch({ [GH]: { body: JSON.stringify([unmarked]) } }), { value: KEY }); assert.deepStrictEqual([blind.status, blind.error], ['error', 'no entry found']);
   // a row that asks for no such thing reads a pre-release as before
   assert.strictEqual((await keyFor(ghRow(), JSON.stringify([ghRelease('v2', { pre: true })]))).key, 'v2');
+});
+
+test('a release that loses its pre-release mark after a smaller one came out is named then, once -- RED before 2026-12-31', async () => {
+  const day = (n) => ({ at: `2026-12-${n}T00:00:00Z` }), row = ghRow({ stable: true }); let state = null; const told = [];
+  const read = async (...list) => { const r = await fetchSource(row, state, fakeFetch({ [GH]: { body: JSON.stringify(list) } }), { value: KEY }); if (r.status !== 'same') told.push(r.key); state = { key: r.key, title: r.to, link: r.link, seen: [...(state?.seen ?? []).filter((k) => k !== r.key), r.key] }; };
+  const [a, b, c] = [ghRelease('v1.32.9', day(10)), ghRelease('v1.33.0', day(16)), ghRelease('v1.33.1', day(18))]; const late = (pre) => ghRelease('v1.34.0', { pre, ...day(17) });
+  await read(b, a); await read(late(true), b, a); await read(c, late(true), b, a); assert.deepStrictEqual(told, ['v1.33.0', 'v1.33.1'], 'an older entry that was never shown is no news');
+  for (let i = 0; i < 3; i++) await read(c, late(false), b, a);
+  assert.deepStrictEqual(told, ['v1.33.0', 'v1.33.1', 'v1.34.0']);
+  // a state that has shown one release alone cannot tell a late one from an old one
+  assert.strictEqual((await keyFor(row, JSON.stringify([c, late(false), b]), { key: 'v1.33.1' })).key, 'v1.33.1');
+  // a row without `stable` reads as before
+  assert.strictEqual((await keyFor(ghRow(), JSON.stringify([c, late(false), b]), { key: 'v1.33.1', seen: ['v1.33.0', 'v1.33.1'] })).key, 'v1.33.1');
 });
 
 test('validateConfig: stable is true, on a github row of releases alone', () => {

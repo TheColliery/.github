@@ -26,7 +26,7 @@ export default {
     { id: 'augment', name: 'Augment Code', url: 'https://www.augmentcode.com/changelog', kind: 'headings', everyHours: 24 },
     { id: 'goose', name: 'Goose', url: 'https://api.github.com/repos/aaif-goose/goose/releases?per_page=10', kind: 'github', everyHours: 6, ignoreTitle: '^gdk-|^windows-installer-test', bodyCap: 196608 },
     { id: 'amp', name: 'Amp', url: 'https://ampcode.com/news.rss', kind: 'rss', everyHours: 6 },
-    { id: 'opencode', name: 'OpenCode', url: 'https://api.github.com/repos/anomalyco/opencode/releases?per_page=10', kind: 'github', everyHours: 2, ignoreTitle: '^vscode-|^github-v|^process-daemon|^opencode-native', bodyCap: 196608 },
+    { id: 'opencode', name: 'OpenCode', url: 'https://api.github.com/repos/anomalyco/opencode/releases?per_page=10', kind: 'github', everyHours: 2, ignoreTitle: '^vscode-|^github-v|^process-daemon|^opencode-native .*\\d-', bodyCap: 196608 },
     { id: 'roo-code', name: 'Roo Code', url: 'https://api.github.com/repos/RooCodeInc/Roo-Code/releases?per_page=10', kind: 'github', everyHours: 6 },
     { id: 'kilo-code', name: 'Kilo Code', url: 'https://api.github.com/repos/Kilo-Org/kilocode/releases?per_page=10', kind: 'github', everyHours: 6, ignoreTitle: '^kilo-v2-checkpoints|^jetbrains\\b', bodyCap: 196608 },
     { id: 'continue', name: 'Continue', url: 'https://api.github.com/repos/continuedev/continue/releases?per_page=10', kind: 'github', everyHours: 12 },
