@@ -14,7 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ADDRESS_SHAPE, gitBlobId, payloadHead } from '../lib/worker-payload.mjs';
+import { ADDRESS_SHAPE, MAX_CALL, gitBlobId, payloadHead, sealed } from '../lib/worker-payload.mjs';
 
 const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
 const SELF = startOf(import.meta.url);
@@ -95,6 +95,9 @@ export function buildPayload({ files, name, from, org, to = null, cron = '41 * *
 }`;
 }
 
+/** The payload as it is printed: without its comment lines, behind a check of its own text, and refused where it is longer than one call carries. */
+export const printed = (deploy) => sealed(buildPayload(deploy), 'This payload carries its modules whole. It has to carry the difference to the running Worker, as scripts/watcher/deploy-payload.mjs does.');
+
 const USAGE = `usage: ${SELF} --from <sender> --org <github org> [--to <address>] [--name <worker>] [--cron "<5 fields>"] [--rotate] [--server claude-ai|cloudflare-api] [--out <file>]
   Prints the body of the Cloudflare MCP execute call that deploys the GitHub event inbox (modules embedded, git blob guard, KV namespace found or created,
   webhook secret drawn in the sandbox and left for the owner in a 3-day KV key, schedule set, workers.dev on, bindings and schedule read back, two probes).
@@ -105,6 +108,7 @@ const USAGE = `usage: ${SELF} --from <sender> --org <github org> [--to <address>
   --server names the MCP server that runs it: claude-ai (default, the claude.ai Cloudflare connector, which takes the upload as a FormData) or cloudflare-api (the
   Cloudflare API MCP server, which takes it as a string-built body with its Content-Type in headers).
   example: ${SELF} --from inbox@thecolliery.org --org TheColliery --out payload.js
+  A payload of more than ${MAX_CALL} characters is refused, not printed: a seat types the whole call.
   exit 0 done · 1 refused`;
 
 function main() {
@@ -121,10 +125,10 @@ function main() {
   if (!opts.from || !opts.org) { console.error(`deploy-payload: --from and --org are required\n${USAGE}`); process.exitCode = 1; return; }
   try {
     const files = loadFiles();
-    const code = buildPayload({ files, name: opts.name ?? `${opts.org.toLowerCase()}-github-inbox`, from: opts.from, org: opts.org, to: opts.to ?? null, cron: opts.cron, rotate: !!opts.rotate, server: opts.server });
+    const code = printed({ files, name: opts.name ?? `${opts.org.toLowerCase()}-github-inbox`, from: opts.from, org: opts.org, to: opts.to ?? null, cron: opts.cron, rotate: !!opts.rotate, server: opts.server });
     if (opts.out) {
       fs.writeFileSync(opts.out, code, 'utf8');
-      console.log(`deploy-payload: inbox, ${code.length} characters written to ${opts.out}; blob ids ${Object.entries(files).map(([k, t]) => `${k}=${gitBlobId(t)}`).join(' ')}`);
+      console.log(`deploy-payload: inbox, ${code.length} characters of at most ${MAX_CALL} written to ${opts.out}; blob ids ${Object.entries(files).map(([k, t]) => `${k}=${gitBlobId(t)}`).join(' ')}`);
     } else process.stdout.write(code);
   } catch (e) {
     console.error(`deploy-payload: ${e.message}`);

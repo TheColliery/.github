@@ -33,9 +33,7 @@ export default {
     { id: 'openai-status', name: 'OpenAI · status', url: 'https://status.openai.com/history.atom', kind: 'atom', everyHours: 2, until: '2026-12-23' },
     { id: 'gemini-api-changelog', name: 'Google · Gemini API changelog', url: 'https://aistudio.google.com/docs/changelog.md', kind: 'raw', everyHours: 24 },
     { id: 'google-ai-blog', name: 'Google · AI blog', url: 'https://blog.google/innovation-and-ai/technology/ai/rss/', kind: 'rss', everyHours: 6 },
-    // robots: the address of developers.googleblog.com answers a 301 to /robots.txt/, and the file there (68 bytes, read 2026-12-30) holds no rule.
-    // A seat read it by eye, so the reading stands for that file alone.
-    // `robots` holds that hash: the watcher compares the file with it before each read, and stops the row when the file is another
+    // `robots` holds a hash of the host's robots file: the watcher compares the file with it before each read, and stops the row when the file is another
     { id: 'google-developers-blog', name: 'Google · developers blog', url: 'https://developers.googleblog.com/feeds/posts/default/', kind: 'rss', everyHours: 24, robots: 'd76c61a8ca0429ff273845bdf8ae8ed5b4bc953e0a0b7d92d993ee04dacd3b90' },
     { id: 'mistral-news', name: 'Mistral · news', url: 'https://mistral.ai/news/rss', kind: 'rss', everyHours: 6 },
     { id: 'mistral-changelog', name: 'Mistral · docs changelog', url: 'https://docs.mistral.ai/resources/changelogs', kind: 'headings', everyHours: 24 },

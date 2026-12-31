@@ -13,8 +13,8 @@ import { fileURLToPath } from 'node:url';
 // the folder a child of these tests takes for its home and temp folder when a test has none of its own
 const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-box-'));
 test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
-import { buildPayload, loadFiles } from './deploy-payload.mjs';
-import { gitBlobId } from '../lib/worker-payload.mjs';
+import { buildPayload, printed, loadFiles } from './deploy-payload.mjs';
+import { MAX_CALL, gitBlobId } from '../lib/worker-payload.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'deploy-payload.mjs');
 const ADDRESS = 'owner-address-fixture@example.invalid';
@@ -222,4 +222,26 @@ test('the CLI takes --to and carries it into the payload as data; a malformed on
   const bad = spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, '--from', 'antenna-coal@example.invalid', '--bucket', 'demo-bucket', '--domain', 'dl.example.org', '--zone', 'example.org', '--to', 'a@x..com'], { encoding: 'utf8', env: sandboxEnv(BOX), timeout: 30000 });
   assert.strictEqual(bad.status, 1);
   assert.match(bad.stderr, /to must be/);
+});
+
+test('what the tool prints is sealed: it deploys as the plain payload does, and one changed character stops it before its first request', async () => {
+  const shipped = loadFiles(); const code = printed({ ...ARGS, files: shipped }); const plain = buildPayload({ ...ARGS, files: shipped });
+  const told = async (c) => { const fake = fakeCloudflare(); const out = await runPayload(c, fake); return [Object.keys(out), out.failed, fake.calls.map((x) => `${x.method} ${x.path}`)]; };
+  const all = await told(code); assert.deepStrictEqual(all, await told(plain)); assert.ok(all[2].length > 5);
+  assert.ok(code.includes(plain.split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n')), 'it holds the plain payload, less its comment lines');
+  const run = spawnSync(process.execPath, ['--max-old-space-size=512', SCRIPT, '--bucket', ARGS.bucket, '--domain', ARGS.domain, '--zone', ARGS.zone, '--from', ARGS.from], { encoding: 'utf8', timeout: 20000, env: sandboxEnv(BOX) });
+  assert.strictEqual(run.status, 0, run.stderr); assert.ok(run.stdout.includes('nothing read, nothing written') && run.stdout.startsWith('async () => {\n  const body = async'), 'the tool prints the sealed one');
+  const end = code.indexOf('\n  const blobOf = '); assert.ok(end > 10000);
+  for (let i = code.indexOf('async () =>', 20); i < end - 1; i += 997) {
+    const fake = fakeCloudflare(); let out; try { out = await runPayload(code.slice(0, i) + (code[i] === 'x' ? 'y' : 'x') + code.slice(i + 1), fake); } catch (e) { assert.ok(e instanceof SyntaxError, `at ${i}: ${e}`); }
+    if (out) assert.match(out.stage, /not the one that was made: nothing read, nothing written/, 'at ' + i);
+    assert.deepStrictEqual(fake.calls, [], 'at ' + i);
+  }
+});
+
+test('a payload over the length one call carries is refused with the way on; a module line that begins with two slashes is carried whole', () => {
+  const over = { ...FILES, 'worker.mjs': '// ' + 'x'.repeat(MAX_CALL) + '\n' };
+  assert.throws(() => printed({ ...ARGS, files: over }), (e) => e.message.includes('one call carries at most ' + MAX_CALL) && /difference to the running Worker, as scripts\/watcher\/deploy-payload\.mjs does\.$/.test(e.message));
+  const text = 'export default {};\n// a comment line\n  // and another\n'; assert.ok(printed({ ...ARGS, files: { ...FILES, 'worker.mjs': text } }).includes(JSON.stringify(text)));
+  assert.ok(fs.readFileSync(path.join(path.dirname(SCRIPT), 'README.md'), 'utf8').includes('One call holds at most ' + MAX_CALL.toLocaleString('en-US') + ' characters'), 'the README states the bound the tool holds');
 });
