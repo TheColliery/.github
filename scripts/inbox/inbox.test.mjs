@@ -465,11 +465,24 @@ test('the Worker entry wires fetch and scheduled to the same logic', async () =>
   const text = JSON.stringify(repoCreated);
   const res = await worker.fetch(new Request('https://i.example/', { method: 'POST', headers: { 'x-github-event': 'repository', 'x-github-delivery': ID(2), 'x-hub-signature-256': await sign(SECRET, text) }, body: text }), env, { waitUntil() {} });
   assert.equal(res.status, 202);
-  const waits = [];
-  await worker.scheduled({ scheduledTime: 1_700_000_100_000 }, env, { waitUntil: (p) => waits.push(p) });
-  assert.equal(waits.length, 1);
-  await Promise.all(waits);
+  await worker.scheduled({ scheduledTime: 1_700_000_100_000 }, env, { waitUntil: () => assert.fail('the run is handed to nobody') });
   assert.equal(mails.length, 1);
+});
+
+test('the scheduled handler returns its run: its promise is open while the mail is on its way, and settles after the last key is deleted', async () => {
+  const kv = queueOf(3); let taken; const env = { STATE: kv, DIGEST_TO: 'dest', DIGEST_FROM: 'src', ORG: 'O', EMAIL: { send: () => new Promise((yes) => { taken = yes; }) } };
+  let settled = false; const run = worker.scheduled({ scheduledTime: Date.UTC(2026, 11, 2) }, env, { waitUntil() {} }).then(() => { settled = true; });
+  for (let i = 0; i < 20; i++) await new Promise((yes) => setImmediate(yes));
+  assert.ok(taken, 'the mail is on its way'); assert.equal(settled, false, 'the handler still waits for it'); assert.equal(keysOf(kv, 'ev:').length, 3);
+  const del = kv.delete; let last; kv.delete = (key) => new Promise((yes) => { last = async () => { await del(key); yes(); }; setImmediate(last); }); taken(); await run;
+  assert.ok(last); assert.deepEqual(keysOf(kv, 'ev:'), [], 'the run is whole when the handler ends');
+});
+
+test('a run that throws is the handler\'s rejection, with the same short text as its one log line; a refused mail is none', async () => {
+  const kv = queueOf(1); const env = { STATE: { ...kv, list: async () => { throw new Error('the store is away ' + 'x'.repeat(400)); } }, DIGEST_TO: 'dest', DIGEST_FROM: 'src', ORG: 'O', EMAIL: { send: async () => { throw new Error('no'); } } };
+  const lines = []; const { error, log } = console; console.error = console.log = (l) => lines.push(l); let e;
+  try { e = await worker.scheduled({ scheduledTime: 1_700_000_100_000 }, env, { waitUntil() {} }).then(() => null, (x) => x); await worker.scheduled({ scheduledTime: 1_700_000_100_000 }, { ...env, STATE: kv }, { waitUntil() {} }); } finally { Object.assign(console, { error, log }); }
+  assert.ok(e instanceof Error); assert.match(e.message, /^the store is away x+$/); assert.equal(e.message.length, 200); assert.deepEqual([lines.length, JSON.parse(lines[0])], [2, { inbox: 'O', error: e.message }]);
 });
 
 // ---- the auditor's pass 18 LOWs, B-1 to B-4 (UMB-452), each in the probe shape the auditor named ----

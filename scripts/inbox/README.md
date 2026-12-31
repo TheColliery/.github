@@ -131,7 +131,7 @@ For those three days the value sits in KV in the clear. Anyone who holds a read 
 
 What the platform allows is told here from Cloudflare's own documentation, read on 2026-12-31. What a tick uses is counted from the code. Where a fact is not read, the line says so.
 
-- **Time of a tick.** A scheduled run has at most 15 minutes of wall time. The 33 mails that a tick can try take less than that together when each takes less than about 27 seconds; the calls to the store come on top. The handler hands the tick to `waitUntil()` and returns at once. How long such work has in a scheduled run is not read: the 15 minutes are said of the promise that the handler itself returns.
+- **Time of a tick.** The handler ends when its tick ends. Cloudflare's documentation says that the runtime waits for the promise a scheduled handler returns, for at most 15 minutes. The rest is a help and no promise: the 33 mails that a tick can try take less than that together when each takes less than about 27 seconds, and the calls to the store come on top.
 - **Time of a delivery.** For an HTTP request, work handed to `waitUntil()` may go on for up to 30 seconds after the answer. The inbox hands it none: a record is written before the answer is given.
 - **A mail with no answer.** The Worker sets no time limit of its own on a mail. Whether a send that is neither taken nor refused ends by itself is not read; if it does not, the tick stands still at it until it is cut off, and the next tick can stand still at the same one.
 - **CPU.** A scheduled run has 10 ms of CPU time on the Free plan. Whether reading and parsing the list pages counts toward it is not read.
