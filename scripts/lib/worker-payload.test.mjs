@@ -12,7 +12,7 @@ import { sandboxEnv } from '../lib/sandbox-env.mjs';
 import { buildPayload as inbox, SECRET_KEY, SECRET_PENDING_KEY } from '../inbox/deploy-payload.mjs';
 import { buildPayload as mirror } from '../mirror/deploy-payload.mjs';
 import { buildPayload as watcher } from '../watcher/deploy-payload.mjs';
-import { workerKit } from './worker-payload.mjs';
+import { gitBlobId, sealed, workerKit } from './worker-payload.mjs';
 
 const BOX = fs.mkdtempSync(path.join(os.tmpdir(), 'payload-box-'));
 test.after(() => fs.rmSync(BOX, { recursive: true, force: true }));
@@ -435,3 +435,7 @@ for (const [g, own] of Object.entries(CLI_ARGS)) {
     assert.match(bad.stderr, /server must be claude-ai or cloudflare-api/);
   });
 }
+
+test('sealed gives the same text, letter for letter, as when the watcher\'s tool alone had it', () => {
+  assert.strictEqual(gitBlobId(sealed("async (blobOf) => {\n  // a comment line goes\n  return 'x' + typeof blobOf;\n}", '')), '1ed9055de30787c89ff31318f871c6dee1bac387');
+});
