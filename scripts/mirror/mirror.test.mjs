@@ -475,6 +475,17 @@ test('(act 8) a release told of again names the new day, also when that event\'s
   await live(bucket, gh, { ...mail, send: async () => { throw new Error('no'); } })(3.2, { tag: 'v1', gone: true }); await step(4); assert.equal(count(), 2); assert.match(last(), /v1 \(GitHub answered 404 on /); assert.equal(since(last(), 'v1'), dayOf(3));
 });
 
+test('(act 9) a new act whose note cannot be written is told each day until it is written, with no checksum, outside the ten newest and in a release that came back too; an ended act that is only seen again stays silent', async () => {
+  const refuse = (w) => { w.bucket.fail = (op, key) => op === 'put' && key === NOTE('v1', 'a.zip'); }; const COULD = 'folder alpha/v1/: GitHub does not name a.zip with our checksum, and the mirror could not write that down'; const tells = (w) => w.last().split(COULD).length - 1;
+  for (const [n, first, second] of [[2, { body: 'X', bare: true }, { body: 'Y', bare: true }], [3, 'X', 'Y']]) {
+    const w = await held1(); w.files['a.zip'] = 'W'; await w.step(1); w.end(); w.files['a.zip'] = first; await w.step(n); w.end(); const c = w.count(); w.files['a.zip'] = second; refuse(w);
+    for (const d of [1, 2]) { await w.step(n + d); assert.equal(w.count(), c + d, JSON.stringify(second)); assert.equal(tells(w), 1); assert.ok(w.last().includes(dayOf(n + d))); } w.bucket.fail = () => false; await w.step(n + 3); assert.equal(since(w.last(), 'v1/a.zip'), dayOf(n + 3));
+  }
+  const many = Array.from({ length: 101 }, (_, i) => R(i === 100 ? 'v1' : 'n' + i, i === 100 ? { 'a.zip': 'X' } : {})); const o = world({ alpha: many }, { 'alpha/v1/a.zip': 'A' }); await o.step(0); o.bucket.objects.delete(LOOK('v1')); await o.step(1); assert.equal(o.mail.sent.length, 1); o.gh.state.alpha.at(-1).files['a.zip'] = 'Y'; refuse(o); await o.step(3); assert.equal(o.mail.sent.length, 2, 'on a day on which the turn is another\'s'); assert.equal(tells(o), 1);
+  const b = await held1(); const { alpha } = b.gh.state; b.gh.state.alpha = []; await b.step(1, { tag: 'v1', gone: true }); b.end(); delete b.files['a.zip']; b.gh.state.alpha = alpha; refuse(b); await b.step(3); assert.equal(b.count(), 2); assert.equal(tells(b), 1); assert.ok(stands(b.bucket, 'v1'));
+  const e = await held1(); e.files['a.zip'] = 'X'; await e.step(1); e.end(); refuse(e); for (const d of [2, 3]) await e.step(d); assert.equal(e.count(), 1, 'its note stands already');
+});
+
 // ---- what the turn compares ----
 test('(turn 1) the hundred-and-first release has a note for one file and loses another: its repository\'s turn names it, the first one ended or not, at no request more', async () => {
   const many = Array.from({ length: 101 }, (_, i) => R(i === 100 ? 'v1' : 'n' + i, {})); const paths = [];

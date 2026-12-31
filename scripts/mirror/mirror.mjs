@@ -158,7 +158,7 @@ export async function runOnce({ config, bucket, fetchFn, now, token, tag: told, 
   const again = new Set(); const listed = new Set(); // the ten newest of each repository whose list GitHub gave
   let left = BUDGET;
   const say = (subject, text, more = {}) => {
-    const was = out.said[subject];
+    const was = out.said[subject]; if (was?.text?.includes(text)) return void Object.assign(was, more);
     out.said[subject] = { ...was, ...more, text: was?.text ? `${was.text}; ${text}` : text };
     out.errors++; if (out.problems.length < 10) out.problems.push(`${subject}: ${text}`);
   };
@@ -198,24 +198,24 @@ export async function runOnce({ config, bucket, fetchFn, now, token, tag: told, 
   const noteOf = (repo, tag, file) => notes.get(noteKey(repo, tag, file));
   const notesOf = (repo, tag) => [...notes.values()].filter((n) => n.repo === repo && n.tag === tag);
   const ripe = (n) => now - Date.parse(n.since) >= DAY_MS; // GitHub can still name a release for a while after it told that it is gone
-  // Over the version that was read and no other. A lifted note begins anew, and so does one of a new act. false: the store refused
+  // Over the version that was read and no other. A lifted note begins anew, and so does one of a new act. false: the store refused, and what no note holds is told
   const note = async (repo, tag, file, { anew, ...change }) => {
     const key = noteKey(repo, tag, file); const was = notes.get(key);
     if (was?.bad) return true;
     const act = standing(was) && (anew || (change.how && was.saw && was.saw !== change.saw));
     const body = { ...(standing(was) && !act ? bodyOf(was) : { since: at }), ...change, ...(act ? { mark: true } : {}) };
     let stored;
-    try { stored = await bucket.put(key, wordsOf(body), { onlyIf: was ? { etagMatches: was.etag } : { etagDoesNotMatch: '*' } }); } catch { return false; }
+    try { stored = await bucket.put(key, wordsOf(body), { onlyIf: was ? { etagMatches: was.etag } : { etagDoesNotMatch: '*' } }); } catch {
+      if (change.how && (act || !standing(was))) say(`${repo}@${tag}`, `folder ${repo}/${tag}/: ${file ? `GitHub does not name ${file} with our checksum` : 'GitHub no longer names this release'}, and the mirror could not write that down (${today}). If it was withdrawn for harm, delete it now`);
+      return false;
+    }
     if (stored) notes.set(key, { ...body, key, repo, tag, file, etag: stored.etag });
     return true;
   };
   const seenAs = (how, saw) => ({ how, saw, on: today, asked: at, ...(how === 'other' ? { mark: true } : {}) });
   const sight = (rel, name) => { const a = rel.assets.find((x) => x.name === name); return a ? `${a.digest} ${a.url}` : 'nothing'; };
   const withdraw = async (repo, tag, file, how, saw) => {
-    const n = noteOf(repo, tag, file); if (standing(n) && n.how === how && n.on === today && n.saw === saw) return true;
-    const kept = await note(repo, tag, file, seenAs(how, saw));
-    if (!kept) say(`${repo}@${tag}`, `folder ${repo}/${tag}/: ${file ? `${file} is no longer the file GitHub names` : 'GitHub no longer names this release'}, and the mirror could not write that down (${today}). If it was withdrawn for harm, delete it now`);
-    return kept;
+    const n = noteOf(repo, tag, file); return (standing(n) && n.how === how && n.on === today && n.saw === saw) || note(repo, tag, file, seenAs(how, saw));
   };
   const same = (rel, name, sum) => rel.assets.some((a) => a.name === name && a.digest && a.digest === sum);
   const howOf = (rel, name, sum) => { const a = rel.assets.find((x) => x.name === name); return !a ? 'gone' : !a.digest ? 'bare' : !sum ? 'unrecorded' : 'other'; };
