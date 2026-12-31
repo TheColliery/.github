@@ -417,7 +417,7 @@ test('a fault whose text is empty is told like any other', async () => {
 
 test('(16) no mail says that anything comes back or asks for the delete of what cannot be compared: it says what the folder holds and that nothing is added to it', async () => {
   const rows = Array.from({ length: 12 }, (_, i) => R(`v1.${11 - i}.0`)); const { bucket, step, last } = world({ alpha: rows }); for (const t of ['v1.2.0', 'v1.1.0']) bucket.set(`alpha/${t}/a.zip`, 'A', {}); await step(0);
-  for (const t of ['v1.2.0', 'v1.1.0']) assert.ok(last().includes(`alpha@${t}: folder alpha/${t}/: the mirror holds a.zip with no recorded checksum and cannot compare it; nothing is added to this folder\n`), last());
+  for (const t of ['v1.2.0', 'v1.1.0']) assert.ok(last().includes(`alpha@${t}: folder alpha/${t}/: the mirror holds a.zip (at GitHub ${sha('A' + t).slice(0, 12)}) with no recorded checksum and cannot compare it; nothing is added to this folder\n`), last());
   const w = world({ alpha: rows }); await w.step(0); w.bucket.set('alpha/v1.1.0/a.zip', 'OLD', { customMetadata: { sha256: sha('OLD') } }); w.gh.state.alpha[9].files = { 'a.zip': 'NEW' }; await w.step(1); await w.step(2); for (const t of ['v1.2.0', 'v1.1.0']) assert.match(w.last(), new RegExp(t.replaceAll('.', '\\.') + '/a\\.zip \\(GitHub has another file by this name, seen [\\d-]+\\)')); assert.ok(w.last().includes(HARM) && w.last().includes('delete the file named, and the whole folder only where the release itself was withdrawn'));
   for (const text of [last(), w.last()]) assert.doesNotMatch(text, /copies (it|the new set)|comes? in its place|not known today|delete it now/);
   const b = world({ alpha: [R('v1', { 'a.zip': { body: 'A', bare: true }, 'b.zip': 'B' })] }, { 'alpha/v1/a.zip': 'A' }); await b.step(0); assert.match(b.last(), /names no checksum for a\.zip: not copied and not compared; nothing is added to this folder\n/); assert.ok(!b.bucket.objects.has('alpha/v1/b.zip'), 'a held file for which GitHub names no checksum shuts the folder');
@@ -524,6 +524,11 @@ test('a version made again: with its old file unchanged the new file is copied o
 test('(turn 2c) a comparison that did not come to its end is counted as put off, as it is remembered: no answer to the list, and no answer about one release', async () => {
   let fault = /\/alpha\/releases\?/; const w = world({ alpha: [R('v2')] }, { 'alpha/v1/a.zip': 'A' }, (p) => (fault.test(p) ? new Response('{}', { status: 500 }) : undefined)); const at = (d) => run(w.bucket, w.gh, { now: NOW + d * DAY, config: cfg({ repos: ['alpha'] }) });
   const none = await at(0); assert.deepEqual([none.deferred, Object.keys(plan(w.bucket).later)], [1, ['alpha']]); fault = /\/tags\/v1$/; const one = await at(1); assert.deepEqual([one.deferred, Object.keys(plan(w.bucket).later).sort()], [2, ['alpha', 'alpha@v1']]);
+});
+
+test('(turn 2d) a comparison is whole also where a held file has no checksum here or at GitHub: the file is told once by itself, and again when GitHub names another checksum for one that has none here', async () => {
+  const w = await held1({ 'a.zip': 'A', 'b.zip': { body: 'B', bare: true } }); w.bucket.set('alpha/v1/b.zip', 'B', { customMetadata: { sha256: sha('B') } }); w.bucket.set('alpha/v1/a.zip', 'A'); const day = async (d, n) => { await w.step(d); assert.equal(w.count(), n, 'day ' + d); }; const n = w.count();
+  await day(1, n + 1); await day(2, n + 1); assert.equal(plan(w.bucket).turns.alpha.whole, dayOf(2)); await day(3, n + 1); w.files['a.zip'] = 'X'; await day(4, n + 2); assert.ok(w.last().includes(`a.zip (at GitHub ${sha('X').slice(0, 12)}) with no recorded checksum`), w.last()); await day(5, n + 2);
 });
 
 test('(turn 3) a release with its own standing note, and a held pre-release, do not keep a comparison from being whole', async () => {

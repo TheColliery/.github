@@ -286,7 +286,7 @@ export async function runOnce({ config, bucket, fetchFn, now, token, tag: told, 
     for (const n of notesOf(repo, tag)) if (n.mark && n.lifted && same(rel, n.file, have.get(n.file))) await note(repo, tag, n.file, { lifted: n.lifted, mark: undefined }); // copied anew since: the mark is over
     const bare = rel.assets.filter((a) => !a.digest); const unknown = held.filter((a) => !have.get(a.name)); const shut = '; nothing is added to this folder';
     if (bare.length) say(at_, `GitHub names no checksum for ${names(bare)}: not copied and not compared${bare.some((a) => have.has(a.name)) ? shut : ''}`);
-    if (unknown.length) say(at_, `${folder}: the mirror holds ${names(unknown)} with no recorded checksum and cannot compare it${shut}`);
+    if (unknown.length) say(at_, `${folder}: the mirror holds ${names(unknown.map((a) => a.name + (a.digest ? ` (at GitHub ${a.digest.slice(0, 12)})` : '')))} with no recorded checksum and cannot compare it${shut}`);
     if (more.length || unknown.length || held.some((a) => have.get(a.name) !== a.digest) || notesOf(repo, tag).some(standing)) return []; // nothing beside a file that GitHub does not name with our checksum
     return rel.assets.filter((a) => {
       if (have.has(a.name) || !a.digest) return false;
