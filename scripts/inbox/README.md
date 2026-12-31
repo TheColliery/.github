@@ -58,6 +58,10 @@ node scripts/inbox/deploy-payload.mjs --from <sender address> --org <github org>
 
 The output is the body of a Cloudflare MCP `execute` call: the modules embedded (the MCP sandbox cannot fetch from GitHub) behind a git blob guard, the KV namespace `<name>-state` found or created, the Worker uploaded, the schedule set, workers.dev switched on (the Worker has a `fetch` handler), and the bindings, schedule and two probes read back. Bindings: `STATE` (KV), `EMAIL` (`send_email`, restricted to the verified destination address), `DIGEST_TO` (secret), `DIGEST_FROM` and `ORG` (plain text), `WEBHOOK_SECRET` (secret).
 
+**One call holds at most 60,000 characters.** The tool counts what it would print, and prints nothing over that: the seat that sends the call types all of it. Where the number comes from stands in [the watcher's README](../watcher/README.md#deploy-an-instance).
+
+**Send the text as it is printed.** The payload holds a digest of everything it would do, and its first act is to compare it. One that was changed on its way answers `the payload is not the one that was made`, with the length it has and the length it should have, before it reads or writes anything. It is a guard against a slip, not against a person who changes the text and the digest together.
+
 **Ask the Worker twice yourself, from your own machine.** The two probes in the answer do not reach it: the sandbox that runs the payload sends nothing to another host and answers them itself with 403, so `getStatus` and `unsignedPostStatus` say nothing about the Worker there. With the `url` of the answer:
 
 ```text
