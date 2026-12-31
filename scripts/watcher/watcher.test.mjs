@@ -1334,7 +1334,9 @@ test('a release that loses its pre-release mark after a smaller one came out is 
 test('validateConfig: stable is true, on a github row of releases alone', () => {
   const bad = (o) => validateConfig({ instance: 'x', maxPerRun: 5, sources: [ghRow(o)] });
   assert.strictEqual(bad({ stable: true }), null); assert.strictEqual(bad({ stable: true, url: GH.split('?')[0] + '/latest' }), null);
-  for (const o of [{ stable: false }, { stable: 'yes' }, { stable: true, url: GH.replace('releases', 'tags') }, { stable: true, kind: 'raw' }]) assert.match(bad(o), /stable/, JSON.stringify(o));
+  for (const o of [{ stable: false }, { stable: 'yes' }, { stable: true, url: GH.replace('releases', 'tags') }, { stable: true, kind: 'raw' },
+    { stable: true, url: 'https://api.github.com/repos/o/releases/tags' }, { stable: true, url: 'https://api.github.com/repos/o/r/commits?path=/releases/' }]) assert.match(bad(o) ?? 'taken', /stable/, JSON.stringify(o));
+  assert.strictEqual(bad({ stable: true, url: 'https://api.github.com/repos/o/tags/releases/latest' }), null, 'the list is read, not a name that looks like one');
 });
 
 test('a github row reads an entry whose end the cap cut away, and never says quiet of entries it did not reach', async () => {
