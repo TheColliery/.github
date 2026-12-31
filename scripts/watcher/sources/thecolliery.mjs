@@ -26,7 +26,7 @@ export default {
     { id: 'augment', name: 'Augment Code', url: 'https://www.augmentcode.com/changelog', kind: 'headings', everyHours: 24 },
     { id: 'goose', name: 'Goose', url: 'https://api.github.com/repos/aaif-goose/goose/releases?per_page=10', kind: 'github', everyHours: 6, ignoreTitle: '^gdk-|^windows-installer-test', bodyCap: 196608 },
     { id: 'amp', name: 'Amp', url: 'https://ampcode.com/news.rss', kind: 'rss', everyHours: 6 },
-    { id: 'opencode', name: 'OpenCode', url: 'https://api.github.com/repos/anomalyco/opencode/releases?per_page=10', kind: 'github', everyHours: 2, ignoreTitle: '^vscode-|^github-v|^process-daemon', bodyCap: 196608 },
+    { id: 'opencode', name: 'OpenCode', url: 'https://api.github.com/repos/anomalyco/opencode/releases?per_page=10', kind: 'github', everyHours: 2, ignoreTitle: '^vscode-|^github-v|^process-daemon|^opencode-native', bodyCap: 196608 },
     { id: 'roo-code', name: 'Roo Code', url: 'https://api.github.com/repos/RooCodeInc/Roo-Code/releases?per_page=10', kind: 'github', everyHours: 6 },
     { id: 'kilo-code', name: 'Kilo Code', url: 'https://api.github.com/repos/Kilo-Org/kilocode/releases?per_page=10', kind: 'github', everyHours: 6, ignoreTitle: '^kilo-v2-checkpoints|^jetbrains\\b', bodyCap: 196608 },
     { id: 'continue', name: 'Continue', url: 'https://api.github.com/repos/continuedev/continue/releases?per_page=10', kind: 'github', everyHours: 12 },
@@ -36,7 +36,7 @@ export default {
     { id: 'mistral-vibe', name: 'Mistral Vibe', url: 'https://api.github.com/repos/mistralai/mistral-vibe/releases?per_page=10', kind: 'github', everyHours: 6, tier: 'cold' },
     // rows that read to 192 KB: their lists hold long entries, and a kept one can stand behind several ignored ones (UMB4-388)
     { id: 'crush', name: 'Crush', url: 'https://api.github.com/repos/charmbracelet/crush/releases?per_page=10', kind: 'github', everyHours: 12, ignoreTitle: 'nightly', bodyCap: 196608 },
-    { id: 'zed', name: 'Zed', url: 'https://api.github.com/repos/zed-industries/zed/releases?per_page=10', kind: 'github', everyHours: 12, ignoreTitle: 'nightly|staging|-pre|^[a-z]+-v', bodyCap: 196608 },
+    { id: 'zed', name: 'Zed', url: 'https://api.github.com/repos/zed-industries/zed/releases?per_page=10', kind: 'github', everyHours: 12, ignoreTitle: 'nightly|staging|-pre|^[a-z]+-v', stable: true, bodyCap: 196608 },
     // the Coal* editor's survey (2026-11-19a): Jules leaves after 2026-12-31, a dated drop (the cron stops reading it on 2027-01-01; the row is deleted later)
     { id: 'jules', name: 'Google Jules', url: 'https://jules.google/docs/changelog.md', kind: 'raw', everyHours: 12, until: '2026-12-31' },
     // UMB4-230: GitHub's six label feeds (UMB2-014; copilot, Actions, application security, supply chain security, platform governance, account management) are cut: on 2026-12-06 each URL answered 301 to the unfiltered changelog feed at blog.github.com/changelog/feed/, and the big row's own URL answers the same 301, so the `github-changelog` row below reads the same body. A restored filtered feed needs the depth-and-cadence comparison again (ANTENNA.md section 5).

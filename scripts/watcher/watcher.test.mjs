@@ -99,7 +99,7 @@ const fakeFetch = (routes, seen = []) => async (url, init = {}) => {
 
 // a list of GitHub's REST API as it answers: the fields a row is named by stand among others of the same name (an author's address, an asset's name)
 const KEY = 'planted_' + 'k3y'.repeat(9); // made up: no key of anybody's
-const ghRelease = (tag, { name = tag, at = '2026-10-01T00:00:00Z', notes = '' } = {}) => ({ url: 'https://api.github.com/repos/o/r/releases/1', html_url: 'https://github.com/o/r/releases/tag/' + encodeURIComponent(tag), id: 1, author: { login: 'a', html_url: 'https://github.com/a' }, node_id: 'N', tag_name: tag, target_commitish: 'main', name, draft: false, prerelease: false, created_at: at, published_at: at, assets: [{ name: 'an-asset.zip', uploader: { html_url: 'https://github.com/b' } }], body: notes });
+const ghRelease = (tag, { name = tag, at = '2026-10-01T00:00:00Z', notes = '', pre = false } = {}) => ({ url: 'https://api.github.com/repos/o/r/releases/1', html_url: 'https://github.com/o/r/releases/tag/' + encodeURIComponent(tag), id: 1, author: { login: 'a', html_url: 'https://github.com/a' }, node_id: 'N', tag_name: tag, target_commitish: 'main', name, draft: false, prerelease: pre, created_at: at, published_at: at, assets: [{ name: 'an-asset.zip', uploader: { html_url: 'https://github.com/b' } }], body: notes });
 const ghList = (...tags) => JSON.stringify(tags.map((t, i) => ghRelease(t, { at: `2026-10-${30 - i}T00:00:00Z` }))); // newest first
 const ghTags = (...names) => JSON.stringify(names.map((name) => ({ name, zipball_url: 'https://api.github.com/z', commit: { sha: 'c'.repeat(40), url: 'https://api.github.com/c' }, node_id: 'N' })));
 test('fetchSource names TheColliery and the forge in the User-Agent and sends the stored validators', async () => {
@@ -1271,6 +1271,26 @@ test('a github row is named by the newest entry its filter keeps: by the publica
   const trap = '"}],[{"tag_name":"v9","name":"v9","published_at":"2027-01-01"}] \\" {{{';
   assert.deepStrictEqual(githubEntries(GH, JSON.stringify([ghRelease('v1', { notes: trap }), ghRelease('v0', { notes: trap })])).map((e) => e.key), ['v1', 'v0']);
   for (const body of ['', '[]', '{"message":"Not Found"}', '<html>no</html>', '[null, 3, "x"]', '}]}]']) assert.strictEqual(await keyFor(ghRow(), body), null, body);
+});
+
+test('OpenCode\'s native previews and Zed\'s pre-releases are no news, whatever a pre-release is called -- RED before 2026-12-31', async () => {
+  const by = Object.fromEntries((await load('thecolliery.mjs')).sources.map((s) => [s.id, s])); const day = (n) => ({ at: `2026-12-${n}T00:00:00Z` });
+  for (const id of ['opencode', 'zed']) assert.match(by[id].url, /^https:\/\/api\.github\.com\/repos\//, id);
+  const pick = async (id, ...list) => (await keyFor(by[id], JSON.stringify(list)))?.key;
+  assert.strictEqual(await pick('opencode', ghRelease('cli-rs-v0.1.0-preview.11', { name: 'opencode-native 0.1.0-preview.11', pre: true, ...day(30) }), ghRelease('v2.7.0', day(29))), 'v2.7.0');
+  assert.strictEqual(await pick('opencode', ghRelease('v2.7.1', { name: 'v2.7.1 opencode-native', ...day(30) }), ghRelease('v2.7.0', day(29))), 'v2.7.1', 'only a title that begins so');
+  assert.strictEqual(await pick('zed', ghRelease('v1.34.0-pre', { pre: true, ...day(17) }), ghRelease('v1.33.0', day(16))), 'v1.33.0');
+  assert.strictEqual(await pick('zed', ghRelease('v1.34.0-pre', { name: 'v1.34.0', pre: true, ...day(17) }), ghRelease('v1.33.0', day(16))), 'v1.33.0', 'GitHub\'s own mark counts, not the title alone');
+  assert.strictEqual(await pick('zed', ghRelease('v1.34.0', day(18)), ghRelease('v1.34.0-pre', { name: 'v1.34.0', pre: true, ...day(17) })), 'v1.34.0');
+  const alone = await fetchSource(ghRow({ stable: true }), { key: 'old', title: 'v0' }, fakeFetch({ [GH]: { body: JSON.stringify([ghRelease('v2', { pre: true })]) } }), { value: KEY }); assert.strictEqual(alone.status, 'same', 'a list of pre-releases alone is quiet, no error');
+  // a row that asks for no such thing reads a pre-release as before
+  assert.strictEqual((await keyFor(ghRow(), JSON.stringify([ghRelease('v2', { pre: true })]))).key, 'v2');
+});
+
+test('validateConfig: stable is true, on a github row of releases alone', () => {
+  const bad = (o) => validateConfig({ instance: 'x', maxPerRun: 5, sources: [ghRow(o)] });
+  assert.strictEqual(bad({ stable: true }), null); assert.strictEqual(bad({ stable: true, url: GH.split('?')[0] + '/latest' }), null);
+  for (const o of [{ stable: false }, { stable: 'yes' }, { stable: true, url: GH.replace('releases', 'tags') }, { stable: true, kind: 'raw' }]) assert.match(bad(o), /stable/, JSON.stringify(o));
 });
 
 test('a github row reads an entry whose end the cap cut away, and never says quiet of entries it did not reach', async () => {
