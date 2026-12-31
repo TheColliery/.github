@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
-import { EVENTS, IGNORED_TTL, KEPT_TTL, MAX_BODY, MAX_PARTS, BATCH, MAX_LIST_PAGES, verifySignature, classify, buildDigest, handleRequest, runDigest } from './inbox.mjs';
+import { EVENTS, IGNORED_TTL, KEPT_TTL, LATE, MAX_BODY, MAX_PARTS, BATCH, MAX_LIST_PAGES, verifySignature, classify, buildDigest, handleRequest, runDigest } from './inbox.mjs';
 import worker from './worker.mjs';
 
 const SECRET = 'test-secret-not-real';
@@ -558,14 +558,14 @@ test('one event whose text is refused holds nothing back: a notice in our own wo
   assert.ok(s.mails[0].text.includes(`Waiting: 119 events, the oldest since ${at(1)}: deploy_key \u00d759, member \u00d760.`), s.mails[0].text);
   assert.ok(s.mails[0].text.includes('oldest 50 events (E_DELIVERY_FAILED)') && s.mails[0].text.includes('ignored events: push \u00d71'), s.mails[0].text);
   const last = s.mails.at(-1); assert.equal(last.subject, '[O inbox] 1 event refused when sent alone');
-  assert.ok(last.text.includes(`${at(7)} member, delivery ${ID(7)}`) && last.text.includes('for 30 days, under rf:'), last.text);
+  assert.ok(last.text.includes(`${at(7)} member, delivery ${ID(7)}`) && last.text.includes('until 30 days after it arrived, under rf:'), last.text);
   assert.ok(s.tried.length <= 2 + 12 + 1, `${s.tried.length} mails tried`);
   assert.deepEqual([out.emailed, out.noticed, out.sent, out.refused, out.more, out.emailError], [false, true, 49, 1, 69, 'E_DELIVERY_FAILED']);
   assert.ok(s.mails[0].text.includes('The oldest 50 follow in smaller mails.') && last.text.includes('The mail service refused each of these, sent alone:'), last.text);
   for (const m of [s.mails[0], last]) assert.ok(!/\btexts?\b/.test(m.subject + m.text), `no mail names a text as the reason: ${m.text}`);
   const text = s.mails.map((m) => m.text).join(''); for (let i = 1; i <= 50; i++) assert.equal(text.split(`(d${i})`).length - 1, i === 7 ? 0 : 1, `event ${i} told once`);
   assert.equal(keysOf(kv, 'ev:').length, 69); assert.deepEqual(keysOf(kv, 'ig:'), []);
-  const kept = kv.store.get('rf:' + ID(7)); assert.deepEqual([kept.metadata.detail, kept.opts.expirationTtl], ['BADTEXT', KEPT_TTL]);
+  const kept = kv.store.get('rf:' + ID(7)); assert.deepEqual([kept.metadata.detail, kept.opts.expirationTtl], ['BADTEXT', KEPT_TTL - 24 * 3600 + 7 * 60], 'what is left of its 30 days, never 30 new ones');
   await tick(kv, s); await tick(kv, s); assert.deepEqual(keysOf(kv, 'ev:'), []);
 });
 
@@ -625,9 +625,70 @@ test('a limit that comes as the message of an error without a code ends the part
   }
 });
 
-test('the last digest ends 30 days after it was written, as the record of an event refused alone does', async () => {
+// a store with a clock: a key is gone once its end has passed, and an end nearer than 60 seconds is refused, as Workers KV does
+const DAY = 24 * 3600 * 1000, T0 = Date.UTC(2026, 11, 1);
+function timedKv() {
+  const kv = fakeKv(), { put, get, list } = kv; kv.now = T0;
+  const sweep = () => { for (const [k, v] of kv.store) if (v.end <= kv.now) kv.store.delete(k); };
+  kv.put = async (k, v, o = {}) => { if (o.expirationTtl !== undefined && !(o.expirationTtl >= 60)) throw new Error('KV PUT failed: 400 Invalid expiration_ttl'); await put.call(kv, k, v, o); kv.store.get(k).end = o.expirationTtl ? kv.now + o.expirationTtl * 1000 : Infinity; };
+  kv.get = async (k) => { sweep(); return get.call(kv, k); }; kv.list = async (o) => { sweep(); return list.call(kv, o); };
+  return kv;
+}
+const arrive = async (kv, i, when) => { kv.now = when; const body = JSON.stringify({ action: 'added', member: { login: 'd' + i }, repository: { full_name: 'O/r' }, sender: { login: 'u' } });
+  return handleRequest(new Request('https://inbox.example/', { method: 'POST', body, headers: { 'x-github-event': 'member', 'x-github-delivery': ID(i), 'x-hub-signature-256': await sign(SECRET, body) } }), { kv, secret: SECRET }, when); };
+const run = (kv, s, when) => { kv.now = when; return tick(kv, s, when); };
+const LATE_LINE = 'Older events may have ended unread: no record is kept longer than 30 days.';
+
+test('no record outlives the 30th day after it arrived, whatever the mails do: the queue, the last digest and an event refused alone -- RED before the bound', async () => {
   assert.equal(KEPT_TTL, 30 * 24 * 3600);
-  for (const s of [sender(() => ''), sender(() => 'E_X')]) { const kv = queueOf(2); await tick(kv, s); assert.equal(kv.store.get('digest:last').opts.expirationTtl, KEPT_TTL); }
+  const down = sender(() => 'E_X'), kv = timedKv(); await arrive(kv, 1, T0); await arrive(kv, 2, T0 + 10 * DAY);
+  for (const day of [1, 11, 25, 29]) await run(kv, down, T0 + day * DAY);
+  assert.equal(kv.store.get('digest:last').end, T0 + 30 * DAY, 'the last digest ends with its oldest record'); assert.equal(kv.store.get('ev:' + ID(1)).end, T0 + 30 * DAY);
+  await run(kv, down, T0 + 31 * DAY); assert.deepEqual(keysOf(kv, 'ev:'), ['ev:' + ID(2)]); assert.ok(!kv.store.get('digest:last').value.includes('(d1)'));
+  // refused alone on day 25: five days are left; in its last half minute the store is asked for a minute, which it takes
+  for (const [when, end] of [[T0 + 25 * DAY, T0 + 30 * DAY], [T0 + 30 * DAY - 30000, T0 + 30 * DAY + 30000]]) {
+    const bad = timedKv(); await arrive(bad, 3, T0); const out = await run(bad, sender((m) => (m.text.includes('(d3)') ? 'E_X' : '')), when);
+    assert.equal(out.refused, 1); assert.deepEqual(keysOf(bad, 'ev:'), []); assert.equal(bad.store.get('rf:' + ID(3)).end, end); assert.equal(bad.store.get('digest:last').end, end);
+  }
+  // made in good time: 30 days from the oldest record; a digest of ignored names alone holds no record and stands for 30 days
+  const good = timedKv(); await arrive(good, 4, T0); await run(good, sender(() => ''), T0 + 3600 * 1000); assert.equal(good.store.get('digest:last').end, T0 + 30 * DAY);
+  const names = timedKv(); names.store.set('ig:' + ID(9), { value: '1', metadata: { event: 'push', at: at(1) } }); await run(names, sender(() => ''), T0 + 5 * DAY); assert.equal(names.store.get('digest:last').end, T0 + 35 * DAY);
+  const ahead = timedKv(); await arrive(ahead, 5, T0 + DAY); await run(ahead, sender(() => ''), T0); assert.equal(ahead.store.get('digest:last').end, T0 + 30 * DAY, 'a record from a clock ahead of ours wins no longer end');
+});
+
+test('a redelivery does not start the 30 days again, and a store that cannot be asked keeps the delivery', async () => {
+  const kv = timedKv(); await arrive(kv, 1, T0); const first = kv.store.get('ev:' + ID(1)); assert.equal((await arrive(kv, 1, T0 + 2 * DAY)).status, 202);
+  assert.deepEqual([kv.store.get('ev:' + ID(1)).end, kv.store.get('ev:' + ID(1)).metadata.at], [T0 + 30 * DAY, first.metadata.at]);
+  const deaf = timedKv(); deaf.get = async () => { throw new Error('KV get failed'); }; assert.equal((await arrive(deaf, 1, T0)).status, 202); assert.equal(keysOf(deaf, 'ev:').length, 1);
+});
+
+test('the first mail that goes again says that older events may have ended unread: by its oldest record, or by the mark when the old ones are gone', async () => {
+  const down = sender(() => 'E_X'), said = (s) => s.mails.map((m) => m.text.includes(LATE_LINE));
+  for (const [age, told] of [[29 * DAY - 1000, false], [29 * DAY, true]]) { const kv = timedKv(), s = sender(() => ''); await arrive(kv, 1, T0); await run(kv, s, T0 + age); assert.deepEqual(said(s), [told], String(age)); assert.deepEqual(keysOf(kv, LATE), []); }
+  // the old one ends while the mail is down, a young one waits: only the mark knows
+  const kv = timedKv(); await arrive(kv, 1, T0); await run(kv, down, T0 + 29.5 * DAY); assert.deepEqual([kv.store.get(LATE).value, kv.store.get(LATE).metadata], ['1', undefined], 'the mark holds nothing');
+  await arrive(kv, 2, T0 + 33 * DAY); await run(kv, down, T0 + 34 * DAY); assert.deepEqual(keysOf(kv, LATE), [LATE], 'a mail that did not go takes no mark away');
+  const up = sender(() => ''); await run(kv, up, T0 + 35 * DAY); assert.deepEqual(said(up), [true]); assert.deepEqual(keysOf(kv, LATE), []);
+  await arrive(kv, 3, T0 + 36 * DAY); await run(kv, up, T0 + 37 * DAY); assert.deepEqual(said(up), [true, false], 'said once');
+  // a refused digest: the notice says it, once
+  const part = timedKv(); await arrive(part, 1, T0); await arrive(part, 2, T0 + DAY); const p = sender((m) => (m.text.includes('(d1)') ? 'E_X' : '')); await run(part, p, T0 + 29.5 * DAY); assert.deepEqual(said(p), [true, false, false]); assert.deepEqual(keysOf(part, LATE), []);
+  const known = timedKv(); await known.put(LATE, '1'); await arrive(known, 1, T0); const k = sender((m) => (m.text.includes('(d1)') ? 'E_X' : '')); await run(known, k, T0 + DAY); assert.deepEqual([said(k), keysOf(known, LATE)], [[true, false], []], 'the notice takes the mark away too');
+  // the parts end at a limit with an old event still waiting: the mark stands
+  const cut = timedKv(); await arrive(cut, 1, T0); await arrive(cut, 2, T0); await run(cut, sender((m, n) => (n === 2 ? '' : 'E_RATE_LIMIT_EXCEEDED')), T0 + 29.5 * DAY); assert.deepEqual(keysOf(cut, LATE), [LATE]);
+  // more than one batch of old ones: the first digest leaves some behind, so the mark stands
+  const many = timedKv(); for (let i = 1; i <= BATCH + 1; i++) await arrive(many, i, T0); const m = sender(() => ''); await run(many, m, T0 + 29.5 * DAY); assert.deepEqual(keysOf(many, LATE), [LATE]); await run(many, m, T0 + 29.6 * DAY); assert.deepEqual([said(m), keysOf(many, LATE)], [[true, true], []]);
+  // a mark that cannot be read or written stops nothing and is named
+  const deaf = timedKv(), put = deaf.put; await arrive(deaf, 1, T0); deaf.get = async () => { throw new Error('KV get failed'); }; deaf.put = async (k, v, o) => { if (k === LATE) throw new Error(''); return put(k, v, o); };
+  assert.equal((await run(deaf, down, T0 + 29.5 * DAY)).lateError, 'failed'); assert.equal((await run(deaf, sender(() => ''), T0 + 29.6 * DAY)).emailed, true);
+});
+
+test('a fault that carries no word is never silent: the ignored names, the last digest and the mail -- RED before', async () => {
+  for (const e of [new Error(''), Object.assign(new Error('x'), { code: '' }), '']) {
+    const kv = queueOf(1), { list, put } = kv; kv.list = async function (o) { if (o.prefix === 'ig:') throw e; return list.call(this, o); }; kv.put = async (k, v, o) => { if (k === 'digest:last') throw e; return put.call(kv, k, v, o); };
+    const s = sender(() => ''); const out = await tick(kv, s); assert.deepEqual([out.ignoredError, out.recordError, out.emailed], ['failed', 'failed', true]); assert.ok(s.mails[0].text.includes('The names of ignored events could not be read in this run.'));
+    assert.equal((await tick(kv, sender(() => ''))).ignoredError, 'failed', 'with no event the log line says it');
+    assert.equal((await runDigest({ kv: queueOf(1), send: async () => { throw e; }, now: T0, to: 't', from: 'f', org: 'O' })).emailError, 'failed');
+  }
 });
 
 test('ignored names that cannot be read stop no event: the digest goes and says so; with no event nothing is sent', async () => {
@@ -646,7 +707,9 @@ test('ignored names that cannot be read stop no event: the digest goes and says 
 
 test('the README says what a refused digest does, with the numbers the code holds', () => {
   const readme = fs.readFileSync(new URL('./README.md', import.meta.url), 'utf8').replace(/\s+/g, ' ');
-  assert.ok(readme.includes(`A tick sends at most ${MAX_PARTS} such mails`)); assert.ok(readme.includes(`its record stays readable for ${KEPT_TTL / 86400} days under \`rf:<delivery id>\``));
-  assert.ok(readme.includes(`(\`digest:last\`) for ${KEPT_TTL / 86400} days after the digest that wrote it`) && readme.includes(`refused alone (\`rf:\`) for ${KEPT_TTL / 86400} days`));
+  assert.ok(readme.includes(`A tick sends at most ${MAX_PARTS} such mails`)); assert.ok(readme.includes(`its record stays readable under \`rf:<delivery id>\` until ${KEPT_TTL / 86400} days after the event arrived`));
+  assert.ok(readme.includes(`no record outlives the ${KEPT_TTL / 86400}th day after its event arrived`) && readme.includes(`(\`rf:\`) stays for what is left of its ${KEPT_TTL / 86400} days`));
+  assert.ok(readme.includes(`It ends ${KEPT_TTL / 86400} days after it was made or ${KEPT_TTL / 86400} days after its oldest record arrived, whichever comes first`) && readme.includes(`(\`${LATE}\`)`) && readme.includes('look at the store once'));
+  const long = classify('repository_ruleset', { action: 'created', repository_ruleset: { name: 'a\t \n b' + 'c'.repeat(200) } }).detail; assert.ok(long.startsWith('a bc') && long.length === 100 && readme.includes('become one blank, and it is cut at 100 characters'), long);
   assert.ok(readme.includes('No address field of a payload is read') && readme.includes('the content type `application/json`') && readme.includes('a digest with events is refused'));
 });

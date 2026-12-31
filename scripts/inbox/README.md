@@ -5,13 +5,22 @@ A Cloudflare Worker that receives the TheColliery org's webhook deliveries and k
 ## What it does
 
 - `fetch` is the webhook's payload URL. It takes POST only, reads at most 1 MiB, checks the `X-Hub-Signature-256` MAC with the webhook secret in constant time before parsing anything, and refuses a bad MAC with 401. A `ping` is answered 200.
-- A kept event becomes one KV key, `ev:<delivery id>`, whose metadata is the whole compact record (event, action, repository or org, sender login, one detail, time). A redelivery is the same key.
+- A kept event becomes one KV key, `ev:<delivery id>`, whose metadata is the whole compact record (event, action, repository or org, sender login, one detail, time). A redelivery is the same key; while the record waits it stays as it first came.
 - A delivery whose `X-GitHub-Event` name is not one of the events below is answered 202 and counted, not kept: one KV key, `ig:<delivery id>`, holding the event name (GitHub's names are letters, digits and `_`; any other character is written `?`) and the time only, and expiring on its own after seven days. A known event's own filter (a repository edit) is not counted.
-- `scheduled` (hourly, minute 41) reads the keys in two passes, `ev:` for the kept records and `ig:` for the ignored names, each of at most five list pages; it sends ONE digest email for the batch (at most 50 records; the rest wait for the next tick), then deletes those keys. When a digest with events is refused, the tick goes on as "A refused digest" below says. The last digest stays readable in KV (`digest:last`) for 30 days. The digest ends with one line, `ignored events: <name> ×<n>, ...`, whenever the tick read any `ig:` key (at most 50 a tick), so a name GitHub renamed or one this Worker spells wrong shows in the next digest; a tick with only ignored deliveries still sends one. When those names cannot be read, the events are told all the same and the digest says so; a tick with no event sends nothing then and leaves the fault in its log line.
+- `scheduled` (hourly, minute 41) reads the keys in two passes, `ev:` for the kept records and `ig:` for the ignored names, each of at most five list pages; it sends ONE digest email for the batch (at most 50 records; the rest wait for the next tick), then deletes those keys. When a digest with events is refused, the tick goes on as "A refused digest" below says. The last digest stays readable in KV (`digest:last`), for 30 days at most. The digest ends with one line, `ignored events: <name> ×<n>, ...`, whenever the tick read any `ig:` key (at most 50 a tick), so a name GitHub renamed or one this Worker spells wrong shows in the next digest; a tick with only ignored deliveries still sends one. When those names cannot be read, the events are told all the same and the digest says so; a tick with no event sends nothing then and leaves the fault in its log line.
 
-No address field of a payload is read, and people are named by their GitHub login. A name or a title that somebody typed (a ruleset's, a deploy key's) is free text and is kept as it was typed, so an address typed there is stored and mailed.
+No address field of a payload is read, and people are named by their GitHub login. A name or a title that somebody typed (a ruleset's, a deploy key's) is free text: control characters and runs of blanks become one blank, and it is cut at 100 characters. The rest is kept, so an address typed there is stored and mailed.
 
-**What is kept, and how long:** an event's record (`ev:`) until a mail that tells it has gone; the name of an ignored event (`ig:`) seven days at most; the last digest with its records (`digest:last`) for 30 days after the digest that wrote it, or until the next one takes its place; the record of an event that was refused alone (`rf:`) for 30 days. The mails themselves lie in the mailbox they went to.
+**What is kept, and how long:** no record outlives the 30th day after its event arrived, whatever the mails do (Workers KV takes no end nearer than a minute, so a record written again in its last minute stands that much longer).
+
+- An event's record (`ev:`) stays until a mail that tells it has gone, and for 30 days at most.
+- The record of an event that was refused alone (`rf:`) stays for what is left of its 30 days.
+- The last digest holds its records a second time (`digest:last`). It ends 30 days after it was made or 30 days after its oldest record arrived, whichever comes first, or when the next one takes its place.
+- The name of an ignored event (`ig:`) stays seven days at most.
+
+The mails themselves lie in the mailbox they went to.
+
+**When no mail goes for a month,** records end that nobody has read. The first mail that goes again says so in one line whenever its oldest record is 29 days old or more. A mark without any data (`late`) remembers it when the old records have ended before that mail; the mail takes the mark away.
 
 The Worker writes its own short log lines; the platform's record of each request is switched off by the deploy.
 
@@ -19,9 +28,9 @@ The Worker writes its own short log lines; the platform's record of each request
 
 One event whose mail is refused must not hold back every event behind it. So in the tick in which a digest with events is refused:
 
-1. **One mail in the Worker's own words** says that a digest was refused, how many events wait, since when, and of which kinds. If this mail is refused too, the sender takes nothing: every key stays, and the next tick tries again.
+1. **One mail in the Worker's own words** says that a digest was refused, how many events wait, since when, and of which kinds. If this mail is refused too, the sender takes nothing: every key stays until its own end, and the next tick tries again.
 2. **The batch is sent in halves,** down to single events. Both halves are tried before a refused one is halved again. A part that goes is deleted at once. A tick sends at most 30 such mails; what is left waits for the next tick. A refusal by a rate limit or a day's limit says nothing of a text, so the parts end there. A fault of the mail service itself (`E_INTERNAL_SERVER_ERROR`) says nothing of a text either; the halves are tried all the same, because that is how the tick finds out.
-3. **An event that is refused alone** is told in one more mail by its kind, its time and its delivery id. The mail gives no reason: no code of the service is known to speak of a text. Only when that mail went does the event leave the queue; its record stays readable for 30 days under `rf:<delivery id>`.
+3. **An event that is refused alone** is told in one more mail by its kind, its time and its delivery id. The mail gives no reason: no code of the service is known to speak of a text. Only when that mail went does the event leave the queue; its record stays readable under `rf:<delivery id>` until 30 days after the event arrived.
 
 The `ignored events` line goes with the first of these mails. A sender that refuses at random can have an event told this way whose text was good; its record is there to read.
 
@@ -75,6 +84,8 @@ curl -s -o /dev/null -w "%{http_code}\n" -X POST <url>
 
 The first (a GET) answers 405 and the second (a POST with no signature) 401. Any other answer means that the deploy is not finished: look before you turn the webhook on. On a redeploy the Worker that stood before gives the same two answers: they show that the address is reached, and the payload's own answer shows whether the new code went up.
 
+**After a deploy, look at the store once:** a record that an earlier version kept has no end until one healthy run has mailed it, so the `<name>-state` namespace should list no `ev:` key from before the deploy after the next scheduled runs.
+
 The digest goes to a verified Email Routing destination address of the Cloudflare account, read inside the sandbox (every page of the account's address list, before anything is matched or counted) and never returned. `--to` names it, matched without regard to case; if no verified address matches, the payload returns `destination <address> is not a verified Email Routing address, nothing written` and writes nothing. Without `--to` a redeploy keeps the destination in the running Worker's own `EMAIL` binding; if that address is no longer verified, or the Worker's settings cannot be read, the payload says so without naming the address and writes nothing. Without `--to` and with no such binding (a first deploy), an account with one verified address uses it, and an account with more than one returns `<N> verified destination addresses, name one with --to, nothing written` and writes nothing. The inbox reads those settings with `--to` as well, because they also say whether a webhook secret is in use.
 
 `--server` names the MCP server that runs the payload, `claude-ai` (the default) or `cloudflare-api`; the two take the upload in different shapes ([the watcher's README](../watcher/README.md#deploy-an-instance) says which). Every request after the upload has its own line in the answer: a step that fails is named in `failed` and the steps behind it still run, so the answer always says what is up. An error's text comes back without the addresses it quotes.
@@ -107,7 +118,7 @@ For those three days the value sits in KV in the clear. Anyone who holds a read 
 ## Limits
 
 - A tick reads at most five KV list pages of `ev:` keys (5,000 pending records) and mails the 50 oldest; the rest wait for the next tick. It also reads at most five pages of `ig:` keys, and stops at 50 live ones. KV allows 1,000 list calls a day on the Free plan, and one tick is two to ten.
-- Each delivery whose event name is outside the list costs one KV write, from the same Free-plan budget of 1,000 writes a day that kept events use; its key expires after seven days, and a tick that mails deletes the 50 it read. A name is therefore lost when no tick composes a digest for seven days after its delivery (the counts expire before a mail can carry them); one whose mail failed still leaves the name in `digest:last`, when that write succeeds and until a later digest replaces it or its 30 days end, which can be after the key is gone. A hook ticked wider than the eighteen events above would spend that budget, and a refused write answers the delivery 500.
+- Each delivery whose event name is outside the list costs one KV write, from the same Free-plan budget of 1,000 writes a day that kept events use; its key expires after seven days, and a tick that mails deletes the 50 it read. A name is therefore lost when no tick composes a digest for seven days after its delivery (the counts expire before a mail can carry them); one whose mail failed still leaves the name in `digest:last`, when that write succeeds and until a later digest replaces it or its time ends, which can be after the key is gone. A hook ticked wider than the eighteen events above would spend that budget, and a refused write answers the delivery 500.
 - A private repository's line carries `[private]`; the digest names the repository, the action, the sender's login and one detail, nothing else.
 - The MAC is checked over the raw bytes GitHub sent, before anything is decoded.
 

@@ -4,12 +4,17 @@
 // Per delivery (worker.mjs `fetch`): POST only, body capped, the X-Hub-Signature-256 MAC checked with the webhook secret in constant time BEFORE anything is
 // parsed, a bad MAC refused with 401. A kept event is stored as ONE KV key (ev:<delivery id>) whose METADATA is the whole compact record, so the digest run
 // reads the batch with a single list call. Per cron tick (`scheduled`): one list, ONE email for the whole batch, then the batch's keys are deleted. A digest that
-// is refused is sent again in parts (sendInParts); while no mail goes at all, nothing is deleted and the next tick tries again. Free-plan budget (Cloudflare docs read 2026-10-04): 10 ms CPU per request, 1,000 KV writes a day.
+// is refused is sent again in parts (sendInParts); while no mail goes at all, nothing is deleted, the next tick tries again, and a record ends by itself 30 days after it arrived. Free-plan budget (Cloudflare docs read 2026-10-04): 10 ms CPU per request, 1,000 KV writes a day.
 
 export const MAX_BODY = 1048576; // GitHub org events are a few KB; a megabyte is far past any real delivery
 export const MAX_LIST_PAGES = 5; // KV list pages (1,000 keys each) one tick reads: past this the rest waits for the next tick, so a runaway backlog cannot spend a tick on list calls
 export const MAX_PARTS = 30; // mails one tick sends for the parts of a refused digest: one refused event in a batch takes at most twelve
-export const KEPT_TTL = 30 * 24 * 3600; // how long what outlives its mail stays readable: the last digest (digest:last) and the record of an event refused alone (rf:<delivery id>)
+export const KEPT_TTL = 30 * 24 * 3600; // no record of an event outlives the 30th day after it arrived: not in the queue (ev:), not refused alone (rf:<delivery id>), not in the last digest (digest:last)
+export const LATE = 'late'; // a mark without data: a record of 29 days or more was left in the queue, so it may end before a mail tells it; the next mail that goes says so and takes the mark away
+const LATE_AGE = KEPT_TTL * 1000 - 24 * 3600 * 1000;
+// the seconds left of the 30 days that began when a record arrived; KV takes no end nearer than 60 seconds
+const leftOf = (arrived, now) => Math.max(60, Math.min(KEPT_TTL, KEPT_TTL - (Math.floor((now - Date.parse(arrived)) / 1000) || 0)));
+const isLate = (key, now) => now - Date.parse(key?.metadata.at) >= LATE_AGE;
 export const BATCH = 50; // records per digest, and ignored names per tick: one tick's KV calls (at most 10 lists, 100 deletes and 1 put) stay well under the Free plan's internal-call budget
 // What the owner's org webhook subscribes to: eighteen subscriptions, ten org-level changes and (the owner 2026-12-20) eight security and access events,
 // held as nineteen names, because GitHub spells one of them two ways. The secret scanning bypass event is SUBSCRIBED as
@@ -94,14 +99,14 @@ export function classify(event, payload) {
 
 // ignored: [[event name, count], ...], the deliveries this batch answered 202 "ignored" because their X-GitHub-Event name is not in EVENTS. One line names
 // them, names and counts only, so a name GitHub renamed or one spelled wrong here shows in the next digest instead of disappearing.
-export function buildDigest({ at, org, records, more, ignored = [], unread = false }) {
+export function buildDigest({ at, org, records, more, ignored = [], unread = false, late = false }) {
   const sorted = [...records].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
   const n = sorted.length;
   const skipped = ignored.reduce((s, [, k]) => s + k, 0);
   const lines = [`${org} GitHub inbox, ${at}`, ''];
   for (const r of sorted) lines.push(`${r.at} ${r.event}${r.action ? '.' + r.action : ''} ${r.scope}${r.private ? ' [private]' : ''}${r.detail ? ' (' + r.detail + ')' : ''}${r.sender ? ' by ' + r.sender : ''}`);
   if (more > 0) lines.push('', `${more} more event(s) are waiting and go in the next digest.`);
-  lines.push(...ignoredLines(ignored, unread));
+  lines.push(...lateLine(late), ...ignoredLines(ignored, unread));
   const subject = `[${org} inbox] ${n} org event${n === 1 ? '' : 's'}${skipped > 0 ? `, ${skipped} ignored` : ''}`;
   return { subject, text: lines.join('\n') + '\n', json: { at, org, records: sorted, more, ignored } };
 }
@@ -109,21 +114,22 @@ export function buildDigest({ at, org, records, more, ignored = [], unread = fal
 const tally = (names) => [...names.reduce((m, n) => m.set(n, (m.get(n) ?? 0) + 1), new Map())].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
 const counted = (pairs) => pairs.map(([name, k]) => `${name} ×${k}`).join(', ');
 const ignoredLines = (ignored, unread) => [...(ignored.length ? ['', 'ignored events: ' + counted(ignored)] : []), ...(unread ? ['', 'The names of ignored events could not be read in this run.'] : [])];
+const lateLine = (late) => (late ? ['', `Older events may have ended unread: no record is kept longer than ${KEPT_TTL / 86400} days.`] : []);
 const events = (n) => `${n} event${n === 1 ? '' : 's'}`;
 
 // Two mails in this Worker's own words: names from EVENTS, counts, times, delivery ids, and an ignored delivery's event name cleaned to letters, digits and `_`. Nothing in them comes from a payload.
 // Neither names a reason: the service says a code, and no code is known to speak of a text.
-const refusalNotice = ({ at, org, code, tried, waiting, ignored, unread }) => ({
+const refusalNotice = ({ at, org, code, tried, waiting, ignored, unread, late }) => ({
   subject: `[${org} inbox] a digest was refused, ${events(waiting.length)} waiting`,
   text: [`${org} GitHub inbox, ${at}`, '', `The mail service refused the digest of the oldest ${events(tried)}${/^[A-Z][A-Z0-9_]{1,40}$/.test(code) ? ` (${code})` : ''}.`,
     `Waiting: ${events(waiting.length)}, the oldest since ${waiting[0].metadata.at}: ${counted(tally(waiting.map((k) => eventName(k.metadata.event))))}.`,
     `${tried === 1 ? 'The oldest one follows in a mail of its own.' : `The oldest ${tried} follow in smaller mails.`} An event that is refused alone is told by its kind and its time.`,
-    ...ignoredLines(ignored, unread)].join('\n') + '\n',
+    ...lateLine(late), ...ignoredLines(ignored, unread)].join('\n') + '\n',
 });
 const refusedEvents = ({ at, org, refused }) => ({
   subject: `[${org} inbox] ${events(refused.length)} refused when sent alone`,
   text: [`${org} GitHub inbox, ${at}`, '', 'The mail service refused each of these, sent alone:', ...refused.map((k) => `${k.metadata.at} ${eventName(k.metadata.event)}, delivery ${k.name.slice(3)}`),
-    '', `Each record stays in the store for ${KEPT_TTL / 86400} days, under rf:<delivery id>.`].join('\n') + '\n',
+    '', `Each record stays in the store until ${KEPT_TTL / 86400} days after it arrived, under rf:<delivery id>.`].join('\n') + '\n',
 });
 
 // A refused digest: first the notice. If that is refused too, the sender takes nothing: all stays, and the next tick tries again. If it goes, a text in the batch was refused, or the
@@ -132,9 +138,9 @@ const refusedEvents = ({ at, org, refused }) => ({
 // but the halves are tried on it all the same: that is how the tick finds out.
 const LIMITED = /^E_(RATE|DAILY)_LIMIT_EXCEEDED$/;
 const halves = (part) => (part.length < 2 ? [part] : [part.slice(0, Math.ceil(part.length / 2)), part.slice(Math.ceil(part.length / 2))]);
-async function sendInParts({ kv, mail, at, org, code, batch, waiting, skipped, ignored, unread, out }) {
+async function sendInParts({ kv, mail, at, org, code, batch, waiting, skipped, ignored, unread, late, out }) {
   const remove = (keys) => Promise.all(keys.map((k) => kv.delete(k.name)));
-  if (await mail(refusalNotice({ at, org, code, tried: batch.length, waiting, ignored, unread }))) return;
+  if (await mail(refusalNotice({ at, org, code, tried: batch.length, waiting, ignored, unread, late }))) return;
   out.noticed = true;
   await remove(skipped);
   const refused = [];
@@ -150,7 +156,7 @@ async function sendInParts({ kv, mail, at, org, code, batch, waiting, skipped, i
   };
   await tryParts(halves(batch));
   if (!refused.length || (await mail(refusedEvents({ at, org, refused })))) return;
-  await Promise.all(refused.map((k) => kv.put('rf:' + k.name.slice(3), '1', { expirationTtl: KEPT_TTL, metadata: k.metadata })));
+  await Promise.all(refused.map((k) => kv.put('rf:' + k.name.slice(3), '1', { expirationTtl: leftOf(k.metadata.at, Date.parse(at)), metadata: k.metadata })));
   await remove(refused);
   out.refused = refused.length;
 }
@@ -171,7 +177,7 @@ async function readCapped(request) {
   return all;
 }
 
-const word = (e) => String(e?.code ?? e?.message ?? e).slice(0, 120);
+const word = (e) => String(e?.code ?? e?.message ?? e).slice(0, 120) || 'failed'; // never empty: an empty word would read as no fault
 const reply = (status, body = '') => new Response(body, { status });
 
 // ctx = { kv, secret }. Order matters: method, secret present, size, MAC, only then anything the body says.
@@ -196,7 +202,8 @@ export async function handleRequest(request, { kv, secret }, now) {
   try { payload = JSON.parse(new TextDecoder().decode(body)); } catch { return reply(400); }
   const rec = classify(event, payload);
   if (!rec) return reply(202, 'ignored');
-  await kv.put('ev:' + id, '1', { metadata: { ...rec, at: new Date(now).toISOString() } });
+  // a redelivery of a record that still waits changes nothing: its 30 days began when it first arrived
+  if ((await kv.get('ev:' + id).catch(() => null)) === null) await kv.put('ev:' + id, '1', { expirationTtl: KEPT_TTL, metadata: { ...rec, at: new Date(now).toISOString() } });
   return reply(202, 'kept');
 }
 
@@ -225,21 +232,27 @@ export async function runDigest({ kv, send, now, to, from, org }) {
   skipped.splice(BATCH);
   if (!listed.length && !skipped.length) return { pending: 0, sent: 0, more: 0, ignored: 0, emailed: false, ...(ignoredError && { ignoredError }) };
   const unread = Boolean(ignoredError);
+  const marked = (await kv.get(LATE).catch(() => null)) !== null, late = marked || isLate(listed[0], now);
   const ignored = tally(skipped.map((k) => eventName(k.metadata.event)));
   const batch = listed.slice(0, BATCH);
   const more = listed.length - batch.length;
   const at = new Date(now).toISOString();
-  const digest = buildDigest({ at, org, records: batch.map((k) => k.metadata), more, ignored, unread });
+  const digest = buildDigest({ at, org, records: batch.map((k) => k.metadata), more, ignored, unread, late });
   const out = { pending: listed.length, sent: 0, more, ignored: skipped.length, emailed: false, ...(unread && { ignoredError }) };
   // '' when the mail went, else the sender's word for why not
-  const mail = async ({ subject, text }) => { try { await send({ to, from, subject, text }); return ''; } catch (e) { return word(e) || 'refused'; } };
+  const mail = async ({ subject, text }) => { try { await send({ to, from, subject, text }); return ''; } catch (e) { return word(e); } };
   const fault = await mail(digest);
   if (fault) out.emailError = fault; else Object.assign(out, { emailed: true, sent: batch.length });
   // the stored copy is a convenience: a failed write is reported and never stops the deletes below, or a sent batch would be emailed again next tick
   try {
-    await kv.put('digest:last', JSON.stringify({ ...digest.json, subject: digest.subject, text: digest.text, emailed: out.emailed, emailError: out.emailError ?? '' }), { expirationTtl: KEPT_TTL });
+    await kv.put('digest:last', JSON.stringify({ ...digest.json, subject: digest.subject, text: digest.text, emailed: out.emailed, emailError: out.emailError ?? '' }), { expirationTtl: leftOf(batch[0]?.metadata.at, now) });
   } catch (e) { out.recordError = word(e); }
   if (out.emailed) await Promise.all([...batch, ...skipped].map((k) => kv.delete(k.name)));
-  else if (batch.length) await sendInParts({ kv, mail, at, org, code: fault, batch, waiting: listed, skipped, ignored, unread, out }); // a digest of ignored names alone is in our own words already
+  else if (batch.length) await sendInParts({ kv, mail, at, org, code: fault, batch, waiting: listed, skipped, ignored, unread, late, out }); // a digest of ignored names alone is in our own words already
+  const left = listed[out.sent + (out.refused ?? 0) === batch.length ? batch.length : 0]; // the oldest record that may still wait
+  try {
+    if (isLate(left, now)) await kv.put(LATE, '1');
+    else if (marked && (out.emailed || out.noticed)) await kv.delete(LATE);
+  } catch (e) { out.lateError = word(e); }
   return out;
 }
