@@ -134,7 +134,7 @@ const refusalNotice = ({ at, org, code, tried, waiting, ignored, unread, late })
 const refusedEvents = ({ at, org, refused }) => ({
   subject: `[${org} inbox] ${events(refused.length)} refused when sent alone`,
   text: [`${org} GitHub inbox, ${at}`, '', 'The mail service refused each of these, sent alone:', ...refused.map((k) => `${k.metadata.at} ${eventName(k.metadata.event)}, delivery ${k.name.slice(3)}`),
-    '', `Each record should be in the store under rf:<delivery id>, until ${KEPT_TTL / 86400} days after it arrived.`].join('\n') + '\n',
+    '', `Each record that had a minute or more left should be in the store under rf:<delivery id>, until ${KEPT_TTL / 86400} days after it arrived.`].join('\n') + '\n',
 });
 
 // A refused digest: first the notice. If that is refused too, the sender takes nothing: all stays, and the next tick tries again. If it goes, a text in the batch was refused, or the
