@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ADDRESS_SHAPE, gitBlobId, payloadHead } from '../lib/worker-payload.mjs';
+import { ADDRESS_SHAPE, MAX_CALL, gitBlobId, payloadHead, sealed } from '../lib/worker-payload.mjs';
 
 const startOf = (url) => { const f = fileURLToPath(url), p = process.platform === 'win32' ? f.replaceAll('\\', '/') : f; return /^[\p{L}\p{M}\p{N} _.:/()+@~-]+$/u.test(p) ? `node "${p}"` : `"the full path of ${p.slice(p.lastIndexOf('/') + 1)}, started with node"`; }; // starts that file from any folder; the same line in every script that prints a start
 const SELF = startOf(import.meta.url);
@@ -68,6 +68,9 @@ export function buildPayload({ files, name, bucket, domain, zone, from, to = nul
 }`;
 }
 
+/** The payload as it is printed: without its comment lines, behind a check of its own text, and refused where it is longer than one call carries. */
+export const printed = (deploy) => sealed(buildPayload(deploy), 'This payload carries its modules whole. It has to carry the difference to the running Worker, as scripts/watcher/deploy-payload.mjs does.');
+
 const USAGE = `usage: ${SELF} --bucket <name> --domain <host> --zone <zone> --from <sender> [--to <destination>] [--name <worker>] [--cron "<5 fields>"] [--server claude-ai|cloudflare-api] [--out <file>]
   Prints the body of the Cloudflare MCP execute call that deploys the Release mirror (modules embedded behind a git blob guard, R2 bucket found or created,
   Worker with the BUCKET binding, schedule, workers.dev on, the bucket's custom domain attached, everything read back).
@@ -77,6 +80,7 @@ const USAGE = `usage: ${SELF} --bucket <name> --domain <host> --zone <zone> --fr
   --server names the MCP server that runs it: claude-ai (default, the claude.ai Cloudflare connector, which takes the upload as a FormData) or cloudflare-api (the
   Cloudflare API MCP server, which takes it as a string-built body with its Content-Type in headers).
   example: ${SELF} --bucket thecolliery-releases --domain dl.thecolliery.org --zone thecolliery.org --from antenna-coal@thecolliery.org --out payload.js
+  A payload of more than ${MAX_CALL} characters is refused, not printed: a seat types the whole call.
   exit 0 done · 1 refused`;
 
 function main() {
@@ -92,10 +96,10 @@ function main() {
   if (!opts.bucket || !opts.domain || !opts.zone || !opts.from) { console.error(`deploy-payload: --bucket, --domain, --zone and --from are required\n${USAGE}`); process.exitCode = 1; return; }
   try {
     const files = loadFiles();
-    const code = buildPayload({ files, name: opts.name ?? 'thecolliery-release-mirror', bucket: opts.bucket, domain: opts.domain, zone: opts.zone, from: opts.from, to: opts.to ?? null, cron: opts.cron, server: opts.server });
+    const code = printed({ files, name: opts.name ?? 'thecolliery-release-mirror', bucket: opts.bucket, domain: opts.domain, zone: opts.zone, from: opts.from, to: opts.to ?? null, cron: opts.cron, server: opts.server });
     if (opts.out) {
       fs.writeFileSync(opts.out, code, 'utf8');
-      console.log(`deploy-payload: mirror, ${code.length} characters written to ${opts.out}; blob ids ${Object.entries(files).map(([k, t]) => `${k}=${gitBlobId(t)}`).join(' ')}`);
+      console.log(`deploy-payload: mirror, ${code.length} characters of at most ${MAX_CALL} written to ${opts.out}; blob ids ${Object.entries(files).map(([k, t]) => `${k}=${gitBlobId(t)}`).join(' ')}`);
     } else process.stdout.write(code);
   } catch (e) {
     console.error(`deploy-payload: ${e.message}`);
