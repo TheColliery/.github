@@ -106,7 +106,7 @@ test('a redeploy reuses the bucket and the attached domain', async () => {
   assert.deepStrictEqual([out.bucket.reused, out.domain.alreadyAttached], [true, true]);
 });
 
-test('no verified destination address writes nothing: the failure mail has nowhere to go, so the Worker is not deployed half-wired', async () => {
+test('no verified destination address writes nothing: the mail has nowhere to go, so the Worker is not deployed half-wired', async () => {
   const fake = fakeCloudflare({ addresses: [{ email: ADDRESS, verified: false }] });
   const out = await runPayload(buildPayload({ files: FILES, ...ARGS }), fake);
   assert.match(out.stage, /no verified destination/);
