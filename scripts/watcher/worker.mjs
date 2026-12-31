@@ -13,10 +13,12 @@ async function tick(event, env) {
     });
     console.log(JSON.stringify({ watcher: config.instance, at: new Date(event.scheduledTime).toISOString(), ...summary }));
   } catch (e) {
-    console.error(JSON.stringify({ watcher: config.instance, error: String(e?.message ?? e).slice(0, 200) }));
+    const error = String(e?.message ?? e).slice(0, 200);
+    console.error(JSON.stringify({ watcher: config.instance, error }));
+    throw new Error(error);
   }
 }
 
 export default {
-  async scheduled(event, env, ctx) { ctx.waitUntil(tick(event, env)); },
+  async scheduled(event, env) { await tick(event, env); }, // the platform's time is promised to the promise that is returned
 };
