@@ -729,8 +729,8 @@ test('the README\'s section on the card rows names every one of them with the pa
   assert.throws(() => pacesOf(readme.replace('### Card rows', '### Rows'), sources), /has no bullet "Terms pages/);
 });
 
-// THE CLASS: a host on this list is asked by a row that carries a card, or not at all, under any id and by cold-read too. It is the house's reading of each host on the day it was made; a host joins it in the change
-// that brings the reading, and turns the rows that still ask it red. platform.claude.com is not here: its .md pages are asked by a door of its own, and its feed by a card.
+// THE CLASS: a host on this list is asked by a row that carries `card`, or not at all, under any id and by cold-read too. A host added to the list turns red every row that still asks it without one.
+// platform.claude.com is not here: its .md pages are asked by plain rows, and its feed by a row that carries `card`.
 const BY_CARD_ALONE = /(^|\.)(anthropic\.com|devin\.ai|coderabbit\.ai|openai\.com|openrouter\.ai|cloudflare\.com|github\.blog|x\.ai|kiro\.dev|groqstatus\.com|thaillm\.or\.th|mega\.io|runpod\.io|gitbook\.com|medium\.com|nvidia\.com|fourcorners\.law)$|^((support|code|status)\.)?claude\.com$|^claude\.dev$|^(api-docs|status)\.deepseek\.com$|^developer\.paddle\.com$|^docs\.perplexity\.ai$|^www\.sarvam\.ai$/;
 // One row runs as it stands and is named here, so that no second one follows it.
 const AS_IT_STANDS = ['paddle-changelog'];
