@@ -421,14 +421,17 @@ test('mirror: zones and buckets that could not be read stop the deploy before an
   }
 });
 
-test('the CLI of each generator takes --server and refuses another one by name', () => {
-  const args = { inbox: ['--org', 'DemoOrg'], mirror: ['--bucket', 'demo-releases', '--domain', 'dl.demo.example', '--zone', 'demo.example'], watcher: ['thecolliery', '--running', ['worker', 'watcher', 'sources'].map((p) => p + '.mjs=' + spawnSync('git', ['rev-parse', 'HEAD:scripts/watcher/' + (p === 'sources' ? 'sources/thecolliery' : p) + '.mjs'], { cwd: ROOT, encoding: 'utf8', env: sandboxEnv(BOX), timeout: 30000 }).stdout.trim()).join(',')] }; // the watcher's prints a deploy as the difference to what runs: here, to the committed files
-  for (const [g, own] of Object.entries(args)) {
+// The watcher's prints a deploy as the difference to what runs: here, to the committed files. Where git does not give their blob ids, its row is skipped by name and the other two still run.
+const COMMITTED = ['worker', 'watcher', 'sources/thecolliery'].map((f) => spawnSync('git', ['rev-parse', 'HEAD:./scripts/watcher/' + f + '.mjs'], { cwd: ROOT, encoding: 'utf8', env: sandboxEnv(BOX), timeout: 30000 }).stdout?.trim() ?? '');
+const NO_IDS = !COMMITTED.every((id) => /^[0-9a-f]{40}$/.test(id)) && 'git does not give the committed files here';
+const CLI_ARGS = { inbox: ['--org', 'DemoOrg'], mirror: ['--bucket', 'demo-releases', '--domain', 'dl.demo.example', '--zone', 'demo.example'], watcher: ['thecolliery', '--running', ['worker', 'watcher', 'sources'].map((p, i) => p + '.mjs=' + COMMITTED[i]).join(',')] };
+for (const [g, own] of Object.entries(CLI_ARGS)) {
+  test('the CLI of the ' + g + ' generator takes --server and refuses another one by name', { skip: g === 'watcher' && NO_IDS }, () => {
     const cli = (...a) => spawnSync(process.execPath, ['--max-old-space-size=256', path.join(ROOT, 'scripts', g, 'deploy-payload.mjs'), ...own, '--from', FROM, ...a], { encoding: 'utf8', timeout: 30000, env: sandboxEnv(BOX) });
     assert.match(cli().stdout, /const SERVER = "claude-ai";/, g);
     assert.match(cli('--server', 'cloudflare-api').stdout, /const SERVER = "cloudflare-api";/, g);
     const bad = cli('--server', 'nope');
     assert.deepStrictEqual([bad.status, bad.stdout], [1, ''], g);
     assert.match(bad.stderr, /server must be claude-ai or cloudflare-api/);
-  }
-});
+  });
+}

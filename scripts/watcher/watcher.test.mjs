@@ -700,7 +700,7 @@ test('a host that the house asks by a card alone is asked by no row without one:
   for (const more of [{ card: 'BB-915' }, { until: '2026-12-24' }, { url: 'https://platform.claude.com/docs/en/x.md' }, { url: 'https://notmega.io/' }, { url: 'https://huggingface.co/api/models?author=sarvamai' }]) assert.deepStrictEqual(uncarded(row(more)), [], JSON.stringify(more));
 });
 
-// The pace the legal table gives these hosts: every row of one of them, whatever its id, once a day at most. Of platform.claude.com it is the .md pages; its feed is a card row, held above.
+// The pace the house gives these hosts: every row of one of them, whatever its id, once a day at most. Of platform.claude.com it is the .md pages; its feed is a card row, held above.
 const ONCE_A_DAY = /^https:\/\/(aistudio\.google\.com|console\.groq\.com|docs\.mistral\.ai|www\.augmentcode\.com)\/|^https:\/\/platform\.claude\.com\/.*\.md$/;
 test('a page of the five hosts read once a day is asked by no row more often -- RED before 2026-12-30f', async () => {
   const paced = {};
@@ -804,7 +804,7 @@ test('an answer that is no robots file stops a robots row, a redirect is followe
   const loops = (day, url) => to(url + '/a');
   for (const [name, answer, requests] of [
     ['403', () => ({ status: 403 }), 1], ['404', () => ({ status: 404 }), 1], ['429', () => ({ status: 429 }), 1], ['another host', () => to('https://other.invalid/robots.txt'), 1], ['not https', () => to('http://example.invalid/robots.txt'), 1],
-    ['no address', () => to(''), 1], ['itself', () => to(ROBOTS_U), 1], ['the page of the row', () => to('/terms'), 1], ['a sixth redirect', loops, 6], ['too long', () => ({ body: ROBOTS + '#'.repeat(70000) }), 1], ['one byte more', () => ({ body: ROBOTS + '\n' }), 1],
+    ['no address', () => to(''), 1], ['itself', () => to(ROBOTS_U), 1], ['the page of the row', () => to('/terms'), 1], ['the page with a mark', () => to('/terms#robots'), 1], ['the page with a query', () => to('/terms?x=1'), 1], ['the page with a last slash', () => to('/terms/'), 1], ['a sixth redirect', loops, 6], ['too long', () => ({ body: ROBOTS + '#'.repeat(70000) }), 1], ['one byte more', () => ({ body: ROBOTS + '\n' }), 1],
   ]) {
     const w = robotsWorld(answer, page); await w.days(0, 3);
     assert.strictEqual(w.asked.length, requests, name); assert.ok(!w.asked.some((a) => a.url === CARD_U), name + ': the page is not asked'); assert.strictEqual(w.sent.length, 1, name + ': told once');
@@ -853,6 +853,38 @@ test('two runs of one hour that overlap: the hold that one writes stays when the
   assert.ok(asked.includes('B ' + CARD_U) && !asked.includes('A ' + CARD_U)); assert.deepStrictEqual(JSON.parse(w.kv.store.state).sources.tm.held, held);
   for (let n = 25; n < 72; n++) await run('later', n);
   assert.ok(!asked.includes('later ' + CARD_U));
+});
+
+test('two runs of one hour that overlap: a stop that one writes and tells stays whatever the other found on that row, and the page is not asked again -- RED before 2026-12-31b', async () => {
+  const turn = () => new Promise((r) => { setTimeout(r, 5); }); const other = { id: 'pl', name: 'Plain', url: 'https://example.invalid/plain', kind: 'raw', everyHours: 1 };
+  for (const robots of [true, false]) for (const [found, page] of [['a new ETag', { body: PAGE(1), headers: { etag: 'two' } }], ['HTTP 500', { status: 500 }], ['a change', { body: PAGE(2) }]]) for (const beside of [false, true]) {
+    const what = [robots ? 'robots' : 'card', found, beside ? 'and another row changed' : 'alone'].join(', ');
+    const w = robots ? robotsWorld(() => ({ body: ROBOTS }), () => ({ body: PAGE(1) }), { beside: other }) : cardWorld(() => ({ body: PAGE(1) }), { beside: other }); await w.days(0, 1);
+    const days = w.kv.store['card-days']; const mails = []; let asked = 0; let open; const gate = new Promise((r) => { open = r; });
+    const run = (slow) => { let first = true; const kv = { put: w.kv.put, get: async (k, t) => (k === 'card-days' && first ? (first = false, days ? JSON.parse(days) : null) : w.kv.get(k, t)) }; // both read the days before either wrote them
+      return runOnce({ config: w.config, kv, now: D0 + 24 * HOURS, to: 't', from: 'f', send: async (m) => { mails.push(m.subject); }, fetchFn: async (url) => { const a = async () => { if (url === other.url) return { body: slow && beside ? 'news' : PAGE(1) }; if (url === ROBOTS_U && slow) return { body: ROBOTS }; if (!slow) return { status: 403 }; await gate; return page; }; const { status = 200, body = '', headers = {} } = await a(); return new Response(body, { status, headers }); } }); };
+    const A = run(true); await turn(); await run(false); assert.strictEqual(w.state().held?.day, '2026-12-29', what); assert.deepStrictEqual(mails, ['[kolwen watcher] 1 held']); open(); await A;
+    assert.strictEqual(w.state().held?.day, '2026-12-29', what + ': the stop stays');
+    const n = w.asked.length; await w.days(2, 4); asked = w.asked.slice(n).filter((x) => x.url !== other.url).length; assert.strictEqual(asked, 0, what + ': nothing is asked');
+    w.config.sources[0].cleared = '2026-12-29'; await w.days(4, 5); assert.strictEqual(w.state().held, undefined, what + ': cleared ends it');
+  }
+});
+
+test('a stop that cleared has ended never comes back over one that stands: not with a slow run that fails, not with a stale read -- RED before 2026-12-31g', async () => {
+  const turn = () => new Promise((r) => { setTimeout(r, 5); }); const other = { id: 'pl', name: 'Plain', url: 'https://example.invalid/plain', kind: 'raw', everyHours: 1 };
+  for (const robots of [true, false]) {
+    const what = robots ? 'robots' : 'card'; const w = robots ? robotsWorld(() => ({ body: ROBOTS }), () => ({ body: PAGE(1) }), { beside: other }) : cardWorld(() => ({ body: PAGE(1) }), { beside: other }); await w.days(0, 1);
+    const row = w.config.sources[0]; row.cleared = '2026-12-20'; const ended = JSON.parse(w.kv.store.state); ended.sources.tm.held = { day: '2026-12-20', why: 'HTTP 403', robots: row.robots }; w.kv.store.state = JSON.stringify(ended);
+    const days = w.kv.store['card-days']; let open; const gate = new Promise((r) => { open = r; });
+    const run = (slow) => { let first = true; const kv = { put: w.kv.put, get: async (k, t) => (k === 'card-days' && first ? (first = false, days ? JSON.parse(days) : null) : w.kv.get(k, t)) };
+      return runOnce({ config: w.config, kv, now: D0 + 24 * HOURS, to: 't', from: 'f', send: async () => {}, fetchFn: async (url) => { if (url === other.url) return new Response('x'); if (url === ROBOTS_U && slow) return new Response(ROBOTS); if (slow) await gate; return new Response('', { status: slow ? 500 : 403 }); } }); };
+    const A = run(true); await turn(); await run(false); assert.strictEqual(w.state().held.day, '2026-12-29', what); open(); await A; assert.strictEqual(w.state().held.day, '2026-12-29', what + ': the slow run that failed leaves the new stop');
+    // the next run changes another row, and its second read of the state answers with the older value
+    let reads = 0; const stale = { put: w.kv.put, get: async (k, t) => (k === 'state' && ++reads === 2 ? structuredClone(ended) : w.kv.get(k, t)) };
+    await runOnce({ config: w.config, kv: stale, now: D0 + 25 * HOURS, to: 't', from: 'f', send: async () => {}, fetchFn: async () => new Response('new words') }); assert.ok(reads >= 2);
+    assert.strictEqual(w.state().held.day, '2026-12-29', what + ': a stale read does not bring the ended stop back');
+    const n = w.asked.length; await w.days(2, 4); assert.strictEqual(w.asked.slice(n).filter((x) => x.url !== other.url).length, 0, what + ': nothing is asked');
+  }
 });
 
 test('a card row that is refused is named at the first refusal and asked no more, on that day or later, until `cleared` names the day it was held', async () => {
@@ -914,6 +946,7 @@ test('a card row is asked once a day whatever a second run, a dead run or a fail
   const w = cardWorld(() => ({ body: PAGE(1) }), { everyHours: 24 });
   const slot = Array.from({ length: 24 }, (_, n) => n).find((n) => isDue({ everyHours: 24 }, 0, D0 / HOURS + n));
   await w.tick(slot); await w.tick(slot); assert.strictEqual(w.asked.length, 1, 'the same hour twice');
+  const still = robotsWorld(() => ({ body: ROBOTS }), () => ({ body: PAGE(1) })); await still.tick(slot); await still.tick(slot); assert.strictEqual(still.asked.length, 2, 'a robots row too: its robots file and its page, once -- RED before 2026-12-31b');
   const dead = cardWorld(() => { throw new Error('cut'); }); await dead.tick(slot); await dead.tick(slot); assert.strictEqual(dead.asked.length, 1);
   const kv = fakeKv(); const seen = []; kv.put = async () => { throw new Error('KV down'); };
   const down = cardWorld(() => { seen.push(1); return { body: PAGE(1) }; }, {}, kv); await assert.rejects(down.tick(slot)); assert.strictEqual(seen.length, 0);
@@ -931,6 +964,13 @@ test('a second read of the state that comes back older, or empty, ends no hold a
   let reads = 0, last; const done = { key: 'k2', paras: ['q'] }, pl = { key, title: to, etag: 'old' }, rows = { ...config, sources: [{ ...config.sources[0], cleared: '2026-12-01' }, config.sources[1]] };
   await runOnce({ config: rows, kv: { get: async (k) => (k !== 'state' ? { tm: new Date(D0).toISOString().slice(0, 10) } : { v: 1, sources: { pl, tm: reads++ ? done : hold } }), put: async (k, v) => { if (k === 'state') last = JSON.parse(v); } }, now: D0, to: 't', from: 'f', send: async () => {}, fetchFn });
   assert.deepStrictEqual(last.sources.tm, done);
+});
+
+test('what the state says was told is told: a KV read that fails right after the state is written loses no digest -- RED before 2026-12-31b', async () => {
+  for (const w of [cardWorld(() => ({ status: 403 })), cardWorld(() => ({ status: 500 })), robotsWorld(() => ({ status: 403 }), () => ({ body: PAGE(1) }))]) {
+    const { get, put } = w.kv; let cut = 0; w.kv.put = async (k, v) => { await put(k, v); if (k === 'state' && !cut) cut = 1; }; w.kv.get = async (k, t) => { if (cut === 1 && k === 'state') { cut = 2; throw new Error('KV read'); } return get(k, t); };
+    await w.days(0, 3); assert.strictEqual(cut, 2); assert.strictEqual(w.sent.length, 1); assert.match(w.sent[0].subject, /1 (held|failing)/);
+  }
 });
 
 test('two runs that overlap report one hold between them', async () => {

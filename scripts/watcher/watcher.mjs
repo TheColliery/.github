@@ -374,7 +374,7 @@ async function robotsFault(source, fetchFn) {
     if (r.status >= 500 || r.status === 408) throw new Error(`robots.txt: HTTP ${r.status}, so the page was not asked`);
     if (r.status >= 300 && r.status < 400) {
       const to = r.headers.get('location'); let next = null; try { next = to ? new URL(to, url) : null; } catch { /* no address */ }
-      if (!next || next.protocol !== 'https:' || next.host !== url.host || next.href === url.href || next.href === new URL(source.url).href || hop === ROBOTS_HOPS) return `robots.txt answers HTTP ${r.status}, a redirect that is not followed`;
+      if (!next || next.protocol !== 'https:' || next.host !== url.host || next.href === url.href || next.pathname.replace(/\/+$/, '') === new URL(source.url).pathname.replace(/\/+$/, '') || hop === ROBOTS_HOPS) return `robots.txt answers HTTP ${r.status}, a redirect that is not followed`;
       url = next; continue;
     }
     if (r.status !== 200) return `robots.txt answers HTTP ${r.status}`;
@@ -563,7 +563,14 @@ const cardEntry = ({ key, paras, part, fails, hist, rep, held } = {}) => JSON.pa
 // a card row is held until `cleared` names the day of the hold; a robots row until then too, or until it carries another hash than the one it was stopped on
 const holds = (h, s) => Boolean(h) && h.robots === s?.robots && s?.cleared !== h.day;
 // KV can answer a second read with an older value, or with none: what this run saw at its start then stands, a hold above all (the owner ends one, by `cleared`, and no stale read does)
-const keepSeen = (rows, seen, stored) => { const all = { ...seen, ...stored }; for (const [id, e] of Object.entries(seen)) if (!all[id].held && holds(e?.held, rows.find((s) => s.id === id))) all[id] = { ...all[id], held: e.held }; return all; };
+// `mine` is what this run found and lies over the rest; but a stop that another run wrote, and told, while this one was fetching stays on the row,
+// and a stop that `cleared` has ended, which a failed read carries along and a stale read can bring back, never takes the place of one that stands
+const keepSeen = (rows, seen, stored, mine) => {
+  const all = { ...seen, ...stored }; const row = (id) => rows.find((s) => s.id === id);
+  for (const [id, e] of Object.entries(seen)) if (!holds(all[id].held, row(id)) && holds(e?.held, row(id))) all[id] = { ...all[id], held: e.held };
+  for (const [id, e] of Object.entries(mine)) { const s = row(id), h = all[id]?.held; all[id] = !holds(e.held, s) && (s.card || s.robots) && holds(h, s) ? { ...e, held: h } : e; }
+  return all;
+};
 
 // Another run committed this item while this one was fetching: the source already holds the key this run found, or the failure spell this run was about to report has been reported.
 function committedElsewhere(r, prev, fresh) {
@@ -583,11 +590,11 @@ export async function runOnce({ config, kv, fetchFn, send, now, to, from, github
   const at = new Date(now).toISOString();
   const day = at.slice(0, 10);
   const state = (await kv.get('state', 'json')) ?? { v: 1, sources: {} };
-  const days = config.sources.some((s) => s.card) ? (await kv.get(CARD_DAYS, 'json')) ?? {} : {};
-  const waits = (s) => { if (!s.card && !s.robots) return false; return (Boolean(s.card) && days[s.id] === day) || holds(state.sources[s.id]?.held, s); };
+  const days = config.sources.some((s) => s.card || s.robots) ? (await kv.get(CARD_DAYS, 'json')) ?? {} : {};
+  const waits = (s) => { if (!s.card && !s.robots) return false; return days[s.id] === day || holds(state.sources[s.id]?.held, s); };
   const { run, deferred } = pickRun(config.sources, Math.floor(now / 3600000), config.maxPerRun, waits);
-  // a card row's day is written BEFORE its request, so a run that dies after it, or a second run of the same hour, does not ask again that day; no write, no request
-  const cards = run.filter((s) => s.card);
+  // the day of a card row and of a robots row is written BEFORE its request, so a run that dies after it, or a second run of the same hour, does not ask again that day; no write, no request
+  const cards = run.filter((s) => s.card || s.robots);
   if (cards.length) await kv.put(CARD_DAYS, JSON.stringify({ ...days, ...Object.fromEntries(cards.map((s) => [s.id, day])) }));
   const next = { v: 1, sources: { ...state.sources } };
   const results = await pooled(run, (s) => fetchSource(s, state.sources[s.id], fetchFn, { value }));
@@ -638,15 +645,13 @@ export async function runOnce({ config, kv, fetchFn, send, now, to, from, github
   if (held) summary.held = held;
   if (!report.length) {
     // what another run wrote while this one fetched stays: a hold written then is the owner's to end
-    if (dirty) { const stored = (await kv.get('state', 'json'))?.sources; await kv.put('state', JSON.stringify({ v: 1, sources: { ...keepSeen(config.sources, state.sources, stored), ...Object.fromEntries(changedIds.map((id) => [id, next.sources[id]])) } })); }
+    if (dirty) { const stored = (await kv.get('state', 'json'))?.sources; await kv.put('state', JSON.stringify({ v: 1, sources: keepSeen(config.sources, state.sources, stored, Object.fromEntries(changedIds.map((id) => [id, next.sources[id]]))) })); }
     return summary;
   }
   // case 1, a slow run: what another run committed while this one fetched is theirs to report; this run keeps only what it alone found
   const fresh = (await kv.get('state', 'json')) ?? { v: 1, sources: {} };
   const gone = new Set(report.filter((r) => committedElsewhere(r, state.sources[r.source.id], fresh.sources?.[r.source.id])).map((r) => r.source.id));
-  const merged = keepSeen(config.sources, state.sources, fresh.sources);
-  for (const id of changedIds) if (!gone.has(id)) merged[id] = next.sources[id];
-  next.sources = merged;
+  next.sources = keepSeen(config.sources, state.sources, fresh.sources, Object.fromEntries(changedIds.filter((id) => !gone.has(id)).map((id) => [id, next.sources[id]])));
   const mine = report.filter((r) => !gone.has(r.source.id));
   if (gone.size) summary.deduped = true;
   if (!mine.length) {
@@ -658,7 +663,7 @@ export async function runOnce({ config, kv, fetchFn, send, now, to, from, github
   next.claim = { id: runId, t: wall };
   await kv.put('state', JSON.stringify(next));
   // give way only on SEEING another run's recent claim: a read that shows nothing (an eventually consistent location, a stale value) must never silence a report
-  const other = (await kv.get('state', 'json'))?.claim;
+  const other = (await kv.get('state', 'json').catch(() => null))?.claim;
   if (other && other.id !== runId && Math.abs((other.t ?? 0) - wall) < CLAIM_WINDOW_MS) { summary.deduped = true; return summary; }
   const digest = buildDigest({ at, instance: config.instance, results: mine });
   try { await send({ to, from, subject: digest.subject, text: digest.text }); summary.emailed = true; } catch (e) { summary.emailError = String(e?.code ?? e?.message ?? e).slice(0, 120); }
