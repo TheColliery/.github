@@ -65,7 +65,7 @@ The notes, like everything in the bucket, can be read by anyone who knows the ad
 ## What it does not do for you
 
 - A withdrawn release stays until a person deletes it.
-- A file that was replaced inside a release stays the old one here for good. So does a release that was deleted and made again under the same version: the first files stay, and the new ones are not copied while an old one stands.
+- A file that was replaced inside a release stays the old one here for good. So does a file of a release that was deleted and made again under the same version, where the new one is another file. Nothing new is copied into that folder while a note of it stands, or while it holds a file that GitHub does not name with our checksum.
 - No new pre-release of any repository is copied, and no word is said of a fault in one that is held.
 - A file for which GitHub names no checksum is not copied. It is told once.
 - A version that is used again before the mirror held it is missing for a day or two, and no mail says so.
@@ -122,7 +122,7 @@ Delete only what the mail names, and only for harm: the mirror may hold the last
 3. Purge those addresses from the cache of the zone.
 4. Open one of the addresses and see the 404.
 
-If you looked and there is no harm, delete the look file that the mail names, and the daily mail ends for what GitHub shows today. If a file was replaced inside a published release, the mirror keeps the old one, users still get it from here, and the new one is at GitHub. The same holds for a release that was deleted and made again under the same version.
+If you looked and there is no harm, delete the look file that the mail names, and the daily mail ends for what GitHub shows today. If a file was replaced inside a published release, the mirror keeps the old one, users still get it from here, and the new one is at GitHub. The same holds for each file that is another one in a release that was deleted and made again under the same version.
 
 ## Deploy
 

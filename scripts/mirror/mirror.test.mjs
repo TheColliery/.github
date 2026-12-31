@@ -509,6 +509,10 @@ test('(turn 2b) a record whose text does not come is not read: no comparison is 
   const p = await older(); take(p.gh.state.alpha[2], ...ALL); await p.step(1); assert.match(p.last(), /own prune/); p.gh.state.alpha.shift(); p.bucket.set('.mirror/told.json', 'not json'); await p.step(2); assert.equal(plan(p.bucket).turns.alpha.whole, dayOf(2)); for (const f of ALL) assert.ok(since(p.last(), 'v1/' + f), 'one of the two newest now: with no record of the prune it is told as a withdrawal');
 });
 
+test('a version made again: with its old file unchanged the new file is copied once the note is over; with the old file changed it is not', async () => {
+  for (const same of [true, false]) { const w = await held1({ 'a.zip': 'A' }); w.gh.state.alpha = []; await w.step(1, { tag: 'v1', gone: true }); w.gh.state.alpha = [R('v1', { 'a.zip': same ? 'A' : 'X', 'new.zip': 'N' })]; await w.step(1.5); assert.ok(!w.bucket.objects.has('alpha/v1/new.zip'), 'the note stands'); for (const d of [2, 3]) await w.step(d); assert.equal(w.bucket.objects.has('alpha/v1/new.zip'), same); assert.equal(w.bucket.text('alpha/v1/a.zip'), 'A'); }
+});
+
 test('(turn 3) a release with its own standing note, and a held pre-release, do not keep a comparison from being whole', async () => {
   const { gh, bucket, step } = world({ alpha: [R('v3'), R('v2'), R('v1')] }); await step(0); await step(1); gh.state.alpha[1].pre = true; await step(1.5, { tag: 'v1', gone: true }); await step(2); assert.ok(stands(bucket, 'v1'), 'GitHub names it, and the note is too young to be lifted'); assert.equal(plan(bucket).turns.alpha.whole, dayOf(2));
 });
