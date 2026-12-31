@@ -297,6 +297,12 @@ test('(22b) releases with an older note of a file take the places of no other: e
   fault = () => new Response('{}', { status: 451 }); bucket.set(NOTE('w', undefined, 'beta'), JSON.stringify({ ...bucket.json(NOTE('w', undefined, 'beta')), asked: new Date(NOW + 3.2 * DAY).toISOString() })); const n = mail.sent.length; for (const d of [5, 6, 7]) await step(d); assert.ok(stands(bucket, 'w', undefined, 'beta'), 'never asked for'); assert.equal(mail.sent.length, n + 3); assert.ok(last().includes('w (GitHub told us on'));
 });
 
+test('(8b of the rule) a release that has a note is asked for by its name, and its 404 counts also on a day on which the whole repository answers 404: it is mailed as withdrawn, and an ended mail about its file begins anew', async () => {
+  let gone = false; const { gh, bucket, step, last, mail } = world({ alpha: [R('v2', { 'a.zip': 'A', 'b.zip': 'B' }), R('v1')] }, {}, (p) => (gone && p.startsWith('/repos/DemoOrg/alpha/') ? new Response('{}', { status: 404 }) : undefined));
+  await step(0); delete gh.state.alpha[0].files['b.zip']; await step(1); bucket.objects.delete('.mirror/look/alpha/v2.json'); const n = mail.sent.length; await step(2); assert.equal(mail.sent.length, n, 'ended');
+  gone = true; await step(3); assert.ok(last().includes('v2 (GitHub answered 404 on')); assert.ok(!stands(bucket, 'v1'), 'one that has no note gets none'); gone = false; await step(4.1); assert.ok(!stands(bucket, 'v2')); assert.ok(last().includes('v2/b.zip (GitHub no longer names this file'));
+});
+
 test('(8 of the rule) a repository whose list answers 404 is told each day with the number of its releases, one that is off the list once and again when the number changes, and none of them is marked withdrawn', async () => {
   const none = (p) => (p.startsWith('/repos/DemoOrg/alpha/') ? new Response('{}', { status: 404 }) : undefined); const { bucket, step, mail, last } = world({}, { 'alpha/v1/a.zip': 'A', 'alpha/v2/a.zip': 'A', 'old/v1/a.zip': 'O', 'withdrawn/alpha.json': '{}' }, none);
   for (const d of [0, 1, 2]) { await step(d); assert.equal(mail.sent.length, d + 1); assert.match(last(), /alpha: folder alpha\/: GitHub answers 404 for this repository's releases, and the mirror still gives out 2 of them/); assert.equal(last().includes('old: '), d === 0); assert.ok(!last().includes('withdrawn:')); }
