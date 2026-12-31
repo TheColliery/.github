@@ -141,6 +141,7 @@ export async function remember({ bucket, repo, tag, now, listed }) {
 
 const names = (files) => files.map((f) => f.name ?? f).join(', ');
 const archive = (n) => n.endsWith('.zip') || n === 'SHA256SUMS.txt'; // what the house's own prune takes from an older release at GitHub, all of them together
+const why = (e) => String(e?.message || e || 'a fault without a word').slice(0, 80); // never empty: an empty text means that all is well
 const pruned = (at) => `${at} (archives)`;
 const putOff = (key) => `put off: ${key}`;
 
@@ -161,7 +162,7 @@ export async function runOnce({ config, bucket, fetchFn, now, token, tag: told, 
       const r = await act(); const s = out.said[subject];
       if (r === false) { if (s) s.part = true; } else if (s) delete s.part; else out.said[subject] = { text: '' };
       return r;
-    } catch (e) { say(subject, String(e?.message ?? e).slice(0, 80), { part: true, fault: true }); return false; }
+    } catch (e) { say(subject, why(e), { part: true, fault: true }); return false; }
   };
   const get = (path) => { if (left < 1) throw new Error('no request left in this run'); left--; return askApi(fetchFn, token, `${API}/repos/${config.org}/${path}`, 'application/vnd.github+json'); };
   const refused = (res) => new Error(`HTTP ${res.status}${res.status === 401 ? `, the key in ${TOKEN_NAME} is refused` : ''}`);
@@ -285,7 +286,7 @@ export async function runOnce({ config, bucket, fetchFn, now, token, tag: told, 
       if (left < DOWNLOAD_COST) { for (const a of assets.slice(i)) { out.deferred++; later.add(`${repo}/${tag}/${a.name}`); } return false; }
       left -= DOWNLOAD_COST;
       let r;
-      try { r = await copyAsset({ bucket, fetchFn, token, key: assetKey(repo, tag, asset.name), asset }); } catch (e) { r = { error: String(e?.message ?? e).slice(0, 80) }; }
+      try { r = await copyAsset({ bucket, fetchFn, token, key: assetKey(repo, tag, asset.name), asset }); } catch (e) { r = { error: why(e) }; }
       if (r.copied) out.copied++;
       if (r.error) say(`${repo}@${tag}`, `${asset.name}: ${r.error}`);
       if (r.other) return;
@@ -356,7 +357,7 @@ export async function runOnce({ config, bucket, fetchFn, now, token, tag: told, 
         for (const [i, tag] of ring.entries()) {
           if (i >= LOOKS || left < 1) { whole = false; out.deferred++; later.add(`${turn}@${tag}`); continue; }
           plan.turns[turn].from = tag;
-          let rel; try { rel = await byName(turn, tag); } catch (e) { say(`${turn}@${tag}`, String(e?.message ?? e).slice(0, 80), { part: true }); whole = false; later.add(`${turn}@${tag}`); continue; }
+          let rel; try { rel = await byName(turn, tag); } catch (e) { say(`${turn}@${tag}`, why(e), { part: true }); whole = false; later.add(`${turn}@${tag}`); continue; }
           done.add(`${turn}@${tag}`); await look(turn, tag, rel, held.get(tag), rankIn(tag), Infinity); sound(tag);
         }
         if (whole) out.over = { repo: turn, alive: [...held.keys(), ...hundred.releases.map((r) => r.tag)] };

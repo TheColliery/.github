@@ -331,6 +331,10 @@ test('(12) a warning that could not be sent is there afterwards when a run did n
   const w = world({ alpha: [R('v1', { 'a.zip': { body: 'A', bare: true } })] }); await w.step(0); assert.ok('alpha@v1' in w.bucket.json('.mirror/told.json')); w.gh.state.alpha = []; for (const d of [1, 2]) await w.step(d); assert.ok(!('alpha@v1' in w.bucket.json('.mirror/told.json')), 'neither GitHub nor the bucket has it: it is over');
 });
 
+test('a fault whose text is empty is told like any other', async () => {
+  for (const [part, subject] of [['/alpha/releases?', 'alpha'], ['/tags/v0', 'alpha@v0'], ['/assets/', 'alpha@v1']]) { const w = world({ alpha: [R('v1')] }, { 'alpha/v0/a.zip': 'A' }, (p) => { if (p.includes(part)) throw new Error(''); return undefined; }); await w.step(0); assert.ok(w.last().includes(`  ${subject}: `), part + w.last()); assert.match(w.last(), /: (a\.zip: )?Error\n/); }
+});
+
 test('(16) a mail asks for the delete of what cannot be compared only where a daily run copies the release again', async () => {
   const rows = Array.from({ length: 12 }, (_, i) => R(`v1.${11 - i}.0`)); const { bucket, step, last } = world({ alpha: rows }); for (const t of ['v1.2.0', 'v1.1.0']) bucket.set(`alpha/${t}/a.zip`, 'A', {}); await step(0);
   assert.match(last(), /alpha@v1\.2\.0: folder alpha\/v1\.2\.0\/: delete it, and a daily run copies it again\./); assert.match(last(), /alpha@v1\.1\.0: folder alpha\/v1\.1\.0\/: The mirror holds a\.zip with no recorded checksum and cannot compare it\. Nothing would come in its place/);
