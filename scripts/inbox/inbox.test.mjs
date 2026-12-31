@@ -571,7 +571,7 @@ test('one event whose text is refused holds nothing back: a notice in our own wo
   assert.ok(s.mails[0].text.includes(`Waiting: 119 events, the oldest since ${at(1)}: deploy_key \u00d759, member \u00d760.`), s.mails[0].text);
   assert.ok(s.mails[0].text.includes('oldest 50 events (E_DELIVERY_FAILED)') && s.mails[0].text.includes('ignored events: push \u00d71'), s.mails[0].text);
   const last = s.mails.at(-1); assert.equal(last.subject, '[O inbox] 1 event refused when sent alone');
-  assert.ok(last.text.includes(`${at(7)} member, delivery ${ID(7)}`) && last.text.includes('should be in the store under rf:<delivery id>, until 30 days after it arrived.'), last.text);
+  assert.ok(last.text.includes(`${at(7)} member, delivery ${ID(7)}`) && last.text.includes('\nEach record that had a minute or more left should be in the store under rf:<delivery id>, until 30 days after it arrived.\n'), last.text);
   assert.ok(s.tried.length <= 2 + 12 + 1, `${s.tried.length} mails tried`);
   assert.deepEqual([out.emailed, out.noticed, out.sent, out.refused, out.more, out.emailError], [false, true, 49, 1, 69, 'E_DELIVERY_FAILED']);
   assert.ok(s.mails[0].text.includes('The oldest 50 follow in smaller mails.') && last.text.includes('The mail service refused each of these, sent alone:'), last.text);
