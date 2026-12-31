@@ -1,4 +1,4 @@
-// The change watcher: ONE code for every Cloudflare account's Cron Worker (BB-28, UMB-445). The source list is configuration (sources/<instance>.mjs, a
+// The change watcher: ONE code for every Cloudflare account's Cron Worker (UMB-445). The source list is configuration (sources/<instance>.mjs, a
 // data-only module), never code. Zero dependency beyond the Workers runtime: fetch, Response, crypto.subtle, TextDecoder, AbortSignal, nothing imported.
 //
 // Per run (worker.mjs calls runOnce once per Cron tick): pick the sources due this hour, fetch each with a User-Agent that names TheColliery and the forge
@@ -28,9 +28,10 @@ const UNTIDY = new RegExp('[\\x00-\\x1f\\x7f-\\x9f' + String.fromCharCode(0x2028
 const oneLine = (s) => { const t = String(s); return (UNTIDY.test(t) ? t.replace(UNSAFE, ' ').replace(/ +/g, ' ') : t).trim(); };
 const KINDS = ['atom', 'rss', 'headings', 'raw', 'incidents', 'github'];
 const SOURCE_FIELDS = ['id', 'name', 'url', 'kind', 'everyHours', 'ignoreTitle', 'tier', 'keyPattern', 'until', 'bodyCap', 'card', 'cleared', 'keep', 'robots'];
-// A CARD ROW (`card: 'BB-<n>'`) is a page read under the owner's named exception, never a passed check, and the exception's bounds are held here, for such a row alone:
+const CARDS = ['terms', 'models', 'news', 'changelog', 'status']; // what a row that carries `card` reads: a name for the reader, and no bound hangs on which one it is
+// A ROW THAT CARRIES `card` is held to these bounds here, and no other row is:
 // one request a read and one a UTC day, whatever the answer · no redirect followed · of a read the state keeps hashes and the day, so no validator is kept or sent · the page is hashed by paragraph, the
-// paragraph hashes decide whether it changed, and only the paragraphs that are new go into the digest, from that one request (card BB-962); with `keep: 'headings'` only its new headings do, and of a feed or a list of incidents the titles of its new entries, and with `keep: 'hash'` no word at all: the state keeps one hash of the readable text · a refusal, a challenge or a redirect HOLDS the row: it is named in the digest at once and asked no more, until `cleared` on the row names the
+// paragraph hashes decide whether it changed, and only the paragraphs that are new go into the digest, from that one request; with `keep: 'headings'` only its new headings do, and of a feed or a list of incidents the titles of its new entries, and with `keep: 'hash'` no word at all: the state keeps one hash of the readable text · a refusal, a challenge or a redirect HOLDS the row: it is named in the digest at once and asked no more, until `cleared` on the row names the
 // day it was held (the owner has been told and has answered).
 // A ROBOTS ROW (`robots: '<sha256>'`) stands on one robots file that a seat read by eye: before each read of the row the host's robots file is asked, and the page only where the file's bytes have
 // this hash. Any other file, and any answer that is no file, STOPS the row: told once, then neither address is asked until a commit gives the row another hash or, where the file is again the one the row stands on (a 403 or a 429 passes), a `cleared` with the day of the stop. Trouble (a 5xx, a 408, no answer) is an
@@ -48,7 +49,7 @@ const holdOf = (r) => {
   if (r.status >= 400 && r.status < 500 && !NOT_A_REFUSAL.has(r.status)) return `HTTP ${r.status}, a refusal`;
   return '';
 };
-// A GITHUB ROW (`kind: 'github'`) reads GitHub's REST API with one credential, a Worker secret of this name (card BB-947). Its value goes into the Authorization header of a request to this one host and
+// A GITHUB ROW (`kind: 'github'`) reads GitHub's REST API with one credential, a Worker secret of this name. Its value goes into the Authorization header of a request to this one host and
 // nowhere else: no redirect is followed with it, and it stands in no error, no digest, no log line and no stored record.
 export const GITHUB_KEY = 'GITHUB_PUBLIC_READ_TOKEN';
 const GITHUB_URL = /^https:\/\/api\.github\.com\/repos\/([\w.-]+\/[\w.-]+)\/(releases|tags|commits|issues)(?:(?<=releases)\/latest)?(?:\?[\w.&=/-]*)?$/;
@@ -694,7 +695,7 @@ export function validateConfig(config) {
     if (!KINDS.includes(s.kind)) return `${s.id}: kind must be one of ${KINDS.join(', ')}`;
     if (s.everyHours !== undefined && (!Number.isInteger(s.everyHours) || s.everyHours < 1 || s.everyHours > 168)) return `${s.id}: everyHours must be an integer 1-168 (168 is a week)`;
     if (s.card !== undefined) {
-      if (typeof s.card !== 'string' || !/^BB-\d+$/.test(s.card)) return `${s.id}: card must name the owner's card, BB-<number>`;
+      if (!CARDS.includes(s.card)) return `${s.id}: card must say what the row reads: ${CARDS.join(', ')}`;
       if (s.kind === 'github') return `${s.id}: a card row is a page, a feed or a list of incidents, never a github row`;
       if (LIST_KINDS.has(s.kind) && s.keep !== 'headings') return `${s.id}: a card row of a feed or a list keeps its titles alone: keep: 'headings'`;
       if (s.ignoreTitle !== undefined) return `${s.id}: a card row is read whole, so it carries no ignoreTitle`;
