@@ -2,6 +2,8 @@
 
 A Cloudflare Worker that receives the TheColliery org's webhook deliveries and keeps only the events it is subscribed to: the org changes GitHub's own notifications do not cover (owner ruling, UMB-445 (2)), and eight security and access events (the owner, 2026-12-20). It is the machine feed for the config-audit program (UMB-214), because the org audit log's REST endpoint is Enterprise Cloud only.
 
+What it holds about people, and whom to write to: [`PRIVACY.md`](../../PRIVACY.md).
+
 ## What it does
 
 - `fetch` is the webhook's payload URL. It takes POST only, reads at most 1 MiB, checks the `X-Hub-Signature-256` MAC with the webhook secret in constant time before parsing anything, and refuses a bad MAC with 401. A `ping` is answered 200.

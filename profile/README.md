@@ -181,3 +181,7 @@ This repository: code and documentation under the Apache License 2.0. The bird's
 <p align="center">
   📮 Contact: <a href="mailto:info@thecolliery.org">info@thecolliery.org</a>
 </p>
+
+<p align="center">
+  🔒 Privacy: <code>PRIVACY.md</code> in <a href="https://github.com/TheColliery/.github">this repository</a>
+</p>
