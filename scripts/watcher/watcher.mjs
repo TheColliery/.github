@@ -29,7 +29,7 @@ const oneLine = (s) => { const t = String(s); return (UNTIDY.test(t) ? t.replace
 // a text for the mail, cut at n UTF-16 units; where the cut leaves the first half of a sign that takes two (a face), that half goes too. What the state holds and compares is cut as it always was
 const whole = (s, n) => { const end = Math.min(n, s.length), c = s.charCodeAt(end - 1); return s.slice(0, c >= 0xd800 && c <= 0xdbff ? end - 1 : end); };
 const KINDS = ['atom', 'rss', 'headings', 'raw', 'incidents', 'github'];
-const SOURCE_FIELDS = ['id', 'name', 'url', 'kind', 'everyHours', 'ignoreTitle', 'tier', 'keyPattern', 'until', 'bodyCap', 'card', 'cleared', 'keep', 'robots'];
+const SOURCE_FIELDS = ['id', 'name', 'url', 'kind', 'everyHours', 'ignoreTitle', 'tier', 'keyPattern', 'until', 'bodyCap', 'card', 'cleared', 'keep', 'robots', 'stable'];
 const CARDS = ['terms', 'models', 'news', 'changelog', 'status']; // what a row that carries `card` reads: a name for the reader, and no bound hangs on which one it is
 // A ROW THAT CARRIES `card` is held to these bounds here, and no other row is:
 // one request a read and one a UTC day, whatever the answer · no redirect followed · of a read the state keeps hashes and the day, so no validator is kept or sent · the page is hashed by paragraph, the
@@ -150,11 +150,11 @@ export function incidentsKey(text, prevKey = '') {
 // A list of GitHub's REST API (releases, tags, commits, issues), or the one object of releases/latest. Each entry is found by the first field it is named by and walked from there, token by token, until the others
 // are read; the walk then jumps to the next entry, so its notes and assets cost nothing. A quote inside a JSON string is escaped, so `"tag_name"` is never found in the words of a release's notes, and a
 // string is one token whatever it holds. The body may be cut by its cap: an entry counts once its fields were read, whether or not its end was.
-const JSON_TOKEN = /"[^"\\]*(?:\\.[^"\\]*)*"|"[^]*$|[{}[\]]|\bnull\b/g;
+const JSON_TOKEN = /"[^"\\]*(?:\\.[^"\\]*)*"|"[^]*$|[{}[\]]|\b(?:null|true|false)\b/g;
 const GITHUB_FIELDS = { releases: ['tag_name', 'name', 'published_at'], tags: ['name'], commits: ['sha', 'commit.message'], issues: ['html_url', 'title'] };
-export function githubEntries(url, text) {
+export function githubEntries(url, text, stable) { // stable: read GitHub's own pre-release mark too
   const [, repo, list] = GITHUB_URL.exec(url) ?? [];
-  const want = GITHUB_FIELDS[list] ?? []; const first = `"${want[0]}"`;
+  const want = [...(GITHUB_FIELDS[list] ?? []), ...(stable ? ['prerelease'] : [])]; const first = `"${want[0]}"`;
   const found = [];
   for (let i = text.indexOf(first); i >= 0; i = text.indexOf(first, i)) {
     const e = {}; const at = ['']; // at: the field each open level stands in, the entry's own level first
@@ -170,14 +170,20 @@ export function githubEntries(url, text) {
     if (!want.every((k) => k in e)) continue;
     const key = String(e[want[0]]).slice(0, TITLE_CAP);
     const title = oneLine(list === 'commits' ? e['commit.message'].split('\n')[0] : e.title ?? (e.name || e.tag_name));
-    if (key) found.push({ key, title, link: list === 'issues' ? key.replace(UNSAFE, '') : `https://github.com/${repo}/${list === 'commits' ? 'commit' : 'releases/tag'}/${key.split('/').map(encodeURIComponent).join('/')}`, updated: e.published_at ?? '' });
+    if (key) found.push({ key, title, link: list === 'issues' ? key.replace(UNSAFE, '') : `https://github.com/${repo}/${list === 'commits' ? 'commit' : 'releases/tag'}/${key.split('/').map(encodeURIComponent).join('/')}`, updated: e.published_at ?? '', ...(e.prerelease && { pre: true }) });
   }
   return found;
 }
 // the newest entry by its publication day, else (a tag, a commit, an issue) by the list's own order: a list of releases is not always in the order they were published
-const githubKey = (source, text) => {
+// A stable row can meet a release that lost its mark after a smaller one came out: once the newest is known, one that was never shown and came out after the one shown before it is named too
+const githubKey = (source, text, prev) => {
   const skip = source.ignoreTitle ? new RegExp(source.ignoreTitle, 'i') : null;
-  return githubEntries(source.url, text).filter((x) => !skip?.test(x.title)).reduce((best, x) => (best && best.updated >= x.updated ? best : x), null);
+  const kept = githubEntries(source.url, text, source.stable).filter((x) => !x.pre && !skip?.test(x.title));
+  const newest = (of) => of.reduce((best, x) => (best && best.updated >= x.updated ? best : x), null);
+  const best = newest(kept); const seen = [...(prev?.seen ?? []), prev?.key];
+  if (!source.stable || !seen.includes(best?.key)) return best;
+  const before = newest(kept.filter((x) => x !== best && seen.includes(x.key)));
+  return newest(kept.filter((x) => before && x.updated > before.updated && !seen.includes(x.key))) ?? best;
 };
 
 export async function keyFor(source, text, prev) {
@@ -186,7 +192,7 @@ export async function keyFor(source, text, prev) {
     case 'headings': return headingsKey(text);
     case 'raw': return source.keyPattern ? patternKey(text, source.keyPattern) : rawKey(text);
     case 'incidents': return incidentsKey(text, prev?.key);
-    case 'github': return githubKey(source, text);
+    case 'github': return githubKey(source, text, prev);
     default: throw new Error('unknown kind ' + source.kind);
   }
 }
@@ -233,7 +239,7 @@ async function readCapped(response, cap = BODY_CAP) {
 // kept entry may stand past the cut, and reading `same` there would hide every release for good. Quiet also needs every entry it read to match
 // the row's filter: with no filter nothing was ignored, and an entry this reader cannot name, beside ignored ones, is `no entry found`. A small feed whose entries are all ignored and whose last closing tag stands past the cap is loud too: a `bodyCap` on the row answers it.
 const feedIsQuiet = (source, body, cut) => {
-  if (source.kind === 'github') { const read = githubEntries(source.url, body).length; return read > 0 && (!cut || read >= ENTRY_LOOKAHEAD); } // asked only where no entry was kept, so every one read was ignored
+  if (source.kind === 'github') { const read = githubEntries(source.url, body, source.stable).length; return read > 0 && (!cut || read >= ENTRY_LOOKAHEAD); } // asked only where no entry was kept, so every one read was ignored
   if ((source.kind !== 'atom' && source.kind !== 'rss') || !source.ignoreTitle) return false;
   const ignored = new RegExp(source.ignoreTitle, 'i');
   let whole = 0;
@@ -712,6 +718,7 @@ export function validateConfig(config) {
       if (!(s.everyHours >= 24)) return `${s.id}: a robots row is asked at most once a day, so everyHours must be 24 or more`;
     }
     if (s.kind === 'github' && !GITHUB_URL.test(s.url)) return `${s.id}: a github row is a releases, tags, commits or issues list of api.github.com`;
+    if (s.stable !== undefined && (s.stable !== true || s.kind !== 'github' || !/\/releases(?:[?/]|$)/.test(s.url))) return `${s.id}: stable is true, on a github row of releases alone`;
     if (s.cleared !== undefined && ((s.card === undefined && s.robots === undefined) || !isCalendarDate(s.cleared))) return `${s.id}: cleared belongs to a card row or a robots row and is the day it was held, YYYY-MM-DD`;
     if (s.tier !== undefined && !TIERS.includes(s.tier)) return `${s.id}: tier must be one of ${TIERS.join(', ')}`;
     if (s.until !== undefined && !isCalendarDate(s.until)) return `${s.id}: until must be a calendar date, YYYY-MM-DD`;
