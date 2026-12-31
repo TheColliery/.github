@@ -650,7 +650,7 @@ test('the list itself: every host is written as a URL parser writes it, with a k
 
 // The hosts a reading closed, by name: one word changed in the list would open one of them with every other row green. A host leaves this row only with the reading that opened it.
 test('the list holds each host that a reading closed as closed', () => {
-  for (const h of ['developers.cloudflare.com', 'docs.github.com', 'img.shields.io', 'www.bestpractices.dev', 'www.gitbook.com']) assert.equal(LINK_HOSTS.get(h)?.verdict, 'closed', h);
+  for (const h of ['developer.paddle.com', 'developers.cloudflare.com', 'docs.github.com', 'img.shields.io', 'www.bestpractices.dev', 'www.gitbook.com']) assert.equal(LINK_HOSTS.get(h)?.verdict, 'closed', h);
 });
 
 

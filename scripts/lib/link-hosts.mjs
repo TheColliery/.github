@@ -29,6 +29,7 @@ export const LINK_HOSTS = new Map([
   ['kolwen.com', { verdict: 'own', read: '2026-12-25' }],
   ['thecolliery.org', { verdict: 'own', read: '2026-12-24' }],
   ['github.com', { verdict: 'api', read: '2026-12-24' }],
+  ['developer.paddle.com', { verdict: 'closed', read: '2026-12-31' }],
   ['developers.cloudflare.com', { verdict: 'closed', read: '2026-12-24' }],
   ['docs.github.com', { verdict: 'closed', read: '2026-12-24' }],
   ['img.shields.io', { verdict: 'closed', read: '2026-12-24' }],
