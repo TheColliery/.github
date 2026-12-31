@@ -220,7 +220,7 @@ test('(7) with no key, and with a refused one, every standing withdrawal whose f
   for (const over of [{ token: '' }, { token: undefined }, {}]) {
     const refuse = () => new Response('{}', { status: 401 }); const { bucket, step, last, gh } = world({}, { 'alpha/v3/a.zip': 'A', 'alpha/v4/a.zip': 'A' }, 'token' in over ? undefined : refuse);
     for (const tag of ['v3', 'v4', 'v5']) await remember({ bucket, repo: 'alpha', tag, now: NOW, listed: true });
-    await step(1, over); assert.ok(last().includes('v3 (GitHub told us on 2024-10-04; not confirmed) since 2024-10-04, v4 (') && !last().includes('v5'), last()); assert.equal(gh.seen.length > 0, !('token' in over));
+    await step(1, over); assert.ok(last().includes('v3 (GitHub told us on 2024-10-04; not confirmed) since 2024-10-04 [a.zip], v4 (') && !last().includes('v5'), last()); assert.equal(gh.seen.length > 0, !('token' in over));
   }
 });
 
@@ -547,6 +547,12 @@ test('of thirty withdrawn releases the eight that were not asked are neither cou
   const out = await run(bucket, gh, { now: NOW + DAY, config: cfg({ repos: ['beta'] }) }); assert.equal(gh.paths().filter((p) => p.includes('/tags/')).length, MOST_NOTES); assert.equal(out.deferred, 0); assert.deepEqual(plan(bucket).later, {});
   const w = world({ alpha: [R('v1', { 'a.zip': { body: 'A', bare: true } })] }); await live(w.bucket, w.gh, { ...w.mail, send: async () => { throw new Error('no'); } })(0); assert.equal(w.bucket.json('.mirror/told.json')['alpha@v1'].sent, undefined);
   w.gh.state.alpha[0].files['a.zip'] = 'A'; await w.step(1); await w.step(2); assert.equal(w.mail.sent.length, 0);
+});
+
+test('the mail names what the folder of a withdrawn release holds, at its event and each day, cut where that is long; and not where the folder could not be listed', async () => {
+  const w = world({ alpha: [R('v1', { 'a.zip': 'A', 'b.zip': 'B' }), R('v0', Object.fromEntries(Array.from({ length: 40 }, (_, i) => ['file-' + i + '.zip', 'F' + i])))] }); for (const d of [0, 0.5, 1]) await w.step(d); w.gh.state.alpha = [];
+  await w.step(1.1, { tag: 'v1', gone: true }); assert.ok(w.last().includes('since ' + dayOf(1) + ' [a.zip, b.zip]'), w.last()); await w.step(1.2, { tag: 'v0', gone: true }); assert.match(w.last(), /\[file-0\.zip, [^\]]* more characters\]/); await w.step(2); assert.ok(w.last().includes('[a.zip, b.zip]'));
+  w.bucket.fail = (op, key) => op === 'list' && key === 'alpha/v1/'; await w.step(3); assert.match(w.last(), /v1 \([^)]*\) since [\d-]+(,|\n)/);
 });
 
 // ---- told once ----

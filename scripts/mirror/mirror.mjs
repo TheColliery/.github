@@ -28,7 +28,7 @@ const TOLD = '.mirror/told.json';
 const PLAN = '.mirror/plan.json';
 const NO_KEY = `the secret ${TOKEN_NAME} is not set, or is no key: nothing was asked`;
 const LINE = 400; // characters of one line of the mail
-const NOTES_LINE = 2000; // and of one repository's line of withdrawn releases
+const NOTES_LINE = 8000; // and of one repository's line of withdrawn releases
 const MAIL_LINES = 50; // what does not fit is not marked as told, so the next run's mail names it
 
 export const safeSegment = (s) => typeof s === 'string' && SEGMENT.test(s) && s !== '.' && s !== '..' && !s.includes('..');
@@ -403,7 +403,7 @@ export async function runOnce({ config, bucket, fetchFn, now, token, tag: told, 
   for (const n of [...notes.values()].filter((x) => standing(x) && !x.bad && !(x.file && standing(noteOf(x.repo, x.tag))))) { // a withdrawn release is told as one, not file by file
     let have; try { have = (await heldOf(bucket, `${n.repo}/${n.tag}/`)).get(n.tag); } catch { have = null; }
     if (have !== null && !(n.file ? have?.has(n.file) : have?.size)) continue;
-    out.withdrawn++; if (!(n.look && await deleted(n.repo, n.tag))) out.notes.push(n);
+    out.withdrawn++; if (!(n.look && await deleted(n.repo, n.tag))) out.notes.push({ ...n, holds: !n.file && have ? names([...have.keys()].sort()) : '' });
   }
   out.deferred = later.size;
   const { said, notes: _, first, over, ...record } = out;
@@ -425,7 +425,7 @@ function noteLines({ notes = [] }) {
     const mine = notes.filter((n) => n.repo === repo).sort(oldest); const named = [];
     let text = `folder ${repo}/<version>/ of a withdrawn release, or the one file named: delete only what was withdrawn for harm; the mirror may hold the last copy. `;
     for (const n of mine) {
-      const item = `${named.length ? ', ' : ''}${n.tag}${n.file ? '/' + n.file : ''} (${(HOW[n.how] ?? HOW.told)(n.on)}) since ${n.since.slice(0, 10)}`;
+      const item = `${named.length ? ', ' : ''}${n.tag}${n.file ? '/' + n.file : ''} (${(HOW[n.how] ?? HOW.told)(n.on)}) since ${n.since.slice(0, 10)}${n.holds ? ` [${cut(n.holds, 200)}]` : ''}`;
       if (named.length && text.length + item.length > NOTES_LINE) break;
       text += item; named.push(n);
     }

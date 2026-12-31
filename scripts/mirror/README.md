@@ -98,7 +98,7 @@ Both are set by hand on the Worker, and a deploy keeps them:
 
 ## The mail
 
-A thing is meant to be mailed once, and again when it says something else or was well in between. Two runs at once can each mail it, and so does the next run when the record of the mail could not be written. **What has a note is different: each daily run that comes to its end and can send names it, or counts it where the line is full, until its files are gone from the bucket or its look file is deleted,** because one mail missed would leave a harmful file up for good. Where the note itself could not be written, each daily run that finds the withdrawal, or a new act on a file that had a note, tells it, until one of them writes the note. The mail says what GitHub answered, on which day, since which day, and what the folder holds; it does not say what a later run will copy. A run lets a warning go only for what it looked at to its end. A warning that could not be sent is kept for the next run. That is a help and no promise. Known so far, it is lost when the matter is over by then, when an older run that ends later takes it out, and when `.mirror/told.json` cannot be read or written.
+A thing is meant to be mailed once, and again when it says something else or was well in between. Two runs at once can each mail it, and so does the next run when the record of the mail could not be written. **What has a note is different: each daily run that comes to its end and can send names it, or counts it where the line is full, until its files are gone from the bucket or its look file is deleted,** because one mail missed would leave a harmful file up for good. Where the note itself could not be written, each daily run that finds the withdrawal, or a new act on a file that had a note, tells it, until one of them writes the note. The mail says what GitHub answered, on which day, since which day, and of a withdrawn release what the folder holds: the names of its files, the first 200 characters of them, where the folder could be listed. It does not say what a later run will copy. A run lets a warning go only for what it looked at to its end. A warning that could not be sent is kept for the next run. That is a help and no promise. Known so far, it is lost when the matter is over by then, when an older run that ends later takes it out, and when `.mirror/told.json` cannot be read or written.
 
 The mail goes through the `send_email` binding, from `DIGEST_FROM` (the beat's antenna address) to `DIGEST_TO` (the verified destination address chosen at deploy). In this order:
 
@@ -118,7 +118,7 @@ Nobody but a person deletes. When a release was withdrawn, or one file was taken
 Delete only what the mail names, and only for harm: the mirror may hold the last copy. Of the mirror's own files, under `.mirror/`, delete only the one that a mail names.
 
 1. Open the release at GitHub and see that it, or the file, is gone.
-2. In Cloudflare, R2, open the bucket and delete the file the mail names. Delete the folder `<repo>/<tag>/` only where the release itself was withdrawn.
+2. In Cloudflare, R2, open the bucket and delete the file the mail names. Write the names down first: the next step needs them. Delete the folder `<repo>/<tag>/` only where the release itself was withdrawn.
 3. Purge those addresses from the cache of the zone.
 4. Open one of the addresses and see the 404.
 
