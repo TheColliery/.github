@@ -683,6 +683,41 @@ test('the card rows are these and no others, each in its slot with its value: a 
   }
 });
 
+// The README's section on these rows, bullet by bullet: each clause names a pace once, and the rows its names stand for. A row with no name here, a name with no row or another pace is red.
+const PACE_WORDS = [
+  ['Terms pages and one model list', [
+    ['OpenRouter', 'OpenAI', 'Anthropic', 'CodeRabbit'].map((n) => [n, (s) => s.card === 'terms' && s.name.startsWith(n)]),
+    ['MEGA', 'RunPod', 'FourCorners'].map((n) => [n, (s) => s.card === 'terms' && s.name.startsWith(n)]),
+    [['one public model list', (s) => s.card === 'models']],
+  ]],
+  ['News and changelog pages', [[['Anthropic', ['anthropic-news', 'anthropic-engineering', 'claude-changelog']], ['CodeRabbit', ['coderabbit-changelog']], ['Devin', ['devin', 'windsurf']]]]],
+  ['Six more', [[['the release notes of the Claude Platform', ['anthropic-api-notes']], ["Claude's status", ['anthropic-status']], ['`claude.dev` feed', ['claude-dev-blog']],
+    ["DeepSeek's change log", ['deepseek-updates']], ["Groq's incidents", ['groq-status']], ["Kiro's change log", ['kiro']]]]],
+];
+const pacesOf = (readme, sources) => {
+  const section = readme.replaceAll('\r\n', '\n').split('### Card rows\n')[1]?.split('\n### ')[0] ?? '';
+  const bullets = section.split('\n').filter((l) => /^- \*\*[^*]*\*\*/.test(l)).slice(0, PACE_WORDS.length); const told = new Map();
+  for (const [i, [head, clauses]] of PACE_WORDS.entries()) {
+    assert.ok(bullets[i]?.startsWith('- **' + head), `the README's section on these rows has no bullet "${head}"`);
+    const parts = bullets[i].split(';'); assert.strictEqual(parts.length, clauses.length, head);
+    for (const [j, names] of clauses.entries()) {
+      const pace = parts[j].match(/once a (?:day|week)/g) ?? []; assert.strictEqual(pace.length, 1, `${head}: one pace in "${parts[j].trim()}"`);
+      for (const [name, which] of names) {
+        assert.ok(parts[j].includes(name), `${head}: ${name}`);
+        const rows = sources.filter((s) => s.card && (Array.isArray(which) ? which.includes(s.id) : which(s))); assert.ok(rows.length >= (Array.isArray(which) ? which.length : 1), `${head}: no row for ${name}`);
+        for (const s of rows) { assert.ok(!told.has(s.id), `${s.id} is named twice`); told.set(s.id, pace[0] === 'once a week' ? 168 : 24); }
+      }
+    }
+  }
+  return told;
+};
+test('the README\'s section on the card rows names every one of them with the pace its list gives it -- RED with the section cut out', async () => {
+  const sources = (await Promise.all(INSTANCES.map(load))).flatMap((c) => c.sources); const readme = fs.readFileSync(path.join(HERE, 'README.md'), 'utf8');
+  const listed = Object.fromEntries(sources.filter((s) => s.card).map((s) => [s.id, s.everyHours]));
+  assert.deepStrictEqual(Object.fromEntries([...pacesOf(readme, sources)].toSorted()), Object.fromEntries(Object.entries(listed).toSorted()));
+  assert.throws(() => pacesOf(readme.replace('### Card rows', '### Rows'), sources), /has no bullet "Terms pages/);
+});
+
 // THE CLASS: a host on this list is asked by a row that carries a card, or not at all, under any id and by cold-read too. It is the house's reading of each host on the day it was made; a host joins it in the change
 // that brings the reading, and turns the rows that still ask it red. platform.claude.com is not here: its .md pages are asked by a door of its own, and its feed by a card.
 const BY_CARD_ALONE = /(^|\.)(anthropic\.com|devin\.ai|coderabbit\.ai|openai\.com|openrouter\.ai|cloudflare\.com|github\.blog|x\.ai|kiro\.dev|groqstatus\.com|thaillm\.or\.th|mega\.io|runpod\.io|gitbook\.com|medium\.com|nvidia\.com|fourcorners\.law)$|^((support|code|status)\.)?claude\.com$|^claude\.dev$|^(api-docs|status)\.deepseek\.com$|^developer\.paddle\.com$|^docs\.perplexity\.ai$|^www\.sarvam\.ai$/;
