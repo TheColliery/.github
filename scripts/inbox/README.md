@@ -20,7 +20,7 @@ No address field of a payload is read, and people are named by their GitHub logi
 
 The mails themselves lie in the mailbox they went to.
 
-**When no mail goes for a month,** records end that nobody has read. The first mail that goes again says so in one line whenever the oldest event that no mail has told arrived 29 days ago or more. One key (`since`) holds the hour of that event's arrival and nothing else. It outlives the record, so the line is said also when the old records have ended before that mail, or when no run looked at them in time. There is one limit. An event that arrives while a run is sending is not on that run's list, and the run clears the hour once it has told all the others. The line is then missing only if no run at all comes in the 30 days after.
+**When no mail goes for a month,** records end that nobody has read. The first mail that goes again says so in one line whenever the oldest event that no mail has told arrived 29 days ago or more. One key (`since`) holds the hour of that event's arrival and nothing else. It outlives the record, so the line is said also when the old records have ended before that mail, or when no run looked at them in time. The line can be missing in these cases. When the store fails as the hour is read or written, the hour can be lost. When an event arrives while a run is sending, that run does not have it on its list and clears the hour once it has told all the others; the line is then missing only if no run at all comes in the 30 days after.
 
 The Worker writes its own short log lines; the platform's record of each request is switched off by the deploy.
 
