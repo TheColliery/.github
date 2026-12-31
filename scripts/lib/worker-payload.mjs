@@ -181,3 +181,30 @@ export function payloadHead({ files, name, to, server, texts = JSON.stringify(fi
   const { blobs, mismatch } = await kit.blobIds(texts, expected);
   if (mismatch.length) return { stage: 'blob mismatch, nothing written', mismatch, blobs };`;
 }
+
+// What one call may hold, in characters. Measured 2026-12-31 over the `execute` calls that seats of this house had sent: the longest one that arrived whole and deployed had 75,075 (one
+// call; the next four had 37,517 to 45,708), and a seat that was handed 90,799 sent nothing. This is four fifths of the longest. A payload over it is a payload to make smaller.
+export const MAX_CALL = 60000;
+
+async function blobOf(text) {
+  const bytes = new TextEncoder().encode(text);
+  const head = new TextEncoder().encode('blob ' + bytes.length + '\0');
+  const all = new Uint8Array(head.length + bytes.length); all.set(head); all.set(bytes, head.length);
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-1', all))].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+export const source = (f) => f.toString().replaceAll('\r\n', '\n');
+
+/** A payload as it is printed: `code` (an async arrow function) without its comment lines, behind a check of its own text. The first thing that runs compares the digest of everything the
+ * payload would do with the one made here, and a payload that was changed on its way asks and writes nothing. Refuses one that is longer than one call carries. */
+export function sealed(code, wayOn) {
+  const body = code.split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
+  const out = `async () => {
+  const body = ${body};
+  const blobOf = ${source(blobOf)};
+  const found = await blobOf(body.toString());
+  if (found !== ${JSON.stringify(gitBlobId(body))}) return { stage: 'the payload is not the one that was made: nothing read, nothing written', found, characters: [body.toString().length, ${body.length}] };
+  return body(blobOf);
+}`;
+  if (out.length > MAX_CALL) throw new Error(`the payload has ${out.length} characters and one call carries at most ${MAX_CALL}, so it is not printed. ${wayOn}`);
+  return out;
+}
