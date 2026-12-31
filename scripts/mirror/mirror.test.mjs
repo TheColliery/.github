@@ -521,6 +521,11 @@ test('a version made again: with its old file unchanged the new file is copied o
   for (const same of [true, false]) { const w = await held1({ 'a.zip': 'A' }); w.gh.state.alpha = []; await w.step(1, { tag: 'v1', gone: true }); w.gh.state.alpha = [R('v1', { 'a.zip': same ? 'A' : 'X', 'new.zip': 'N' })]; await w.step(1.5); assert.ok(!w.bucket.objects.has('alpha/v1/new.zip'), 'the note stands'); for (const d of [2, 3]) await w.step(d); assert.equal(w.bucket.objects.has('alpha/v1/new.zip'), same); assert.equal(w.bucket.text('alpha/v1/a.zip'), 'A'); }
 });
 
+test('(turn 2c) a comparison that did not come to its end is counted as put off, as it is remembered: no answer to the list, and no answer about one release', async () => {
+  let fault = /\/alpha\/releases\?/; const w = world({ alpha: [R('v2')] }, { 'alpha/v1/a.zip': 'A' }, (p) => (fault.test(p) ? new Response('{}', { status: 500 }) : undefined)); const at = (d) => run(w.bucket, w.gh, { now: NOW + d * DAY, config: cfg({ repos: ['alpha'] }) });
+  const none = await at(0); assert.deepEqual([none.deferred, Object.keys(plan(w.bucket).later)], [1, ['alpha']]); fault = /\/tags\/v1$/; const one = await at(1); assert.deepEqual([one.deferred, Object.keys(plan(w.bucket).later).sort()], [2, ['alpha', 'alpha@v1']]);
+});
+
 test('(turn 3) a release with its own standing note, and a held pre-release, do not keep a comparison from being whole', async () => {
   const { gh, bucket, step } = world({ alpha: [R('v3'), R('v2'), R('v1')] }); await step(0); await step(1); gh.state.alpha[1].pre = true; await step(1.5, { tag: 'v1', gone: true }); await step(2); assert.ok(stands(bucket, 'v1'), 'GitHub names it, and the note is too young to be lifted'); assert.equal(plan(bucket).turns.alpha.whole, dayOf(2));
 });

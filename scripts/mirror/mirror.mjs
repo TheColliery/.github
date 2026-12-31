@@ -297,7 +297,7 @@ export async function runOnce({ config, bucket, fetchFn, now, token, tag: told, 
   const later = new Set(); const done = new Set(); // what this run put off, and what it came to the end of
   const copy = async (repo, tag, assets) => {
     for (const [i, asset] of assets.entries()) {
-      if (left < DOWNLOAD_COST) { for (const a of assets.slice(i)) { out.deferred++; later.add(`${repo}/${tag}/${a.name}`); } return false; }
+      if (left < DOWNLOAD_COST) { for (const a of assets.slice(i)) later.add(`${repo}/${tag}/${a.name}`); return false; }
       left -= DOWNLOAD_COST;
       let r;
       try { r = await copyAsset({ bucket, fetchFn, token, key: assetKey(repo, tag, asset.name), asset }); } catch (e) { r = { error: why(e) }; }
@@ -371,7 +371,7 @@ export async function runOnce({ config, bucket, fetchFn, now, token, tag: told, 
         }
         const start = unnamed.findIndex((t) => t > (plan.turns[turn].from ?? '')); const ring = start < 0 ? unnamed : [...unnamed.slice(start), ...unnamed.slice(0, start)]; // on from where the last turn stopped
         for (const [i, tag] of ring.entries()) {
-          if (i >= LOOKS || left < 1) { whole = false; out.deferred++; later.add(`${turn}@${tag}`); continue; }
+          if (i >= LOOKS || left < 1) { whole = false; later.add(`${turn}@${tag}`); continue; }
           plan.turns[turn].from = tag;
           let rel; try { rel = await byName(turn, tag); } catch (e) { say(`${turn}@${tag}`, why(e), { part: true }); whole = false; later.add(`${turn}@${tag}`); continue; }
           done.add(`${turn}@${tag}`); await look(turn, tag, rel, held.get(tag), rankIn(tag), Infinity); sound(tag);
@@ -405,6 +405,7 @@ export async function runOnce({ config, bucket, fetchFn, now, token, tag: told, 
     if (have !== null && !(n.file ? have?.has(n.file) : have?.size)) continue;
     out.withdrawn++; if (!(n.look && await deleted(n.repo, n.tag))) out.notes.push(n);
   }
+  out.deferred = later.size;
   const { said, notes: _, first, over, ...record } = out;
   await guard('the record', () => bucket.put(LAST_RUN, JSON.stringify({ ...record, ...(first.length ? { first } : {}) })));
   return out;
