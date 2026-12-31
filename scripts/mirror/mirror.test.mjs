@@ -502,6 +502,13 @@ test('(turn 2) while the record of what was told cannot be read a comparison is 
   bucket.fail = () => false; await step(1); await step(2); assert.equal(plan(bucket).turns.alpha.whole, dayOf(2)); assert.deepEqual(plan(bucket).later, {});
 });
 
+test('(turn 2b) a record whose text does not come is not read: no comparison is whole, and nothing is written over it; one that came and is no JSON is as none, and what the comparison finds is told', async () => {
+  const w = await held1(); await w.step(1); const { get } = w.bucket; w.bucket.set('.mirror/told.json', '{"q@v1":{"text":"kept","since":"2024-10-01","sent":true}}'); w.bucket.get = async (key) => { const o = await get(key); return key === '.mirror/told.json' ? { ...o, text: async () => { throw new Error('store error'); } } : o; };
+  w.files['a.zip'] = { body: 'X', bare: true }; await w.step(2); assert.equal(plan(w.bucket).turns.alpha.whole, dayOf(0)); assert.equal(plan(w.bucket).later.alpha, dayOf(2)); assert.equal(w.count(), 1); assert.match(w.bucket.text('.mirror/told.json'), /"q@v1"/);
+  const n = await held1(); n.bucket.set('.mirror/told.json', 'not json'); delete n.files['a.zip']; await n.step(1); await n.step(2); assert.equal(plan(n.bucket).turns.alpha.whole, dayOf(2)); assert.equal(since(n.last(), 'v1/a.zip'), dayOf(1));
+  const p = await older(); take(p.gh.state.alpha[2], ...ALL); await p.step(1); assert.match(p.last(), /own prune/); p.gh.state.alpha.shift(); p.bucket.set('.mirror/told.json', 'not json'); await p.step(2); assert.equal(plan(p.bucket).turns.alpha.whole, dayOf(2)); for (const f of ALL) assert.ok(since(p.last(), 'v1/' + f), 'one of the two newest now: with no record of the prune it is told as a withdrawal');
+});
+
 test('(turn 3) a release with its own standing note, and a held pre-release, do not keep a comparison from being whole', async () => {
   const { gh, bucket, step } = world({ alpha: [R('v3'), R('v2'), R('v1')] }); await step(0); await step(1); gh.state.alpha[1].pre = true; await step(1.5, { tag: 'v1', gone: true }); await step(2); assert.ok(stands(bucket, 'v1'), 'GitHub names it, and the note is too young to be lifted'); assert.equal(plan(bucket).turns.alpha.whole, dayOf(2));
 });

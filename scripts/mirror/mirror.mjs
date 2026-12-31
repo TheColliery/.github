@@ -445,7 +445,7 @@ export function buildMail({ org, at, first = [], withdrawn = [], news = [], more
 }
 
 // subject => { text, since, sent, look }. A file that cannot be parsed is as none
-const parseTold = async (file) => { try { const t = JSON.parse(await file.text()); return Object.fromEntries(Object.entries(t).filter(([, x]) => typeof x?.text === 'string')); } catch { return {}; } };
+const parseTold = async (file) => { const text = await file.text(); try { const t = JSON.parse(text); return Object.fromEntries(Object.entries(t).filter(([, x]) => typeof x?.text === 'string')); } catch { return {}; } };
 const readTold = async (bucket) => { const file = await bucket.get(TOLD); return file ? parseTold(file) : {}; };
 
 // Called after every run: what stands in .mirror/told.json unsent goes out in one mail
