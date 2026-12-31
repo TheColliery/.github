@@ -75,7 +75,7 @@ test('classify strips C0 and C1 control characters, not only line breaks', () =>
 test('runDigest ignores a stray key that has no record and does not delete it', async () => {
   const kv = fakeKv(); let mails = 0;
   await kv.put('ev:stray', '1');
-  const out = await runDigest({ kv, send: async () => { mails++; }, now: 1, to: 't', from: 'f', org: 'O' });
+  const out = await runDigest({ kv, send: async () => { mails++; }, now: 1, clock: () => 1, to: 't', from: 'f', org: 'O' });
   assert.equal(mails, 0); assert.equal(out.pending, 0);
   assert.ok(kv.store.has('ev:stray'));
 });
@@ -331,18 +331,18 @@ test('buildDigest carries one ignored-events line, names and counts only, and no
 test('runDigest sends a digest for ignored deliveries alone, counts them by name, deletes them with the batch, and keeps them when the email fails', async () => {
   const kv = fakeKv();
   for (const [i, event] of [[1, 'issues'], [2, 'bypass_request_secret_scanning'], [3, 'issues']]) kv.store.set('ig:' + ID(i), { value: '1', metadata: { event, at: '2026-12-21T00:00:00.000Z' } });
-  const fail = await runDigest({ kv, send: async () => { throw new Error('down'); }, now: 1, to: 't', from: 'f', org: 'O' });
+  const fail = await runDigest({ kv, send: async () => { throw new Error('down'); }, now: 1, clock: () => 1, to: 't', from: 'f', org: 'O' });
   assert.equal(fail.emailed, false); assert.equal(fail.ignored, 3);
   assert.equal([...kv.store.keys()].filter((k) => k.startsWith('ig:')).length, 3, 'a failed send deletes nothing');
   const mails = [];
-  const out = await runDigest({ kv, send: async (m) => { mails.push(m); }, now: 1, to: 't', from: 'f', org: 'O' });
+  const out = await runDigest({ kv, send: async (m) => { mails.push(m); }, now: 1, clock: () => 1, to: 't', from: 'f', org: 'O' });
   assert.equal(mails.length, 1); assert.equal(out.emailed, true); assert.equal(out.sent, 0); assert.equal(out.ignored, 3);
   assert.ok(mails[0].text.includes('ignored events: bypass_request_secret_scanning \u00d71, issues \u00d72'), mails[0].text);
   assert.deepEqual([...kv.store.keys()], ['digest:last']);
   await seed(kv, 2);
   kv.store.set('ig:' + ID(9), { value: '1', metadata: { event: 'push', at: '2026-12-21T00:00:00.000Z' } });
   const both = [];
-  await runDigest({ kv, send: async (m) => { both.push(m); }, now: 1, to: 't', from: 'f', org: 'O' });
+  await runDigest({ kv, send: async (m) => { both.push(m); }, now: 1, clock: () => 1, to: 't', from: 'f', org: 'O' });
   assert.ok(both[0].subject.includes('2 org events, 1 ignored') && both[0].text.includes('ignored events: push \u00d71'));
   assert.deepEqual([...kv.store.keys()], ['digest:last']);
 });
@@ -354,7 +354,7 @@ test('runDigest walks past an empty ignored-keys page that says the list goes on
   let first = true;
   kv.list = async (opts) => { if (opts.prefix === 'ig:' && first) { first = false; kv.lists++; return { keys: [], list_complete: false, cursor: '0' }; } return list(opts); };
   const mails = [];
-  const out = await runDigest({ kv, send: async (m) => { mails.push(m); }, now: 1, to: 't', from: 'f', org: 'O' });
+  const out = await runDigest({ kv, send: async (m) => { mails.push(m); }, now: 1, clock: () => 1, to: 't', from: 'f', org: 'O' });
   assert.equal(out.ignored, 1); assert.equal(mails.length, 1);
   assert.ok(mails[0].text.includes('ignored events: issues \u00d71'));
 });
@@ -364,7 +364,7 @@ test('runDigest reads at most BATCH ignored keys a tick and deletes only those; 
   const N = 1205;
   for (let i = 1; i <= N; i++) kv.store.set('ig:' + ID(i), { value: '1', metadata: { event: 'issues', at: '2026-12-21T00:00:00.000Z' } });
   const mails = [];
-  const out = await runDigest({ kv, send: async (m) => { mails.push(m); }, now: 1, to: 't', from: 'f', org: 'O' });
+  const out = await runDigest({ kv, send: async (m) => { mails.push(m); }, now: 1, clock: () => 1, to: 't', from: 'f', org: 'O' });
   assert.equal(out.ignored, BATCH);
   assert.ok(mails[0].text.includes(`ignored events: issues \u00d7${BATCH}`), mails[0].text);
   assert.equal([...kv.store.keys()].filter((k) => k.startsWith('ig:')).length, N - BATCH);
@@ -376,7 +376,7 @@ test('runDigest stops the ignored-keys walk at the page cap when every page is e
   let igCalls = 0;
   // bounded: with the cap gone the walk would never end, so the fake fails the test at 50 calls instead of hanging it
   kv.list = async (opts) => { if (opts.prefix === 'ig:') { if (++igCalls > 50) throw new Error('the ignored-keys walk did not stop at its page cap'); return { keys: [], list_complete: false, cursor: String(igCalls) }; } return list(opts); };
-  const out = await runDigest({ kv, send: async () => {}, now: 1, to: 't', from: 'f', org: 'O' });
+  const out = await runDigest({ kv, send: async () => {}, now: 1, clock: () => 1, to: 't', from: 'f', org: 'O' });
   assert.equal(igCalls, MAX_LIST_PAGES, 'stopped at the page cap: ' + igCalls + ' list calls');
   assert.equal(out.emailed, false);
 });
@@ -393,7 +393,7 @@ test('runDigest asks a page that follows a short one only for what is left of th
     if (first) { first = false; const page = await list({ ...opts, limit: 30 }); return { ...page, list_complete: false, cursor: page.cursor }; } // KV may return a short page
     return list(opts);
   };
-  const out = await runDigest({ kv, send: async () => {}, now: 1, to: 't', from: 'f', org: 'O' });
+  const out = await runDigest({ kv, send: async () => {}, now: 1, clock: () => 1, to: 't', from: 'f', org: 'O' });
   assert.deepStrictEqual(limits, [BATCH, BATCH - 30]);
   assert.equal(out.ignored, BATCH);
   assert.equal([...kv.store.keys()].filter((k) => k.startsWith('ig:')).length, 120 - BATCH);
@@ -405,7 +405,7 @@ test('a delivery with no event header is counted as (none), and a name stored by
   assert.equal(kv.store.get('ig:' + ID(1)).metadata.event, '(none)');
   kv.store.set('ig:' + ID(2), { value: '1', metadata: { event: 'push \u00d79, team', at: '2026-12-21T00:00:00.000Z' } });
   const mails = [];
-  await runDigest({ kv, send: async (m) => { mails.push(m); }, now: 1, to: 't', from: 'f', org: 'O' });
+  await runDigest({ kv, send: async (m) => { mails.push(m); }, now: 1, clock: () => 1, to: 't', from: 'f', org: 'O' });
   assert.ok(mails[0].text.includes('ignored events: (none) \u00d71, push??9??team \u00d71'), mails[0].text);
 });
 
@@ -415,21 +415,21 @@ test('runDigest still deletes a sent batch when the stored digest cannot be writ
   kv.store.set('ig:' + ID(9), { value: '1', metadata: { event: 'push', at: '2026-12-21T00:00:00.000Z' } });
   const put = kv.put.bind(kv);
   kv.put = async (k, v, o) => { if (k === 'digest:last') throw Object.assign(new Error('kv down'), { code: 'E_KV' }); return put(k, v, o); };
-  const out = await runDigest({ kv, send: async () => {}, now: 1, to: 't', from: 'f', org: 'O' });
+  const out = await runDigest({ kv, send: async () => {}, now: 1, clock: () => 1, to: 't', from: 'f', org: 'O' });
   assert.equal(out.emailed, true); assert.equal(out.recordError, 'E_KV');
   assert.deepEqual([...kv.store.keys()], [], 'the sent records and the counted names are gone, so the next tick does not email them again');
 });
 
 test('runDigest with nothing pending sends nothing', async () => {
   const kv = fakeKv(); let sent = 0;
-  const out = await runDigest({ kv, send: async () => { sent++; }, now: 1, to: 't', from: 'f', org: 'O' });
+  const out = await runDigest({ kv, send: async () => { sent++; }, now: 1, clock: () => 1, to: 't', from: 'f', org: 'O' });
   assert.equal(sent, 0); assert.equal(out.pending, 0); assert.equal(out.emailed, false);
 });
 
 test('runDigest sends ONE email for the whole batch, then deletes exactly those keys and keeps the digest readable', async () => {
   const kv = fakeKv(); const mails = [];
   await seed(kv, 3);
-  const out = await runDigest({ kv, send: async (m) => { mails.push(m); }, now: 1_700_000_100_000, to: 'dest', from: 'src', org: 'O' });
+  const out = await runDigest({ kv, send: async (m) => { mails.push(m); }, now: 1_700_000_100_000, clock: () => 1_700_000_100_000, to: 'dest', from: 'src', org: 'O' });
   assert.equal(mails.length, 1);
   assert.equal(mails[0].to, 'dest'); assert.equal(mails[0].from, 'src');
   assert.ok(mails[0].subject.includes('3 org events'));
@@ -444,7 +444,7 @@ test('runDigest keeps every record when the email fails, and says so in the stor
   const kv = fakeKv();
   await seed(kv, 2);
   const err = Object.assign(new Error('nope'), { code: 'E_SEND' });
-  const out = await runDigest({ kv, send: async () => { throw err; }, now: 1, to: 't', from: 'f', org: 'O' });
+  const out = await runDigest({ kv, send: async () => { throw err; }, now: 1, clock: () => 1, to: 't', from: 'f', org: 'O' });
   assert.equal(out.emailed, false); assert.equal(out.emailError, 'E_SEND');
   assert.equal([...kv.store.keys()].filter((k) => k.startsWith('ev:')).length, 2);
   assert.equal(JSON.parse(kv.store.get('digest:last').value).emailed, false);
@@ -453,7 +453,7 @@ test('runDigest keeps every record when the email fails, and says so in the stor
 test('runDigest caps a batch and leaves the rest for the next run', async () => {
   const kv = fakeKv(); const mails = [];
   await seed(kv, BATCH + 4);
-  const out = await runDigest({ kv, send: async (m) => { mails.push(m); }, now: 1, to: 't', from: 'f', org: 'O' });
+  const out = await runDigest({ kv, send: async (m) => { mails.push(m); }, now: 1, clock: () => 1, to: 't', from: 'f', org: 'O' });
   assert.equal(out.sent, BATCH); assert.equal(out.more, 4);
   assert.ok(mails[0].text.includes('4 more'));
   assert.equal([...kv.store.keys()].filter((k) => k.startsWith('ev:')).length, 4);
@@ -527,7 +527,7 @@ test('B-3: a backlog past one KV list page (1,000) is paged to its end, counted 
 test('B-3: paging stops at the cap, so a runaway backlog cannot spend the tick on list calls', async () => {
   const kv = fakeKv();
   for (let i = 1; i <= 5300; i++) kv.store.set('ev:' + ID(i), { value: '1', metadata: { event: 'team', action: 'created', scope: 'O', sender: 'u', detail: 'n', at: '2026-10-04T10:00:00.000Z' } });
-  const out = await runDigest({ kv, send: async () => {}, now: 1, to: 't', from: 'f', org: 'O' });
+  const out = await runDigest({ kv, send: async () => {}, now: 1, clock: () => 1, to: 't', from: 'f', org: 'O' });
   assert.equal(kv.lists, MAX_LIST_PAGES + 1, 'stopped at the cap, plus the one list call for the ignored names: ' + kv.lists + ' list calls');
   assert.equal(out.pending, MAX_LIST_PAGES * 1000);
   assert.equal(out.sent, BATCH);
@@ -558,14 +558,14 @@ test('one event whose text is refused holds nothing back: a notice in our own wo
   assert.ok(s.mails[0].text.includes(`Waiting: 119 events, the oldest since ${at(1)}: deploy_key \u00d759, member \u00d760.`), s.mails[0].text);
   assert.ok(s.mails[0].text.includes('oldest 50 events (E_DELIVERY_FAILED)') && s.mails[0].text.includes('ignored events: push \u00d71'), s.mails[0].text);
   const last = s.mails.at(-1); assert.equal(last.subject, '[O inbox] 1 event refused when sent alone');
-  assert.ok(last.text.includes(`${at(7)} member, delivery ${ID(7)}`) && last.text.includes('until 30 days after it arrived, under rf:'), last.text);
+  assert.ok(last.text.includes(`${at(7)} member, delivery ${ID(7)}`) && last.text.includes('should be in the store under rf:<delivery id>, until 30 days after it arrived.'), last.text);
   assert.ok(s.tried.length <= 2 + 12 + 1, `${s.tried.length} mails tried`);
   assert.deepEqual([out.emailed, out.noticed, out.sent, out.refused, out.more, out.emailError], [false, true, 49, 1, 69, 'E_DELIVERY_FAILED']);
   assert.ok(s.mails[0].text.includes('The oldest 50 follow in smaller mails.') && last.text.includes('The mail service refused each of these, sent alone:'), last.text);
   for (const m of [s.mails[0], last]) assert.ok(!/\btexts?\b/.test(m.subject + m.text), `no mail names a text as the reason: ${m.text}`);
   const text = s.mails.map((m) => m.text).join(''); for (let i = 1; i <= 50; i++) assert.equal(text.split(`(d${i})`).length - 1, i === 7 ? 0 : 1, `event ${i} told once`);
   assert.equal(keysOf(kv, 'ev:').length, 69); assert.deepEqual(keysOf(kv, 'ig:'), []);
-  const kept = kv.store.get('rf:' + ID(7)); assert.deepEqual([kept.metadata.detail, kept.opts.expirationTtl], ['BADTEXT', KEPT_TTL - 24 * 3600 + 7 * 60], 'what is left of its 30 days, never 30 new ones');
+  const kept = kv.store.get('rf:' + ID(7)); assert.deepEqual([kept.metadata.detail, kept.opts.expiration], ['BADTEXT', Date.parse(at(7)) / 1000 + KEPT_TTL], '30 days from its arrival, never 30 new ones');
   await tick(kv, s); await tick(kv, s); assert.deepEqual(keysOf(kv, 'ev:'), []);
 });
 
@@ -630,7 +630,7 @@ const DAY = 24 * 3600 * 1000, T0 = Date.UTC(2026, 11, 1);
 function timedKv() {
   const kv = fakeKv(), { put, get, list } = kv; kv.now = T0;
   const sweep = () => { for (const [k, v] of kv.store) if (v.end <= kv.now) kv.store.delete(k); };
-  kv.put = async (k, v, o = {}) => { if (o.expirationTtl !== undefined && !(o.expirationTtl >= 60)) throw new Error('KV PUT failed: 400 Invalid expiration_ttl'); await put.call(kv, k, v, o); kv.store.get(k).end = o.expirationTtl ? kv.now + o.expirationTtl * 1000 : Infinity; };
+  kv.put = async (k, v, o = {}) => { const end = o.expiration !== undefined ? o.expiration * 1000 : o.expirationTtl !== undefined ? kv.now + o.expirationTtl * 1000 : Infinity; if (!(end - kv.now >= 60000)) throw new Error('KV PUT failed: 400 Invalid expiration'); await put.call(kv, k, v, o); kv.store.get(k).end = end; };
   kv.get = async (k) => { sweep(); return get.call(kv, k); }; kv.list = async (o) => { sweep(); return list.call(kv, o); };
   return kv;
 }
@@ -645,15 +645,21 @@ test('no record outlives the 30th day after it arrived, whatever the mails do: t
   for (const day of [1, 11, 25, 29]) await run(kv, down, T0 + day * DAY);
   assert.equal(kv.store.get('digest:last').end, T0 + 30 * DAY, 'the last digest ends with its oldest record'); assert.equal(kv.store.get('ev:' + ID(1)).end, T0 + 30 * DAY);
   await run(kv, down, T0 + 31 * DAY); assert.deepEqual(keysOf(kv, 'ev:'), ['ev:' + ID(2)]); assert.ok(!kv.store.get('digest:last').value.includes('(d1)'));
-  // refused alone on day 25: five days are left; in its last half minute the store is asked for a minute, which it takes
-  for (const [when, end] of [[T0 + 25 * DAY, T0 + 30 * DAY], [T0 + 30 * DAY - 30000, T0 + 30 * DAY + 30000]]) {
+  // refused alone on day 25: five days are left. In its last half minute no copy is written, because the store takes no end so near, and the event leaves the queue all the same
+  for (const [when, end] of [[T0 + 25 * DAY, T0 + 30 * DAY], [T0 + 30 * DAY - 60000, T0 + 30 * DAY], [T0 + 30 * DAY - 30000, undefined]]) {
     const bad = timedKv(); await arrive(bad, 3, T0); const out = await run(bad, sender((m) => (m.text.includes('(d3)') ? 'E_X' : '')), when);
-    assert.equal(out.refused, 1); assert.deepEqual(keysOf(bad, 'ev:'), []); assert.equal(bad.store.get('rf:' + ID(3)).end, end); assert.equal(bad.store.get('digest:last').end, end);
+    assert.equal(out.refused, 1); assert.deepEqual(keysOf(bad, 'ev:'), []); assert.deepEqual([bad.store.get('rf:' + ID(3))?.end, bad.store.get('digest:last')?.end, out.recordError, out.storeFaults], [end, end, undefined, undefined]);
   }
-  // made in good time: 30 days from the oldest record; a digest of ignored names alone holds no record and stands for 30 days
+  // made in good time: 30 days from the oldest record; a digest that tells an ignored name ends with that name's 30 days, where the name is the oldest thing in it
   const good = timedKv(); await arrive(good, 4, T0); await run(good, sender(() => ''), T0 + 3600 * 1000); assert.equal(good.store.get('digest:last').end, T0 + 30 * DAY);
-  const names = timedKv(); names.store.set('ig:' + ID(9), { value: '1', metadata: { event: 'push', at: at(1) } }); await run(names, sender(() => ''), T0 + 5 * DAY); assert.equal(names.store.get('digest:last').end, T0 + 35 * DAY);
-  // the mails take two minutes: the end is counted from the write and not from the start of the run
+  const names = timedKv(); names.store.set('ig:' + ID(9), { value: '1', metadata: { event: 'push', at: at(1) } }); await run(names, sender(() => ''), T0 + 6 * DAY); assert.equal(names.store.get('digest:last').end, Date.parse(at(1)) + 30 * DAY);
+  const both = timedKv(); both.store.set('ig:' + ID(9), { value: '1', metadata: { event: 'push', at: at(1) } }); await arrive(both, 7, T0 + 6 * DAY); await run(both, sender(() => ''), T0 + 6 * DAY); assert.equal(both.store.get('digest:last').end, Date.parse(at(1)) + 30 * DAY);
+  // the store takes five seconds to answer the look before the write: the end is counted from the arrival
+  const late = timedKv(), look = late.get; late.get = async (k) => { late.now += 5000; return look(k); }; await arrive(late, 8, T0); assert.equal(late.store.get('ev:' + ID(8)).end, T0 + 30 * DAY);
+  // a record that an earlier version kept has no end: refused alone after its 30 days it is told once and is gone
+  const old = timedKv(); old.store.set('ev:' + ID(10), { value: '1', end: Infinity, metadata: { event: 'member', action: 'added', scope: 'O/r', sender: 'u', detail: 'd10', at: at(1) } }); const o = sender((m) => (m.text.includes('(d10)') ? 'E_X' : ''));
+  for (const day of [40, 41, 42]) await run(old, o, T0 + day * DAY); assert.deepEqual([o.mails.filter((m) => m.text.includes(ID(10))).length, keysOf(old, 'ev:'), keysOf(old, 'rf:')], [1, [], []]);
+  // the mails take two minutes: no end moves by it
   const slow = timedKv(); await arrive(slow, 6, T0); slow.now = T0 + 25 * DAY; const s = sender((m) => { slow.now += 60000; return m.text.includes('(d6)') ? 'E_X' : ''; }); await tick(slow, s, T0 + 25 * DAY); assert.deepEqual([slow.store.get('digest:last').end, slow.store.get('rf:' + ID(6)).end], [T0 + 30 * DAY, T0 + 30 * DAY]);
   const ahead = timedKv(); await arrive(ahead, 5, T0 + DAY); await run(ahead, sender(() => ''), T0); assert.equal(ahead.store.get('digest:last').end, T0 + 30 * DAY, 'a record from a clock ahead of ours wins no longer end');
 });
@@ -689,12 +695,46 @@ test('the first mail that goes again says that older events may have ended unrea
   assert.equal((await run(deaf, down, T0 + 29.5 * DAY)).sinceError, 'failed'); assert.equal((await run(deaf, sender(() => ''), T0 + 29.6 * DAY)).emailed, true);
 });
 
+const ADDRESS = 'someone@example.com';
+test('of the mail service\'s fault only a code is kept, known by its shape: no address in the log line, the last digest or a mail -- RED before', async () => {
+  for (const [e, kept] of [[new Error('550 no such user ' + ADDRESS), 'refused without a code'], [Object.assign(new Error('x'), { code: 'E_TO ' + ADDRESS }), 'refused without a code'], [Object.assign(new Error('x'), { code: 550 }), 'refused without a code'],
+    [Object.assign(new Error('to ' + ADDRESS), { code: 'E_DELIVERY_FAILED' }), 'E_DELIVERY_FAILED'], [undefined, 'refused without a code']]) {
+    const kv = queueOf(2), mails = []; let n = 0; const out = await runDigest({ kv, send: async (m) => { if (n++ === 0) throw e; mails.push(m); }, now: T0 + DAY, to: 't', from: 'f', org: 'O', clock: () => T0 + DAY });
+    assert.equal(out.emailError, kept); assert.equal(JSON.parse(kv.store.get('digest:last').value).emailError, kept); assert.equal(mails.length, 3);
+    assert.ok(!JSON.stringify([out, mails, [...kv.store]]).includes(ADDRESS));
+  }
+});
+
+test('a delete that fails ends no run: the log line says that the mail went and that the delete failed, and the event is told again -- RED before', async () => {
+  const stuck = (kv, bad) => { const del = kv.delete; kv.delete = async (k) => { if (bad(k)) throw new Error('KV delete failed'); return del.call(kv, k); }; return kv; };
+  const kv = stuck(queueOf(3), (k) => k === 'ev:' + ID(2)); const out = await tick(kv, sender(() => ''));
+  assert.deepEqual([out.emailed, out.sent, out.deleteError, out.storeFaults, keysOf(kv, 'ev:'), kv.store.get(SINCE).value], [true, 3, 'KV delete failed', 1, ['ev:' + ID(2)], at(2)]);
+  const again = sender(() => ''); await tick(kv, again); assert.ok(again.mails[0].text.includes('(d2)'), 'a later run tells it again');
+  // an ignored name that cannot be deleted, beside a refused digest: the good events are told in that run
+  const names = queueOf(5, [3]); names.store.set('ig:' + ID(900), { value: '1', metadata: { event: 'push', at: at(1) } }); const s = sender(onBadText);
+  const o = await tick(stuck(names, (k) => k.startsWith('ig:')), s); assert.deepEqual([o.sent, o.refused, o.deleteError, keysOf(names, 'ev:'), keysOf(names, 'ig:').length], [4, 1, 'KV delete failed', [], 1]);
+  // a record that cannot be written under rf: keeps its event in the queue
+  const full = queueOf(2, [1]), put = full.put; full.put = async (k, v, x) => { if (k.startsWith('rf:')) throw new Error('KV put failed'); return put.call(full, k, v, x); };
+  const r = await tick(full, sender(onBadText)); assert.deepEqual([r.sent, r.refused, r.refusedError, r.storeFaults, keysOf(full, 'ev:'), full.store.get(SINCE).value], [1, 1, 'KV put failed', 1, ['ev:' + ID(1)], at(1)]);
+});
+
+test('each store call of a run fails in turn: only the reading of the waiting events ends the run -- RED before', async () => {
+  const world = () => { const kv = queueOf(3, [2]); kv.store.set('ig:' + ID(900), { value: '1', metadata: { event: 'push', at: at(1) } }); return kv; };
+  for (const refuse of [() => '', onBadText]) {
+    const failing = async (nth) => { const kv = world(); let n = 0, hit; for (const name of ['get', 'put', 'delete', 'list']) { const real = kv[name]; kv[name] = async function (...a) { if (++n === nth) { hit = name + ' ' + (a[0]?.prefix ?? a[0]); throw new Error('KV down'); } return real.apply(kv, a); }; }
+      let out; try { out = await tick(kv, sender(refuse)); } catch { out = null; } return { calls: n, hit, out }; };
+    const { calls } = await failing(0); assert.ok(calls >= 8, String(calls)); const ended = [];
+    for (let nth = 1; nth <= calls; nth++) { const { hit, out } = await failing(nth); assert.ok(hit); if (!out) ended.push(hit); else assert.ok(JSON.stringify(out).includes('KV down'), hit + ' is in no log line'); }
+    assert.deepEqual(ended, ['list ev:']);
+  }
+});
+
 test('a fault that carries no word is never silent: the ignored names, the last digest and the mail -- RED before', async () => {
   for (const e of [new Error(''), Object.assign(new Error('x'), { code: '' }), '']) {
     const kv = queueOf(1), { list, put } = kv; kv.list = async function (o) { if (o.prefix === 'ig:') throw e; return list.call(this, o); }; kv.put = async (k, v, o) => { if (k === 'digest:last') throw e; return put.call(kv, k, v, o); };
     const s = sender(() => ''); const out = await tick(kv, s); assert.deepEqual([out.ignoredError, out.recordError, out.emailed], ['failed', 'failed', true]); assert.ok(s.mails[0].text.includes('The names of ignored events could not be read in this run.'));
     assert.equal((await tick(kv, sender(() => ''))).ignoredError, 'failed', 'with no event the log line says it');
-    assert.equal((await runDigest({ kv: queueOf(1), send: async () => { throw e; }, now: T0, to: 't', from: 'f', org: 'O' })).emailError, 'failed');
+    assert.equal((await runDigest({ kv: queueOf(1), send: async () => { throw e; }, now: T0, to: 't', from: 'f', org: 'O' })).emailError, 'refused without a code');
   }
 });
 
@@ -714,9 +754,9 @@ test('ignored names that cannot be read stop no event: the digest goes and says 
 
 test('the README says what a refused digest does, with the numbers the code holds', () => {
   const readme = fs.readFileSync(new URL('./README.md', import.meta.url), 'utf8').replace(/\s+/g, ' ');
-  assert.ok(readme.includes(`A tick sends at most ${MAX_PARTS} such mails`)); assert.ok(readme.includes(`its record stays readable under \`rf:<delivery id>\` until ${KEPT_TTL / 86400} days after the event arrived`));
-  assert.ok(readme.includes(`no record outlives the ${KEPT_TTL / 86400}th day after its event arrived`) && readme.includes(`(\`rf:\`) stays for what is left of its ${KEPT_TTL / 86400} days`));
-  assert.ok(readme.includes(`It ends ${KEPT_TTL / 86400} days after it was made or ${KEPT_TTL / 86400} days after its oldest record arrived, whichever comes first`) && readme.includes(`(\`${SINCE}\`)`) && readme.includes('look at the store once'));
+  assert.ok(readme.includes(`A tick sends at most ${MAX_PARTS} such mails`)); assert.ok(readme.includes(`its record should be readable under \`rf:<delivery id>\` until ${KEPT_TTL / 86400} days after the event arrived`));
+  assert.ok(readme.includes(`no record is kept longer than ${KEPT_TTL / 86400} days after it arrived`) && readme.includes(`(\`rf:\`) stays for what is left of its ${KEPT_TTL / 86400} days`));
+  assert.ok(readme.includes(`It ends ${KEPT_TTL / 86400} days after the oldest thing it tells arrived`) && readme.includes(`(\`${SINCE}\`)`) && readme.includes('look at the store once'));
   const long = classify('repository_ruleset', { action: 'created', repository_ruleset: { name: 'a\t \n b' + 'c'.repeat(200) } }).detail; assert.ok(long.startsWith('a bc') && long.length === 100 && readme.includes('become one blank, and it is cut at 100 characters'), long);
   assert.ok(readme.includes('No address field of a payload is read') && readme.includes('the content type `application/json`') && readme.includes('a digest with events is refused'));
 });
