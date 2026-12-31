@@ -718,7 +718,7 @@ export function validateConfig(config) {
       if (!(s.everyHours >= 24)) return `${s.id}: a robots row is asked at most once a day, so everyHours must be 24 or more`;
     }
     if (s.kind === 'github' && !GITHUB_URL.test(s.url)) return `${s.id}: a github row is a releases, tags, commits or issues list of api.github.com`;
-    if (s.stable !== undefined && (s.stable !== true || s.kind !== 'github' || !/\/releases(?:[?/]|$)/.test(s.url))) return `${s.id}: stable is true, on a github row of releases alone`;
+    if (s.stable !== undefined && (s.stable !== true || s.kind !== 'github' || GITHUB_URL.exec(s.url)?.[2] !== 'releases')) return `${s.id}: stable is true, on a github row of releases alone`;
     if (s.cleared !== undefined && ((s.card === undefined && s.robots === undefined) || !isCalendarDate(s.cleared))) return `${s.id}: cleared belongs to a card row or a robots row and is the day it was held, YYYY-MM-DD`;
     if (s.tier !== undefined && !TIERS.includes(s.tier)) return `${s.id}: tier must be one of ${TIERS.join(', ')}`;
     if (s.until !== undefined && !isCalendarDate(s.until)) return `${s.id}: until must be a calendar date, YYYY-MM-DD`;

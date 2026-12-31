@@ -565,9 +565,35 @@ test('worker.mjs: the scheduled handler runs the watcher with the env bindings, 
     const out = JSON.parse(r.stdout.trim().split('\n').pop());
     assert.deepStrictEqual(out.puts, ['digest:last', 'state']);
     assert.deepStrictEqual(out.sent, ['from,subject,text,to']);
-    assert.strictEqual(out.waited, 1);
+    assert.strictEqual(out.waited, 0, 'the run is handed to nobody');
     assert.ok(out.keyed.length > 0 && out.keyed.every(([host, sentAs]) => host === 'api.github.com' && sentAs === 'Bearer ' + key), JSON.stringify(out.keyed));
     assert.ok(!r.stdout.replace(out.keyed.map((k) => JSON.stringify(k)).join(), '').includes(key), 'the run line does not hold the key');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('worker.mjs: the scheduled handler returns its run: its promise is open from the write of the state to the last write after the mail; a run that throws is its rejection, a refused mail is none', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'watcher-awaits-'));
+  try {
+    for (const f of ['worker.mjs', 'watcher.mjs']) fs.copyFileSync(path.join(HERE, f), path.join(dir, f));
+    fs.copyFileSync(path.join(HERE, 'sources', 'thecolliery.mjs'), path.join(dir, 'sources.mjs'));
+    fs.writeFileSync(path.join(dir, 'probe.mjs'), `
+      import w from './worker.mjs';
+      const lines = []; console.log = console.error = (l) => lines.push(String(l));
+      globalThis.fetch = async () => new Response('<feed><entry><id>1</id><title>v1</title></entry></feed>', { status: 200 });
+      const at = { scheduledTime: Date.UTC(2026, 9, 4, 12) }; const ctx = { waitUntil() {} }; const out = {};
+      const until = async (there) => { while (!there()) await new Promise((yes) => setImmediate(yes)); for (let i = 0; i < 20; i++) await new Promise((yes) => setImmediate(yes)); };
+      const puts = []; let taken; let kept; const env = { DIGEST_TO: 't', DIGEST_FROM: 'f',
+        STATE: { get: async () => null, put: async (k) => { if (k === 'digest:last') await new Promise((yes) => { kept = yes; }); puts.push(k); } }, EMAIL: { send: () => new Promise((yes) => { taken = yes; }) } };
+      let settled = false; const run = w.scheduled(at, env, ctx).then(() => { settled = true; });
+      await until(() => taken); out.mailing = [Boolean(taken), puts.includes('state'), settled]; taken(); await until(() => kept); out.keeping = [Boolean(kept), settled]; kept(); await run; out.end = puts.at(-1);
+      const fail = await w.scheduled(at, { ...env, STATE: { get: async () => { throw new Error('the store is away ' + 'x'.repeat(400)); } } }, ctx).then(() => null, (e) => e);
+      out.fail = [fail instanceof Error, fail?.message.length, JSON.parse(lines.at(-1)).error === fail?.message];
+      const puts2 = []; out.refused = await w.scheduled(at, { ...env, STATE: { get: async () => null, put: async (k) => { puts2.push(k); } }, EMAIL: { send: async () => { throw new Error('no'); } } }, ctx).then(() => puts2.at(-1), () => 'rejected'); out.lines = lines.length;
+      console.info(JSON.stringify(out));
+    `);
+    const r = spawnSync(process.execPath, ['--max-old-space-size=256', path.join(dir, 'probe.mjs')], { cwd: dir, encoding: 'utf8', timeout: 60000, env: sandboxEnv(dir, {}, { PATH: process.env.PATH || '', SystemRoot: process.env.SystemRoot || '' }) });
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.deepStrictEqual(JSON.parse(r.stdout.trim().split('\n').pop()), { mailing: [true, true, false], keeping: [true, false], end: 'digest:last', fail: [true, 200, true], refused: 'digest:last', lines: 3 });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -1308,7 +1334,9 @@ test('a release that loses its pre-release mark after a smaller one came out is 
 test('validateConfig: stable is true, on a github row of releases alone', () => {
   const bad = (o) => validateConfig({ instance: 'x', maxPerRun: 5, sources: [ghRow(o)] });
   assert.strictEqual(bad({ stable: true }), null); assert.strictEqual(bad({ stable: true, url: GH.split('?')[0] + '/latest' }), null);
-  for (const o of [{ stable: false }, { stable: 'yes' }, { stable: true, url: GH.replace('releases', 'tags') }, { stable: true, kind: 'raw' }]) assert.match(bad(o), /stable/, JSON.stringify(o));
+  for (const o of [{ stable: false }, { stable: 'yes' }, { stable: true, url: GH.replace('releases', 'tags') }, { stable: true, kind: 'raw' },
+    { stable: true, url: 'https://api.github.com/repos/o/releases/tags' }, { stable: true, url: 'https://api.github.com/repos/o/r/commits?path=/releases/' }]) assert.match(bad(o) ?? 'taken', /stable/, JSON.stringify(o));
+  assert.strictEqual(bad({ stable: true, url: 'https://api.github.com/repos/o/tags/releases/latest' }), null, 'the list is read, not a name that looks like one');
 });
 
 test('a github row reads an entry whose end the cap cut away, and never says quiet of entries it did not reach', async () => {
