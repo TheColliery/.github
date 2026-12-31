@@ -1,6 +1,6 @@
 // The Release mirror (UMB-445): copies the org repositories' Releases from GitHub into an R2 bucket served on a forge hostname, under <repo>/<tag>/<file>.
-// IT ONLY ADDS (main's ruling of 2026-12-30): it deletes no file and writes over none, and what would need either goes to a person by name. The rule and its reasons: README.md.
-// Zero dependency beyond the Workers runtime and the R2 binding. GitHub is read with one read key, a Worker secret (card BB-952): without one GitHub refuses a Worker's address (measured 2026-10-04).
+// IT ONLY ADDS: it deletes no file and writes over none, and what would need either goes to a person by name. The rule and its reasons: README.md.
+// Zero dependency beyond the Workers runtime and the R2 binding. GitHub is read with one read key, a Worker secret: without one GitHub refuses a Worker's address (measured 2026-10-04).
 // Free plan (Cloudflare docs read 2026-10-05): 50 external subrequests per invocation, so BUDGET stops a run early and the rest is remembered by name; R2 calls are none.
 
 export const USER_AGENT = 'TheColliery-release-mirror/1 (+https://thecolliery.org)';

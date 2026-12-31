@@ -1,6 +1,6 @@
 # Release mirror
 
-A Cloudflare Worker that copies the org repositories' stable Releases from GitHub into an R2 bucket served on a forge hostname (owner ruling BB-30, "one link"; UMB-445). The bucket is the second host behind the stable download link; the switch between hosts stays with `scripts/domain-failover.mjs`.
+A Cloudflare Worker that copies the org repositories' stable Releases from GitHub into an R2 bucket served on a forge hostname. The bucket is the second host behind the stable download link; the switch between hosts stays with `scripts/domain-failover.mjs`.
 
 **The mirror only adds.** It deletes no file and writes over none. What would need either is told to a person by mail, by its name, and the person decides.
 
@@ -34,6 +34,7 @@ Each withdrawn release has a note, and so has each withdrawn file of a release t
 
 - **It is written** by the event, before GitHub gets its answer and before anything else is asked, also when the bucket holds nothing of the release yet; or by a run to which GitHub answers 404 for a release by its name. An event of a repository off the list counts while the bucket holds files of that release.
 - **It is lifted** by a daily run, never before it is 24 hours old: when GitHub names the release again, or when the folder is empty. Before a release's note is lifted, each file in the folder that GitHub does not name with our checksum gets a note of its own; if one cannot be written, the release's note stands. A file's note is lifted when GitHub names that file with our checksum, or when the folder no longer holds it.
+- **A note over an empty folder** holds back a release that is published after it, by a day or two, and no mail says so. That happens when a tag is used a second time before the mirror held anything of the first.
 - **Nothing else changes it.** No answer, an error, a refused key or an answer about another release is no word. A note is written only over the version that the run read, so an event in the same minute wins. No note is deleted.
 - **While it stands** nothing is added to that release, and each daily run mails it as long as the folder holds the file.
 - Notes that cannot be listed or read are the first line of the mail, each day. A note that cannot be read stands.
@@ -94,6 +95,8 @@ node scripts/mirror/deploy-payload.mjs --bucket <name> --domain <host> --zone <z
 ```
 
 The output is the body of a Cloudflare MCP `execute` call: modules embedded behind a git blob guard, the R2 bucket found or created, the Worker uploaded with the `BUCKET` binding (the binding is the grant: no R2 token exists) and the mail bindings `EMAIL` (restricted to the verified destination address, chosen as the next paragraph says), `DIGEST_TO` (secret) and `DIGEST_FROM` (the `--from` sender, plain text), the schedule set (default once a day, `23 3 * * *`), workers.dev switched on, the bucket's custom domain attached on the zone, and everything read back. The answer gives the address for the webhook (`url`) and the names of the secrets that are not set (`secretsNotSet`). Attaching the domain creates that hostname's own DNS record and nothing else. R2 must be enabled on the account first, which is the account owner's step.
+
+**After the deploy, read the CPU time of the first two daily runs** in the Worker's metrics. If they come near the platform's limit for the account's plan, stop there: a run that the platform cuts sends no mail, so a withdrawal that stands is told to nobody that day.
 
 **One call holds at most 60,000 characters.** The tool counts what it would print, and prints nothing over that: the seat that sends the call types all of it. Where the number comes from stands in [the watcher's README](../watcher/README.md#deploy-an-instance).
 

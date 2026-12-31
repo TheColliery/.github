@@ -134,7 +134,7 @@ test('a file that is not uploaded yet, has no checksum or no plain name is not c
   assert.deepEqual([said(await run(bucket, gh)), bucket.files()], [{ 'alpha@v1': 'GitHub names no checksum for b.zip: not copied and not compared; a.zip: not uploaded yet, or no address of its own; unsafe asset name: not copied' }, ['alpha/v1/d.zip']]);
 });
 
-// ---- the mirror only adds (main's ruling of 2026-12-30) ----
+// ---- the mirror only adds ----
 test('no release goes because a newer one came: every release that was copied stays, and so does what an older version left in the bucket', async () => {
   const gh = fakeGitHub({ alpha: [R('v1')] }); const bucket = fakeBucket({ '.mirror/alpha/v1.json': '{}', '.mirror/streak.json': '{}' });
   for (const tag of ['v2', 'v3', 'v4']) { await run(bucket, gh); gh.state.alpha.unshift(R(tag)); }
@@ -225,7 +225,7 @@ test('(7) with no key, and with a refused one, every standing withdrawal whose f
 });
 
 test('(8) notes that cannot be listed are the first line of every day\'s mail and nothing is added; one that cannot be read is named there, stands, and is not written over', async () => {
-  const { bucket, mail, step, gh, last } = world({ alpha: [R('v3')] }); bucket.fail = (op, key) => op === 'list' && key.startsWith('.mirror/gone/');
+  const { bucket, mail, step, last } = world({ alpha: [R('v3')] }); bucket.fail = (op, key) => op === 'list' && key.startsWith('.mirror/gone/');
   for (const d of [0, 1]) { await step(d); assert.equal(mail.sent.length, d + 1); assert.match(last().split('\n')[2], /^ {2}the notes of what was withdrawn could not be read/); assert.deepEqual(bucket.files(), []); }
   bucket.fail = () => false; bucket.set(NOTE('v3'), 'not json'); bucket.set(NOTE('v2'), '{"since":"no day"}'); bucket.set('alpha/v2/a.zip', 'A'); for (const d of [2, 3]) { await step(d); assert.equal(mail.sent.length, d + 1); assert.ok(last().split('\n')[2].startsWith(`  the note ${NOTE('v2')} cannot be read`) && last().includes(NOTE('v3'))); }
   assert.deepEqual([bucket.text(NOTE('v3')), bucket.text(NOTE('v2')), bucket.files()], ['not json', '{"since":"no day"}', ['alpha/v2/a.zip']]);
