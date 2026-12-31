@@ -473,6 +473,17 @@ test('B-4: a newline inside a link href never becomes a line break in the mail; 
   assert.ok(!/[\r\n]/.test(r.error));
 });
 
+test('no cut of a shown title halves a sign: a face where the title is cut leaves the mail whole, and what the state compares does not move -- RED before 2026-12-31', async () => {
+  const face = String.fromCodePoint(0x1f600), head = 'T'.repeat(199); const kv = fakeKv(); const sent = []; const send = async (m) => { sent.push(m); };
+  const world = (id, title) => ({ [U0]: { body: entryFeed(id, title, 'x') }, [U1]: { body: atom('b1') } });
+  await runAt(kv, world('i1', head + face), send, 0); await runAt(kv, world('i2', 'S' + head.slice(1) + face), send, 1); await runAt(kv, world('i3', 'plain'), send, 2);
+  assert.strictEqual(sent.length, 3); for (const m of sent) assert.ok(m.text.isWellFormed() && m.subject.isWellFormed(), JSON.stringify(m.text.slice(0, 700)));
+  assert.ok(sent[1].text.includes(`${head} -> S${head.slice(1)}`), sent[1].text.slice(0, 700));
+  // what is compared did not move: the same title under another id is quiet, and one that differs in the cut sign alone is told
+  const src = { id: 'a', url: U0, kind: 'atom' }; const read = (prev, title) => fetchSource(src, prev, fakeFetch({ [U0]: { body: entryFeed('i2', title, 'x') } })); const link = (await read(undefined, 'a')).link; const held = { key: 'other', title: (head + face).slice(0, 200), link };
+  assert.strictEqual((await read(held, head + face)).status, 'same'); assert.strictEqual((await read(held, head)).status, 'changed');
+});
+
 test('B-5: a validator the server rotates while the newest entry stays is persisted, so the next run asks with the new one', async () => {
   const kv = fakeKv(); const seen = [];
   const send = async () => {};
