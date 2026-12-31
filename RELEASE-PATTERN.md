@@ -96,7 +96,7 @@ Five parts, in this order. **1-2 are REQUIRED; 3-5 are conditional—except 3 is
 A fix developed in an advisory's temporary private fork reaches the default branch by the advisory page's own merge. That fork runs no CI (GitHub's page: "integrations, including CI, cannot access temporary private forks", read 2026-12-01), so the merge is the one commit on the default branch that no required check has seen.
 
 - **The fork's branch carries the fix and its tests, and no version bump.** A bump on the default branch is the publish event, and nothing has gated this commit yet.
-- **After the merge, read the first CI run at the merge commit.** A red is fixed before anything else.
+- **After the merge, read the first CI run at the merge commit.** A red is fixed before anything else. (A merge that a workflow's own token makes starts no run there: [SKILL-REPO-PATTERN.md](SKILL-REPO-PATTERN.md), "A merge armed on the workflow's own token".)
 - **Then the bump goes through the ordinary release chain** (the CHANGELOG entry, the version, the checks, the tag, the Release), and the advisory is published once the Release exists, naming the patched version.
 - **No ruleset keeps a standing bypass for this.** GitHub's page says the branch's protection rules are not enforced on this merge; a ruleset's required checks were (measured 2026-12-01: the advisory page's button read "may only be merged by someone that can bypass branch protections"). So the default branch's protection is opened by a maintainer for the one merge and closed straight after it.
 
