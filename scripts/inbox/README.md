@@ -7,9 +7,19 @@ A Cloudflare Worker that receives the TheColliery org's webhook deliveries and k
 - `fetch` is the webhook's payload URL. It takes POST only, reads at most 1 MiB, checks the `X-Hub-Signature-256` MAC with the webhook secret in constant time before parsing anything, and refuses a bad MAC with 401. A `ping` is answered 200.
 - A kept event becomes one KV key, `ev:<delivery id>`, whose metadata is the whole compact record (event, action, repository or org, sender login, one detail, time). A redelivery is the same key.
 - A delivery whose `X-GitHub-Event` name is not one of the events below is answered 202 and counted, not kept: one KV key, `ig:<delivery id>`, holding the event name (GitHub's names are letters, digits and `_`; any other character is written `?`) and the time only, and expiring on its own after seven days. A known event's own filter (a repository edit) is not counted.
-- `scheduled` (hourly, minute 41) reads the keys in two passes, `ev:` for the kept records and `ig:` for the ignored names, each of at most five list pages; it sends ONE digest email for the batch (at most 50 records; the rest wait for the next tick), then deletes those keys. A failed send deletes nothing, so the next tick retries. The last digest stays readable in KV (`digest:last`). The digest ends with one line, `ignored events: <name> ×<n>, ...`, whenever the tick read any `ig:` key (at most 50 a tick), so a name GitHub renamed or one this Worker spells wrong shows in the next digest; a tick with only ignored deliveries still sends one.
+- `scheduled` (hourly, minute 41) reads the keys in two passes, `ev:` for the kept records and `ig:` for the ignored names, each of at most five list pages; it sends ONE digest email for the batch (at most 50 records; the rest wait for the next tick), then deletes those keys. When the digest is refused, the tick goes on as "A refused digest" below says. The last digest stays readable in KV (`digest:last`). The digest ends with one line, `ignored events: <name> ×<n>, ...`, whenever the tick read any `ig:` key (at most 50 a tick), so a name GitHub renamed or one this Worker spells wrong shows in the next digest; a tick with only ignored deliveries still sends one.
 
 No address of anyone is read from a payload, and the digest holds GitHub logins only. The Worker writes its own short log lines; the platform's record of each request is switched off by the deploy.
+
+### A refused digest
+
+One text that the mail service refuses must not hold back every event behind it. So in the tick in which a digest is refused:
+
+1. **One mail in the Worker's own words** says that a digest was refused, how many events wait, since when, and of which kinds. If this mail is refused too, the sender takes nothing: every key stays, and the next tick tries again.
+2. **The batch is sent in halves,** down to single events. Both halves are tried before a refused one is halved again. A part that goes is deleted at once. A tick sends at most 30 such mails; what is left waits for the next tick. A refusal by a rate limit or a day's limit says nothing of a text, so the parts end there.
+3. **An event that is refused alone** is told in one more mail by its kind, its time and its delivery id. Only when that mail went does the event leave the queue; its record stays readable for 30 days under `rf:<delivery id>`.
+
+The `ignored events` line goes with the first of these mails. A sender that refuses at random can have an event told this way whose text was good; its record is there to read.
 
 ## Events
 

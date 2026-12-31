@@ -26,6 +26,8 @@ const UNSAFE = new RegExp('[\\x00-\\x20\\x7f-\\x9f' + String.fromCharCode(0x2028
 // asked first, because most lines of a page hold none of it and a replace over a whole page costs most of a cron run's 10 ms
 const UNTIDY = new RegExp('[\\x00-\\x1f\\x7f-\\x9f' + String.fromCharCode(0x2028, 0x2029) + ']|  ');
 const oneLine = (s) => { const t = String(s); return (UNTIDY.test(t) ? t.replace(UNSAFE, ' ').replace(/ +/g, ' ') : t).trim(); };
+// a text for the mail, cut at n UTF-16 units; where the cut leaves the first half of a sign that takes two (a face), that half goes too. What the state holds and compares is cut as it always was
+const whole = (s, n) => { const end = Math.min(n, s.length), c = s.charCodeAt(end - 1); return s.slice(0, c >= 0xd800 && c <= 0xdbff ? end - 1 : end); };
 const KINDS = ['atom', 'rss', 'headings', 'raw', 'incidents', 'github'];
 const SOURCE_FIELDS = ['id', 'name', 'url', 'kind', 'everyHours', 'ignoreTitle', 'tier', 'keyPattern', 'until', 'bodyCap', 'card', 'cleared', 'keep', 'robots'];
 // A CARD ROW (`card: 'BB-<n>'`) is a page read under the owner's named exception, never a passed check, and the exception's bounds are held here, for such a row alone:
@@ -388,7 +390,7 @@ async function readCard(source, prev, body, found, cut, cap) {
   const line = source.keyPattern ? (source.keep === 'headings' ? '# ' : '') + oneLine(found.key) : '';
   const { all, shown } = cardParts(source, body, line);
   const paras = all.map(paraHash);
-  const isList = LIST_KINDS.has(source.kind); const say = (p) => (isList ? '# ' + (p.slice(p.indexOf('\n') + 1).slice(0, TITLE_CAP) || '(an entry without a title)') : p); // the whole title decides, its first letters are shown
+  const isList = LIST_KINDS.has(source.kind); const say = (p) => (isList ? '# ' + (whole(p.slice(p.indexOf('\n') + 1), TITLE_CAP) || '(an entry without a title)') : whole(p, p.length)); // the whole title decides, its first letters are shown
   const title = source.keep === 'headings' && !line ? say(shown[0] ?? '').slice(2) : found?.title ?? ''; // the raw reader can name a page by a line that is no heading
   const row = { source, ...(cut ? { readTo: cap } : {}), ...(cut && isList ? { part: true } : {}), key: (await rawKey(paras.join(' '))).key, paras, to: title.slice(0, TITLE_CAP), link: '' };
   if (source.keep === 'hash') {
@@ -417,7 +419,7 @@ async function readCard(source, prev, body, found, cut, cap) {
   }
   if (cut && source.keep !== 'headings' && fresh.length > 1 && fresh.at(-1) === all.at(-1)) fresh = fresh.slice(0, -1); // the last paragraph of a cut page ends where the reading did, so it moves when anything above it does
   const told = [...new Set(fresh)]; const text = told.map(say).join('\n').split(CHANGE_LIST_MARK).join('(mark)');
-  return { ...row, to: line && fresh.includes(line) ? row.to : '', status: 'changed', from: '', page: { fresh: source.keep === 'headings' ? told.length : fresh.length, gone, text: text.slice(0, PAGE_TEXT_CAP), cut: text.length > PAGE_TEXT_CAP } };
+  return { ...row, to: line && fresh.includes(line) ? row.to : '', status: 'changed', from: '', page: { fresh: source.keep === 'headings' ? told.length : fresh.length, gone, text: whole(text, PAGE_TEXT_CAP), cut: text.length > PAGE_TEXT_CAP } };
 }
 
 // one source, one conditional GET (a card row: one plain GET). Never throws: a failure is a result. `github` is the name and the value of the key a github row is asked with.
@@ -488,7 +490,8 @@ const cardLine = ({ source, to, page }) => {
 
 // ONE digest for the whole run.
 const readTo = (r) => (r.readTo ? ` (only its first ${r.readTo} bytes are read: a change after them is not seen)` : '');
-export function buildDigest({ at, instance, results }) {
+export function buildDigest({ at, instance, results: found }) {
+  const results = found.map((r) => ({ ...r, ...(r.from ? { from: whole(String(r.from), TITLE_CAP) } : {}), ...(r.to ? { to: whole(String(r.to), TITLE_CAP) } : {}) }));
   const changed = results.filter((r) => r.status === 'changed');
   const baselined = results.filter((r) => r.status === 'new');
   const failing = results.filter((r) => r.status === 'error' && (r.source.card || r.fails === FAIL_REPORT_AT || r.flapping));
@@ -525,8 +528,8 @@ export function buildDigest({ at, instance, results }) {
     try { host = new URL(r.source.url).hostname; } catch { /* validateConfig has already refused a bad URL */ }
     const o = { v: 1, instance, at, kind, id: r.source.id, site: r.source.name, host, url: r.source.url };
     if (r.link) o.link = String(r.link).slice(0, LINK_CAP);
-    if (kind === 'changed' && r.from) o.from = String(r.from).slice(0, TITLE_CAP);
-    if (kind !== 'failing' && r.to) o.to = String(r.to).slice(0, TITLE_CAP);
+    if (kind === 'changed' && r.from) o.from = r.from;
+    if (kind !== 'failing' && r.to) o.to = r.to;
     if (kind === 'failing') o.error = r.error;
     return o;
   };
