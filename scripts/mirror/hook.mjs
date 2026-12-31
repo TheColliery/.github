@@ -1,6 +1,6 @@
-// The Release mirror's door: which request starts a run. GitHub's organization webhook posts here when a release is published or taken away; anything else is answered with a
-// bare status and starts nothing. The body is read to a cap and signed over its raw bytes; no word of it but the repository and the tag, and none of the signature or the secret, is kept or logged.
-// readCapped and verifySignature are the event inbox's own (scripts/inbox/inbox.mjs), copied because each Worker's modules travel alone; mirror.test.mjs holds the two texts equal.
+// The Release mirror's door: which request starts a run; anything else gets a bare status. The body is read to a cap and signed over its raw bytes;
+// no word of it but the repository and the tag, and none of the signature or the secret, is kept or logged.
+// readCapped and verifySignature are the event inbox's own text (mirror.test.mjs holds the two equal), because each Worker's modules travel alone.
 import { safeSegment } from './mirror.mjs';
 
 export const MAX_BODY = 1048576; // a release event carries the release's text, 125,000 characters at most; a megabyte is far past any real delivery
@@ -36,9 +36,9 @@ async function readCapped(request) {
 // The actions the mirror acts on: is the release taken away by it? A stable release brings `published` and `released` together; the second alone comes when a pre-release becomes stable.
 const GONE = new Map([['published', false], ['released', false], ['deleted', true], ['unpublished', true]]);
 
-// The answer to one request: { status } and, only for a signed `release` event with one of those actions, of a repository on the list, that names a release, { status: 202, repo, tag, gone, listed }.
-// One that was taken away is handed on for a repository off the list too: the bucket can hold files of it still, and worker.mjs looks.
-// Order matters: method, secret present, size, MAC, and only then anything the body says. 204 is a signed delivery this mirror has no use for (GitHub's first `ping` too).
+// { status }, and { status: 202, repo, tag, gone, listed } only for a signed `release` event with one of those actions, of a repository on the list, that names a release.
+// One taken away is handed on for a repository off the list too: worker.mjs looks whether the bucket holds files of it.
+// Order matters: method, secret present, size, MAC, and only then anything the body says. 204: signed, and of no use here (GitHub's first `ping` too).
 export async function accept(request, { secret, config }) {
   if (request.method !== 'POST') return { status: 405 };
   if (!secret) return { status: 500 };

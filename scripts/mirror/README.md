@@ -1,12 +1,14 @@
 # Release mirror
 
-A Cloudflare Worker that copies the org repositories' stable Releases from GitHub into an R2 bucket served on a forge hostname. The bucket is the second host behind the stable download link; the switch between hosts stays with `scripts/domain-failover.mjs`.
+A Cloudflare Worker that copies the org repositories' stable Releases from GitHub into an R2 bucket served on a forge hostname. The bucket is the second host behind the stable download link.
 
 **The mirror only adds.** It deletes no file and writes over none. What would need either is told to a person by mail, by its name, and the person decides.
 
 ## When it runs
 
-- **When GitHub tells it.** The organization's webhook posts to the Worker's `workers.dev` address. One signed `release` event of a repository in `config.mjs` names one release, and the Worker asks GitHub for that release by its name. The actions `published` and `released` copy it; `deleted` and `unpublished` are written down before the answer is given (below), and a person is told. The work goes on after the answer, for the 30 seconds Cloudflare allows. The event can come before GitHub's own answers agree with it, so the release is asked for again after 2, 5 and 10 seconds more.
+- **When GitHub tells it.** The organization's webhook posts to the Worker's `workers.dev` address. One signed `release` event of a repository in `config.mjs` names one release, and the work goes on after the answer, for the 30 seconds Cloudflare allows.
+  - The actions `published` and `released`: the Worker asks GitHub for that release by its name and copies it. The event can come before GitHub's own answers agree with it, so it asks again after 2, 5 and 10 seconds more.
+  - The actions `deleted` and `unpublished` are written down before the answer is given (below). GitHub is asked nothing. If the folder holds a file, the mail goes at once and says "not confirmed"; if it is empty, the Worker looks once more after 17 seconds.
 - **Once a day,** over the whole list. GitHub does not send a failed delivery again by itself, so this run also finds what an event never told.
 
 The door (`hook.mjs`) answers with a bare status and starts nothing for anything else: 405 for another method, 413 for a body over 1 MiB, 401 for a signature that does not match, 400 for a signed body that is no JSON, 204 for a signed event it has no use for (GitHub's first `ping`, and one that names no release), 500 while the webhook secret is not set, and 500 when a withdrawal could not be written down; that one is mailed at once, because GitHub does not send it again by itself. The signature is compared in constant time over the raw bytes. Of a body only the repository and the tag go into a log line, the record or a mail, and of a signature or a secret nothing; the platform's own record of each request, which would hold the headers, is switched off.
@@ -14,19 +16,23 @@ The door (`hook.mjs`) answers with a bare status and starts nothing for anything
 ## What the daily run does
 
 1. It reads the notes of what was withdrawn (below), before it looks at its key, and asks GitHub for each of those releases by its name: one request for each release, 22 in a run, the one longest not asked first.
-2. It names each repository that is not on the list while the bucket still holds files of it.
-3. For each repository it asks GitHub's REST API for the ten newest releases, and for a hundred where the ten rows hold a pre-release. A draft is none. A pre-release is not copied, and one that is held from before is left, with no word of it, also when a stable release was marked as a pre-release afterwards. A repository whose list answers 404 is named, with the number of its releases, and none of them is taken for withdrawn on that word.
-4. One repository a day has its turn: the one whose last try is the oldest. Everything the bucket holds of it is compared with a hundred rows, and what they do not name is asked for by its name, 20 releases at each turn; the next turn goes on where this one stopped. The comparison is whole when every release that is held was named by the list or answered by its name. With eight repositories, a withdrawal whose event was lost is so found within eight days (later where more than 20 releases stand beyond the hundred rows).
+2. It names each repository that is not on the list while the bucket still holds files of it: once, and again when the number of its releases changes. Nobody looks at such a folder again, so a withdrawal there whose event is lost is found by nobody.
+3. For each repository it asks GitHub's REST API for the ten newest releases, and for a hundred where the ten rows hold a pre-release. A draft is none. A pre-release is not copied, and one that is held from before is left, with no word of it, also when a stable release was marked as a pre-release afterwards. A repository whose list answers 404 is named each day, with the number of its releases, until its look file is deleted (below), and none of them is taken for withdrawn on that word.
+4. One repository a day has its turn: the one whose last try is the oldest. Everything the bucket holds of it is compared with a hundred rows, and what they do not name is asked for by its name, 20 releases at each turn; the next turn goes on where this one stopped. The comparison is whole when every release that is held was named by the list or answered by its name. A withdrawal whose event was lost is so found at the repository's next whole comparison: with eight repositories eight days, and eight more for each try that fails (later where more than 20 releases stand beyond the hundred rows).
 5. Then it copies, for the ten newest stable releases of each repository by their day of publication, the newest of every repository first.
 6. It writes `.mirror/last-run.json` (counts and the first ten problems, no address) and sends the mail, if there is one (below).
 
 For one release:
 
 - A file the bucket lacks is copied to `<repo>/<tag>/<file>`. The file is asked for at the API, which names the file's host; that host is asked without the key, and only when it is one of `githubusercontent.com`. R2 stores it only if its bytes have the SHA-256 that GitHub names and only if nothing stands at that key yet. The checksum is recorded beside it, which is how a later run compares. A file for which GitHub names no checksum is not copied and is told.
-- A file that GitHub no longer names, or names with another checksum, is a withdrawal of that file. It stays, it gets a note, and nothing more is added to that release, so the bucket never mixes two sets. A held file with no recorded checksum stops the adding too, and is told once.
-- One case is none: the house's own prune takes the ZIPs and `SHA256SUMS.txt` out of a stable release older than the two newest, all of them together. That is told once, in words that name the prune.
+- A file that GitHub no longer names, or names with another checksum, is a withdrawal of that file. It stays, and it gets a note. A run adds nothing to a folder in which it finds a file that GitHub does not name with our checksum. Two runs in one minute can leave two sets. A held file with no recorded checksum, or one for which GitHub names none, shuts its folder too: that is told once, and it stays so for as long as GitHub names no checksum.
+- One case is none: the house's own prune takes the ZIPs and `SHA256SUMS.txt` out of a stable release older than the two newest, all of them together. The run knows it by that pattern and tells it once, in words that name the prune. Seen half done, what is missing gets notes; when the pattern is whole, the notes under two days old are lifted, and an older one stands and is told each day.
+- A note is marked when it was written because a release came back, or about a file that GitHub had replaced. The mark stays until GitHub names the file with our checksum again. One marked note, and nothing of that release is lifted or told as a prune. Where a release has or had any note, the mail about a prune says "look whether these files were taken for harm".
+- **The pattern is no proof.** Archives that were taken for harm, all of them together, look the same to a run and are told once, in the words of the prune. Known cases are a release that came back with the same archives and later loses them all, one that came back before any run had seen that it was gone, and one archive taken for harm while the prune takes the rest within two days.
 
-A fault at one release or one repository is told, and the rest goes on. The run stops at 45 external requests (the Free plan allows 50 per invocation). What is left waits for the next day, is counted as `deferred` and is remembered by its name: a file not copied, a release not asked for, a comparison that did not come to its end. What still waits on the third day after it was first put off is mailed.
+A fault at one release or one repository is told, and the rest goes on. The run stops at 45 external requests (the Free plan allows 50 per invocation). What a daily run leaves waits for the next day, is counted as `deferred` and is remembered by its name: a file not copied, a release not asked for, a comparison that did not come to its end. What still waits on the third day after it was first put off is mailed. If it left the ten newest meanwhile and its folder is empty, it is dropped without a word.
+
+Nobody remembers what an event's run leaves: the next daily run finishes it for the ten newest, and the repository's turn for the others.
 
 ## What was withdrawn
 
@@ -36,10 +42,19 @@ Each withdrawn release has a note, and so has each withdrawn file of a release t
 - **It is lifted** by a daily run, never before it is 24 hours old: when GitHub names the release again, or when the folder is empty. Before a release's note is lifted, each file in the folder that GitHub does not name with our checksum gets a note of its own; if one cannot be written, the release's note stands. A file's note is lifted when GitHub names that file with our checksum, or when the folder no longer holds it.
 - **A note over an empty folder** holds back a release that is published after it, by a day or two, and no mail says so. That happens when a tag is used a second time before the mirror held anything of the first.
 - **Nothing else changes it.** No answer, an error, a refused key or an answer about another release is no word. A note is written only over the version that the run read, so an event in the same minute wins. No note is deleted.
-- **While it stands** nothing is added to that release, and each daily run mails it as long as the folder holds the file.
+- **While it stands,** no run that begins after the note adds anything to that release. A run at work can finish what it is copying; the folder is then mailed by the event's run or the next daily run. Each daily run mails it as long as the folder holds the file, or until its look file is deleted.
 - Notes that cannot be listed or read are the first line of the mail, each day. A note that cannot be read stands.
 
 The notes, like everything in the bucket, can be read by anyone who knows the address. A note holds days and no reason.
+
+**The look file ends the daily mail where a person found no harm.** With the first mail about a withdrawal the run writes one small file, `.mirror/look/<repo>/<tag>.json`, and the mail prints its whole key. The mail goes each day while that file stands. Whoever looked and found no harm deletes it, and the mail ends.
+
+- The note stays, so nothing is added to the folder, and users still get the old file.
+- The note says that the look file was written, and says it only after the file stands. If the file could not be written or cannot be looked for, the mail goes.
+- The mail begins anew when GitHub tells of the withdrawal again, or when another file of that release is withdrawn. GitHub's 404 for a withdrawal it told of before does not begin it.
+- If the look file was deleted by mistake, put a file of that name back by hand: the mail goes while one stands. A look file with no standing note says nothing.
+- Its neighbour `.mirror/gone/<repo>/<tag>.json` is the guard itself. Whoever deletes that one opens the folder again, and a withdrawn release outside the ten newest is then found only by its repository's turn.
+- A repository whose list answers 404 has one look file, `.mirror/look/<repo>.json`. One day with another fault, or another number of releases, begins its mail anew.
 
 ## Layout
 
@@ -47,9 +62,10 @@ The notes, like everything in the bucket, can be read by anyone who knows the ad
 | --- | --- |
 | `<repo>/<tag>/<file>` | a Release asset, byte for byte |
 | `.mirror/last-run.json` | the last run's counts and first problems |
-| `.mirror/told.json` | what was told and still holds: `{ "<repo>@<tag>": { text, since, sent } }` |
-| `.mirror/gone/<repo>/<tag>.json` | the note of a withdrawn release: `{ since, how, on, asked, mailed, lifted, id }`, each a time or a day but `how` (GitHub told it, or answered 404) and `id` (no two writings are equal) |
+| `.mirror/told.json` | what was told and still holds: `{ "<repo>@<tag>": { text, since, sent, look } }` |
+| `.mirror/gone/<repo>/<tag>.json` | the note of a withdrawn release: `{ since, how, on, asked, mailed, look, mark, lifted, id }`, each a time or a day but `how` (GitHub told it, or answered 404), `look` (its look file was written), `mark` (above) and `id` (no two writings are equal) |
 | `.mirror/gone/<repo>/<tag>/<file>.json` | the note of a withdrawn file, the same shape |
+| `.mirror/look/<repo>/<tag>.json`, `.mirror/look/<repo>.json` | the look file of a withdrawn release or file, or of a repository whose list answers 404: while it stands the daily mail goes |
 | `.mirror/plan.json` | whose turn it was, and what was put off since which day. If it cannot be read it is told and not written over, and the turns go by the calendar |
 
 An older version left `.mirror/<repo>/<tag>.json` and `.mirror/streak.json`; nothing reads them. If somebody deletes `.mirror/gone/`, the turns find each withdrawn release again by its 404.
@@ -65,28 +81,31 @@ Both are set by hand on the Worker, and a deploy keeps them:
 
 ## The mail
 
-A thing is mailed ONCE, and again when it says something else or was well in between. **What was withdrawn is different: every daily run mails it until its files are gone from the bucket,** because one mail missed would leave a harmful file up for good. A run lets a warning go only for what it looked at to its end; one that could not be sent stays until it is.
+A thing is mailed ONCE, and again when it says something else or was well in between. **What was withdrawn is different: every daily run mails it until its files are gone from the bucket, or until its look file is deleted,** because one mail missed would leave a harmful file up for good. The mail says what GitHub answered, on which day, and what the folder holds; it does not say what a later run will copy. A run lets a warning go only for what it looked at to its end; one that could not be sent stays until it is.
 
 The mail goes through the `send_email` binding, from `DIGEST_FROM` (the beat's antenna address) to `DIGEST_TO` (the verified destination address chosen at deploy). In this order:
 
 1. what is not known today (notes that cannot be read);
-2. one line for each repository with something withdrawn: the folder and what to do first, then the versions, each with how it is known ("GitHub answered 404 on ...", or "GitHub told us on ...; not confirmed"), the one longest not named first;
-3. at most fifty lines of other matters, the longest untold first.
+2. one line for each repository with something withdrawn: what may be deleted first, then the versions, each with how it is known ("GitHub answered 404 on ...", or "GitHub told us on ...; not confirmed"), the one longest not named first;
+3. at most fifty lines of other matters, the longest untold first;
+4. the whole key of each look file, one to a line.
 
-A line or a list that does not fit says how much is missing, and the next mail begins with what was left out. A mail that could not be sent is tried again by the next run. A Worker with no `EMAIL` binding only keeps the record.
+A list that does not fit says how much is missing, and the next mail begins with what was left out. A cut line of the third kind ends with "more in `.mirror/told.json`"; past 2,000 characters, where the texts of two runs were joined, that file is cut too. A cut line of the first kind stands nowhere else: the notes lie under `.mirror/gone/`. A mail that could not be sent is tried again by the next run. A Worker with no `EMAIL` binding only keeps the record.
 
 A daily run that never starts sends no mail, and the mirror cannot see that from inside: the day in `.mirror/last-run.json` shows it to whoever looks.
 
 ## When a file must go
 
-Nobody but a person deletes. When a release was withdrawn, or one file was taken out of a release that stands, whoever knows the address still gets the file until this is done. The event brings the mail about a withdrawn release in about a minute; if the event is lost, the repository's turn finds it within eight days. For a single file we know of no event (not checked at GitHub's own page): the daily run tells of it for the ten newest releases, and otherwise the repository's turn does. A release that is renamed, or whose tag is, leaves its old folder behind, and the turn finds that too.
+Nobody but a person deletes. When a release was withdrawn, or one file was taken out of a release that stands, whoever knows the address still gets the file until this is done. The event brings the mail about a withdrawn release in about a minute; if the event is lost, it is found at the repository's next whole comparison: with eight repositories eight days, and eight more for each try that fails. For a single file we know of no event (not checked at GitHub's own page): the daily run tells of it for the ten newest releases, and otherwise the repository's turn does. A release that is renamed, or whose tag is, leaves its old folder behind, and the turn finds that too.
 
-1. Open the release at GitHub and see that it, or the file, is gone. If a release still stands there and is one of the ten newest, a daily run copies it back; the mail says so where it is known.
-2. In Cloudflare, R2, open the bucket and delete the folder `<repo>/<tag>/`, or the one file that was withdrawn.
+Delete only what the mail names, and only for harm: the mirror may hold the last copy. Of the mirror's own files, under `.mirror/`, delete only the one that a mail names.
+
+1. Open the release at GitHub and see that it, or the file, is gone.
+2. In Cloudflare, R2, open the bucket and delete the file the mail names. Delete the folder `<repo>/<tag>/` only where the release itself was withdrawn.
 3. Purge those addresses from the cache of the zone.
 4. Open one of the addresses and see the 404.
 
-If a file was replaced inside a published release, see first that the new one is meant; then delete the whole folder in the same way, and a daily run copies the new set.
+If you looked and there is no harm, delete the look file that the mail names, and the daily mail ends. If a file was replaced inside a published release, the mirror keeps the old one, users still get it from here, and the new one is at GitHub.
 
 ## Deploy
 

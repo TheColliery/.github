@@ -1,7 +1,5 @@
-// The Worker entry for the Release mirror. `fetch` is the payload URL of the organization's webhook: a release of a listed repository that is published is copied, one that is taken away is told
-// (hook.mjs decides, and every answer is a bare status). `scheduled` is the daily run over the whole list. The bucket is served by its own custom domain, not here.
-// Bindings: BUCKET (r2_bucket); GITHUB_PUBLIC_READ_TOKEN and GITHUB_WEBHOOK_SECRET (secrets set by hand); EMAIL (send_email), DIGEST_TO (secret) and DIGEST_FROM (plain text)
-// for the mail, which is skipped when EMAIL is not bound.
+// The Worker entry. `fetch` is the payload URL of the organization's webhook (hook.mjs decides, and every answer is a bare status), `scheduled` the daily run. The bucket has its own domain, not here.
+// Bindings: BUCKET; GITHUB_PUBLIC_READ_TOKEN and GITHUB_WEBHOOK_SECRET (set by hand); EMAIL, DIGEST_TO and DIGEST_FROM for the mail, which is skipped when EMAIL is not bound.
 import config from './config.mjs';
 import { accept } from './hook.mjs';
 import { remember, runOnce, settle, validateConfig } from './mirror.mjs';
@@ -11,7 +9,7 @@ async function tick(now, env, { repo, tag, gone, lost } = {}) {
   if (fault) { console.error(JSON.stringify({ mirror: config?.org, configFault: fault })); return; }
   try {
     const run = await runOnce({ config: repo ? { ...config, repos: [repo] } : config, bucket: env.BUCKET, fetchFn: (url, init) => fetch(url, init), now, token: env.GITHUB_PUBLIC_READ_TOKEN, tag, gone, lost });
-    const { said, over, notes, first, again, listed, ...summary } = run;
+    const { said, over, notes, first, ...summary } = run;
     const mail = await settle({ bucket: env.BUCKET, run, send: env.EMAIL ? (m) => env.EMAIL.send(m) : undefined, to: env.DIGEST_TO, from: env.DIGEST_FROM, org: config.org });
     console.log(JSON.stringify({ mirror: config.org, ...(repo ? { event: `${repo}@${tag}` } : {}), ...summary, ...mail }));
   } catch (e) {

@@ -19,7 +19,7 @@ function fakeBucket(initial = {}) {
   for (const [k, v] of Object.entries(initial)) set(k, v, { customMetadata: { sha256: sha(v) } });
   return Object.assign(bucket, {
     objects, calls, set, text: (k) => objects.get(k)?.body.toString('utf8'), json: (k) => JSON.parse(objects.get(k).body.toString('utf8')), files: () => [...objects.keys()].filter((k) => !k.startsWith('.mirror/')).sort(),
-    async head(key) { const o = objects.get(key); return o ? { key, size: o.body.length, customMetadata: o.opts.customMetadata } : null; },
+    async head(key) { may('head', key); const o = objects.get(key); return o ? { key, size: o.body.length, customMetadata: o.opts.customMetadata } : null; },
     async get(key) { may('get', key); const o = objects.get(key); return o ? { etag: o.etag, text: async () => o.body.toString('utf8') } : null; },
     async put(key, value, opts = {}) {
       may('put', key);
@@ -196,12 +196,12 @@ const live = (bucket, gh, mail, always = {}) => async (n, over = {}) => {
 const NOTE = (tag, file, repo = 'alpha') => `.mirror/gone/${repo}/${tag}${file ? '/' + file : ''}.json`;
 const stands = (bucket, ...at) => bucket.objects.has(NOTE(...at)) && !bucket.json(NOTE(...at)).lifted;
 const world = (state, held, answer) => { const gh = fakeGitHub(state, answer ? { answer } : {}); const bucket = fakeBucket(held); const mail = mailer(); return { gh, bucket, mail, step: live(bucket, gh, mail), last: () => mail.sent.at(-1).text }; };
-const HARM = 'folder alpha/<version>/, or the one file named: if it was withdrawn for harm, delete it now.';
+const HARM = 'folder alpha/<version>/ of a withdrawn release, or the one file named: delete only what was withdrawn for harm; the mirror may hold the last copy.';
 
 test('a withdrawn release is mailed at its event and by every daily run until its files are gone, and it is the first that a daily run asks for; then its note is over and the files may come again', async () => {
   const { gh, bucket, mail, step, last } = world({ alpha: [R('v3')], beta: [R('v2'), R('v1')] }); await step(0); assert.equal(mail.sent.length, 0); const [v3] = gh.state.alpha;
   gh.state.alpha = []; await step(0.1, { tag: 'v3', gone: true }); assert.equal(mail.sent.length, 1); assert.equal(mail.sent[0].subject, '[DemoOrg mirror] alpha@v3');
-  assert.ok(last().includes(HARM) && last().includes('v3 (GitHub answered 404 on 2024-10-04)'), last());
+  assert.ok(last().includes(HARM) && last().includes('v3 (GitHub told us on 2024-10-04; not confirmed)'), last()); assert.equal(gh.paths().filter((p) => p.includes('/tags/')).length, 0, 'the event\'s run asks GitHub nothing');
   for (let d = 1; d <= 4; d++) { gh.seen.length = 0; await step(d); assert.equal(mail.sent.length, 1 + d); assert.equal(gh.paths()[0], 'alpha/releases/tags/v3', 'asked for first'); }
   bucket.objects.delete('alpha/v3/a.zip'); for (let d = 5; d < 8; d++) await step(d); assert.equal(mail.sent.length, 5); assert.ok(!stands(bucket, 'v3') && bucket.json(NOTE('v3')).lifted);
   gh.state.alpha = [v3]; await step(8); assert.ok(bucket.objects.has('alpha/v3/a.zip')); assert.equal(mail.sent.length, 5);
@@ -212,7 +212,7 @@ test('(2, 6) no answer, an error, a refused key, an answer about another release
   const kinds = [...[401, 403, 429, 500].map((status) => () => new Response('{}', { status })), () => { throw new Error('no answer'); }, () => Response.json({ tag_name: 'v0', assets: [] }), () => Response.json({}), () => new Response('<html>')];
   for (const [i, k] of kinds.entries()) {
     special = k; const before = bucket.text(NOTE('v3')); const out = await run(bucket, gh, { now: NOW + (2 + i) * DAY }); assert.equal(bucket.text(NOTE('v3')), before, 'kind ' + i);
-    const n = mail.sent.length; await settle({ bucket, run: out, ...mail }); assert.equal(mail.sent.length, n + 1); assert.ok(last().includes('v3 (GitHub answered 404 on 2024-10-04)'), last());
+    const n = mail.sent.length; await settle({ bucket, run: out, ...mail }); assert.equal(mail.sent.length, n + 1); assert.ok(last().includes('v3 (GitHub told us on 2024-10-04; not confirmed)'), last());
   }
 });
 
@@ -259,9 +259,9 @@ test('(18) a release that comes back is told no more; each old file that GitHub 
 
 test('(19) a file taken out of a release that stands, or replaced, has a note of its own and is told each day until the folder no longer holds it; nothing is added beside it', async () => {
   const { bucket, step, gh, mail, last } = world({ alpha: [R('v1', { 'a.zip': 'A', 'b.zip': 'B', 'c.zip': 'C' })] }); await step(0); gh.state.alpha[0].files = { 'a.zip': 'A', 'c.zip': 'OTHER', 'd.zip': 'D' };
-  for (let d = 1; d <= 12; d++) { await step(d); assert.equal(mail.sent.length, d); assert.match(last(), /v1\/b\.zip \(GitHub no longer names this file, seen [\d-]+; delete the whole folder, and a daily run copies the new set\)/); assert.match(last(), /v1\/c\.zip \(GitHub has another file by this name, seen/); }
+  for (let d = 1; d <= 12; d++) { await step(d); assert.equal(mail.sent.length, d); assert.match(last(), /v1\/b\.zip \(GitHub no longer names this file, seen [\d-]+\)/); assert.match(last(), /v1\/c\.zip \(GitHub has another file by this name, seen/); }
   assert.deepEqual(bucket.files(), ['a', 'b', 'c'].map((x) => `alpha/v1/${x}.zip`));
-  const copy = fakeBucket(); for (const [k, o] of bucket.objects) copy.set(k, o.body, o.opts); const other = fakeGitHub({}); const m = mailer(); await live(copy, other, m)(12.1, { tag: 'v1', gone: true }); assert.match(m.sent[0].text, /v1 \(GitHub answered/); assert.ok(!m.sent[0].text.includes('v1/'), 'a withdrawn release is told as one, not file by file');
+  const copy = fakeBucket(); for (const [k, o] of bucket.objects) copy.set(k, o.body, o.opts); const other = fakeGitHub({}); const m = mailer(); await live(copy, other, m)(12.1, { tag: 'v1', gone: true }); assert.match(m.sent[0].text, /v1 \(GitHub told us/); assert.ok(!m.sent[0].text.includes('v1/'), 'a withdrawn release is told as one, not file by file');
   for (const f of ['b', 'c']) bucket.objects.delete(`alpha/v1/${f}.zip`); await step(13); await step(14); assert.equal(mail.sent.length, 12); assert.equal(bucket.text('alpha/v1/c.zip'), 'OTHER');
 });
 
@@ -289,10 +289,81 @@ test('(22) one release costs one request however many notes it has; of more than
   gh.seen.length = 0; const many = await run(bucket, gh, { now: NOW + 3 * DAY, config: cfg({ repos: Array.from({ length: 30 }, (_, i) => 'r' + i) }) }); assert.equal(gh.seen.length, BUDGET); assert.match(said(many).r29, /no request left in this run/);
 });
 
-test('(8 of the rule) a repository whose list answers 404, and one that is off the list, are told each day with the number of their releases, and none of them is marked withdrawn', async () => {
+test('(8 of the rule) a repository whose list answers 404 is told each day with the number of its releases, one that is off the list once and again when the number changes, and none of them is marked withdrawn', async () => {
   const none = (p) => (p.startsWith('/repos/DemoOrg/alpha/') ? new Response('{}', { status: 404 }) : undefined); const { bucket, step, mail, last } = world({}, { 'alpha/v1/a.zip': 'A', 'alpha/v2/a.zip': 'A', 'old/v1/a.zip': 'O', 'withdrawn/alpha.json': '{}' }, none);
-  for (const d of [0, 1, 2]) { await step(d); assert.equal(mail.sent.length, d + 1); assert.match(last(), /alpha: folder alpha\/: GitHub answers 404 for this repository's releases, and the mirror still gives out 2 of them/); assert.match(last(), /old: folder old\/: it is not on the mirror's list, and the mirror still gives out 1 release\(s\) of it/); assert.ok(!last().includes('withdrawn:')); }
+  for (const d of [0, 1, 2]) { await step(d); assert.equal(mail.sent.length, d + 1); assert.match(last(), /alpha: folder alpha\/: GitHub answers 404 for this repository's releases, and the mirror still gives out 2 of them/); assert.equal(last().includes('old: '), d === 0); assert.ok(!last().includes('withdrawn:')); }
+  assert.match(mail.sent[0].text, /old: folder old\/: it is not on the mirror's list, and the mirror still gives out 1 release\(s\) of it/); bucket.set('old/v2/a.zip', 'O'); await step(2.1); assert.match(last(), /old: .* still gives out 2 release/); bucket.objects.delete('old/v2/a.zip'); await step(2.2); assert.match(last(), /old: .* still gives out 1 release/);
   assert.deepEqual([...bucket.objects.keys()].filter((k) => k.startsWith('.mirror/gone/')), []); bucket.objects.delete('old/v1/a.zip'); await step(3); assert.ok(!last().includes('old:')); assert.ok(!('old' in bucket.json('.mirror/told.json')));
+});
+
+// ---- how a daily mail ends: the look file; and what tells the house's own prune from a withdrawal ----
+const LOOK = (tag, repo = 'alpha') => `.mirror/look/${repo}${tag ? '/' + tag : ''}.json`; const ends = (key) => `Looked, and no harm? Delete this one file, ${key}, and the daily mail ends.`;
+test('(look 1) the look file deleted: no mail from the next day on, whatever word GitHub has for it, while the note still keeps every file out and the record still counts it', async () => {
+  const { gh, bucket, mail, step, last } = world({ alpha: [R('v3')] }); await step(0); const [v3] = gh.state.alpha; gh.state.alpha = []; await step(0.1, { tag: 'v3', gone: true }); assert.ok(last().includes(ends(LOOK('v3'))), last()); assert.ok(bucket.objects.has(LOOK('v3')));
+  await step(0.2); assert.equal(mail.sent.length, 2); assert.ok(last().includes(ends(LOOK('v3')))); bucket.objects.delete(LOOK('v3'));
+  gh.state.alpha = [R('v3', { ...v3.files, 'new.zip': 'N' })]; await step(0.5); gh.state.alpha = []; for (const d of [1, 2, 3]) await step(d); assert.equal(mail.sent.length, 2, 'GitHub\'s 404 is a new word for the same withdrawal'); assert.equal(bucket.json(NOTE('v3')).how, '404');
+  assert.ok(stands(bucket, 'v3')); assert.deepEqual(bucket.files(), ['alpha/v3/a.zip']); assert.ok(!bucket.objects.has(LOOK('v3'))); assert.equal(bucket.json('.mirror/last-run.json').withdrawn, 1);
+});
+
+test('(look 2) the look file could not be written on the first day and is written on the second: a mail on both days, and the first one names no file to delete', async () => {
+  const { gh, bucket, mail, step, last } = world({ alpha: [R('v3')] }); await step(0); gh.state.alpha = []; bucket.fail = (op, key) => op === 'put' && key === LOOK('v3'); await step(0.1, { tag: 'v3', gone: true });
+  assert.equal(mail.sent.length, 1); assert.ok(!last().includes('Looked, and no harm?') && !bucket.json(NOTE('v3')).look, 'the note says so only after the file stands'); bucket.fail = () => false; await step(1); assert.equal(mail.sent.length, 2); assert.ok(last().includes(ends(LOOK('v3'))));
+  bucket.fail = (op, key) => op === 'put' && key === NOTE('v3'); await step(2); bucket.fail = () => false; await step(3); assert.equal(mail.sent.length, 4); bucket.objects.delete(LOOK('v3')); await step(4); assert.equal(mail.sent.length, 4);
+});
+
+test('(look 3) a second withdrawal begins the mail anew: the release\'s own told again, and another file of the release', async () => {
+  const { gh, bucket, mail, step, last } = world({ alpha: [R('v3')] }); await step(0); gh.state.alpha = []; await step(0.1, { tag: 'v3', gone: true }); bucket.objects.delete(LOOK('v3')); await step(1); assert.equal(mail.sent.length, 1);
+  await step(1.1, { tag: 'v3', gone: true }); assert.equal(mail.sent.length, 2); assert.ok(bucket.objects.has(LOOK('v3'))); await step(2); assert.equal(mail.sent.length, 3); assert.ok(last().includes(ends(LOOK('v3'))));
+  const f = world({ alpha: [R('v1', { 'a.zip': 'A', 'b.zip': 'B', 'c.zip': 'C' })] }); await f.step(0); delete f.gh.state.alpha[0].files['a.zip']; await f.step(1); assert.equal(f.mail.sent.length, 1); f.bucket.objects.delete(LOOK('v1')); await f.step(2); assert.equal(f.mail.sent.length, 1);
+  delete f.gh.state.alpha[0].files['b.zip']; await f.step(3); assert.equal(f.mail.sent.length, 2); assert.match(f.last(), /v1\/b\.zip/); assert.ok(f.last().includes(ends(LOOK('v1')))); await f.step(4); assert.match(f.last(), /v1\/a\.zip.*v1\/b\.zip|v1\/b\.zip.*v1\/a\.zip/, 'one look file for the release: both are told again');
+  for (const refuse of [false, true]) { // a person deleted it, it cannot be looked for, and on that day another file is withdrawn
+    const g = world({ alpha: [R('v1', { 'a.zip': 'A', 'b.zip': 'B', 'c.zip': 'C' })] }); await g.step(0); delete g.gh.state.alpha[0].files['a.zip']; await g.step(1); g.bucket.objects.delete(LOOK('v1')); delete g.gh.state.alpha[0].files['b.zip'];
+    g.bucket.fail = (op, key) => key === LOOK('v1') && (op === 'head' || (refuse && op === 'put')); await g.step(2); assert.equal(g.bucket.objects.has(LOOK('v1')), !refuse); g.bucket.fail = () => false; await g.step(3); assert.equal(g.mail.sent.length, 3); assert.match(g.last(), /v1\/b\.zip/);
+  }
+});
+
+test('(look 4) a look file put back by hand: the mail goes while it stands; one that cannot be looked for: the mail goes; one with no standing note says nothing', async () => {
+  const { gh, bucket, mail, step } = world({ alpha: [R('v3'), R('v2')] }); await step(0); gh.state.alpha.shift(); await step(0.1, { tag: 'v3', gone: true }); bucket.objects.delete(LOOK('v3')); await step(1); assert.equal(mail.sent.length, 1);
+  bucket.set(LOOK('v3'), ''); bucket.set(LOOK('v2'), ''); for (const d of [2, 3]) await step(d); assert.equal(mail.sent.length, 3); assert.ok(!mail.sent.some((m) => m.text.includes('v2'))); bucket.objects.delete(LOOK('v3')); await step(4); assert.equal(mail.sent.length, 3);
+  bucket.fail = (op, key) => op === 'head' && key === LOOK('v3'); await step(5); assert.equal(mail.sent.length, 4); assert.ok(!bucket.objects.has(LOOK('v3')), 'and what a person deleted is not written again'); bucket.fail = () => false; await step(6); assert.equal(mail.sent.length, 4);
+});
+
+test('(look 5) a repository whose list answers 404 for ten days: told each day until its look file is deleted on the third; one day of another fault between two 404 begins it anew', async () => {
+  let status = 404; const { bucket, mail, step, last } = world({}, { 'alpha/v1/a.zip': 'A', 'alpha/v2/a.zip': 'A' }, (p) => (p.startsWith('/repos/DemoOrg/alpha/') ? new Response('{}', { status }) : undefined));
+  for (const d of [0, 1, 2]) { await step(d); assert.equal(mail.sent.length, d + 1); assert.ok(last().includes(ends(LOOK('')))); } bucket.objects.delete(LOOK('')); for (let d = 3; d < 10; d++) await step(d); assert.equal(mail.sent.length, 3); assert.deepEqual(bucket.json('.mirror/plan.json').later, {}, 'nothing is put off for it');
+  status = 500; await step(10); assert.equal(mail.sent.length, 4); assert.match(last(), /alpha: release list HTTP 500/); status = 404; for (const d of [11, 12]) await step(d); assert.equal(mail.sent.length, 6); assert.ok(last().includes(ends(LOOK('')))); bucket.objects.delete(LOOK('')); await step(13); assert.equal(mail.sent.length, 6);
+  bucket.fail = (op, key) => op === 'head' && key === LOOK(''); await step(13.1); bucket.fail = () => false; await step(13.2); assert.equal(mail.sent.length, 7, 'it could not be looked for: one mail, and what a person deleted is not written again');
+  bucket.objects.delete('alpha/v2/a.zip'); for (const d of [13.3, 13.4]) await step(d); assert.equal(mail.sent.length, 9, 'another number of releases begins it anew'); assert.match(last(), /still gives out 1 of them/); assert.ok(last().includes(ends(LOOK('')))); bucket.objects.delete(LOOK('')); await step(13.5); assert.equal(mail.sent.length, 9);
+  bucket.fail = (op, key) => op === 'put' && key === LOOK(''); status = 500; await step(14); status = 404; const n = mail.sent.length; await step(15); bucket.fail = () => false; await step(16); assert.equal(mail.sent.length, n + 2, 'the first write failed'); assert.ok(!mail.sent[n].text.includes('Looked,') && last().includes(ends(LOOK(''))));
+});
+
+const full = (t, x = '') => R(t, { 'a.zip': 'A' + t + x, 'b.zip': 'B' + t + x, 'SHA256SUMS.txt': 'S' + t + x, 'notes.md': 'N' }); const take = (r, ...f) => { for (const n of f) delete r.files[n]; }; const ALL = ['a.zip', 'b.zip', 'SHA256SUMS.txt'];
+const older = async () => { const w = world({ alpha: [full('v3'), full('v2'), full('v1')] }); await w.step(0); return w; };
+test('(prune 1) a release that came back without its archives, or with others that go within two days, is never told as the house\'s own prune over ten daily runs: `bodyOf` is the one place that carries the mark', async () => {
+  for (const back of ['none', 'others', 'no checksum']) {
+    const { gh, bucket, mail, step, last } = await older(); const v1 = gh.state.alpha.pop(); await step(0.1, { tag: 'v1', gone: true }); await step(1);
+    const again = full('v1', back === 'others' ? 'new' : ''); if (back === 'none') take(again, ...ALL); if (back === 'no checksum') for (const f of ALL) again.files[f] = { body: again.files[f], bare: true }; gh.state.alpha.push(again); await step(2); assert.ok(v1 && !stands(bucket, 'v1')); await step(3); take(again, ...ALL);
+    for (let d = 4; d < 14; d++) { await step(d); assert.ok(last().includes('v1/a.zip (GitHub no longer names this file'), back + last()); for (const f of ALL) assert.ok(stands(bucket, 'v1', f) && bucket.json(NOTE('v1', f)).mark === true, 'bodyOf carries the mark through every later writing: ' + f); }
+    assert.ok(!mail.sent.some((m) => m.text.includes('own prune')), back);
+  }
+});
+
+test('(prune 2) one archive taken, and the rest pruned on the next day: told once as the prune, and the mail says to look; half done for over two days, the old note stands and is told each day', async () => {
+  const { gh, bucket, mail, step, last } = await older(); const r = gh.state.alpha[2]; take(r, 'a.zip'); await step(1); assert.match(last(), /v1\/a\.zip \(GitHub no longer names/); take(r, ...ALL); await step(2);
+  assert.match(last(), /alpha@v1 \(archives\): folder alpha\/v1\/: look whether these files were taken for harm: SHA256SUMS\.txt, a\.zip, b\.zip\. .*own prune/); assert.ok(!last().includes('nothing to do')); assert.equal(mail.sent.length, 2); for (const d of [3, 4]) await step(d); assert.equal(mail.sent.length, 2); assert.ok(!stands(bucket, 'v1', 'a.zip'));
+  const w = await older(); take(w.gh.state.alpha[2], 'a.zip'); for (const d of [1, 2]) await w.step(d); take(w.gh.state.alpha[2], ...ALL); for (const d of [3, 4]) { await w.step(d); assert.match(w.last(), /v1\/a\.zip \(GitHub no longer names/); } assert.ok(stands(w.bucket, 'v1', 'a.zip') && !stands(w.bucket, 'v1', 'b.zip')); const own = w.mail.sent.filter((m) => m.text.includes('own prune')); assert.equal(own.length, 1); assert.match(own[0].text, /taken for harm: SHA256SUMS\.txt, b\.zip\. If not/, 'the old one is not among them');
+});
+
+test('(prune 4) a file\'s note that cannot be read may hold the mark: nothing of that release is told as the prune', async () => {
+  const { gh, bucket, mail, step } = await older(); bucket.set(NOTE('v1', 'a.zip'), 'not json'); take(gh.state.alpha[2], ...ALL); for (const d of [1, 2]) await step(d); assert.ok(!mail.sent.some((m) => m.text.includes('own prune'))); assert.ok(stands(bucket, 'v1', 'b.zip'));
+});
+
+test('(prune 3) a file that GitHub had replaced, then the prune: its note is marked and not lifted, and nothing of that release is told as the prune', async () => {
+  const { gh, bucket, mail, step, last } = await older(); const r = gh.state.alpha[2]; r.files['a.zip'] = 'OTHER'; await step(1); assert.match(last(), /v1\/a\.zip \(GitHub has another file by this name/); take(r, ...ALL);
+  for (const d of [2, 3, 4]) { await step(d); for (const f of ALL) assert.ok(stands(bucket, 'v1', f), f); assert.match(last(), /v1\/a\.zip \(GitHub no longer names/); } assert.ok(!mail.sent.some((m) => m.text.includes('own prune')));
+  const y = await older(); const old = y.gh.state.alpha[2].files['a.zip']; y.gh.state.alpha[2].files['a.zip'] = 'OTHER'; await y.step(1); assert.ok(y.bucket.json(NOTE('v1', 'a.zip')).mark); y.gh.state.alpha[2].files['a.zip'] = old; await y.step(1.5); assert.ok(stands(y.bucket, 'v1', 'a.zip') && !y.bucket.json(NOTE('v1', 'a.zip')).mark, 'too young to lift, and the mark is over');
+  const anew = full('v1', 'anew').files; const w = await older(); w.gh.state.alpha[2].files = { ...anew }; await w.step(1); assert.ok(w.bucket.json(NOTE('v1', 'a.zip')).mark); for (const f of w.bucket.files()) if (f.startsWith('alpha/v1/')) w.bucket.objects.delete(f); await w.step(2); await w.step(3); assert.ok(!w.bucket.json(NOTE('v1', 'a.zip')).mark, 'copied anew'); take(w.gh.state.alpha[2], ...ALL); const n = w.mail.sent.length; await w.step(4); assert.equal(w.mail.sent.length, n + 1); assert.match(w.last(), /look whether these files were taken for harm/); await w.step(5); assert.equal(w.mail.sent.length, n + 1);
+  r.files = full('v1').files; await step(5); assert.ok(!stands(bucket, 'v1', 'a.zip')); take(r, ...ALL); await step(6); assert.match(last(), /look whether these files were taken for harm/, 'GitHub named it with our checksum again: the mark is over, and the words stay');
 });
 
 // ---- the turn, and what is put off ----
@@ -335,10 +406,13 @@ test('a fault whose text is empty is told like any other', async () => {
   for (const [part, subject] of [['/alpha/releases?', 'alpha'], ['/tags/v0', 'alpha@v0'], ['/assets/', 'alpha@v1']]) { const w = world({ alpha: [R('v1')] }, { 'alpha/v0/a.zip': 'A' }, (p) => { if (p.includes(part)) throw new Error(''); return undefined; }); await w.step(0); assert.ok(w.last().includes(`  ${subject}: `), part + w.last()); assert.match(w.last(), /: (a\.zip: )?Error\n/); }
 });
 
-test('(16) a mail asks for the delete of what cannot be compared only where a daily run copies the release again', async () => {
+test('(16) no mail says that anything comes back or asks for the delete of what cannot be compared: it says what the folder holds and that nothing is added to it', async () => {
   const rows = Array.from({ length: 12 }, (_, i) => R(`v1.${11 - i}.0`)); const { bucket, step, last } = world({ alpha: rows }); for (const t of ['v1.2.0', 'v1.1.0']) bucket.set(`alpha/${t}/a.zip`, 'A', {}); await step(0);
-  assert.match(last(), /alpha@v1\.2\.0: folder alpha\/v1\.2\.0\/: delete it, and a daily run copies it again\./); assert.match(last(), /alpha@v1\.1\.0: folder alpha\/v1\.1\.0\/: The mirror holds a\.zip with no recorded checksum and cannot compare it\. Nothing would come in its place/);
-  const w = world({ alpha: rows }); await w.step(0); w.bucket.set('alpha/v1.1.0/a.zip', 'OLD', { customMetadata: { sha256: sha('OLD') } }); w.gh.state.alpha[9].files = { 'a.zip': 'NEW' }; await w.step(1); await w.step(2); assert.match(w.last(), /v1\.2\.0\/a\.zip \([^)]*a daily run copies the new set\)/); assert.match(w.last(), /v1\.1\.0\/a\.zip \(GitHub has another file by this name, seen [\d-]+\)/);
+  for (const t of ['v1.2.0', 'v1.1.0']) assert.ok(last().includes(`alpha@${t}: folder alpha/${t}/: the mirror holds a.zip with no recorded checksum and cannot compare it; nothing is added to this folder\n`), last());
+  const w = world({ alpha: rows }); await w.step(0); w.bucket.set('alpha/v1.1.0/a.zip', 'OLD', { customMetadata: { sha256: sha('OLD') } }); w.gh.state.alpha[9].files = { 'a.zip': 'NEW' }; await w.step(1); await w.step(2); for (const t of ['v1.2.0', 'v1.1.0']) assert.match(w.last(), new RegExp(t.replaceAll('.', '\\.') + '/a\\.zip \\(GitHub has another file by this name, seen [\\d-]+\\)')); assert.ok(w.last().includes(HARM) && w.last().includes('delete the file named, and the whole folder only where the release itself was withdrawn'));
+  for (const text of [last(), w.last()]) assert.doesNotMatch(text, /copies (it|the new set)|comes? in its place|not known today|delete it now/);
+  const b = world({ alpha: [R('v1', { 'a.zip': { body: 'A', bare: true }, 'b.zip': 'B' })] }, { 'alpha/v1/a.zip': 'A' }); await b.step(0); assert.match(b.last(), /names no checksum for a\.zip: not copied and not compared; nothing is added to this folder\n/); assert.ok(!b.bucket.objects.has('alpha/v1/b.zip'), 'a held file for which GitHub names no checksum shuts the folder');
+  const c = world({ alpha: [R('v1', { 'a.zip': { body: 'A', bare: true }, 'b.zip': 'B' })] }); await c.step(0); assert.match(c.last(), /not copied and not compared\n/); assert.ok(c.bucket.objects.has('alpha/v1/b.zip'));
 });
 
 // ---- told once ----
@@ -365,9 +439,9 @@ test('settle: two runs that write at once lose nothing of each other, and a reco
 });
 
 test('buildMail: one line for each thing, no line break of theirs, the longest untold first, a cut that says so, what to do, and what did not fit is named in the next mail', async () => {
-  const m = buildMail({ org: 'O', at: 'T', news: [['a@v1', { text: 'bad\nBcc: x\u{2028}y' }]] }); assert.equal(m.subject, '[O mirror] a@v1'); assert.ok(m.text.split('\n').includes('  a@v1: bad Bcc: x y')); assert.match(m.text, /delete it in the bucket .* purge .* see the 404/);
+  const m = buildMail({ org: 'O', at: 'T', news: [['a@v1', { text: 'bad\nBcc: x\u{2028}y' }]] }); assert.equal(m.subject, '[O mirror] a@v1'); assert.ok(m.text.split('\n').includes('  a@v1: bad Bcc: x y')); assert.match(m.text, /delete the file named, .* purge .* see the 404/); assert.match(m.text, /until the mirror no longer holds it, or until its look file is deleted;/); assert.match(buildMail({ org: 'O', at: 'T', first: ['w'.repeat(500)] }).text, /and 100 more characters\n/, 'the first lines stand nowhere else');
   const bucket = fakeBucket(); const mail = mailer(); const many = Object.fromEntries(Array.from({ length: 60 }, (_, i) => ['r@' + i, 'x'])); await settle({ bucket, run: outcome({ 'z@v1': 'y'.repeat(500) }) });
-  await settle({ bucket, run: outcome(many, { at: '2026-12-31T03:23:00.000Z' }), ...mail }); assert.equal(mail.sent[0].subject, '[DemoOrg mirror] z@v1 and 60 more'); assert.match(mail.sent[0].text, /and 11 more, named in the next mail/); assert.match(mail.sent[0].text, /z@v1: y+ \.\.\. and 106 more characters\n/);
+  await settle({ bucket, run: outcome(many, { at: '2026-12-31T03:23:00.000Z' }), ...mail }); assert.equal(mail.sent[0].subject, '[DemoOrg mirror] z@v1 and 60 more'); assert.match(mail.sent[0].text, /and 11 more, named in the next mail/); assert.match(mail.sent[0].text, /z@v1: y+ \.\.\. and 106 more characters; more in \.mirror\/told\.json\n/);
   await settle({ bucket, run: outcome({}), ...mail }); assert.equal(mail.sent[1].text.match(/^ {2}r@\d+: x$/gm).length, 11);
 });
 
@@ -445,16 +519,17 @@ test('the Worker hands the tag and the action of the event on: a release taken a
   assert.equal(mails.length, 1); assert.match(mails[0].text, /v9\.9\.9/);
 });
 
-test('(2, 3, 20, 21) a release taken away is written down before GitHub is told 202 and before GitHub is asked, with no key and for an empty folder too; what the store refuses is answered 500 and mailed at once; off the list only what is held counts', async () => {
+test('(2, 3, 20, 21) a release taken away is written down before GitHub is told 202, and GitHub is asked nothing, with no key and for an empty folder too; what the store refuses is answered 500 and mailed at once; off the list only what is held counts', async () => {
   const [repo] = config.repos; const real = console.log; console.log = () => {};
-  const go = async (name, { held = {}, token = TOKEN, fail = () => false } = {}) => {
+  const go = async (name, { held = {}, token = TOKEN, fail = () => false, during } = {}) => {
     const key = `.mirror/gone/${name}/v9.json`; const bucket = fakeBucket(held); bucket.fail = fail; const { put } = bucket; bucket.put = async function (...a) { for (let i = 0; i < 50; i++) await null; return put.apply(this, a); }; // a store that takes its time
     const mails = []; const asked = []; const env = { GITHUB_WEBHOOK_SECRET: HOOK_SECRET, BUCKET: bucket, GITHUB_PUBLIC_READ_TOKEN: token, EMAIL: { send: async (m) => { mails.push(m.text); } }, DIGEST_TO: 'dest-fixture', DIGEST_FROM: 'from-fixture' };
     const request = post(release({ action: 'deleted', repository: { full_name: `${config.org}/${name}` }, release: { tag_name: 'v9' } })); let stood;
-    const { res, waits } = await settled(async (ctx) => { const r = await worker.fetch(request, env, ctx); stood = bucket.objects.has(key); return r; }, async () => { asked.push(bucket.objects.has(key)); return new Response('{}', { status: 404 }); }); return { status: res.status, stood, asked, mails, waits };
+    const { res, waits, slept } = await settled(async (ctx) => { const r = await worker.fetch(request, env, ctx); stood = bucket.objects.has(key); const timer = globalThis.setTimeout; if (during) globalThis.setTimeout = (f, ms) => { during(bucket); return timer(f, ms); }; return r; }, async () => { asked.push(bucket.objects.has(key)); return new Response('{}', { status: 404 }); }); return { status: res.status, stood, asked, mails, waits, slept };
   };
   try {
-    for (const token of [TOKEN, '']) for (const held of [{}, { [`${repo}/v9/a.zip`]: 'A' }]) { const g = await go(repo, { held, token }); assert.deepEqual([g.status, g.stood, g.asked.every(Boolean), g.asked.length > 0], [202, true, true, !!token]); assert.equal(g.mails.some((m) => m.includes('v9 (GitHub')), `${repo}/v9/a.zip` in held); }
+    for (const token of [TOKEN, '']) for (const held of [{}, { [`${repo}/v9/a.zip`]: 'A' }]) { const g = await go(repo, { held, token }); assert.deepEqual([g.status, g.stood, g.asked.length], [202, true, 0]); assert.equal(g.mails.length, `${repo}/v9/a.zip` in held ? 1 : 0); assert.ok(g.mails.every((m) => m.includes('v9 (GitHub told us on ') && m.includes('; not confirmed)'))); assert.deepEqual(g.slept, `${repo}/v9/a.zip` in held ? [] : [17000], 'a folder that holds a file is mailed at once, an empty one is looked at once more'); }
+    const late = await go(repo, { during: (b) => b.set(`${repo}/v9/a.zip`, 'A') }); assert.equal(late.mails.length, 1, 'a copy that ended meanwhile is mailed');
     const no = await go(repo, { held: { [`${repo}/v9/a.zip`]: 'A' }, fail: (op, key) => op === 'put' && key.startsWith('.mirror/gone/') }); assert.deepEqual([no.status, no.stood, no.mails.length], [500, false, 1]); assert.match(no.mails[0], /v9\/: GitHub told at .* taken away, and the mirror could not write that down\. If it was withdrawn for harm, delete it now/);
     const off = await go('retired', { held: { 'retired/v9/a.zip': 'A' } }); assert.deepEqual([off.status, off.stood, off.mails.length], [202, true, 1]); const none = await go('retired', { held: { 'retired/v8/a.zip': 'A' } }); assert.deepEqual([none.status, none.stood, none.mails, none.waits], [204, false, [], 0]);
   } finally { console.log = real; }
