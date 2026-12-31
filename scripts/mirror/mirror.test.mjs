@@ -500,6 +500,15 @@ test('(act 9) a new act whose note cannot be written is told each day until it i
   const e = await held1(); e.files['a.zip'] = 'X'; await e.step(1); e.end(); refuse(e); for (const d of [2, 3]) await e.step(d); assert.equal(e.count(), 1, 'its note stands already');
 });
 
+test('(act 10) a lift that the store refuses is told to nobody as a withdrawal: of a file that is ours again, of a release that is back, and where only the mark is taken off; the next run writes it', async () => {
+  const COULD = /could not write that down/; const none = (w, c) => { assert.equal(w.count(), c); for (const m of w.mail.sent) assert.doesNotMatch(m.text, COULD); }; let refused;
+  const refuse = (w, key) => { refused = 0; w.bucket.fail = (op, k) => { const hit = op === 'put' && k === key; if (hit) refused++; return hit; }; }; const free = (w) => { assert.ok(refused > 0, 'the store was asked'); w.bucket.fail = () => false; };
+  const f = await held1(); f.files['a.zip'] = 'X'; await f.step(1); f.end(); f.files['a.zip'] = 'A'; refuse(f, NOTE('v1', 'a.zip')); await f.step(3); none(f, 1); free(f); await f.step(4); none(f, 1); assert.ok(!stands(f.bucket, 'v1', 'a.zip'));
+  const r = await held1(); const { alpha } = r.gh.state; r.gh.state.alpha = []; await r.step(1, { tag: 'v1', gone: true }); r.end(); r.gh.state.alpha = alpha; refuse(r, NOTE('v1')); await r.step(3); none(r, 1); free(r); await r.step(4); none(r, 1); assert.ok(!stands(r.bucket, 'v1'));
+  const m = await held1(); const note = () => m.bucket.json(NOTE('v1', 'a.zip')); m.files['a.zip'] = 'X'; await m.step(1); m.end(); m.bucket.objects.delete('alpha/v1/a.zip'); await m.step(3); assert.ok(note().lifted && note().mark && m.bucket.text('alpha/v1/a.zip') === 'X', 'a person deleted the old one, and GitHub\'s was copied');
+  refuse(m, NOTE('v1', 'a.zip')); await m.step(4); none(m, 1); assert.ok(note().mark); free(m); await m.step(5); none(m, 1); assert.ok(note().lifted && !note().mark);
+});
+
 // ---- what the turn compares ----
 test('(turn 1) the hundred-and-first release has a note for one file and loses another: its repository\'s turn names it, the first one ended or not, at no request more', async () => {
   const many = Array.from({ length: 101 }, (_, i) => R(i === 100 ? 'v1' : 'n' + i, {})); const paths = [];
