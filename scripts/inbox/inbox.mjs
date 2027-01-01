@@ -2,8 +2,8 @@
 // not cover, and the security and access events the owner added), and sends one digest email per batch. Zero dependency beyond the Workers runtime (fetch/Request/Response, crypto.subtle, TextEncoder); nothing is imported.
 //
 // Per delivery (worker.mjs `fetch`): POST only, body capped, the X-Hub-Signature-256 MAC checked with the webhook secret in constant time BEFORE anything is
-// parsed, a bad MAC refused with 401. A kept event is stored as ONE KV key (ev:<delivery id>) whose METADATA is the whole compact record, so the digest run
-// is read by a list call alone. Per cron tick (`scheduled`): the waiting records are listed, one digest goes for the 50 oldest, then their keys are deleted. A digest that
+// parsed, a bad MAC refused with 401. A kept event is stored as ONE KV key (ev:<delivery id>) whose METADATA is the whole compact record, so
+// the digest run reads the records by list calls alone, at most 5 of them (MAX_LIST_PAGES). Per cron tick (`scheduled`): the waiting records are listed, one digest goes for the 50 oldest, then their keys are deleted. A digest that
 // is refused is sent again in parts (sendInParts). An event leaves the queue only after the mail service took a mail that tells it, or by itself 30 days after it arrived; one whose delete fails is told again. Free-plan budget (Cloudflare docs read 2026-10-04): 10 ms CPU per request, 1,000 KV writes a day.
 
 export const MAX_BODY = 1048576; // GitHub org events are a few KB; a megabyte is far past any real delivery
