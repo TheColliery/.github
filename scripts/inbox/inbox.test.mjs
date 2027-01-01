@@ -546,6 +546,16 @@ test('B-3: paging stops at the cap, so a runaway backlog cannot spend the tick o
   assert.equal(out.sent, BATCH);
 });
 
+test('the head of inbox.mjs says how the records are read: by list calls alone, as many as a tick makes, and no record is read by itself -- RED before', async () => {
+  const kv = fakeKv(), pages = [], read = []; const list = kv.list.bind(kv), get = kv.get.bind(kv);
+  kv.list = (o) => { if (o.prefix === 'ev:') pages.push(o.cursor); return list(o); }; kv.get = (k) => { read.push(k); return get(k); };
+  for (let i = 1; i <= 5300; i++) kv.store.set('ev:' + ID(i), { value: '1', metadata: { event: 'team', action: 'created', scope: 'O', sender: 'u', detail: 'n', at: '2026-10-04T10:00:00.000Z' } });
+  await runDigest({ kv, send: async () => {}, now: 1, clock: () => 1, to: 't', from: 'f', org: 'O' });
+  assert.equal(pages.length, MAX_LIST_PAGES); assert.deepEqual(read.filter((k) => k.startsWith('ev:')), []);
+  const head = fs.readFileSync(new URL('./inbox.mjs', import.meta.url), 'utf8').split('export const')[0].replace(/\s*\n\/\/ ?/g, ' ');
+  assert.ok(head.includes(`the digest run reads the records by list calls alone, at most ${pages.length} of them`), head);
+});
+
 // B-4: the window the setup key is readable in is named where the owner reads about it.
 test('B-4: the README names the three-day window, who can read the key in it, and that the key expires on its own', () => {
   const readme = fs.readFileSync(new URL('./README.md', import.meta.url), 'utf8');
