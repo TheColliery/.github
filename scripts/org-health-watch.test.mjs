@@ -178,8 +178,9 @@ const LIVE_SHAPE = {
   '/orgs/TheColliery/repos': [{ name: 'CoalLedger', default_branch: 'main' }],
   '/repos/TheColliery/CoalLedger/actions/workflows': { workflows: [{ path: '.github/workflows/ci.yml', state: 'active' }] },
   '/repos/TheColliery/CoalLedger/actions/runs': { workflow_runs: [{ name: 'CodeQL', status: 'queued', created_at: '2026-08-06T16:51:17Z', html_url: 'https://github.com/TheColliery/CoalLedger/actions/runs/31121262180' }] },
-  '/repos/TheColliery/CoalLedger/contents/.gitbook.yaml': { name: '.gitbook.yaml' },
-  '/repos/TheColliery/CoalLedger/commits/main': { commit: { committer: { date: '2026-09-01T00:00:00Z' } } },
+  '/repos/TheColliery/CoalLedger/contents/.gitbook.yaml': CFG,
+  '/repos/TheColliery/CoalLedger/contents/SUMMARY.md': SUM,
+  '/repos/TheColliery/CoalLedger/commits/main': { commit: { committer: { date: '2026-09-01T00:00:00Z' } }, files: [] },
   '/repos/TheColliery/CoalLedger/commits/main/status': { statuses: [{ context: 'GitBook (./docs)', state: 'success' }] },
 };
 
@@ -935,4 +936,38 @@ test('org-health-watch.mjs imported with an argv path that ends in its name and 
     assert.strictEqual(r.stdout + r.stderr, '', 'the import printed: ' + (r.stdout + r.stderr).slice(0, 120));
     assert.strictEqual(r.status, 0);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('gitbookSyncedFiles: a root that is omitted or "." keeps the pages the summary lists', () => {
+  for (const cfg of ['structure:\n  summary: SUMMARY.md\n', 'root: .\n']) {
+    assert.ok(gitbookSyncedFiles(cfg, '* [G](guide.md)\n').exact.includes('guide.md'), cfg);
+  }
+});
+
+test('org-health-watch.mjs: a 200 answer of another shape from GitBook reads is an unreadable finding', () => {
+  const base = '/repos/TheColliery/CoalLedger';
+  for (const [key, body, what] of [
+    [`${base}/contents/.gitbook.yaml`, null, 'the GitBook sync file'],
+    [`${base}/contents/SUMMARY.md`, { encoding: 'none', content: '' }, 'the GitBook summary file'],
+    [`${base}/commits/main`, null, 'the default-branch head'],
+    [`${base}/commits/main`, { commit: { committer: { date: '2026-09-01T00:00:00Z' } } }, 'the default-branch head'],
+    [`${base}/commits/main/status`, {}, 'the head statuses'],
+  ]) {
+    const r = runCli({ ...synced(['README.md'], [{ context: 'GitBook (./)', state: 'success' }]), [key]: body });
+    assert.equal(r.res.status, 0, r.res.stdout + r.res.stderr);
+    assert.ok(r.report.includes(`could not read ${what} (an answer of another shape)`), `${what}\n${r.report}`);
+  }
+});
+
+test('org-health-watch.mjs: unreadable statuses do not become a missing-status finding', () => {
+  const r = runCli({ ...synced(['README.md'], []), '/repos/TheColliery/CoalLedger/commits/main/status': {} });
+  assert.doesNotMatch(r.report, /carries no GitBook status/);
+});
+
+test('org-health-watch.mjs: a 200 answer of another shape from the front-door reads is an unreadable finding', () => {
+  for (const [key, what] of [['/repos/TheColliery/CoalFace/actions/workflows/77/runs', 'the front-door-links scheduled runs'], ['/repos/TheColliery/CoalFace/check-runs/9001/annotations', 'the front-door-links annotations']]) {
+    const r = runCli({ ...FD_STATE(), [key]: null });
+    assert.equal(r.res.status, 0, r.res.stdout + r.res.stderr);
+    assert.ok(r.report.includes(`could not read ${what} (an answer of another shape)`), `${what}\n${r.report}`);
+  }
 });
