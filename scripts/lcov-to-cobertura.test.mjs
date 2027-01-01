@@ -153,3 +153,14 @@ test('CLI: missing arguments prints usage and exits 1', () => {
   assert.equal(r.status, 1);
   assert.match(r.stderr, /usage: node "[^"]+\/lcov-to-cobertura\.mjs" </);
 });
+
+test('CLI: an output that cannot be written fails loud -- exit 1, a one-line message, no stack frame', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lcov2cob-'));
+  try {
+    const inFile = path.join(dir, 'lcov.info'); fs.writeFileSync(inFile, LCOV);
+    for (const out of [dir, path.join(inFile, 'x.xml')]) {
+      const r = runCli([inFile, out, '--root', ROOT]);
+      assert.equal(r.status, 1); assert.match(r.stderr, /^lcov-to-cobertura: cannot write /); assert.doesNotMatch(r.stderr, /\n\s+at /); assert.equal(r.stdout, '');
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
