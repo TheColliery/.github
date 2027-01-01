@@ -1703,7 +1703,7 @@ test('RELEASE-PATTERN.md states the summary band from release-shape.mjs (aim 60,
   assert.ok(t.includes(`aim for ${SUMMARY_AIM} characters, ${SUMMARY_BAND[0]} to ${SUMMARY_BAND[1]} passes clean`), 'the CHANGELOG-summary bullet states the band');
   assert.ok(t.includes(`The summary aims at ${SUMMARY_AIM} characters; ${SUMMARY_BAND[0]} to ${SUMMARY_BAND[1]} passes clean.`), 'the title table states the band');
   assert.match(t, /release-title-band/);
-  assert.match(t, /lead paragraph directly under the summary line/);
+  assert.match(t, /lead paragraph after that empty line/);
   assert.doesNotMatch(t, /drops what sits between the summary line/, 'the old statement that the lead text is dropped is gone');
   assert.match(fs.readFileSync(path.join(ROOT, 'RELEASE-NOTES-TEMPLATE.md'), 'utf8'), /OPTIONAL lead paragraph/);
 });

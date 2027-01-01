@@ -434,3 +434,18 @@ test('a line that begins with a code span of three backticks opens no fence: the
   const { sectionsBody } = extractChangelogEntry(['# Changelog', '', '## [2.0.0] - 2026-01-02', '', 'New.', '', '### Added', '', span, '', '## [1.0.0] - 2026-01-01', '', 'Old.', '', '### Added', '', '- old'].join('\n'), '2.0.0');
   assert.ok(sectionsBody.includes(span) && !sectionsBody.includes('old'), sectionsBody);
 });
+
+test('a version heading written without its space ends the entry above it, as one with the space does', () => {
+  const e = extractChangelogEntry('## [2.0.0] - 2026-01-02\nNew.\n\n### Fixed\n- new\n\n##[1.0.0] - 2026-01-01\nOld.\n\n### Fixed\n- old\n', '2.0.0', { previousStable: '1.0.0' });
+  assert.equal(e.sectionsBody, '### Fixed\n- new');
+});
+
+test('a summary sentence wrapped over several lines is read whole; a list, a quote, a fence or an empty line ends it', () => {
+  const read = (text) => extractChangelogEntry(`## [1.0.0] - 2026-01-01\n${text}\n\n### Fixed\n- a\n`, '1.0.0');
+  const two = read('One thing changed, and\n  the second line says what.\n\nA lead.');
+  assert.equal(two.summary, 'One thing changed, and the second line says what.'); assert.equal(two.lead, 'A lead.'); assert.equal(two.sectionsBody, '### Fixed\n- a');
+  for (const next of ['- a list', '* a list', '+ a list', '1. a list', '> a quote', '```js\nx\n```', '~~~\nx\n~~~', '#### a heading']) {
+    const e = read(`One thing changed.\n${next}`); assert.equal(e.summary, 'One thing changed.', next); assert.equal(e.lead, next, next);
+  }
+  assert.throws(() => read('One thing\nchanged\u0007 here.'), /control character \(code point 7\)/);
+});
