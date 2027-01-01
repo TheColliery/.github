@@ -21,7 +21,7 @@ export function blobId(buf) {
   return createHash('sha1').update(`blob ${lf.length}\0`).update(lf).digest('hex');
 }
 
-const IMPORT = /from\s+['"](\.{1,2}\/[^'"]+\.mjs)['"]|import\(\s*['"](\.{1,2}\/[^'"]+\.mjs)['"]/g;
+const IMPORT = /\b(?:from|import)\s*\(?\s*['"](\.{1,2}\/[^'"]+\.mjs)['"]/g; // `from`, a bare import and import()
 
 // The closure for one canon workflow: { workflow, files (overlay-relative, sorted), roomOwned (sorted), missing (sorted) }.
 // `missing` is a defect in the overlay itself (a script the workflow runs that the overlay neither carries nor names as room-owned).
@@ -39,8 +39,8 @@ export function overlaySet(overlayDir, workflow) {
     if (!fs.existsSync(abs)) { (ROOM_OWNED.includes(rel) ? roomOwned : missing).add(rel); return; }
     files.add(rel);
     const test = rel.replace(/\.mjs$/, '.test.mjs');
-    if (test !== rel && fs.existsSync(path.join(overlayDir, test))) files.add(test);
-    for (const m of fs.readFileSync(abs, 'utf8').matchAll(IMPORT)) visit(path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[1] || m[2])));
+    if (test !== rel && fs.existsSync(path.join(overlayDir, test))) visit(test);
+    for (const m of fs.readFileSync(abs, 'utf8').matchAll(IMPORT)) visit(path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[1])));
   };
   const code = fs.readFileSync(path.join(overlayDir, wfRel), 'utf8').split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).join('\n');
   for (const m of code.matchAll(/scripts\/([A-Za-z0-9._\/-]+\.mjs)/g)) visit('scripts/' + m[1]);
@@ -65,5 +65,5 @@ export function compareOverlaySet(roomDir, overlayDir) {
     rows.push({ file, status: got === want || (pins && pins.same) ? 'identical' : pins ? pinLine(pins.diffs) : `DIFFERS (room ${got.slice(0, 8)} vs canon ${want.slice(0, 8)})` });
   }
   for (const file of set.roomOwned) rows.push({ file, status: fs.existsSync(path.join(roomDir, file)) ? 'present (room-owned)' : 'ABSENT (room-owned)' });
-  return { carried, rows, problem: null };
+  return { carried, rows, problem: set.missing.length ? `the overlay itself lacks ${set.missing.join(', ')}, so the set is not whole` : null };
 }

@@ -169,3 +169,15 @@ test('skeleton-check: a room\'s workflow with only a bumped pin reads PINS ONLY 
   assert.match(sec, /\[overlay create-release\.yml\] .*1 PINS ONLY/, sec);
   assert.ok(!/codeql\.yml: DIFFERS/.test(sec) && !/create-release\.yml: DIFFERS/.test(sec), 'a pin-only difference is never DIFFERS');
 });
+
+test('a script that the overlay lacks is a problem of the comparison too, and the set follows a bare import and the imports of a test', () => {
+  const canon = scratch('overlay-canon-'), room = scratch('overlay-room-');
+  const put = (root, rel, text) => { const p = path.join(root, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); };
+  put(canon, '.github/workflows/create-release.yml', 'run: node scripts/a.mjs\n'); put(canon, 'scripts/a.mjs', "import './b.mjs';\n"); put(canon, 'scripts/b.mjs', ''); put(canon, 'scripts/a.test.mjs', "import { h } from './helper.mjs';\n"); put(canon, 'scripts/helper.mjs', '');
+  const set = overlaySet(canon, 'create-release.yml');
+  assert.deepEqual(set.files, ['.github/workflows/create-release.yml', 'scripts/a.mjs', 'scripts/a.test.mjs', 'scripts/b.mjs', 'scripts/helper.mjs']); assert.deepEqual(set.missing, []);
+  for (const f of set.files) put(room, f, fs.readFileSync(path.join(canon, f), 'utf8'));
+  assert.equal(compareOverlaySet(room, canon).problem, null);
+  fs.rmSync(path.join(canon, 'scripts/helper.mjs'));
+  assert.match(compareOverlaySet(room, canon).problem, /the overlay itself lacks scripts\/helper\.mjs/);
+});
