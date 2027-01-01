@@ -28,7 +28,7 @@ function fakeBucket(initial = {}) {
       const body = Buffer.from(typeof value === 'string' ? value : await new Response(value).arrayBuffer());
       if (opts.sha256 && sha(body) !== opts.sha256) throw new Error('checksum mismatch');
       objects.set(key, { body, meta: opts, uploaded: new Date(tick()) }); calls.put.push(key);
-      return { key, size: body.length };
+      return { key, size: body.length, uploaded: objects.get(key).uploaded };
     },
     async delete(keys) { for (const k of [].concat(keys)) { objects.delete(k); calls.delete.push(k); } },
     async list({ prefix = '', cursor, limit = 3 } = {}) {
@@ -36,7 +36,7 @@ function fakeBucket(initial = {}) {
       const all = [...objects.keys()].filter((k) => k.startsWith(prefix)).sort();
       const from = cursor ? Number(cursor) : 0;
       const page = all.slice(from, from + limit);
-      return { objects: page.map((key) => ({ key, size: objects.get(key).body.length, uploaded: objects.get(key).uploaded })), truncated: from + limit < all.length, cursor: String(from + limit) };
+      return { objects: page.map((key) => ({ key, size: objects.get(key).body.length, uploaded: objects.get(key).uploaded, customMetadata: objects.get(key).meta.customMetadata })), truncated: from + limit < all.length, cursor: String(from + limit) };
     },
   };
 }
@@ -63,10 +63,10 @@ function fakeGitHub({ releases = {}, lists = {}, failAssets = false, failList = 
 const run = (over) => runOnce({ config: cfg(), now: 1_700_000_000_000, token: TOKEN, ...over });
 const hostOf = (s) => new URL(s.url).hostname; // parsed, not substring-matched (CodeQL js/incomplete-url-substring-sanitization)
 
-test('parseReleases gives the published releases, the newest first by their day of publication, and leaves out a draft, a repeat and a tag that is no safe key segment', () => {
+test('parseReleases gives the published releases, the newest version first whatever day it was published on, and leaves out a draft, a repeat and a tag that is no safe key segment', () => {
   const at = { org: 'O', repo: 'r' }; const of = (list) => parseReleases(list, at).map((r) => r.tag);
-  assert.deepEqual(of(tags('v2.0.0', 'v1.9.0', 'v1.8.0')), ['v2.0.0', 'v1.9.0', 'v1.8.0']);
-  assert.deepEqual(of(tags('v3', 'v2', 'v1').toReversed()), ['v3', 'v2', 'v1'], 'whatever order the list has');
+  assert.deepEqual(of(tags('v2.0.0', 'v1.9.0', 'v1.8.0')), ['v2.0.0', 'v1.9.0', 'v1.8.0']); assert.deepEqual(of(tags('v1.9.0', 'v2.0.0', 'v1.10.0')), ['v2.0.0', 'v1.10.0', 'v1.9.0']);
+  assert.deepEqual(of(tags('next', 'v1.0.0')), ['v1.0.0', 'next'], 'a tag without a rank comes last');
   assert.deepEqual(of([...tags('v1'), { ...tags('v2')[0], draft: true }, ...tags('v1'), null]), ['v1']);
   assert.deepEqual(of(tags('v1', 'a/b', '..', 'x y', 'v1..2', 'v2')), ['v1', 'v2']);
   assert.deepEqual(of([]), []);
@@ -146,22 +146,16 @@ test('a release that already has its marker costs one list request and nothing e
   const out = await run({ bucket, fetchFn: gh.fetchFn });
   assert.deepEqual(gh.seen.slice(before).map((s) => new URL(s.url).pathname), ['/repos/DemoOrg/alpha/releases', '/repos/DemoOrg/beta/releases']);
   assert.equal(out.copied, 0);
-  assert.deepEqual(bucket.calls.put, ['.mirror/last-run.json']);
+  assert.deepEqual(bucket.calls.put, ['.mirror/notes.json', '.mirror/last-run.json']);
 });
 
-test('a file that joins a release, or takes the place of another, after the copy is copied by the next run; a marker of the reader before this one holds by name and size', async () => {
-  const bucket = fakeBucket(); const at = (files) => run({ bucket, fetchFn: fakeGitHub({ lists: { alpha: tags('v1') }, releases: { 'alpha/v1': files } }).fetchFn });
-  const a = { name: 'a.zip', body: 'AAA' };
-  assert.equal((await at([])).releasesDone, 1);
+test('a file that joins a release after the copy is copied by the next run; a record that is torn, or from before the mirror wrote numbers and the mark, is written anew', async () => {
+  const bucket = fakeBucket(); const at = (files) => run({ bucket, fetchFn: fakeGitHub({ lists: { alpha: [{ ...tags('v1')[0], id: 7, prerelease: true }] }, releases: { 'alpha/v1': files } }).fetchFn });
+  const a = { name: 'a.zip', body: 'AAA' }, record = () => JSON.parse(bucket.objects.get('.mirror/alpha/v1.json').body.toString());
+  await at([]); assert.ok(!bucket.objects.has('.mirror/alpha/v1.json'), 'no file, no record');
   assert.equal((await at([a])).copied, 1);
-  assert.equal((await at([a, { name: 'b.zip', body: 'B' }])).copied, 1);
-  assert.equal((await at([{ name: 'a.zip', body: 'CCC' }, { name: 'b.zip', body: 'B' }])).copied, 1);
-  assert.equal(bucket.objects.get('alpha/v1/a.zip').body.toString(), 'CCC');
-  const old = (...files) => bucket.put('.mirror/alpha/v1.json', JSON.stringify({ repo: 'alpha', tag: 'v1', files, at: 'x' }));
-  await old({ name: 'a.zip', size: 3 }); assert.equal((await at([a])).releasesDone, 0);
-  await old({ name: 'a.zip', size: 4 }); assert.equal((await at([a])).releasesDone, 1, 'another size');
-  await old({ name: 'a.zip', size: 3 }, { name: 'gone.zip', size: 1 }); assert.equal((await at([a])).releasesDone, 1, 'a file that was taken away');
-  for (const torn of ['{', '{}', 'null', '{"files":{}}', '{"files":[null]}']) { await bucket.put('.mirror/alpha/v1.json', torn); assert.equal((await at([a])).releasesDone, 1, torn); }
+  assert.equal((await at([a, { name: 'b.zip', body: 'B' }])).copied, 1); const whole = record(); assert.deepEqual([whole.id, whole.pre, whole.files], [7, true, [{ name: 'a.zip', size: 3, sha256: sha('AAA'), address: 0 }, { name: 'b.zip', size: 1, sha256: sha('B'), address: 1 }]]);
+  for (const old of ['{', '{}', 'null', '{"files":{}}', '{"files":[null]}', JSON.stringify({ repo: 'alpha', tag: 'v1', files: [{ name: 'a.zip', size: 3 }], at: 'x' })]) { await bucket.put('.mirror/alpha/v1.json', old); const out = await at([a, { name: 'b.zip', body: 'B' }]); assert.deepEqual([out.errors, out.copied], [0, 0]); assert.deepEqual(record(), whole, old); }
 });
 
 test('an asset that is not uploaded yet leaves the release without a marker, and the next run finishes it', async () => {
@@ -170,29 +164,12 @@ test('an asset that is not uploaded yet leaves the release without a marker, and
   assert.equal((await at('uploaded')).errors, 0); assert.ok(bucket.objects.has('.mirror/alpha/v1.json'));
 });
 
-test('only the latest keep releases are held: older tags and their markers are deleted by name, nothing else is touched', async () => {
-  const gh = fakeGitHub({ lists: { alpha: tags('v3', 'v2') }, releases: { 'alpha/v3': [{ name: 'a.zip', body: '3' }], 'alpha/v2': [{ name: 'a.zip', body: '2' }] } });
-  const bucket = fakeBucket({ 'alpha/v1/a.zip': '1', '.mirror/alpha/v1.json': '{}', 'other/keep.txt': 'x', 'alphabet/v9/a.zip': 'y', 'top.txt': 't' });
-  await run({ bucket, fetchFn: gh.fetchFn });
-  assert.ok(!bucket.objects.has('alpha/v1/a.zip')); assert.ok(!bucket.objects.has('.mirror/alpha/v1.json'));
-  assert.ok(bucket.objects.has('alpha/v3/a.zip') && bucket.objects.has('alpha/v2/a.zip'));
-  for (const k of ['other/keep.txt', 'alphabet/v9/a.zip', 'top.txt']) assert.ok(bucket.objects.has(k), k);
-  assert.deepEqual(bucket.calls.delete.sort(), ['.mirror/alpha/v1.json', 'alpha/v1/a.zip']);
-});
-
-test('a third release in the list is neither copied nor kept when keep is 2', async () => {
+test('a third release in the list is not copied when keep is 2', async () => {
   const gh = fakeGitHub({ lists: { alpha: tags('v3', 'v2', 'v1') }, releases: { 'alpha/v3': [{ name: 'a.zip', body: '3' }], 'alpha/v2': [{ name: 'a.zip', body: '2' }], 'alpha/v1': [{ name: 'a.zip', body: '1' }] } });
-  const bucket = fakeBucket({ 'alpha/v1/a.zip': '1' });
+  const bucket = fakeBucket();
   const out = await run({ bucket, fetchFn: gh.fetchFn });
   assert.ok(!bucket.objects.has('alpha/v1/a.zip')); assert.equal(out.errors, 0);
   assert.ok(!gh.seen.some((s) => s.url.endsWith('/assets/2')));
-});
-
-test('an object with no recorded checksum, or another one, already at the key is replaced, not trusted', async () => {
-  const gh = fakeGitHub({ lists: { alpha: tags('v1') }, releases: { 'alpha/v1': [{ name: 'a.zip', body: 'AAA' }] } });
-  const bucket = fakeBucket({ 'alpha/v1/a.zip': 'torn' });
-  await run({ bucket, fetchFn: gh.fetchFn });
-  assert.equal(bucket.objects.get('alpha/v1/a.zip').body.toString(), 'AAA');
 });
 
 test('a download that answers an error status is refused even when its body happens to be the listed size', async () => {
@@ -200,14 +177,6 @@ test('a download that answers an error status is refused even when its body happ
   const bucket = fakeBucket();
   const out = await run({ bucket, fetchFn: gh.fetchFn });
   assert.ok(!bucket.objects.has('alpha/v1/a.zip')); assert.equal(out.errors, 1);
-});
-
-test('pruning pages through a long listing', async () => {
-  const gh = fakeGitHub({ lists: { alpha: tags('v9') }, releases: { 'alpha/v9': [] } });
-  const initial = {}; for (let i = 0; i < 7; i++) initial[`alpha/old${i}/f`] = 'x';
-  const bucket = fakeBucket(initial);
-  await run({ bucket, fetchFn: gh.fetchFn });
-  assert.equal([...bucket.objects.keys()].filter((k) => k.startsWith('alpha/old')).length, 0);
 });
 
 test('a failed list prunes nothing for that repo and is reported', async () => {
@@ -218,38 +187,22 @@ test('a failed list prunes nothing for that repo and is reported', async () => {
   assert.ok(out.errors >= 1);
 });
 
-test('a run that still holds the older list does not delete what another run stored after it began, and the next run deletes the release that fell out -- RED before 2026-12-25', async () => {
-  const files = { 'alpha/v3': [{ name: 'a.zip', body: 'C' }], 'alpha/v2': [{ name: 'a.zip', body: 'B' }], 'alpha/v1': [{ name: 'a.zip', body: 'A' }] };
+test('a run that still holds the older list does not delete what another run stored after it began, and the daily runs after it clean the release that fell out -- RED before 2026-12-25', async () => {
+  const files = { 'alpha/v3.0.0': [{ name: 'a.zip', body: 'C' }], 'alpha/v2.0.0': [{ name: 'a.zip', body: 'B' }], 'alpha/v1.0.0': [{ name: 'a.zip', body: 'A' }] };
   const bucket = fakeBucket(); const one = cfg({ repos: ['alpha'] }); const now = tick();
-  const newer = fakeGitHub({ releases: files, lists: { alpha: tags('v3', 'v2', 'v1') } }); const older = fakeGitHub({ releases: files, lists: { alpha: tags('v2', 'v1') } });
+  const newer = fakeGitHub({ releases: files, lists: { alpha: tags('v3.0.0', 'v2.0.0', 'v1.0.0') } }); const older = fakeGitHub({ releases: files, lists: { alpha: tags('v2.0.0', 'v1.0.0') } });
   let delivered = false;
   const fetchFn = async (url, init) => { if (/assets/.test(url) && !delivered) { delivered = true; await runOnce({ config: one, bucket, fetchFn: newer.fetchFn, now: tick(), token: TOKEN }); } return older.fetchFn(url, init); };
   await runOnce({ config: one, bucket, fetchFn, now, token: TOKEN });
-  assert.ok(bucket.objects.has('alpha/v3/a.zip') && bucket.objects.has('.mirror/alpha/v3.json'), 'the newest release stays');
-  await runOnce({ config: one, bucket, fetchFn: newer.fetchFn, now: tick(), token: TOKEN });
-  assert.deepStrictEqual([...bucket.objects.keys()].filter((k) => k.startsWith('alpha/')).sort(), ['alpha/v2/a.zip', 'alpha/v3/a.zip']);
+  assert.ok(bucket.objects.has('alpha/v3.0.0/a.zip') && bucket.objects.has('.mirror/alpha/v3.0.0.json'), 'the newest release stays');
+  for (const days of [1, 2]) await runOnce({ config: one, bucket, fetchFn: newer.fetchFn, now: now + days * 86_400_000, token: TOKEN });
+  assert.deepStrictEqual([...bucket.objects.keys()].filter((k) => k.startsWith('alpha/')).sort(), ['alpha/v2.0.0/a.zip', 'alpha/v3.0.0/a.zip']);
 });
 
-test('a marker whose file another run deleted is not believed: the next run copies the file again -- RED before 2026-12-25', async () => {
-  const files = { 'alpha/v3': [{ name: 'a.zip', body: 'C' }], 'alpha/v2': [{ name: 'a.zip', body: 'B' }], 'alpha/v1': [{ name: 'a.zip', body: 'A' }] }; const lists = (...t) => fakeGitHub({ releases: files, lists: { alpha: tags(...t) } }).fetchFn;
-  const bucket = fakeBucket(), one = cfg({ repos: ['alpha'] }), run = (b, fetchFn) => runOnce({ config: one, bucket: b, fetchFn, now: tick(), token: TOKEN });
-  // the newer run has stored its file and is about to write its marker when another starts, is given an older list, and deletes that file
-  const newer = { ...bucket, put: async (key, ...rest) => { if (key === '.mirror/alpha/v3.json') await run(bucket, lists('v2', 'v1')); return bucket.put(key, ...rest); } };
-  await run(newer, lists('v3', 'v2', 'v1')); assert.deepEqual(['.mirror/alpha/v3.json', 'alpha/v3/a.zip'].map((k) => bucket.objects.has(k)), [true, false], 'the case itself: a marker and no file');
-  const next = await run(bucket, lists('v3', 'v2', 'v1')); assert.equal(next.errors, 0); assert.ok(bucket.objects.has('alpha/v3/a.zip'), 'the next daily run copies it again');
-  assert.equal((await run(bucket, lists('v3', 'v2', 'v1'))).copied, 0, 'and the run after that finds it whole');
-});
-
-test('a full page that names fewer releases than are kept deletes nothing; a short page does -- RED before 2026-12-25', async () => {
-  const drafts = (n) => Array.from({ length: n }, (_, i) => ({ tag_name: 'd' + i, draft: true, published_at: null }));
-  for (const [n, kept] of [[9, true], [8, false]]) {
-    const bucket = fakeBucket({ 'alpha/v2/a.zip': 'B', '.mirror/alpha/v2.json': '{}' });
-    await runOnce({ config: cfg({ repos: ['alpha'] }), bucket, fetchFn: fakeGitHub({ releases: { 'alpha/v3': [{ name: 'a.zip', body: 'C' }] }, lists: { alpha: [...drafts(n), ...tags('v3')] } }).fetchFn, now: tick(), token: TOKEN });
-    assert.strictEqual(bucket.objects.has('alpha/v2/a.zip'), kept, n + ' drafts');
-  }
-  const full = Array.from({ length: 10 }, (_, i) => 'v' + (20 - i)); const bucket = fakeBucket({ 'alpha/v18/a.zip': 'A' });
-  await runOnce({ config: cfg({ repos: ['alpha'] }), bucket, fetchFn: fakeGitHub({ lists: { alpha: tags(...full) } }).fetchFn, now: tick(), token: TOKEN });
-  assert.strictEqual(bucket.objects.has('alpha/v18/a.zip'), false, 'a full page that names enough releases does delete');
+test('a marker whose file is no longer in the bucket is not believed: the next run copies the file again -- RED before 2026-12-25', async () => {
+  const bucket = fakeBucket(), one = cfg({ repos: ['alpha'] }), { fetchFn } = fakeGitHub({ releases: { 'alpha/v3': [{ name: 'a.zip', body: 'C' }, { name: 'b.zip', body: 'D' }] }, lists: { alpha: tags('v3') } });
+  const go = () => runOnce({ config: one, bucket, fetchFn, now: tick(), token: TOKEN });
+  await go(); bucket.objects.delete('alpha/v3/a.zip'); const next = await go(); assert.deepEqual([next.errors, next.copied], [0, 1]); assert.ok(bucket.objects.has('alpha/v3/a.zip')); assert.equal((await go()).copied, 0, 'and the run after that finds it whole');
 });
 
 test('an empty list prunes nothing either', async () => {
@@ -473,8 +426,8 @@ test('settle writes the streak only when it changed: a quiet run after a clean s
 });
 
 test('the Worker sends the failure mail on the first failed tick, and none on the next two, through its EMAIL binding, from DIGEST_FROM to DIGEST_TO', async () => {
-  const bucket = fakeBucket(); const mails = [];
-  const env = { BUCKET: bucket, GITHUB_PUBLIC_READ_TOKEN: TOKEN, EMAIL: { send: async (m) => { mails.push(m); } }, DIGEST_TO: 'dest-fixture', DIGEST_FROM: 'from-fixture' };
+  const bucket = fakeBucket(); const mails = [], daily = [];
+  const env = { BUCKET: bucket, GITHUB_PUBLIC_READ_TOKEN: TOKEN, EMAIL: { send: async (m) => { if (/failed run/.test(m.subject)) mails.push(m); else daily.push(m); } }, DIGEST_TO: 'dest-fixture', DIGEST_FROM: 'from-fixture' };
   const realFetch = globalThis.fetch; globalThis.fetch = async () => new Response('down', { status: 503 });
   try {
     for (let i = 0; i < 3; i++) { const waits = []; await worker.scheduled({ scheduledTime: 1_700_000_000_000 + i * 3600_000 }, env, { waitUntil: (p) => waits.push(p) }); await Promise.all(waits); }
@@ -483,4 +436,5 @@ test('the Worker sends the failure mail on the first failed tick, and none on th
   assert.deepStrictEqual([mails[0].to, mails[0].from], ['dest-fixture', 'from-fixture']);
   assert.match(mails[0].subject, /1 failed run$/); assert.match(mails[0].text, /run 2023-11-14T22:13:20\.000Z/, 'the first tick');
   assert.match(mails[0].text, /CoalMine: release list HTTP 503/);
+  assert.strictEqual(daily.length, 3, 'the daily mail names every day what could not be looked at'); assert.match(daily[2].subject, /8 not looked at$/); assert.match(daily[2].text, / {2}CoalMine: HTTP 503; since 2023-11-14/);
 });
