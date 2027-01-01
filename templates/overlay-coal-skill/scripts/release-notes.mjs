@@ -32,7 +32,7 @@ const USAGE = 'usage: ' + SELF + '            (derive mode: the workflow sets RE
   + '  example: ' + SELF + ' --check\n'
   + '  exit 0 done · 1 refused or a failed check · 64 usage error';
 
-// The CHANGELOG is the tag's own file, so it is read only as a regular file (a link or a device in its place is refused by name) and only under a byte
+// The CHANGELOG is the tag's own file, so it is read only as a regular file (a folder, a link or a device in its place is refused by name) and only under a byte
 // bound (ours: 8 MiB, twenty times the longest CHANGELOG of the flock). The file is OPENED first and every check reads the open descriptor: a stat of
 // the name before the open leaves a window in which the entry can be swapped between the check and the read. The open itself refuses a link where the
 // platform can (O_NOFOLLOW) and never waits on a pipe (O_NONBLOCK). After the open, the descriptor must be the file the name names NOW (CoalLedger's
@@ -45,10 +45,10 @@ const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.
 // link"), EFTYPE (NetBSD open(2): "O_NOFOLLOW was specified, but the last path component is a symlink"). Each is the link message; any other error is itself.
 const LINK_OPEN_ERRORS = new Set(['ELOOP', 'EMLINK', 'EFTYPE']);
 function readChangelog(name = 'CHANGELOG.md') {
-  const notRegular = 'is not a regular file (a link or a device is refused, never followed)';
+  const notRegular = 'is not a regular file (a folder, a link or a device is refused, never followed)';
   const refuse = (why) => { throw new Error(`${name} ${why}`); };
   let fd;
-  try { fd = fs.openSync(name, OPEN_FLAGS); } catch (e) { if (e && LINK_OPEN_ERRORS.has(e.code)) refuse(notRegular); throw e; }
+  try { fd = fs.openSync(name, OPEN_FLAGS); } catch (e) { if (e && (LINK_OPEN_ERRORS.has(e.code) || e.code === 'EISDIR')) refuse(notRegular); throw e; }
   try {
     const open = fs.fstatSync(fd, { bigint: true });
     const named = fs.lstatSync(name, { bigint: true });
@@ -70,6 +70,7 @@ function readChangelog(name = 'CHANGELOG.md') {
 
 // A release file is written to a new temporary name beside it and renamed into place (node/runtime.md section 5): the rename replaces the directory entry,
 // so a link or a second name already standing there is replaced, never written through.
+class OutputError extends Error {}
 function writeOutput(name, text) {
   const tmp = `${name}.tmp-${process.pid}`;
   let made = false; // the temporary name is removed only if THIS run created it: an exclusive create that fails because the name stands has made nothing
@@ -78,7 +79,7 @@ function writeOutput(name, text) {
     made = true;
     try { fs.writeFileSync(fd, text); } finally { fs.closeSync(fd); }
     fs.renameSync(tmp, name);
-  } finally { if (made) fs.rmSync(tmp, { force: true }); }
+  } catch (e) { throw new OutputError(`could not write ${name}: ${e.message}`); } finally { if (made) fs.rmSync(tmp, { force: true }); }
 }
 
 function repoName(args) {
@@ -227,7 +228,7 @@ function main() {
     const cap = process.env.GITHUB_REPOSITORY ? mirroredTitleOverflow(process.env.GITHUB_REPOSITORY.split('/').pop(), tagOf(pkg, tagVersion), buildReleaseTitle(tagVersion, summary, pkg)) : null;
     if (cap) console.log(`${process.env.GITHUB_ACTIONS ? '::warning title=release-title-cap::' : ''}release-notes: WARNING ${cap}`);
   } catch (e) {
-    if (e instanceof ChangelogShapeError || e instanceof ReleaseRefError) {
+    if (e instanceof ChangelogShapeError || e instanceof ReleaseRefError || e instanceof OutputError) {
       console.error(`release-notes: ${e.message}`);
       process.exitCode = 1;
       return;
