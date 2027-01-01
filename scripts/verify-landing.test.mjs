@@ -256,3 +256,12 @@ test('verify-landing.mjs imported with an argv path that does not exist does not
     assert.strictEqual(r.stdout + r.stderr, '', 'the import ran the script: ' + (r.stdout + r.stderr).slice(0, 120));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a front page that is missing, empty or without its Benchmarks section is a failure, and so is a missing benchmarks folder', () => {
+  const page = '# Org\n\n## Benchmarks\n\n| Tool | Result |\n|---|---|\n| **Real** | 2026-07-03 |\n', list = '# Repo\n\n## Series Benchmarks\n\n* **Real** -- ok.\n';
+  const whole = (r) => { write(r, 'profile/README.md', page); write(r, 'README.md', list); write(r, 'benchmarks/Real/RESULTS.md', '# ok\nmeasured 2026-07-03\n'); };
+  assert.deepEqual(verifyLanding(fixture(whole)), []);
+  assert.match(verifyLanding(fixture((r) => { whole(r); rmSync(join(r, 'profile/README.md')); })).join('\n'), /profile\/README\.md is missing/);
+  assert.match(verifyLanding(fixture((r) => { whole(r); write(r, 'profile/README.md', ''); })).join('\n'), /no "## … Benchmarks" section in profile\/README\.md/);
+  assert.match(verifyLanding(fixture((r) => { whole(r); rmSync(join(r, 'benchmarks'), { recursive: true }); })).join('\n'), /there is no benchmarks\/ folder/);
+});
