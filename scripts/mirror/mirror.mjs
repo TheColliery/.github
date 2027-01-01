@@ -1,15 +1,14 @@
-// The Release mirror (UMB-445, BB-30 "ลิงก์เดียว"): copies the org repositories' newest Releases from GitHub into an R2 bucket, under <repo>/<tag>/<file>. Zero dependency
-// beyond the Workers runtime and the R2 binding (the binding is the grant: no R2 token). GitHub is read through its REST API with one read key, a Worker secret (card BB-952).
-// Two kinds of run (worker.mjs): a webhook delivery's run (`adds`) looks at one repository and adds what is not there; the daily run looks at all of them and is the only
-// one that takes anything away. README.md, "What it takes away", holds the rules. Free plan: 50 external requests a run (Cloudflare docs read 2026-10-05), so questions
-// come before copies, and a question that does not fit leaves its repository "not looked at". R2 binding calls are not external requests.
+// The Release mirror (UMB-445, BB-30): copies the org repositories' newest Releases from GitHub into an R2 bucket, under <repo>/<tag>/<file>. Zero dependency
+// beyond the Workers runtime and the R2 binding (no R2 token). GitHub is read through its REST API with one read key, a Worker secret.
+// Two kinds of run (worker.mjs): a webhook delivery's (`adds`) looks at one repository and adds what is not there; the daily one looks at all and is the only one that takes
+// anything away (README.md). Free plan: 50 external requests a run (Cloudflare docs read 2026-10-05), so questions come before copies. R2 binding calls are not counted.
 
 export const USER_AGENT = 'TheColliery-release-mirror/1 (+https://thecolliery.org)';
 export const BUDGET = 45; // external fetches per run, 5 under the Free plan's 50
 const DOWNLOAD_COST = 2; // the redirect to the file's host counts too
 export const TOKEN_NAME = 'GITHUB_PUBLIC_READ_TOKEN';
 const TOKEN = /^[\x21-\x7e]{1,512}$/; // a value a header can carry: a stray line break would be quoted in an error
-const PER_PAGE = 10; // with 100, reading the eight lists alone takes the 10 ms of computing that the Free plan gives a run (measured 2027-01-01)
+const PER_PAGE = 10; // 100 take the 10 ms of computing that the Free plan gives a run (measured 2027-01-01)
 const FETCH_TIMEOUT_MS = 15000;
 const HOLD_MS = 20 * 3600_000; // between two looks at a thing
 const LAPSE_MS = 36 * 3600_000; // between two notes: more, and a daily run is missing
@@ -24,7 +23,7 @@ const STREAK = `${MARKER_DIR}/streak.json`;
 const NOTES = `${MARKER_DIR}/notes.json`;
 const ASIDE = 'withdrawn'; // a person's own folder: never touched, never named
 const SUMS = 'SHA256SUMS.txt';
-export const FAIL_RUNS = 1; // failed runs in a row before ONE mail: the cron runs once a day (UMB-454)
+export const FAIL_RUNS = 1; // failed runs in a row before ONE mail
 const MAIL_LINES = 10;
 
 const safeSegment = (s) => typeof s === 'string' && SEGMENT.test(s) && s !== '.' && s !== '..' && !s.includes('..');
@@ -40,7 +39,7 @@ export function assetKey(repo, tag, file) {
 const NUMBER = /^(?:0|[1-9]\d*)$/;
 const byNumber = (a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
 export function readVersion(tag) {
-  const m = /^v?([^+-]+)(?:-([^+]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(tag);
+  const m = /^v?([^+-]+)(?:-([^+]+))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(tag);
   const core = m?.[1].split('.'), pre = m?.[2]?.split('.') ?? [];
   if (core?.length !== 3 || !core.every((x) => NUMBER.test(x)) || !pre.every((x) => (/^\d+$/.test(x) ? NUMBER.test(x) : /^[0-9A-Za-z-]+$/.test(x)))) return null;
   return { core, pre };
@@ -61,8 +60,7 @@ export function compareVersions(a, b) {
 }
 const newestFirst = (a, b) => { const d = compareVersions(b.tag, a.tag); return Number.isNaN(d) ? !!readVersion(b.tag) - !!readVersion(a.tag) : d; };
 
-// the published releases of an API answer, the newest version first. A draft and a tag that is no safe key segment are left out. An asset that is not fully
-// uploaded, or whose address is not this repository's own at the API, has the address null.
+// the published releases of an API answer, the newest version first. An asset not fully uploaded, or with another address than this repository's own, has the address null
 export function parseReleases(list, { org, repo }) {
   if (!Array.isArray(list)) throw new Error('no list of releases');
   const own = `${API}/repos/${org}/${repo}/releases/assets/`.toLowerCase();
@@ -79,7 +77,7 @@ export function parseReleases(list, { org, repo }) {
   return out.sort(newestFirst);
 }
 
-// what is kept: the newest `keep` stable ones, and where there is none, the newest pre-release. Stable is what GitHub does not mark as a pre-release
+// what is kept: the newest `keep` stable ones, and where there is none, the newest pre-release
 export function choose(releases, keep) {
   const sorted = [...releases].sort(newestFirst), stable = sorted.filter((r) => !r.pre);
   return stable.length ? stable.slice(0, keep) : sorted.slice(0, 1);
@@ -102,7 +100,7 @@ export function validateConfig(config) {
   return null;
 }
 
-// Two requests and no other: one to the API, the only one that carries the key, and one to the host the API names for a file, without it. Neither follows a redirect by itself.
+// Two requests and no other: one to the API with the key, one to the host it names for a file, without it. Neither follows a redirect.
 const askApi = (fetchFn, token, url, accept) => fetchFn(url, { headers: { 'user-agent': USER_AGENT, accept, authorization: 'Bearer ' + token }, redirect: 'manual', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
 async function download(fetchFn, token, url) {
   const res = await askApi(fetchFn, token, url, 'application/octet-stream');
@@ -122,9 +120,11 @@ async function listAll(bucket, prefix) {
 const fact = (o) => ({ sha: o.customMetadata?.sha256 ?? null, size: o.size, up: new Date(o.uploaded).getTime() });
 const isSame = (held, asset) => !!held && (asset.digest ? held.sha === asset.digest : held.size === asset.size);
 const isWhole = (folder, release) => !!release && release.assets.every((a) => isSame(folder?.get(a.name), a));
+// whatever goes as old, moved or withdrawn leans on a version that stands here (README.md)
+const standsHere = (folder, release) => !!release && release.assets.some((a) => isArchive(a.name)) && release.assets.every((a) => a.digest && folder?.get(a.name)?.sha === a.digest);
 const hasArchive = (folder) => [...(folder?.keys() ?? [])].some(isArchive);
 
-// R2 enforces the checksum that GitHub published. Every length is compared BEFORE the write, so a copy that fails leaves the key as it was: empty, or with the old file.
+// Every length is compared BEFORE the write, and R2 enforces the checksum, so a copy that fails leaves the key as it was: empty, or with the old file.
 async function copyAsset({ bucket, fetchFn, token, key, asset }) {
   const res = await download(fetchFn, token, asset.url);
   if (!res.ok) return { error: `download HTTP ${res.status}` };
@@ -139,8 +139,7 @@ async function copyAsset({ bucket, fetchFn, token, key, asset }) {
   return { held: { sha: asset.digest, size: stored.size, up: new Date(stored.uploaded).getTime() } };
 }
 
-// .mirror/<repo>/<tag>.json: a version's files, the number of its Release and of each file at the API, and whether it was a pre-release on the day it was copied. A later
-// run asks for the numbers when GitHub no longer names the thing.
+// .mirror/<repo>/<tag>.json: a version's files, the numbers of its Release and of each file at the API, and whether it was a pre-release on the day it was copied
 async function readRecord(bucket, repo, tag) {
   const file = await bucket.get(`${MARKER_DIR}/${repo}/${tag}.json`);
   if (!file) return null;
@@ -155,7 +154,7 @@ function recordOf(repo, release, folder, old) {
 }
 
 // ---- .mirror/notes.json, the daily run's alone. A thing is <repo>/<tag> or <repo>/<tag>/<file> ----
-// looks: thing -> its first look · seen: [time, version] first missed · tools: repo -> its last look, what stood here beside the kept ones (rest), since when it gives no answer (blind) or names nothing (none)
+// looks: thing -> its first look (lapsed: a daily run is missing since) · seen: [time, version] first missed · tools: repo -> its last look, what stood here beside the kept ones (rest), since when it gives no answer (blind) or names nothing (none)
 // net: thing -> how long it stands here without being ours to keep · owed: deleted, and not yet mailed
 const noNotes = () => ({ at: null, looks: {}, seen: [], tools: {}, net: {}, owed: [] });
 async function readNotes(bucket) {
@@ -181,7 +180,7 @@ export async function runOnce({ config, bucket, fetchFn, now, token, adds = fals
   const out = { at: new Date(now).toISOString(), repos: config.repos.length, copied: 0, releasesDone: 0, deferred: 0, pruned: 0, errors: 0, problems: [] };
   let left = BUDGET;
   const note = (repo, tag, what) => { out.errors++; if (out.problems.length < 10) out.problems.push(`${repo}${tag ? '@' + tag : ''}: ${what}`); };
-  const why = (e) => String(e?.message ?? e).slice(0, 80);
+  const why = (e) => String(e?.message || e || 'an error without words').slice(0, 80);
   // one question to the API: null is its 404, everything else that is no good answer is thrown
   const ask = async (address) => {
     if (left < 1) { out.deferred++; throw Object.assign(new Error('the requests of this run are used up'), { spent: true }); }
@@ -227,7 +226,7 @@ export async function runOnce({ config, bucket, fetchFn, now, token, adds = fals
     const t = { named: new Map(), gone: [], kept: [], files: new Map(), blind: unlisted ?? (keyed ? null : 'no key'), none: null }; tools.set(repo, t);
     if (t.blind) continue;
     let at = ''; const unsure = [];
-    const fail = (e) => { t.blind = why(e); if (!e.spent) note(repo, at, (at ? '' : 'release list ') + why(e)); };
+    const fail = (e) => { t.blind = why(e); if (!e?.spent) note(repo, at, (at ? '' : 'release list ') + why(e)); };
     try {
       const list = await ask(`${repo}/releases?per_page=${PER_PAGE}`);
       if (list === null) { t.none = 'GitHub answers 404 for its releases'; note(repo, '', 'release list HTTP 404'); continue; }
@@ -245,18 +244,18 @@ export async function runOnce({ config, bucket, fetchFn, now, token, adds = fals
     }
     t.kept = choose([...t.named.values(), ...unsure], keep).filter((r) => r.assets); // one that could not be asked for keeps its place
     if (adds) continue;
-    // a version that is gone: does its Release stand under a newer tag now?
+    // moved? the Release under a newer tag
     for (const tag of t.gone) {
       at = tag; const rec = records.get(`${repo}/${tag}`);
       if (rec?.pre !== true || !Number.isSafeInteger(rec.id) || !readVersion(tag)?.pre.length) continue; // only a pre-release is ever moved by the house
-      try { const r = await ask(`${repo}/releases/${rec.id}`); if (r?.id === rec.id && r.draft !== true && r.prerelease === true && compareVersions(r.tag_name, tag) > 0) (t.moved ??= new Map()).set(tag, r.tag_name); } catch (e) { fail(e); }
+      try { const r = await ask(`${repo}/releases/${rec.id}`); if (r?.id === rec.id && r.draft !== true && r.prerelease === true && compareVersions(r.tag_name, tag) > 0) (t.moved ??= new Map()).set(tag, r.tag_name); } catch (e) { fail(e); (t.moved ??= new Map()).set(tag, null); } // null: not known today
     }
     // a file of a version that we keep: is it missing at GitHub, or another one?
     for (const r of t.kept) {
       at = r.tag; const rec = records.get(`${repo}/${r.tag}`); let own;
       for (const [name, h] of folderOf(repo, r.tag) ?? []) {
         if (!h.sha) continue; // nothing in such a folder is deleted
-        const a = r.assets.find((x) => x.name === name), say = (kind, how) => t.files.set(`${repo}/${r.tag}/${name}`, { kind, how });
+        const a = r.assets.find((x) => x.name === name), say = (kind, how) => t.files.set(`${repo}/${r.tag}/${name}`, { kind, how, sha: a?.digest });
         try {
           if (a) { if (a.digest && h.sha && a.digest !== h.sha) { if (a.url) say('other', 'GitHub names another checksum for it'); else say(null, 'GitHub names another file in its place, not fully uploaded'); } continue; }
           own ??= (await byName(repo, r.tag)) ?? { assets: null };
@@ -308,7 +307,15 @@ export async function runOnce({ config, bucket, fetchFn, now, token, adds = fals
   return out;
 }
 
-// The daily run's other half: today's answers against the notes, the deletes, and what stays. `daily` is what the mail is made of.
+const intact = (folder, release) => [...folder].every(([name, h]) => release.assets.some((a) => a.name === name && a.url && a.digest === h.sha));
+// on a day on which a repository answered in part: did GitHub say anything of the thing that is not what its first look saw?
+function otherwise(t, folderOf, thing, { kind, sha }) {
+  const [repo, tag, file] = thing.split('/'), r = t.named.get(tag), f = t.files.get(thing), to = t.moved?.get(tag), gone = t.gone.includes(tag);
+  if (file) return f ? f.sha !== sha || (f.kind !== null && f.kind !== kind) : gone || !!r?.assets.some((a) => a.name === file);
+  return kind === 'old' ? gone || (!!r && (t.kept.includes(r) || !intact(folderOf(repo, tag) ?? [], r))) : !!r || (gone && to !== null && !to === (kind === 'moved'));
+}
+
+// The daily run's other half: today's answers against the notes. `daily` is what the mail is made of.
 async function clean({ notes, blank, tools, held, stray, markers, unlisted, bucket, folderOf, now, out, replace }) {
   const daily = { notes, waits: [], refused: [], blind: [], later: [] }, named = new Set(), blindOf = (thing) => tools.get(thing.split('/')[0])?.blind;
   const say = (list, what, reason, since) => { named.add(what); list.push({ what, reason, since }); };
@@ -319,16 +326,22 @@ async function clean({ notes, blank, tools, held, stray, markers, unlisted, buck
     for (const [repo, t] of tools) if (t.blind) say(daily.blind, repo, t.blind, now);
     return daily;
   }
-  const { looks, net } = notes, from = new Map(); // from: the last daily run that looked at the repository, or today for a first one
-  if (notes.at && now - notes.at > LAPSE_MS) for (const l of Object.values(looks)) l.since = now; // a daily run left no notes: it may have seen another answer
+  const { looks, net } = notes, from = new Map(); // from: the daily run that last looked at the repository
+  if (notes.at && now - notes.at > LAPSE_MS) for (const l of Object.values(looks)) l.lapsed = true; // a daily run left no notes: it may have seen another answer
   const today = new Map(), quiet = new Set(), bare = new Set(), pruned = new Set(), odd = new Map(); // quiet: no look, and no other answer either
-  const missed = (thing, was) => { if (!GONE.has(looks[thing]?.kind) && !was.rest?.includes(thing.split('/')[1])) notes.seen.push([now, versionOf(thing)]); }; // a version that we no longer kept says nothing about the others
+  const missed = (thing, was, sha) => { if (!(GONE.has(looks[thing]?.kind) && looks[thing].sha === sha) && !was.rest?.includes(thing.split('/')[1])) notes.seen.push([now, versionOf(thing)]); }; // a version that we no longer kept says nothing about the others
 
   for (const [repo, t] of tools) {
     const was = (notes.tools[repo] ??= {});
-    if (t.blind) { say(daily.blind, repo, t.blind, (was.blind ??= now)); continue; }
-    delete was.blind;
-    from.set(repo, was.at ?? now); was.at = now;
+    from.set(repo, (was.at ??= now));
+    if (t.blind) { // no look, but what GitHub did say counts
+      say(daily.blind, repo, t.blind, (was.blind ??= now));
+      for (const [thing, look] of Object.entries(looks)) if (thing.startsWith(`${repo}/`) && otherwise(t, folderOf, thing, look)) delete looks[thing];
+      for (const tag of t.gone) if (!t.moved?.has(tag)) missed(`${repo}/${tag}`, was);
+      for (const [thing, { kind, sha }] of t.files) if (kind) missed(thing, was, sha);
+      continue;
+    }
+    delete was.blind; was.at = now;
     if (t.none) { // private, renamed, deleted and a fault look alike in it
       if (!was.none) { was.none = now; notes.seen.push([now, `${repo}/*`]); }
       if (held.get(repo)?.size) say(daily.waits, `${repo} (${[...held.get(repo).keys()].join(', ')})`, t.none, was.none);
@@ -337,27 +350,29 @@ async function clean({ notes, blank, tools, held, stray, markers, unlisted, buck
     delete was.none;
     for (const tag of t.gone) {
       const thing = `${repo}/${tag}`, to = t.moved?.get(tag);
-      if (to && !(isWhole(folderOf(repo, to), t.named.get(to)) && hasArchive(folderOf(repo, to)))) { quiet.add(thing); odd.set(thing, { why: `its Release was moved to ${to}, which is not here whole with an archive` }); continue; }
+      if (to && !standsHere(folderOf(repo, to), t.named.get(to))) { quiet.add(thing); odd.set(thing, { why: `its Release was moved to ${to}, which is not here whole with an archive` }); continue; }
       if (!to) missed(thing, was);
       today.set(thing, to ? 'moved' : 'gone');
     }
     for (const [tag, folder] of held.get(repo) ?? []) {
       const r = t.named.get(tag), thing = `${repo}/${tag}`, at = (name) => r?.assets.find((a) => a.name === name);
       const unsigned = [...folder].filter(([name, h]) => !h.sha || (at(name) && !at(name).digest)).map(([name]) => name);
-      if (unsigned.length) { bare.add(thing); odd.set(thing, { why: `no checksum on record for ${unsigned.join(', ')}, here or at GitHub: nothing in this folder is deleted`, now: true }); }
-      if (!r || t.kept.includes(r)) continue;
+      if (unsigned.length) {
+        const names = (head, test) => { const l = [...folder].filter(test).map(([name]) => name).join(', '); return l && head + l; };
+        bare.add(thing); odd.set(thing, { why: `no checksum on record for ${unsigned.join(', ')}, here or at GitHub: nothing in this folder is deleted${r ? names('. GitHub does not name ', ([name]) => !at(name)) + names('. GitHub names another checksum for ', ([name, h]) => h.sha && at(name)?.digest && at(name).digest !== h.sha) : '. GitHub does not name the version'}`, now: true });
+      }
+      if (!r || unsigned.length || t.kept.includes(r)) continue;
       if (!t.kept.every((k) => compareVersions(tag, k.tag) < 0)) odd.set(thing, { why: readVersion(tag) ? 'it is none that we keep, but it does not rank below each of those' : 'its tag is no version that can be ranked' });
-      else if (unsigned.length) continue;
-      else if (![...folder].every(([name, h]) => at(name)?.url && at(name).digest === h.sha)) odd.set(thing, { why: 'an old version, and GitHub no longer has each of its files with our checksum: this may be the last copy', now: true });
-      else if (!t.kept.every((k) => isWhole(folderOf(repo, k.tag), k))) { quiet.add(thing); odd.set(thing, { why: 'an old version, but one that we keep is not here whole' }); } else today.set(thing, 'old');
+      else if (!intact(folder, r)) odd.set(thing, { why: 'an old version, and GitHub no longer has each of its files with our checksum: this may be the last copy', now: true });
+      else if (!t.kept.every((k) => standsHere(folderOf(repo, k.tag), k))) { quiet.add(thing); odd.set(thing, { why: 'an old version, but one that we keep is not here whole with an archive' }); } else today.set(thing, 'old');
     }
-    for (const [thing, { kind, how }] of t.files) {
+    for (const [thing, { kind, how, sha }] of t.files) {
       odd.set(thing, { why: how });
-      if (kind) { missed(thing, was); today.set(thing, kind); } else if (kind === null) quiet.add(thing);
+      if (kind) { missed(thing, was, sha); today.set(thing, kind); } else if (kind === null && looks[thing]?.sha === sha) quiet.add(thing);
     }
     for (const { tag } of t.kept) {
       const thing = `${repo}/${tag}`, folder = folderOf(repo, tag), away = (name) => ['out', 'lost'].includes(today.get(`${thing}/${name}`));
-      if (hasArchive(folder) && [...folder.keys()].filter((name) => isArchive(name) || name === SUMS).every(away)) { pruned.add(thing); odd.set(thing, { why: 'every archive is gone at GitHub together: our own prune, or a withdrawal', now: true }); }
+      if (!bare.has(thing) && hasArchive(folder) && [...folder.keys()].filter((name) => isArchive(name) || name === SUMS).every(away)) { pruned.add(thing); odd.set(thing, { why: 'every archive is gone at GitHub together: our own prune, or a withdrawal', now: true }); }
     }
     was.rest = [...t.named.keys()].filter((tag) => folderOf(repo, tag) && !t.kept.some((r) => r.tag === tag));
   }
@@ -365,9 +380,10 @@ async function clean({ notes, blank, tools, held, stray, markers, unlisted, buck
 
   // today's answers against the looks of the days before
   for (const [thing, kind] of today) {
-    if (looks[thing]?.kind === kind) continue;
+    const { sha } = tools.get(thing.split('/')[0]).files.get(thing) ?? {}, l = looks[thing];
+    if (l?.kind === kind && l.sha === sha) { if (l.lapsed) { l.since = now; delete l.lapsed; } continue; }
     const several = GONE.has(kind) && Object.entries(looks).find(([k, l]) => l.several && (k === thing || k.startsWith(`${thing}/`)))?.[1].several;
-    looks[thing] = { kind, since: now, from: from.get(thing.split('/')[0]), files: [], ...(several ? { several } : {}) };
+    looks[thing] = { kind, sha, since: now, from: from.get(thing.split('/')[0]), files: [], ...(several ? { several } : {}) };
   }
   for (const thing of Object.keys(looks)) {
     const t = tools.get(thing.split('/')[0]);
@@ -383,14 +399,14 @@ async function clean({ notes, blank, tools, held, stray, markers, unlisted, buck
     delete look.wait; const wait = (reason, since) => { look.wait = { reason, since }; say(daily.waits, thing, reason, since); };
     if (look.several) { wait('it went missing or changed within the same days as something else of ours', look.several); continue; }
     if (now - look.since < HOLD_MS) continue;
-    if (kind === 'gone' && !t.kept.some((r) => isWhole(folderOf(repo, r.tag), r) && hasArchive(folderOf(repo, r.tag)))) { wait('it is the last one that stands here with an archive', look.since); continue; }
+    if (kind === 'gone' && !t.kept.some((r) => standsHere(folderOf(repo, r.tag), r))) { wait('it is the last one that stands here with an archive', look.since); continue; }
     if (anyBlind && GONE.has(kind)) { say(daily.later, thing, 'it was to go, and waits until every repository answers', look.since); continue; } // old ones go on: they would pile up past the requests of a run
     const files = (file ? [file] : [...folder.keys()]).map((name) => ({ name, up: folder.get(name).up }));
     if (files.some((f) => f.up >= now)) continue; // stored after this run began: another run's
     Object.assign(look, { files, going: now }); going.push(thing);
   }
 
-  // the net: how long each thing has stood here without being ours to keep
+  // the net
   const stands = (thing) => { const [repo, tag, file] = thing.split('/'); return stray.has(thing) || (file === undefined ? !!folderOf(repo, tag)?.size : !!folderOf(repo, tag)?.has(file)); };
   for (const thing of unlisted ? [] : new Set([...Object.keys(net), ...odd.keys()])) {
     const t = tools.get(thing.split('/')[0]);
@@ -400,7 +416,7 @@ async function clean({ notes, blank, tools, held, stray, markers, unlisted, buck
     e.runs++;
     if (odd.has(thing)) Object.assign(e, { turns: e.turns + (e.good ? 1 : 0), good: 0, why: odd.get(thing).why, calm: odd.get(thing).calm, now: odd.get(thing).now }); else if (++e.good >= NET_RUNS || e.calm) delete net[thing];
   }
-  notes.seen = notes.seen.filter(([at]) => at >= Math.min(now, ...Object.values(looks).map((l) => l.from)));
+  notes.seen = notes.seen.filter(([at]) => at >= Math.min(...[...tools.keys()].map((repo) => notes.tools[repo].at), ...Object.values(looks).map((l) => l.from)));
   notes.at = now;
 
   // the names first, then the deletes
@@ -441,7 +457,7 @@ const HOW = {
   out: 'taken out at GitHub: the version no longer named it, and its own address there answered 404',
   other: 'replaced: GitHub named another checksum for it, and the new file stands here now',
 };
-// The daily mail (card BB-1050), or null when there is nothing to tell. Old versions come last, and never alone.
+// The daily mail, or null when there is nothing to tell. Old versions come last, and never alone.
 export function buildDailyMail({ org, at, site, daily }) {
   const { waits, refused, blind, later, notes } = daily, owed = notes?.owed ?? [];
   const isOld = (o) => o.kind === 'old' || o.kind === 'moved';
@@ -464,7 +480,7 @@ export function buildDailyMail({ org, at, site, daily }) {
   return { subject: `[${org} mirror] ${count(['gone', 'out'])} withdrawn, ${other ? `${other} replaced, ` : ''}${waits.length} waits for you, ${refused.length} refused, ${blind.length} not looked at`, text: lines.join('\n') + '\n' };
 }
 
-// ---- the failure mail (UMB-454, BB-46 (1)): ONE mail at the first failed run (FAIL_RUNS), once per trouble spell ----
+// ---- the failure mail: ONE mail at the first failed run (FAIL_RUNS), once per trouble spell ----
 const count = (fails) => `${fails} failed run${fails === 1 ? '' : 's'}`;
 export function buildFailureMail({ org, fails, run }) {
   const lines = [`${org} release mirror, run ${run.at}: ${count(fails)} in a row.`, '', 'Failing in the last run:'];
@@ -474,8 +490,8 @@ export function buildFailureMail({ org, fails, run }) {
   return { subject: `[${org} mirror] release mirror: ${count(fails)}`, text: lines.join('\n') + '\n' };
 }
 
-// Called after every run. What the daily mail told leaves the notes only once the mail service has taken it, so one thing can be mailed twice. Then the streak (.mirror/streak.json), which
-// counts runs in a row with an error: one mail at FAIL_RUNS, and a clean run ends the spell. A failed send is tried again by the next failed run. The file is written only when it changed.
+// After every run. What the daily mail told leaves the notes only once the mail service has taken it. Then .mirror/streak.json: runs in a row with an error, one mail at FAIL_RUNS,
+// tried again by the next failed run; a clean run ends the spell. Written only when it changed.
 export async function settle({ bucket, run, send, to, from, site, org = 'TheColliery' }) {
   const out = { fails: 0, mailed: false, told: false };
   const mail = run.daily ? buildDailyMail({ org, at: run.at, site, daily: run.daily }) : null;

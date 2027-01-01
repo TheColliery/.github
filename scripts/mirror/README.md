@@ -4,7 +4,7 @@ A Cloudflare Worker that copies the org repositories' newest Releases from GitHu
 
 ## When it runs
 
-- **When GitHub tells it.** The organization's webhook posts to the Worker's `workers.dev` address. One signed `release` event with the action `published`, of a repository in `config.mjs`, copies that repository. The copy goes on after the answer, for the 30 seconds Cloudflare allows. This run only adds what is not there yet: it writes over no file and deletes none.
+- **When GitHub tells it.** The organization's webhook posts to the Worker's `workers.dev` address. One signed `release` event with the action `published`, of a repository in `config.mjs`, copies that repository. The copy goes on after the answer, for the 30 seconds Cloudflare allows. This run only adds what is not there yet: it deletes no file, and writes over none that stood here when it began. If a maker changes a file at GitHub in the seconds in which it is copied, the older one can stand here for up to two days.
 - **Once a day,** over the whole list. It finishes what a run left, and finds a release whose delivery never came: GitHub does not send a failed delivery again by itself. It is also the only run that takes anything away ([below](#what-it-takes-away)).
 
 The door (`hook.mjs`) answers with a bare status and starts nothing for anything else: 405 for another method, 413 for a body over 1 MiB, 401 for a signature that does not match, 400 for a signed body that is no JSON, 204 for a signed event it has no use for (GitHub's first `ping` too), 500 while the webhook secret is not set. The signature is compared in constant time over the raw bytes. No body, signature or secret goes into a log line, the record or a mail, and the platform's own record of each request, which would hold the headers, is switched off.
@@ -12,7 +12,7 @@ The door (`hook.mjs`) answers with a bare status and starts nothing for anything
 ## What a run does
 
 1. Lists the bucket.
-2. For each repository, asks GitHub's REST API for its releases (`GET /repos/<org>/<repo>/releases`, ten rows, one request), and asks by its own name for each version that the bucket holds and the list does not name. A draft is none. The answer names each asset with its size and SHA-256.
+2. For each repository, asks GitHub's REST API for its releases (`GET /repos/<org>/<repo>/releases`, ten rows, one request), and asks by its own name for each version that the bucket holds and the list does not name. A draft is none. So a version is found when it is one of the ten newest Releases by their day, or when the bucket holds it already; a higher version behind ten later ones is not found, and no mail says so. The answer names each asset with its size and SHA-256.
 3. Chooses what is kept: the newest `keep` (2) stable versions, and for a repository without a stable one, its newest pre-release. Stable is what GitHub does not mark as a pre-release. Newest goes by version, in the order of precedence of Semantic Versioning 2.0.0 (its item 11), and never by the day of publication. A tag that is no such version ranks last.
 4. Copies each asset of a kept version that is not there through the `BUCKET` binding to `<repo>/<tag>/<file>`. The asset is asked for at the API, which names the file's host; that host is asked without the key, and only when it is one of `githubusercontent.com`. Where GitHub names a SHA-256 for the file, R2 enforces it on write and it is recorded on the object. The length must be the one the server announced and the API names; it is compared before the write, so a copy that fails leaves the key as it was.
 5. Writes the record of a version, `.mirror/<repo>/<tag>.json`, LAST. A half-copied version has none and is finished by the next run. A version without files gets none.
@@ -23,24 +23,35 @@ The run stops at 45 external requests (the Free plan allows 50 per invocation); 
 
 ## What it takes away
 
-Only the daily run deletes, and for three reasons. Each needs **two looks**: two daily runs at least 20 hours apart with the same answer. Another answer between them throws the first look away; a day without an answer does not count. Where more than 36 hours lie between two notes of the daily run, one of them left none, and every first look begins anew.
+Only the daily run deletes, and for three reasons. Each needs **two looks,** at least 20 hours apart:
+
+> A look is a daily run in which GitHub answered for that thing. Two looks count only with the same answer, for a replaced file the same checksum, and only if no daily run between them was missing or saw the thing named again. What happened elsewhere is remembered until every repository has answered after it.
+
+- A day without an answer does not count. What GitHub did say on a day on which another question failed does: another answer throws the first look away.
+- A daily run that could not read or write its notes is a missing one, and so is one where more than 36 hours lie between two notes. The first look then begins anew on the next day with an answer.
+
+Whole versions also lean on another one:
+
+> A version stands here only when GitHub names at least one archive of it and each file it names is here with GitHub's checksum. Nothing goes as old, moved or withdrawn unless the version it leans on stands here.
+
+An old version leans on each version that is kept, a moved one on the version its Release moved to, a withdrawn one on any one that is kept. One file that was taken out or replaced leans on none. An archive is a file whose name ends in `.zip`.
 
 | Reason | What a look is |
 | --- | --- |
 | Withdrawn: a version, or one file of a version that stands | The repository's list answers and names another version, and the version's own name answers 404 or a draft. For a file: the version, asked for by its own name, no longer names it, and the file's own address at the API answers 404 |
-| Replaced: a file that GitHub names with another checksum, fully uploaded | The new file is fetched and put in the old one's place. If that fails, the old one stays |
-| Old: a version that ranks below each of those that are kept | GitHub still has each of its files with our checksum, and each kept version is in the bucket, whole |
+| Replaced: a file that GitHub names with another checksum, fully uploaded | GitHub names the same new checksum at both looks. The new file is fetched and put in the old one's place. If that fails, the old one stays |
+| Old: a version that ranks below each of those that are kept | GitHub still has each of its files with our checksum, and each kept version stands here |
 
-A pre-release whose Release now stands under a newer tag was moved, not withdrawn, and counts as old. The mirror knows that by the number of the Release, which it writes beside each version, and only where the tag and the record both say pre-release, GitHub calls the newer one a pre-release, and that one is in the bucket whole with at least one archive.
+A pre-release whose Release now stands under a newer tag was moved, not withdrawn, and counts as old. The mirror knows that by the number of the Release, which it writes beside each version, and only where the tag and the record both say pre-release, GitHub calls the newer one a pre-release, and that one stands here.
 
 These stay until a person acts, and the daily mail names them every day:
 
 - Everything of a repository whose list answers 404 or is empty.
-- Whatever went missing or changed at GitHub within the same days as something else of a version that we keep, in any repository of the list.
-- A withdrawn version, while no kept version of its repository stands in the bucket whole with an archive.
+- Whatever went missing or changed at GitHub within the same days as something else of a version that we keep, in any repository of the list. This also ends the daily try at a delete that the bucket refused.
+- A withdrawn version, while no kept version of its repository stands here.
 - A version whose archives and `SHA256SUMS.txt` are all gone at GitHub.
-- A folder that holds a file without a checksum, here or at GitHub. A file that was put in by hand has none.
-- An old version that GitHub no longer has with our checksums.
+- A folder that holds a file without a checksum, here or at GitHub. A file that was put in by hand has none. The line also says what GitHub does not name of it, and what it names with another checksum.
+- An old version that GitHub no longer has with our checksums. From the third daily run on also an old version, while one that is kept does not stand here.
 - The folder of a repository that is not on the list.
 
 What was withdrawn or replaced also waits while any repository of the list could not be looked at; old versions go on being cleaned in the repositories that answer. When the bucket cannot be listed, or the notes cannot be read or written, nothing at all is deleted. Anything else that stands in the bucket and is not ours to keep is named from the third daily run on. A folder `withdrawn/` at the top of the bucket is a person's own: it is never touched and never named. A version that has no file here needs no delete, gets no note and no line.

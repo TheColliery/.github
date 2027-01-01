@@ -52,7 +52,7 @@ function world(tools = ['alpha', 'beta', 'gamma']) {
       return { objects: all.slice(from, from + 7).map((k) => ({ key: k, size: objects.get(k).body.length, uploaded: objects.get(k).uploaded, ...(include?.includes('customMetadata') ? { customMetadata: objects.get(k).customMetadata } : {}) })), truncated: from + 7 < all.length, cursor: String(from + 7) };
     },
   };
-  w.bucket = bucket;
+  w.bucket = bucket; w.fetchFn = fetchFn;
   const run = async (over, now = w.now) => {
     const config = { org: 'DemoOrg', keep: 2, repos: tools, ...over.config }, sent = []; w.deleted = []; w.puts = []; w.asked = [];
     w.out = await mirror.runOnce({ config, bucket, fetchFn, now, token: 'made-up-key', adds: over.adds });
@@ -166,6 +166,14 @@ test('row 13: a folder with a file without a checksum, here or at GitHub, loses 
   const w = await settledWorld(); w.hub.get('alpha').get('v1.1.0').assets[1].digest = null; w.takeOut('alpha', 'v1.1.0', ZIP); w.objects.get(`beta/v1.1.0/${SUMS}`).customMetadata = undefined; w.withdraw('beta', 'v1.1.0');
   assert.deepEqual(await nineDays(w, () => { for (const t of ['alpha', 'beta']) assert.match(w.line(`${t}/v1.1.0`), /no checksum on record for SHA256SUMS\.txt/); }), []);
 });
+test('a folder with a file without a checksum says what GitHub no longer names of it, and what it names with another checksum', async () => {
+  const before = async () => { const w = await settledWorld(); w.hold('alpha/v1.1.0/by-hand.txt'); await w.daily(3); assert.doesNotMatch(w.line('alpha/v1.1.0'), /a\.zip|the version/); return w; };
+  const w = await before(); w.withdraw('alpha', 'v1.1.0'); await w.daily(); assert.match(w.line('alpha/v1.1.0'), /GitHub does not name the version/); await w.daily(3); assert.match(w.line('alpha/v1.1.0'), /GitHub does not name the version/); assert.deepEqual(w.deleted, []);
+  const x = await settledWorld(); x.publish('alpha', 'v2.0.0', { pre: true }); x.hold('alpha/v2.0.0/a.txt'); x.objects.set('alpha/v2.0.0/b.zip', x.objects.get('alpha/v1.1.0/' + ZIP)); await x.daily(); assert.match(x.line('alpha/v2.0.0'), /no checksum on record for a\.txt.*does not name a\.txt, b\.zip/);
+  const y = await before(); y.takeOut('alpha', 'v1.1.0', ZIP, SUMS); await y.daily(); assert.match(y.line('alpha/v1.1.0'), /no checksum on record for by-hand.*does not name .*a\.zip/);
+  const v = await before(); v.takeOut('alpha', 'v1.1.0', ZIP); await v.daily(); assert.match(v.line('alpha/v1.1.0'), /GitHub does not name .*a\.zip/); assert.ok(v.has('alpha', 'v1.1.0'));
+  const u = await before(); u.reload('alpha', 'v1.1.0', ZIP, 'mended'); await u.daily(); assert.match(u.line('alpha/v1.1.0'), /another checksum for a\.zip/); assert.ok(u.has('alpha', 'v1.1.0'));
+});
 test('rows 14 and 15: a file not fully uploaded, and an answer about another version, are no look', async () => {
   const w = await settledWorld(); w.reload('alpha', 'v1.1.0', ZIP, 'half'); w.hub.get('alpha').get('v1.1.0').assets.at(-1).state = 'starter';
   assert.deepEqual(await nineDays(w, () => assert.equal(w.objects.get(`alpha/v1.1.0/${ZIP}`).body.toString(), `alphav1.1.0${ZIP}`)), []); assert.match(w.line(`alpha/v1.1.0/${ZIP}`), /not fully uploaded/);
@@ -194,7 +202,93 @@ test('when every version of a tool is withdrawn one by one, the last one stands 
 
 test('a version that goes as an old one is none that the last one can lean on', async () => {
   const w = await settledWorld(); w.withdraw('alpha', 'v1.1.0'); for (const v of ['v2.0.0', 'v2.1.0']) w.publish('alpha', v, { files: [] });
-  await w.daily(4); assert.ok(w.has('alpha', 'v1.1.0')); assert.match(w.line('alpha/v1.1.0'), /the last one/); assert.match(w.subject, /0 withdrawn, 1 waits for you/);
+  await w.daily(4); assert.ok(w.has('alpha', 'v1.1.0')); assert.match(w.line('alpha/v1.1.0'), /the last one/); assert.match(w.subject, /0 withdrawn, 2 waits for you/); assert.match(w.line('alpha/v1.0.0'), /not here whole with an archive/);
+});
+
+// ---- what stands here: a version leans only on one that GitHub names with an archive and that is here with each of GitHub's checksums ----
+for (const [what, files] of [['without files', []], ['with a text file only', ['notes.txt']]])
+  test(`two new versions ${what} take no old one away: the good ones stay, are named from the third run on, and go once archives stand here`, async () => {
+    const w = await settledWorld(); w.publish('alpha', 'v1.2.0', { files }); w.publish('alpha', 'v1.3.0', { files });
+    for (let i = 1; i <= 6; i++) { await w.daily(); assert.ok(w.has('alpha', 'v1.0.0') && w.has('alpha', 'v1.1.0'), `day ${i}`); for (const v of ['v1.0.0', 'v1.1.0']) assert.equal(/not here whole with an archive/.test(w.line(`alpha/${v}`)), i >= 3, `day ${i}`); }
+    w.publish('alpha', 'v1.3.0'); await w.daily(3); assert.ok(w.has('alpha', 'v1.0.0') && w.has('alpha', 'v1.3.0'), 'one of the two is not enough'); w.publish('alpha', 'v1.2.0'); await w.daily(3); assert.ok(!w.has('alpha', 'v1.0.0') && !w.has('alpha', 'v1.1.0'));
+  });
+test('a first stable version without files takes the pre-release before it away only once it has an archive here', async () => {
+  const w = world(); for (const t of w.tools) w.publish(t, t === 'alpha' ? 'v1.0.0-beta.1' : 'v1.0.0'); await w.daily(2); w.publish('alpha', 'v1.0.0', { files: [] });
+  await w.daily(5); assert.ok(w.has('alpha', 'v1.0.0-beta.1')); assert.match(w.line('alpha/v1.0.0-beta.1'), /not here whole with an archive/); w.publish('alpha', 'v1.0.0'); await w.daily(3); assert.ok(!w.has('alpha', 'v1.0.0-beta.1'));
+});
+test('a version whose archive has no checksum at GitHub is none to lean on: neither an old, a withdrawn nor a moved one goes for its sake', async () => {
+  const bare = (w, repo, tag) => { for (const a of w.hub.get(repo).get(tag).assets) a.digest = null; };
+  const w = await settledWorld(); w.publish('alpha', 'v1.2.0'); bare(w, 'alpha', 'v1.2.0'); await w.daily(4); assert.ok(w.has('alpha', 'v1.2.0') && w.has('alpha', 'v1.0.0'));
+  const v = world(); for (const t of v.tools) v.publish(t, 'v1.0.0'); bare(v, 'alpha', 'v1.0.0'); v.publish('alpha', 'v1.1.0'); await v.daily(2); v.withdraw('alpha', 'v1.1.0'); await v.daily(4); assert.ok(v.has('alpha', 'v1.1.0')); assert.match(v.line('alpha/v1.1.0'), /the last one/);
+  const u = world(); for (const t of u.tools) u.publish(t, 'v1.0.0-beta.1'); await u.daily(2); u.move('alpha', 'v1.0.0-beta.1', 'v1.0.0-beta.2'); bare(u, 'alpha', 'v1.0.0-beta.2'); await u.daily(4); assert.ok(u.has('alpha', 'v1.0.0-beta.1') && u.has('alpha', 'v1.0.0-beta.2'));
+});
+
+// ---- what one look is ----
+const bodyOf = (w, key) => w.objects.get(key).body.toString();
+// a day on which GitHub's list for alpha leaves out v1.0.0 and the question for it by its own name fails: the tool counts as silent, and what the list names is named all the same
+const halfDay = (w) => { w.answer = (kind, repo, name) => (repo !== 'alpha' ? undefined : kind === 'list' ? Response.json([...w.hub.get('alpha').values()].filter((r) => r.tag_name !== 'v1.0.0')) : kind === 'tag' && name === 'v1.0.0' ? status(503)() : undefined); };
+const silentAlpha = (kind, repo) => (repo === 'alpha' ? status(503)() : undefined);
+test('a replaced file goes in only after two looks at the same checksum: another one is a first look, on a day that answers and on one that answers in part', async () => {
+  const key = `alpha/v1.1.0/${ZIP}`, old = `alphav1.1.0${ZIP}`; const w = await settledWorld(); w.reload('alpha', 'v1.1.0', ZIP, 'second'); await w.daily(); w.reload('alpha', 'v1.1.0', ZIP, 'third'); await w.daily(); assert.equal(bodyOf(w, key), old); assert.equal(w.mail, undefined);
+  await w.daily(); assert.equal(bodyOf(w, key), 'third'); assert.match(w.line('replaced'), new RegExp(`${day(3)} and ${day(4)}$`));
+  const v = await settledWorld(); v.reload('alpha', 'v1.1.0', ZIP, 'second'); await v.daily(); v.reload('alpha', 'v1.1.0', ZIP, 'third'); halfDay(v); await v.daily(); v.answer = () => undefined; v.reload('alpha', 'v1.1.0', ZIP, 'second'); await v.daily(); assert.equal(bodyOf(v, key), old); await v.daily(); assert.equal(bodyOf(v, key), 'second');
+  const x = await settledWorld(); x.reload('alpha', 'v1.1.0', ZIP, 'second'); const a = x.hub.get('alpha').get('v1.1.0').assets.at(-1); await x.daily(); halfDay(x); a.state = 'starter'; await x.daily(); x.answer = () => undefined; a.state = 'uploaded'; await x.daily(); assert.equal(bodyOf(x, key), 'second', 'the same checksum, not uploaded for a day, throws nothing away');
+  const u = await settledWorld(); for (let i = 0; i < 6; i++) { u.reload('alpha', 'v1.1.0', ZIP, `text ${i}`); await u.daily(); assert.equal(bodyOf(u, key), old); } assert.match(u.line(key), /another checksum/);
+});
+test('a day whose notes fail and a silent day after it are no look: what was back between them begins anew', async () => {
+  for (const op of ['get', 'put']) {
+    const w = await settledWorld(), r = w.hub.get('alpha').get('v1.1.0'); w.withdraw('alpha', 'v1.1.0'); await w.daily(); w.hub.get('alpha').set('v1.1.0', r); w.fault = (o, key) => o === op && key === NOTES; await w.daily(); w.fault = () => false; w.withdraw('alpha', 'v1.1.0');
+    w.answer = (kind, repo) => (repo === 'alpha' ? status(503)() : undefined); await w.daily(); w.answer = () => undefined; await w.daily(); assert.ok(w.has('alpha', 'v1.1.0'), op); assert.deepEqual(w.deleted, [], op); await w.daily(); assert.equal(w.deleted.length, 2, op);
+  }
+});
+test('what GitHub names again on a day on which another question of the same tool fails begins anew: a version, a file, and an old version that is kept again or loses a file', async () => {
+  const lives = {
+    version: [(w) => w.withdraw('alpha', 'v1.1.0'), (w) => w.publish('alpha', 'v1.1.0'), (w) => w.withdraw('alpha', 'v1.1.0'), 'alpha/v1.1.0/' + ZIP],
+    file: [(w) => w.takeOut('alpha', 'v1.1.0', SUMS), (w) => w.reload('alpha', 'v1.1.0', SUMS, `alphav1.1.0${SUMS}`), (w) => w.takeOut('alpha', 'v1.1.0', SUMS), 'alpha/v1.1.0/' + SUMS],
+    'file, the whole version lost': [(w) => { w.publish('alpha', 'v0.5.0'); w.takeOut('alpha', 'v1.1.0', SUMS); }, (w) => { w.was = w.hub.get('alpha').get('v1.1.0'); w.withdraw('alpha', 'v1.1.0'); }, (w) => w.hub.get('alpha').set('v1.1.0', w.was), 'alpha/v1.1.0/' + SUMS],
+    'old, withdrawn': [(w) => w.publish('alpha', 'v1.3.0'), (w) => { w.was = w.hub.get('alpha').get('v1.1.0'); w.withdraw('alpha', 'v1.1.0'); }, (w) => w.hub.get('alpha').set('v1.1.0', w.was), 'alpha/v1.1.0/' + ZIP, 'v1.2.0'],
+    'old, a file lost': [(w) => w.publish('alpha', 'v1.3.0'), (w) => { w.was = w.hub.get('alpha').get('v1.1.0').assets; w.hub.get('alpha').get('v1.1.0').assets = w.was.slice(0, 1); }, (w) => { w.hub.get('alpha').get('v1.1.0').assets = w.was; }, 'alpha/v1.1.0/' + ZIP, 'v1.2.0'],
+    'old, kept again': [(w) => w.publish('alpha', 'v1.3.0'), (w) => { w.was = w.hub.get('alpha').get('v1.3.0'); w.withdraw('alpha', 'v1.3.0'); }, (w) => w.hub.get('alpha').set('v1.3.0', w.was), 'alpha/v1.1.0/' + ZIP, 'v1.2.0'],
+  };
+  for (const [what, [go, back, again, key, more]] of Object.entries(lives)) {
+    const w = await settledWorld(); if (more) { w.publish('alpha', more); await w.daily(); w.objects.set(`alpha/v1.0.0/${ZIP}`, w.objects.get(`alpha/v1.1.0/${ZIP}`)); }
+    go(w); await w.daily(); back(w); halfDay(w); await w.daily(); assert.match(w.subject, /1 not looked at/, what); w.answer = () => undefined; again(w); await w.daily(); assert.ok(w.objects.has(key), what); await w.daily(); assert.ok(!w.objects.has(key), what + ', the second look');
+  }
+});
+test('another answer on a day that failed in part begins anew too: a file whose own address answers again, and a version whose Release is found moved, or no longer', async () => {
+  const w = await settledWorld(); w.takeOut('alpha', 'v1.1.0', SUMS); await w.daily(); halfDay(w); const half = w.answer; w.answer = (kind, repo, name) => half(kind, repo, name) ?? (kind === 'asset' && repo === 'alpha' ? Response.json({}) : undefined); await w.daily(); w.answer = () => undefined; await w.daily(); assert.ok(w.has('alpha', 'v1.1.0', SUMS)); await w.daily(); assert.ok(!w.has('alpha', 'v1.1.0', SUMS));
+  for (const first of ['gone', 'moved']) {
+    const v = world(), beta = 'v1.0.0-beta.1'; for (const t of v.tools) v.publish(t, t === 'alpha' ? beta : 'v1.0.0'); await v.daily(); const { id } = v.hub.get('alpha').get(beta); v.publish('alpha', 'v0.5.0'); v.publish('alpha', 'v0.1.0'); v.hold('alpha/v0.1.0/by-hand.txt'); await v.daily(2); assert.ok(v.has('alpha', beta) && v.has('alpha', 'v0.5.0'));
+    v.withdraw('alpha', beta); const next = v.publish; next('alpha', 'v1.0.0-beta.2'); v.objects.set(`alpha/v1.0.0-beta.2/${ZIP}`, v.objects.get(`alpha/${beta}/${ZIP}`));
+    const say = (moved, part) => { v.answer = (kind, repo, name) => (repo !== 'alpha' ? undefined : kind === 'id' ? (moved ? Response.json({ id, draft: false, prerelease: true, tag_name: 'v1.0.0-beta.2' }) : status(404)()) : !part ? undefined : kind === 'list' ? Response.json([...v.hub.get('alpha').values()].filter((r) => r.tag_name !== 'v0.1.0')) : kind === 'tag' && name === 'v0.1.0' ? status(503)() : undefined); };
+    for (const o of ['alpha/v1.0.0-beta.2/' + ZIP]) { const a = v.hub.get('alpha').get('v1.0.0-beta.2').assets; a.splice(1); a[0].digest = 'sha256:' + sha(v.objects.get(o).body); }
+    say(first === 'moved'); await v.daily(); say(first !== 'moved', true); await v.daily(); assert.match(v.subject, /1 not looked at/); say(first === 'moved'); await v.daily(); assert.ok(v.has('alpha', beta), first); await v.daily(); assert.ok(!v.has('alpha', beta), first + ', the second look');
+  }
+});
+test('when the number of a Release cannot be asked for, a moved version keeps its first look, and nothing elsewhere waits for a person for it', async () => {
+  const w = world(), beta = 'v1.0.0-beta.1', next = 'v1.0.0-beta.2'; for (const t of w.tools) w.publish(t, t === 'alpha' ? beta : 'v1.0.0'); w.publish('beta', 'v1.1.0'); await w.daily(2);
+  w.move('alpha', beta, next); await w.daily(); w.answer = (kind, repo) => (kind === 'id' ? status(503)() : undefined); w.withdraw('beta', 'v1.1.0'); await w.daily(); assert.match(w.subject, /1 not looked at/); w.answer = () => undefined; await w.daily(); assert.ok(!w.has('alpha', beta) && !w.has('beta', 'v1.1.0'), w.text); assert.match(w.subject, /1 withdrawn, 0 waits/); assert.ok(w.has('alpha', next));
+});
+test('a folder that a hand empties ends no run, also on a day that fails in part', async () => {
+  const w = await settledWorld(); w.publish('alpha', 'v1.2.0'); w.publish('alpha', 'v1.3.0'); await w.daily(); for (const f of [ZIP, SUMS]) w.objects.delete(`alpha/v1.1.0/${f}`); halfDay(w); await w.daily(); assert.match(w.subject, /1 not looked at/);
+});
+test('a file that was missing and is named again while its upload runs begins anew', async () => {
+  const w = await settledWorld(); w.takeOut('alpha', 'v1.1.0', SUMS); await w.daily(); w.reload('alpha', 'v1.1.0', SUMS, 'mended'); w.hub.get('alpha').get('v1.1.0').assets.at(-1).state = 'starter'; await w.daily(); w.takeOut('alpha', 'v1.1.0', SUMS); await w.daily(); assert.ok(w.has('alpha', 'v1.1.0', SUMS)); await w.daily(); assert.ok(!w.has('alpha', 'v1.1.0', SUMS));
+});
+test('what happened elsewhere while a tool was silent is remembered until it answers, also when it was over by then or was seen on a day that failed in part', async () => {
+  for (const life of ['list', 'version']) {
+    const w = await settledWorld(), r = w.hub.get('beta').get('v1.1.0'); w.withdraw('alpha', 'v1.1.0'); const silent = silentAlpha; w.answer = silent; await w.daily();
+    if (life === 'list') w.answer = (kind, repo) => silent(kind, repo) ?? (kind === 'list' && repo === 'beta' ? Response.json([]) : undefined); else w.withdraw('beta', 'v1.1.0'); await w.daily();
+    w.answer = silent; w.hub.get('beta').set('v1.1.0', r); await w.daily(2); w.answer = () => undefined; await w.daily(4); assert.ok(w.has('alpha', 'v1.1.0'), life); assert.match(w.line('alpha/v1.1.0'), /same days/, life);
+  }
+  const v = await settledWorld(), r = v.hub.get('alpha').get('v1.1.0'); v.publish('alpha', 'v0.5.0'); v.withdraw('beta', 'v1.1.0'); v.withdraw('alpha', 'v1.1.0'); halfDay(v); await v.daily(); v.answer = () => undefined; v.hub.get('alpha').set('v1.1.0', r); await v.daily(4); assert.ok(v.has('beta', 'v1.1.0')); assert.match(v.line('beta/v1.1.0'), /same days/);
+  const u = await settledWorld(); u.withdraw('alpha', 'v1.1.0'); u.withdraw('beta', 'v1.1.0'); await u.daily(); assert.match(u.subject, /2 waits/); for (const t of ['alpha', 'beta']) u.publish(t, 'v1.1.0'); await u.daily(2); assert.deepEqual(JSON.parse(bodyOf(u, NOTES)).seen, [], 'what every tool has answered after is let go');
+  const x = await settledWorld(); x.takeOut('alpha', 'v1.1.0', SUMS); x.withdraw('beta', 'v1.1.0'); halfDay(x); await x.daily(); x.answer = () => undefined; x.reload('alpha', 'v1.1.0', SUMS, `alphav1.1.0${SUMS}`); await x.daily(4); assert.ok(x.has('beta', 'v1.1.0'), 'a file'); assert.match(x.line('beta/v1.1.0'), /same days/);
+  const y = await settledWorld(); for (const text of ['second', 'third', 'fourth']) { y.reload('alpha', 'v1.1.0', ZIP, text); if (text === 'fourth') y.withdraw('beta', 'v1.1.0'); await y.daily(); } await y.daily(3); assert.ok(y.has('beta', 'v1.1.0'), 'another checksum happened on its own day');
+  const z = world(), b = z.publish('beta', 'v1.0.0') ?? z.hub.get('beta').get('v1.0.0'); for (const t of ['alpha', 'gamma', 'beta']) z.publish(t, 'v1.1.0'); z.publish('alpha', 'v1.0.0'); await z.event('alpha'); z.answer = silentAlpha; await z.daily(); z.withdraw('beta', 'v1.0.0'); await z.daily(); z.hub.get('beta').set('v1.0.0', b); await z.daily(); z.answer = () => undefined; z.withdraw('alpha', 'v1.1.0'); await z.daily(4); assert.ok(z.has('alpha', 'v1.1.0'), 'silent from its first day on');
+});
+test('an error without words is no answer, like every other error', async () => {
+  for (const e of [new Error(''), '', undefined]) { const w = await settledWorld(); w.withdraw('alpha', 'v1.1.0'); w.answer = (kind, repo) => { if (repo === 'beta') throw e; }; await w.daily(4); assert.ok(w.has('alpha', 'v1.1.0')); assert.match(w.subject, /1 not looked at/); assert.match(w.line('beta:'), /beta: \S/); }
 });
 
 // ---- e: refused ----
@@ -358,7 +452,7 @@ test('versions are ordered as Semantic Versioning 2.0.0 orders them, and a tag t
   const up = ['1.0.0-alpha', '1.0.0-alpha.1', '1.0.0-alpha.beta', '1.0.0-beta', '1.0.0-beta.2', '1.0.0-beta.11', '1.0.0-rc.1', '1.0.0', '1.0.1', '1.9.0', 'v1.10.0', 'v2.0.0-0', 'v2.0.0', 'v99999999999999999999.0.0', 'v100000000000000000000.0.0'];
   for (let i = 0; i < up.length; i++) for (let j = 0; j < up.length; j++) assert.equal(Math.sign(mirror.compareVersions(up[i], up[j])), Math.sign(i - j), `${up[i]} and ${up[j]}`);
   assert.equal(mirror.compareVersions('v1.0.0+one', '1.0.0+two'), 0);
-  for (const t of ['v1.2', 'nightly', 'v01.0.0', 'v1.0.0-', 'v1.0.0-01', 'v1.0.0-a..b', '1.0.0.0', '']) { assert.equal(mirror.readVersion(t), null, t); assert.ok(Number.isNaN(mirror.compareVersions(t, 'v1.0.0')), t); }
+  for (const t of ['v1.0.0+.', 'v1.0.0+.a', 'v1.0.0+a..b', 'v1.0.0+', 'v1.2', 'nightly', 'v01.0.0', 'v1.0.0-', 'v1.0.0-01', 'v1.0.0-a..b', '1.0.0.0', '']) { assert.equal(mirror.readVersion(t), null, t); assert.ok(Number.isNaN(mirror.compareVersions(t, 'v1.0.0')), t); }
   const r = (tag, pre = false) => ({ tag, pre }); const of = (l) => mirror.choose(l, 2).map((x) => x.tag);
   assert.deepEqual(of([r('v1.9.0'), r('v1.10.0'), r('v2.0.0-beta.1', true), r('nightly'), r('v1.2.0')]), ['v1.10.0', 'v1.9.0']); assert.deepEqual(of([r('v1.0.0-beta.9', true), r('v1.0.0-beta.10', true), r('next', true)]), ['v1.0.0-beta.10']);
 });
@@ -394,4 +488,17 @@ test('the Worker gives an event\'s run no right to delete, and the daily run its
   globalThis.fetch = async () => Response.json([]);
   try { for (const go of [(ctx) => worker.scheduled({ scheduledTime: T0 }, { BUCKET: w.bucket, GITHUB_PUBLIC_READ_TOKEN: 'k', DOMAIN: 'dl.demo.example', DIGEST_TO: 't', DIGEST_FROM: 'f', EMAIL: { send: async (m) => mails.push(m) } }, ctx)]) { const waits = []; await go({ waitUntil: (p) => waits.push(p) }); await Promise.all(waits); } } finally { globalThis.fetch = real; console.log = log; }
   assert.match(mails[0]?.subject ?? '', /1 waits for you/); assert.ok(lines.length && !lines.join('').includes('owed'));
+});
+
+test('a signed delivery through the Worker takes nothing away and leaves the notes as they are, also while a delete is due; the daily run after it deletes', async () => {
+  const names = ['CoalMine', 'CoalTipple', 'CoalBoard', 'CoalHearth', 'CoalFace', 'CoalWash', 'CoalLedger', 'CoalGob'], w = await settledWorld(names), real = globalThis.fetch, { now } = Date, { log } = console, at = w.now + 2 * DAY, secret = 'made-up-secret';
+  w.withdraw('CoalMine', 'v1.1.0'); w.publish('CoalMine', 'v1.2.0'); await w.daily(); w.deleted = []; w.puts = []; const notes = bodyOf(w, NOTES);
+  const env = { BUCKET: w.bucket, GITHUB_PUBLIC_READ_TOKEN: 'k', GITHUB_WEBHOOK_SECRET: secret }, body = JSON.stringify({ action: 'published', repository: { full_name: 'TheColliery/CoalMine' } }), waits = [], ctx = { waitUntil: (p) => waits.push(p) };
+  const swap = (s, a, b) => s.replaceAll(`/repos/${a}/`, `/repos/${b}/`); globalThis.fetch = async (url, init) => { const r = await w.fetchFn(swap(url, 'TheColliery', 'DemoOrg'), init); return url.startsWith('https://api.') && r.status === 200 ? new Response(swap(await r.text(), 'DemoOrg', 'TheColliery')) : r; };
+  Date.now = () => at; console.log = () => {};
+  try {
+    const answer = await worker.fetch(new Request('https://door.demo.example/', { method: 'POST', body, headers: { 'x-github-event': 'release', 'x-hub-signature-256': 'sha256=' + crypto.createHmac('sha256', secret).update(body).digest('hex') } }), env, ctx); await Promise.all(waits);
+    assert.equal(answer.status, 202); assert.ok(w.asked.some((u) => u.includes('/CoalMine/'))); assert.deepEqual(w.deleted, []); assert.ok(w.has('CoalMine', 'v1.1.0')); assert.equal(bodyOf(w, NOTES), notes);
+    await worker.scheduled({ scheduledTime: at }, env, ctx); await Promise.all(waits); assert.deepEqual(w.deleted, ['CoalMine/v1.1.0/' + SUMS, 'CoalMine/v1.1.0/' + ZIP], 'a delete was due');
+  } finally { globalThis.fetch = real; Date.now = now; console.log = log; }
 });

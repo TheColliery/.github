@@ -1,7 +1,7 @@
 // The Worker entry for the Release mirror. `fetch` is the payload URL of the organization's webhook: a published release of a listed repository copies that repository
-// (hook.mjs decides, and every answer is a bare status) and takes nothing away. `scheduled` is the daily run over the whole list, the only one that deletes. The bucket is served by its own custom domain, not here.
-// Bindings: BUCKET (r2_bucket); GITHUB_PUBLIC_READ_TOKEN and GITHUB_WEBHOOK_SECRET (secrets set by hand); EMAIL (send_email), DIGEST_TO (secret) and DIGEST_FROM (plain text)
-// for the two mails, which are skipped when EMAIL is not bound; DOMAIN (plain text), the bucket's own hostname, for the addresses in the daily mail.
+// (hook.mjs decides, every answer is a bare status) and takes nothing away. `scheduled` is the daily run over the whole list, the only one that deletes.
+// Bindings: BUCKET (r2_bucket); GITHUB_PUBLIC_READ_TOKEN and GITHUB_WEBHOOK_SECRET (secrets set by hand); for the two mails EMAIL (send_email), DIGEST_TO (secret), DIGEST_FROM
+// and DOMAIN, the bucket's own hostname (plain text). No EMAIL, no mail.
 import config from './config.mjs';
 import { accept } from './hook.mjs';
 import { runOnce, settle, validateConfig } from './mirror.mjs';
@@ -25,7 +25,7 @@ export default {
     let seen;
     try { seen = await accept(request, { secret: env.GITHUB_WEBHOOK_SECRET, config }); } catch { seen = { status: 500 }; }
     console.log(JSON.stringify({ mirror: config.org, hook: seen.status }));
-    // the copy goes on after the answer, for at most 30 seconds (Cloudflare, workers/runtime-apis/context); what it does not finish has no marker and is the next run's
+    // the copy goes on for at most 30 seconds (Cloudflare, workers/runtime-apis/context); the rest is the next run's
     if (seen.repo) ctx.waitUntil(tick(Date.now(), env, seen.repo));
     return new Response(null, { status: seen.status });
   },
