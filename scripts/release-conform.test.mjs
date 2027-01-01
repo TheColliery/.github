@@ -267,7 +267,8 @@ const M = JSON.parse(process.env.STUB_RELEASES);
 globalThis.fetch = async (url) => {
   const m = String(url).match(/repos\/([^/]+)\/([^/]+)\/releases/);
   fs.appendFileSync(process.env.STUB_LOG, (m ? m[1] + '/' + m[2] : 'OTHER ' + url) + '\n');
-  const body = m && M[m[2]] ? M[m[2]] : [];
+  const page = Number(new URL(url).searchParams.get('page') ?? 1);
+  const body = m && M[m[2]] ? M[m[2]].slice((page - 1) * 100, page * 100) : [];
   return { ok: true, status: 200, json: async () => body };
 };
 `;
@@ -343,4 +344,15 @@ test('checkRelease: a multi-package Release (py v0.0.1 - ..., tag py-v0.0.1) is 
   assert.deepEqual(checkRelease({ name: 'py v0.0.1 - the Python package publishes its first client', tag_name: 'py-v0.0.1', body: 'x', prerelease: false }, 'Kolwen'), []);
   assert.deepEqual(checkRelease({ name: 'py v0.1.0-beta.1 - a first look', tag_name: 'py-v0.1.0-beta.1', body: 'x', prerelease: true }, 'Kolwen', { launchTag: 'py-v0.1.0-beta.1' }), []);
   assert.deepEqual(checkRelease({ name: 'py v0.0.1', tag_name: 'py-v0.0.1', body: 'x', prerelease: false }, 'Kolwen'), ["title 'py v0.0.1' is a bare version with no summary"]);
+});
+
+// Every page is read: a Release past the first hundred is checked like any other, and the launch form is judged over the whole list.
+test('release-conform CLI: a repository with more than a hundred Releases is read whole', () => {
+  const many = Array.from({ length: 102 }, (_, i) => rel(`v1.${200 - i}.0`, { published_at: new Date(Date.UTC(2026, 0, 200 - i)).toISOString() }));
+  many[100].prerelease = true; many[101].body = '';
+  const res = runCli({ CoalWash: many });
+  assert.equal(res.status, 1, res.stdout);
+  assert.match(res.stdout, /CoalWash — 102 release\(s\), 102 published/);
+  assert.match(res.stderr, /v1\.99\.0: body is empty/);
+  assert.match(res.stderr, /v1\.100\.0: prerelease=true on a published Release that is not the repo's launch-form Release/);
 });
