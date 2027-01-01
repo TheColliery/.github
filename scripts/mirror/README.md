@@ -28,6 +28,7 @@ Only the daily run deletes, and for three reasons. Each needs **two looks,** at 
 > A look is a daily run in which GitHub answered for that thing. Two looks count only with the same answer, for a replaced file the same checksum, and only if no daily run between them was missing or saw the thing named again. What happened elsewhere is remembered until every repository has answered after it.
 
 - A day without an answer does not count. What GitHub did say on a day on which another question failed does: another answer throws the first look away.
+- A day on which a version only waits keeps a first look that gave the same reason, and throws away any other.
 - A daily run that could not read or write its notes is a missing one, and so is one where more than 36 hours lie between two notes. The first look then begins anew on the next day with an answer.
 
 Whole versions also lean on another one:
@@ -57,6 +58,8 @@ These stay until a person acts, and the daily mail names them every day:
 What was withdrawn or replaced also waits while any repository of the list could not be looked at; old versions go on being cleaned in the repositories that answer. When the bucket cannot be listed, or the notes cannot be read or written, nothing at all is deleted. Anything else that stands in the bucket and is not ours to keep is named from the third daily run on. A folder `withdrawn/` at the top of the bucket is a person's own: it is never touched and never named. A version that has no file here needs no delete, gets no note and no line.
 
 **What this does not promise.** A version that was withdrawn stays up for one to two days, and longer while GitHub gives no answer. The zone's cache can go on giving it out until a person clears it: the mail gives the addresses. A delete is not undone here, but what GitHub names again and we keep is copied again by the next daily run.
+
+**A limit of what may stay.** A version that stays although it is none of the kept ones is asked for by its own name every day, once it is not among the ten newest. From about thirty-five of them in all repositories together the questions use up the daily run: it copies nothing new, and deletes nothing that was withdrawn, until a person deletes some. The mail names each of them every day, from the third daily run on at the latest.
 
 **To take something down yourself:** take it away at GitHub first, or the next daily run copies it again. Then delete it in the bucket, clear the cache, and open the address in a private window: it must answer 404.
 

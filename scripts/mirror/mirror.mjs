@@ -328,7 +328,7 @@ async function clean({ notes, blank, tools, held, stray, markers, unlisted, buck
   }
   const { looks, net } = notes, from = new Map(); // from: the daily run that last looked at the repository
   if (notes.at && now - notes.at > LAPSE_MS) for (const l of Object.values(looks)) l.lapsed = true; // a daily run left no notes: it may have seen another answer
-  const today = new Map(), quiet = new Set(), bare = new Set(), pruned = new Set(), odd = new Map(); // quiet: no look, and no other answer either
+  const today = new Map(), quiet = new Set(), bare = new Set(), pruned = new Set(), odd = new Map(); // quiet: no look, and no other answer than its first look's
   const missed = (thing, was, sha) => { if (!(GONE.has(looks[thing]?.kind) && looks[thing].sha === sha) && !was.rest?.includes(thing.split('/')[1])) notes.seen.push([now, versionOf(thing)]); }; // a version that we no longer kept says nothing about the others
 
   for (const [repo, t] of tools) {
@@ -350,7 +350,7 @@ async function clean({ notes, blank, tools, held, stray, markers, unlisted, buck
     delete was.none;
     for (const tag of t.gone) {
       const thing = `${repo}/${tag}`, to = t.moved?.get(tag);
-      if (to && !standsHere(folderOf(repo, to), t.named.get(to))) { quiet.add(thing); odd.set(thing, { why: `its Release was moved to ${to}, which is not here whole with an archive` }); continue; }
+      if (to && !standsHere(folderOf(repo, to), t.named.get(to))) { if (looks[thing]?.kind === 'moved') quiet.add(thing); odd.set(thing, { why: `its Release was moved to ${to}, which is not here whole with an archive` }); continue; }
       if (!to) missed(thing, was);
       today.set(thing, to ? 'moved' : 'gone');
     }
@@ -364,7 +364,7 @@ async function clean({ notes, blank, tools, held, stray, markers, unlisted, buck
       if (!r || unsigned.length || t.kept.includes(r)) continue;
       if (!t.kept.every((k) => compareVersions(tag, k.tag) < 0)) odd.set(thing, { why: readVersion(tag) ? 'it is none that we keep, but it does not rank below each of those' : 'its tag is no version that can be ranked' });
       else if (!intact(folder, r)) odd.set(thing, { why: 'an old version, and GitHub no longer has each of its files with our checksum: this may be the last copy', now: true });
-      else if (!t.kept.every((k) => standsHere(folderOf(repo, k.tag), k))) { quiet.add(thing); odd.set(thing, { why: 'an old version, but one that we keep is not here whole with an archive' }); } else today.set(thing, 'old');
+      else if (!t.kept.every((k) => standsHere(folderOf(repo, k.tag), k))) { if (looks[thing]?.kind === 'old') quiet.add(thing); odd.set(thing, { why: 'an old version, but one that we keep is not here whole with an archive' }); } else today.set(thing, 'old');
     }
     for (const [thing, { kind, how, sha }] of t.files) {
       odd.set(thing, { why: how });
@@ -421,7 +421,7 @@ async function clean({ notes, blank, tools, held, stray, markers, unlisted, buck
 
   // the names first, then the deletes
   try { await writeNotes(bucket, notes); } catch {
-    say(daily.waits, 'every delete', `its own notes (${NOTES}) could not be written`, now);
+    say(daily.waits, 'every delete', `its own notes (${NOTES}) could not be written`, now); markers.clear();
     for (const thing of going.splice(0)) Object.assign(looks[thing], { files: [], going: undefined });
   }
   for (const thing of going) {

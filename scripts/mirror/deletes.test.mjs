@@ -272,6 +272,17 @@ test('when the number of a Release cannot be asked for, a moved version keeps it
 test('a folder that a hand empties ends no run, also on a day that fails in part', async () => {
   const w = await settledWorld(); w.publish('alpha', 'v1.2.0'); w.publish('alpha', 'v1.3.0'); await w.daily(); for (const f of [ZIP, SUMS]) w.objects.delete(`alpha/v1.1.0/${f}`); halfDay(w); await w.daily(); assert.match(w.subject, /1 not looked at/);
 });
+test('a version that only waits keeps no first look of another kind: an old one or a moved one that is withdrawn again begins anew', async () => {
+  const w = await settledWorld(), r = w.hub.get('alpha').get('v1.0.0'); w.publish('alpha', 'v1.2.0', { files: [] }); w.withdraw('alpha', 'v1.0.0'); await w.daily(); w.hub.get('alpha').set('v1.0.0', r); await w.daily(2);
+  w.withdraw('alpha', 'v1.0.0'); await w.daily(); assert.ok(w.has('alpha', 'v1.0.0'), 'old'); await w.daily(); assert.match(w.line('alpha/v1.0.0, withdrawn'), new RegExp(`${day(5)} and ${day(6)}$`));
+  const b = 'v1.2.0-beta.1', n = 'v1.2.0-beta.2', v = await settledWorld(), g = v.hub.get('alpha'); g.clear(); v.publish('alpha', b); await v.daily(); v.publish('alpha', 'v1.1.0'); await v.daily(); const p = g.get(b);
+  g.delete(b); await v.daily(); g.set(n, { ...p, tag_name: n, assets: [] }); await v.daily(2); g.delete(n); await v.daily(); assert.ok(v.has('alpha', b), 'moved'); await v.daily(); assert.match(v.line(`alpha/${b}, withdrawn`), new RegExp(`${day(7)} and ${day(8)}$`));
+});
+test('a day on which an old or a moved version only waits keeps a first look of its own kind', async () => {
+  const w = await betaWorld(); w.publish('alpha', 'v1.2.0'); w.move('gamma', 'v0.1.0-beta.9', 'v0.1.0-beta.10'); await w.daily();
+  const news = [w.hub.get('alpha').get('v1.2.0'), w.hub.get('gamma').get('v0.1.0-beta.10')], files = news.map((r) => r.assets); for (const r of news) r.assets = [];
+  await w.daily(); assert.deepEqual(w.deleted, []); news.forEach((r, i) => { r.assets = files[i]; }); await w.daily(); assert.ok(!w.has('alpha', 'v1.0.0'), 'old'); assert.ok(!w.has('gamma', 'v0.1.0-beta.9'), 'moved');
+});
 test('a file that was missing and is named again while its upload runs begins anew', async () => {
   const w = await settledWorld(); w.takeOut('alpha', 'v1.1.0', SUMS); await w.daily(); w.reload('alpha', 'v1.1.0', SUMS, 'mended'); w.hub.get('alpha').get('v1.1.0').assets.at(-1).state = 'starter'; await w.daily(); w.takeOut('alpha', 'v1.1.0', SUMS); await w.daily(); assert.ok(w.has('alpha', 'v1.1.0', SUMS)); await w.daily(); assert.ok(!w.has('alpha', 'v1.1.0', SUMS));
 });
@@ -322,6 +333,11 @@ test('without its notes the mirror deletes nothing: when they cannot be written,
     assert.deepEqual(await nineDays(w, () => { assert.match(w.line('every delete'), /its own notes \(\.mirror\/notes\.json\)/, how); assert.match(w.subject, /1 waits for you/); }), [], how);
     if (torn) assert.equal(w.objects.get(NOTES).body.toString(), torn);
   }
+});
+
+test('when the notes cannot be written, the record of a version without files stays as well, and goes on the first day on which they can', async () => {
+  const w = await settledWorld(), record = '.mirror/alpha/v1.1.0.json'; for (const f of [ZIP, SUMS]) w.objects.delete(`alpha/v1.1.0/${f}`); w.withdraw('alpha', 'v1.1.0');
+  w.fault = (op, key) => op === 'put' && key === NOTES; await w.daily(); assert.match(w.line('every delete'), /could not be written/); assert.ok(w.objects.has(record)); w.fault = () => false; await w.daily(); assert.ok(!w.objects.has(record));
 });
 
 // ---- h: several ----
