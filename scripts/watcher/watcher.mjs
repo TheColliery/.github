@@ -29,7 +29,7 @@ const oneLine = (s) => { const t = String(s); return (UNTIDY.test(t) ? t.replace
 // a text for the mail, cut at n UTF-16 units; where the cut leaves the first half of a sign that takes two (a face), that half goes too. What the state holds and compares is cut as it always was
 const whole = (s, n) => { const end = Math.min(n, s.length), c = s.charCodeAt(end - 1); return s.slice(0, c >= 0xd800 && c <= 0xdbff ? end - 1 : end); };
 const KINDS = ['atom', 'rss', 'headings', 'raw', 'incidents', 'github'];
-const SOURCE_FIELDS = ['id', 'name', 'url', 'kind', 'everyHours', 'ignoreTitle', 'tier', 'keyPattern', 'until', 'bodyCap', 'card', 'cleared', 'keep', 'robots', 'stable'];
+const SOURCE_FIELDS = ['id', 'name', 'url', 'kind', 'everyHours', 'ignoreTitle', 'tier', 'keyPattern', 'until', 'bodyCap', 'card', 'cleared', 'keep', 'robots', 'stable', 'text'];
 const CARDS = ['terms', 'models', 'news', 'changelog', 'status']; // what a row that carries `card` reads: a name for the reader, and no bound hangs on which one it is
 // A ROW THAT CARRIES `card` is held to these bounds here, and no other row is:
 // one request a read and one a UTC day, whatever the answer · no redirect followed · of a read the state keeps hashes and the day, so no validator is kept or sent · the page is hashed by paragraph, the
@@ -186,11 +186,17 @@ const githubKey = (source, text, prev) => {
   return newest(kept.filter((x) => before && x.updated > before.updated && !seen.includes(x.key))) ?? best;
 };
 
+// a raw page keyed on the words of the part that a pattern finds, as a reader sees them: a site's own build (an asset name, an id, a menu) is no change. Null when the part is absent or holds no word.
+async function textKey(body, pattern) {
+  const part = new RegExp(pattern).exec(body)?.[0] ?? '', words = pageText(part, part.length).text;
+  return words ? { ...(await rawKey(words)), title: pageHeadings(part)[0] ?? '' } : null;
+}
+
 export async function keyFor(source, text, prev) {
   switch (source.kind) {
     case 'atom': case 'rss': return parseFeed(text, { ignoreTitle: source.ignoreTitle });
     case 'headings': return headingsKey(text);
-    case 'raw': return source.keyPattern ? patternKey(text, source.keyPattern) : rawKey(text);
+    case 'raw': return source.keyPattern ? patternKey(text, source.keyPattern) : source.text ? textKey(text, source.text) : rawKey(text);
     case 'incidents': return incidentsKey(text, prev?.key);
     case 'github': return githubKey(source, text, prev);
     default: throw new Error('unknown kind ' + source.kind);
@@ -725,6 +731,11 @@ export function validateConfig(config) {
     if (s.keyPattern !== undefined) {
       if (s.kind !== 'raw') return `${s.id}: keyPattern belongs to a raw source`;
       try { new RegExp(s.keyPattern); } catch { return `${s.id}: keyPattern is not a valid pattern`; }
+    }
+    if (s.text !== undefined) {
+      if (s.kind !== 'raw' || s.card !== undefined) return `${s.id}: text belongs to a raw source that is no card row`;
+      if (s.keyPattern !== undefined) return `${s.id}: a row keys on its text or on a match, so text and keyPattern do not stand together`;
+      try { new RegExp(s.text); } catch { return `${s.id}: text is not a valid pattern`; }
     }
     if (s.bodyCap !== undefined && (!Number.isInteger(s.bodyCap) || s.bodyCap <= BODY_CAP || s.bodyCap > BODY_CAP_MAX)) return `${s.id}: bodyCap must be an integer above ${BODY_CAP} and at most ${BODY_CAP_MAX}`;
     if (s.ignoreTitle !== undefined) { try { new RegExp(s.ignoreTitle, 'i'); } catch { return `${s.id}: ignoreTitle is not a valid pattern`; } }
