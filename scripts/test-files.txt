@@ -13,6 +13,7 @@ scripts/lcov-to-cobertura.test.mjs
 scripts/lib/worker-payload.test.mjs
 scripts/license-check.test.mjs
 scripts/materialize-fixtures.test.mjs
+scripts/mirror/deletes.test.mjs
 scripts/mirror/deploy-payload.test.mjs
 scripts/mirror/mirror.test.mjs
 scripts/new-repo.test.mjs

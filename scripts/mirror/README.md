@@ -4,29 +4,64 @@ A Cloudflare Worker that copies the org repositories' newest Releases from GitHu
 
 ## When it runs
 
-- **When GitHub tells it.** The organization's webhook posts to the Worker's `workers.dev` address. One signed `release` event with the action `published`, of a repository in `config.mjs`, copies that repository. The copy goes on after the answer, for the 30 seconds Cloudflare allows.
-- **Once a day,** over the whole list. This is the catch-up: it finishes what a run left, and finds a release whose delivery never came. GitHub does not send a failed delivery again by itself.
+- **When GitHub tells it.** The organization's webhook posts to the Worker's `workers.dev` address. One signed `release` event with the action `published`, of a repository in `config.mjs`, copies that repository. The copy goes on after the answer, for the 30 seconds Cloudflare allows. This run only adds what is not there yet: it writes over no file and deletes none.
+- **Once a day,** over the whole list. It finishes what a run left, and finds a release whose delivery never came: GitHub does not send a failed delivery again by itself. It is also the only run that takes anything away ([below](#what-it-takes-away)).
 
 The door (`hook.mjs`) answers with a bare status and starts nothing for anything else: 405 for another method, 413 for a body over 1 MiB, 401 for a signature that does not match, 400 for a signed body that is no JSON, 204 for a signed event it has no use for (GitHub's first `ping` too), 500 while the webhook secret is not set. The signature is compared in constant time over the raw bytes. No body, signature or secret goes into a log line, the record or a mail, and the platform's own record of each request, which would hold the headers, is switched off.
 
 ## What a run does
 
-1. For each repository, asks GitHub's REST API for its releases (`GET /repos/<org>/<repo>/releases`, one request) and takes the newest `keep` (2) by their day of publication. A draft is none. The answer names each asset with its size and SHA-256.
-2. For a release whose marker `.mirror/<repo>/<tag>.json` does not name the same files, or names one the bucket no longer holds, copies each asset through the `BUCKET` binding to `<repo>/<tag>/<file>`. The asset is asked for at the API, which names the file's host; that host is asked without the key, and only when it is one of `githubusercontent.com`. Where GitHub names a SHA-256 for the file, R2 enforces it on write and it is recorded on the object, which is how a later run knows to skip it; where it names none, the size alone decides. The stored length must also be the one the server announced and the API names, or the object is deleted and the failure reported.
-3. Writes the marker LAST. A half-copied release has no marker, is finished next run, and an asset the bucket already holds with the same recorded checksum is not downloaded again.
-4. Deletes, by name, every key of that repository whose tag is no longer among the newest `keep`, and its markers. A repository whose list failed or came back empty is never pruned, nor one whose full page names fewer than `keep` releases. What was stored after the run began stays: it is another run's, and the next run decides on it.
-5. Writes `.mirror/last-run.json` (counts, the first few problems, no address).
-6. Settles the failure streak (below).
+1. Lists the bucket.
+2. For each repository, asks GitHub's REST API for its releases (`GET /repos/<org>/<repo>/releases`, ten rows, one request), and asks by its own name for each version that the bucket holds and the list does not name. A draft is none. The answer names each asset with its size and SHA-256.
+3. Chooses what is kept: the newest `keep` (2) stable versions, and for a repository without a stable one, its newest pre-release. Stable is what GitHub does not mark as a pre-release. Newest goes by version, in the order of precedence of Semantic Versioning 2.0.0 (its item 11), and never by the day of publication. A tag that is no such version ranks last.
+4. Copies each asset of a kept version that is not there through the `BUCKET` binding to `<repo>/<tag>/<file>`. The asset is asked for at the API, which names the file's host; that host is asked without the key, and only when it is one of `githubusercontent.com`. Where GitHub names a SHA-256 for the file, R2 enforces it on write and it is recorded on the object. The length must be the one the server announced and the API names; it is compared before the write, so a copy that fails leaves the key as it was.
+5. Writes the record of a version, `.mirror/<repo>/<tag>.json`, LAST. A half-copied version has none and is finished by the next run. A version without files gets none.
+6. In the daily run only: compares what GitHub said with the notes of the days before, and deletes what may go.
+7. Writes `.mirror/last-run.json` (counts, the first few problems, no address), sends the daily mail if there is something to tell, and settles the failure streak (below).
 
-The run stops at 45 external requests (the Free plan allows 50 per invocation); what is left waits for the next run. A GitHub error is a problem in the record, never a crash.
+The run stops at 45 external requests (the Free plan allows 50 per invocation); what is left waits for the next run. Questions come before copies. A GitHub error is a problem in the record, never a crash.
+
+## What it takes away
+
+Only the daily run deletes, and for three reasons. Each needs **two looks**: two daily runs at least 20 hours apart with the same answer. Another answer between them throws the first look away; a day without an answer does not count. Where more than 36 hours lie between two notes of the daily run, one of them left none, and every first look begins anew.
+
+| Reason | What a look is |
+| --- | --- |
+| Withdrawn: a version, or one file of a version that stands | The repository's list answers and names another version, and the version's own name answers 404 or a draft. For a file: the version, asked for by its own name, no longer names it, and the file's own address at the API answers 404 |
+| Replaced: a file that GitHub names with another checksum, fully uploaded | The new file is fetched and put in the old one's place. If that fails, the old one stays |
+| Old: a version that ranks below each of those that are kept | GitHub still has each of its files with our checksum, and each kept version is in the bucket, whole |
+
+A pre-release whose Release now stands under a newer tag was moved, not withdrawn, and counts as old. The mirror knows that by the number of the Release, which it writes beside each version, and only where the tag and the record both say pre-release, GitHub calls the newer one a pre-release, and that one is in the bucket whole with at least one archive.
+
+These stay until a person acts, and the daily mail names them every day:
+
+- Everything of a repository whose list answers 404 or is empty.
+- Whatever went missing or changed at GitHub within the same days as something else of a version that we keep, in any repository of the list.
+- A withdrawn version, while no kept version of its repository stands in the bucket whole with an archive.
+- A version whose archives and `SHA256SUMS.txt` are all gone at GitHub.
+- A folder that holds a file without a checksum, here or at GitHub. A file that was put in by hand has none.
+- An old version that GitHub no longer has with our checksums.
+- The folder of a repository that is not on the list.
+
+What was withdrawn or replaced also waits while any repository of the list could not be looked at; old versions go on being cleaned in the repositories that answer. When the bucket cannot be listed, or the notes cannot be read or written, nothing at all is deleted. Anything else that stands in the bucket and is not ours to keep is named from the third daily run on. A folder `withdrawn/` at the top of the bucket is a person's own: it is never touched and never named. A version that has no file here needs no delete, gets no note and no line.
+
+**What this does not promise.** A version that was withdrawn stays up for one to two days, and longer while GitHub gives no answer. The zone's cache can go on giving it out until a person clears it: the mail gives the addresses. A delete is not undone here, but what GitHub names again and we keep is copied again by the next daily run.
+
+**To take something down yourself:** take it away at GitHub first, or the next daily run copies it again. Then delete it in the bucket, clear the cache, and open the address in a private window: it must answer 404.
+
+## The daily mail
+
+It goes out only when there is something to tell. First what was withdrawn or replaced, each with its files, the two days and the addresses for the cache; then what waits for you, what the bucket refused to delete, and what could not be looked at, each with the day since when, every day until it is over. On a day on which the notes cannot be read, the mail says that and cannot name what waited. Old versions get no mail of their own; the next mail that goes names them last. The names are written to the notes before the delete, and stay there until the mail service has taken the mail, so one delete can be mailed twice. If no daily run comes to its end, no mail says so.
 
 ## Layout
 
 | Key | Holds |
 | --- | --- |
 | `<repo>/<tag>/<file>` | a Release asset, byte for byte |
-| `.mirror/<repo>/<tag>.json` | the marker: the files' names, sizes and checksums, written when the release is complete |
+| `.mirror/<repo>/<tag>.json` | the record of a version, written when it is complete: each file's name, size, checksum and number at the API, the number of its Release, and whether that was a pre-release on the day it was copied |
+| `.mirror/notes.json` | what the daily run knows from one day to the next: the looks, what was deleted and not yet mailed. Only that run writes it |
 | `.mirror/last-run.json` | the last run's counts |
+| `withdrawn/` | a person's own folder |
 | `.mirror/streak.json` | the failure streak: `{ fails, reported }` (and `mailError` when a send failed) |
 
 ## The two secrets
@@ -48,7 +83,7 @@ The Worker counts consecutive runs that had an error, the daily ones and those a
 node scripts/mirror/deploy-payload.mjs --bucket <name> --domain <host> --zone <zone> --from <sender> [--to <destination address>] [--name <worker>] [--cron "<5 fields>"] [--server claude-ai|cloudflare-api] [--out <file>]
 ```
 
-The output is the body of a Cloudflare MCP `execute` call: modules embedded behind a git blob guard, the R2 bucket found or created, the Worker uploaded with the `BUCKET` binding (the binding is the grant: no R2 token exists) and the mail bindings `EMAIL` (restricted to the verified destination address, chosen as the next paragraph says), `DIGEST_TO` (secret) and `DIGEST_FROM` (the `--from` sender, plain text), the schedule set (default once a day, `23 3 * * *`), workers.dev switched on, the bucket's custom domain attached on the zone, and everything read back. The answer gives the address for the webhook (`url`) and the names of the secrets that are not set (`secretsNotSet`). Attaching the domain creates that hostname's own DNS record and nothing else. R2 must be enabled on the account first, which is the account owner's step.
+The output is the body of a Cloudflare MCP `execute` call: modules embedded behind a git blob guard, the R2 bucket found or created, the Worker uploaded with the `BUCKET` binding (the binding is the grant: no R2 token exists) and the mail bindings `EMAIL` (restricted to the verified destination address, chosen as the next paragraph says), `DIGEST_TO` (secret), `DIGEST_FROM` (the `--from` sender, plain text) and `DOMAIN` (the bucket's hostname, plain text, for the addresses in the daily mail), the schedule set (default once a day, `23 3 * * *`), workers.dev switched on, the bucket's custom domain attached on the zone, and everything read back. The answer gives the address for the webhook (`url`) and the names of the secrets that are not set (`secretsNotSet`). Attaching the domain creates that hostname's own DNS record and nothing else. R2 must be enabled on the account first, which is the account owner's step.
 
 **One call holds at most 60,000 characters.** The tool counts what it would print, and prints nothing over that: the seat that sends the call types all of it. Where the number comes from stands in [the watcher's README](../watcher/README.md#deploy-an-instance).
 
@@ -61,5 +96,5 @@ The destination is a verified Email Routing destination address of the Cloudflar
 ## Tests
 
 ```text
-node --test scripts/mirror/mirror.test.mjs scripts/mirror/deploy-payload.test.mjs scripts/lib/worker-payload.test.mjs
+node --test scripts/mirror/mirror.test.mjs scripts/mirror/deletes.test.mjs scripts/mirror/deploy-payload.test.mjs scripts/lib/worker-payload.test.mjs
 ```

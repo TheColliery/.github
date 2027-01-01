@@ -50,6 +50,7 @@ export function buildPayload({ files, name, bucket, domain, zone, from, to = nul
     { type: 'send_email', name: 'EMAIL', destination_address: picked.dest.email },
     { type: 'secret_text', name: 'DIGEST_TO', text: picked.dest.email },
     { type: 'plain_text', name: 'DIGEST_FROM', text: ${JSON.stringify(from)} },
+    { type: 'plain_text', name: 'DOMAIN', text: DOMAIN },
   ],
   // An upload sets the bindings anew. This keeps every secret of the running Worker, one that is no longer used too (cloudflare/cloudflare-docs, workers/configuration/multipart-upload-metadata.mdx, read 2026-12-25).
   keep_bindings: ['secret_text'],

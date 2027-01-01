@@ -70,7 +70,7 @@ test('a first deploy creates the bucket, uploads the Worker with the BUCKET bind
     { type: 'r2_bucket', name: 'BUCKET', bucket_name: 'demo-releases' },
     { type: 'send_email', name: 'EMAIL', destination_address: ADDRESS },
     { type: 'secret_text', name: 'DIGEST_TO', text: ADDRESS },
-    { type: 'plain_text', name: 'DIGEST_FROM', text: 'antenna@example.invalid' },
+    { type: 'plain_text', name: 'DIGEST_FROM', text: 'antenna@example.invalid' }, { type: 'plain_text', name: 'DOMAIN', text: 'dl.example.org' },
   ]);
   assert.ok(!JSON.stringify(out).includes(ADDRESS), 'the destination address is read in the sandbox and never returned');
   assert.deepStrictEqual(fake.calls[6].body, [{ cron: '23 3 * * *' }]);
