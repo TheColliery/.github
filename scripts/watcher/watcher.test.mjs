@@ -2379,6 +2379,10 @@ test('a row with `text` keys on the words of that part of its page: what the sit
     const first = (await keyFor(byId[id], parts('one', 'two', 'three'))).key;
     for (const changed of [['ONE', 'two', 'three'], ['one', 'TWO', 'three'], ['one', 'two', 'THREE']]) assert.notStrictEqual((await keyFor(byId[id], parts(...changed))).key, first, id + ': a word in a section inside the article, below it, or in a section after it: ' + changed);
   }
+  const inner = { kind: 'raw', text: '(?<=<main>)[\\s\\S]*(?=</main>)' }, html = (build) => '<html><main>Terms <h2 class="' + build + '">apply</h2> &amp; bind.</main></html>';
+  assert.deepStrictEqual(await keyFor(inner, html('b2')), await keyFor(inner, html('a1')), 'a part that begins with a word is still a part of an HTML page'); assert.strictEqual((await keyFor(inner, html('a1'))).title, 'apply');
+  const plain = { kind: 'raw', text: '<[\\s\\S]*' };
+  assert.notStrictEqual((await keyFor(plain, 'a < b\n<c> one')).key, (await keyFor(plain, 'a < b\n<d> one')).key, 'a plain page whose part begins with "<" is still plain');
   const check = (over) => { const c = cfg(1); c.sources[0] = { id: 'x', name: 'x', url: 'https://example.invalid/', kind: 'raw', everyHours: 24, ...over }; return validateConfig(c) ?? ''; };
   assert.match(check({ text: '(' }), /text is not a valid pattern/); assert.match(check({ text: 'a', kind: 'rss' }), /text belongs to a raw source/); assert.match(check({ text: 'a', keyPattern: 'b' }), /text and keyPattern/); assert.match(check({ text: 'a', card: 'terms' }), /text belongs to a raw source/);
   assert.strictEqual(check({ text: 'a' }), '');

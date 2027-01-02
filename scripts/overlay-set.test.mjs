@@ -170,6 +170,28 @@ test('skeleton-check: a room\'s workflow with only a bumped pin reads PINS ONLY 
   assert.ok(!/codeql\.yml: DIFFERS/.test(sec) && !/create-release\.yml: DIFFERS/.test(sec), 'a pin-only difference is never DIFFERS');
 });
 
+test('skeleton-check: a file that the overlay itself lacks is a counted compare error, and the rows of the room are still shown', () => {
+  const umb = scratch('ovskelgap-');
+  const gh = path.join(umb, '.github');
+  put(gh, 'scripts/skeleton-check.mjs', fs.readFileSync(path.join(SCRIPTS, 'skeleton-check.mjs'), 'utf8'));
+  fs.cpSync(path.join(SCRIPTS, 'lib'), path.join(gh, 'scripts', 'lib'), { recursive: true });
+  for (const dir of ['overlay-coal-skill', 'published-code']) fs.cpSync(path.join(ROOT, 'templates', dir), path.join(gh, 'templates', dir), { recursive: true });
+  const room = path.join(umb, 'CoalWorks', 'Demo');
+  put(room, '.git/config', '[core]\n');
+  for (const wf of ['ci.yml', 'codeql.yml']) put(room, '.github/workflows/' + wf, 'concurrency:\n  group: g\n');
+  adopt(room, 'create-release.yml');
+  fs.appendFileSync(path.join(room, 'scripts', 'release-notes.mjs'), '// an edit\n');
+  const run = () => node([path.join(gh, 'scripts', 'skeleton-check.mjs')], { cwd: umb });
+  const whole = run();
+  assert.equal(whole.status, 0, whole.stdout + whole.stderr);
+  fs.rmSync(path.join(gh, 'templates', 'overlay-coal-skill', 'scripts', 'lib', 'release-shape.mjs'));
+  const gap = run();
+  assert.equal(gap.status, 1, gap.stdout + gap.stderr);
+  assert.match(gap.stdout, /^  \[overlay\]: FAIL \(the overlay itself lacks scripts\/lib\/release-shape\.mjs, so the set is not whole\)$/m);
+  assert.match(gap.stdout, /^    scripts\/release-notes\.mjs: DIFFERS \(/m);
+  assert.match(gap.stderr, /1 counted -- 1 read or compare error/);
+});
+
 test('a script that the overlay lacks is a problem of the comparison too, and the set follows a bare import and the imports of a test', () => {
   const canon = scratch('overlay-canon-'), room = scratch('overlay-room-');
   const put = (root, rel, text) => { const p = path.join(root, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); };
@@ -178,6 +200,17 @@ test('a script that the overlay lacks is a problem of the comparison too, and th
   assert.deepEqual(set.files, ['.github/workflows/create-release.yml', 'scripts/a.mjs', 'scripts/a.test.mjs', 'scripts/b.mjs', 'scripts/helper.mjs']); assert.deepEqual(set.missing, []);
   for (const f of set.files) put(room, f, fs.readFileSync(path.join(canon, f), 'utf8'));
   assert.equal(compareOverlaySet(room, canon).problem, null);
+  const real = fs.readFileSync(path.join(canon, 'scripts/a.test.mjs'), 'utf8');
+  const tick = String.fromCharCode(96);
+  for (const sample of ["const s = \"import './gone.mjs';\";\n", "const s = '} from \"./gone.mjs\"';\n", "const s = " + tick + "\nimport './gone.mjs';\n" + tick + ";\n", "// import './gone.mjs';\n", "/*\nimport './gone.mjs';\n*/\n", "const re = /import '.\\/gone.mjs'/;\n", "reimport('./gone.mjs');\n", "Array.from('./gone.mjs');\n"]) {
+    put(canon, 'scripts/a.test.mjs', sample + real);
+    assert.deepEqual(overlaySet(canon, 'create-release.yml'), set, sample);
+  }
+  for (const code of ["export * from './late.mjs';\n", "export { x } from \"./late.mjs\";\n", "const m = await import('./late.mjs');\n", "import\n  './late.mjs';\n", "const s = 'a string'; import d, { e } from './late.mjs';\n", "const t = " + tick + "a ${await import('./late.mjs')} b" + tick + ";\n"]) {
+    put(canon, 'scripts/a.test.mjs', code + real);
+    assert.deepEqual(overlaySet(canon, 'create-release.yml').missing, ['scripts/late.mjs'], code);
+  }
+  put(canon, 'scripts/a.test.mjs', real);
   fs.rmSync(path.join(canon, 'scripts/helper.mjs'));
   assert.match(compareOverlaySet(room, canon).problem, /the overlay itself lacks scripts\/helper\.mjs/);
 });

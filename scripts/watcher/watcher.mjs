@@ -188,8 +188,8 @@ const githubKey = (source, text, prev) => {
 
 // a raw page keyed on the words of the part that a pattern finds, as a reader sees them: a site's own build (an asset name, an id, a menu) is no change. Null when the part is absent or holds no word.
 async function textKey(body, pattern) {
-  const part = new RegExp(pattern).exec(body)?.[0] ?? '', words = pageText(part, part.length).text;
-  return words ? { ...(await rawKey(words)), title: pageHeadings(part)[0] ?? '' } : null;
+  const part = new RegExp(pattern).exec(body)?.[0] ?? '', html = isHtml(body), words = pageText(part, part.length, html).text; // the page says whether it is HTML: its part may begin with a word
+  return words ? { ...(await rawKey(words)), title: pageHeadings(part, html)[0] ?? '' } : null;
 }
 
 export async function keyFor(source, text, prev) {
@@ -259,8 +259,9 @@ const feedIsQuiet = (source, body, cut) => {
 // The words of a page, for a reader: its tags, scripts and styles taken out, one line per block. A body that is no HTML (a JSON list) is given as it came. The digest's own mark is written
 // as (mark), so a page cannot write a change list of its own.
 const BLOCK_TAG = /^<\/?(?:p|div|li|h[1-6]|br|tr|ul|ol|table|section|article|header|footer|dt|dd)\b/i;
-export function pageText(body, cap = PAGE_TEXT_CAP) {
-  const html = /^\s*</.test(body); const lower = html ? body.toLowerCase() : '';
+const isHtml = (body) => /^\s*</.test(body);
+export function pageText(body, cap = PAGE_TEXT_CAP, html = isHtml(body)) {
+  const lower = html ? body.toLowerCase() : '';
   let out = ''; let i = 0;
   while (i < body.length && out.length <= cap * 2) {
     // a line break in the source of a page is a space to its reader
@@ -295,8 +296,8 @@ const paraHash = (s) => {
 // attribute value: it is passed over whole and stays, so a `<script>` or a `<!--` written inside one opens nothing
 const UNSEEN = /(=\s*(?:"[^"]*"|'[^']*'))|<!(?=--)[\s\S]*?(?:-->|$)|<(script|style)(?=[\s/>])[\s\S]*?(?:<\/\2\s*>|$)/gi;
 const HEADING = /<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi;
-const pageHeadings = (body) => {
-  if (/^\s*</.test(body)) return [...body.replace(UNSEEN, (_, value) => value ?? ' ').matchAll(HEADING)].map((m) => clean(m[2])).filter(Boolean);
+const pageHeadings = (body, html = isHtml(body)) => {
+  if (html) return [...body.replace(UNSEEN, (_, value) => value ?? ' ').matchAll(HEADING)].map((m) => clean(m[2])).filter(Boolean);
   let fence = ''; // the marks that opened a code block: it ends at a line of the same mark, as many or more, and nothing else (CommonMark)
   return body.split('\n').flatMap((l) => { const mark = /^\s*(`{3,}|~{3,})(.*)$/.exec(l);
     if (mark && !fence) fence = mark[1]; else if (mark && mark[1].startsWith(fence) && !mark[2].trim()) fence = '';

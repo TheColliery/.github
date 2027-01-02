@@ -969,5 +969,18 @@ test('org-health-watch.mjs: a 200 answer of another shape from the front-door re
     const r = runCli({ ...FD_STATE(), [key]: null });
     assert.equal(r.res.status, 0, r.res.stdout + r.res.stderr);
     assert.ok(r.report.includes(`could not read ${what} (an answer of another shape)`), `${what}\n${r.report}`);
+    assert.ok(!r.report.includes('the run printed none') && !/re-copy owed/.test(r.report), `${what}: a claim about the count, though the list was not read\n${r.report}`);
+    assert.ok(!r.calls.some((c) => c.includes('/contents/scripts/front-door-links.mjs')), what + ': the checker was read after a failed read');
+  }
+});
+
+test('org-health-watch.mjs: a failed run whose annotations could not be read is still told as failed, with no word about its count', () => {
+  for (const answer of [null, {}, { __status: 502 }]) {
+    const state = { ...FD_STATE(), '/repos/TheColliery/CoalFace/check-runs/9001/annotations': answer };
+    state['/repos/TheColliery/CoalFace/actions/workflows/77/runs'].workflow_runs[0].conclusion = 'failure';
+    const { report } = runCli(state);
+    assert.match(report, /\[CoalFace\] front-door-links: the newest scheduled run failed/);
+    assert.match(report, /\[CoalFace\] could not read the front-door-links annotations/);
+    assert.doesNotMatch(report, /the run printed none|re-copy owed/);
   }
 });

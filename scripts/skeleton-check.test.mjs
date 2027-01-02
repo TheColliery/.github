@@ -643,7 +643,7 @@ test('skeleton-check.mjs --details when the list call fails: exit 1 naming the H
 // UMB-112 row 22: diffSettings never looked at the repository GET's status, so a 403/404/5xx made every
 // repoPatch/secretScanning line read as ordinary DRIFT (exit 0) instead of a failed read.
 const ARGS_LIB = path.join('templates', 'published-code', 'scripts', 'lib', 'cli-args.mjs'); // the script reads its command line with the template's own copy
-function copyArgsLib(gh) { fs.mkdirSync(path.dirname(path.join(gh, ARGS_LIB)), { recursive: true }); fs.copyFileSync(path.join(path.dirname(SKELETON_SCRIPT), '..', ARGS_LIB), path.join(gh, ARGS_LIB)); }
+function copyArgsLib(gh) { for (const f of [ARGS_LIB, ...['git-env-census.mjs', 'read-text.cjs'].map((n) => 'templates/overlay-coal-skill/scripts/lib/' + n)]) { fs.mkdirSync(path.dirname(path.join(gh, f)), { recursive: true }); fs.copyFileSync(path.join(path.dirname(SKELETON_SCRIPT), '..', f), path.join(gh, f)); } }
 function scratchUmbrellaWithRoom(origin = 'TheColliery/Demo') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skel-settings-'));
   MADE.push(root);
@@ -1833,8 +1833,10 @@ test('skeleton-check.mjs --clone: a template file that is missing is a counted c
   const tpl = fs.mkdtempSync(path.join(os.tmpdir(), 'skel-tpl-'));
   MADE.push(tpl);
   write(path.join(tpl, '.git', 'HEAD'), '');
-  const res = walkScratch((root) => fs.rmSync(path.join(root, '.github', 'templates', 'published-code', 'NOTICE')), ['--clone', `published-code=${tpl}`]);
+  // with no room to walk, only the comparison of the clone can tell it
+  const res = walkScratch((root) => { fs.rmSync(path.join(root, 'CoalWorks', 'Demo'), { recursive: true }); fs.rmSync(path.join(root, '.github', 'templates', 'published-code', 'NOTICE')); }, ['--clone', `published-code=${tpl}`]);
   assert.equal(res.status, 1, res.stdout + res.stderr);
+  assert.match(res.stderr, /1 counted -- 1 read or compare error/);
   assert.match(res.stdout, /^  NOTICE: FAIL comparing \(the template file templates\/published-code\/NOTICE is missing\)$/m);
 });
 

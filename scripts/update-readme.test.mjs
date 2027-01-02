@@ -233,15 +233,15 @@ test('update-readme.mjs imported with an argv path that does not exist does not 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('update-readme CLI: when one repository gives no figure, nothing is written and the run fails', () => {
+test('update-readme CLI: when a repository gives no figure, nothing is written and the run fails with how many gave none', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'update-readme-cli-'));
   try {
     mkdirSync(path.join(dir, 'profile')); const page = 'Downloads-9%2B%20%2F%2014d-orange\n', stub = path.join(dir, 'stub.mjs');
     for (const f of ['README.md', 'profile/README.md']) writeFileSync(path.join(dir, f), page);
     writeFileSync(stub, STUB_SRC);
-    const { CoalFace: _, ...rest } = TRAFFIC;
+    const { CoalFace: _, CoalWash: __, ...rest } = TRAFFIC;
     const res = spawnSync(process.execPath, ['--max-old-space-size=512', fileURLToPath(new URL('./update-readme.mjs', import.meta.url))], { cwd: dir, encoding: 'utf8', timeout: 60000, env: sandboxEnv(dir, { PAT_TOKEN: 'test-token', NODE_OPTIONS: '--import=' + pathToFileURL(stub).href, STUB_LOG: path.join(dir, 'calls.log'), STUB_TRAFFIC: JSON.stringify(rest) }) });
-    assert.equal(res.status, 1); assert.match(res.stderr, /FAIL fetch TheColliery\/CoalFace/); assert.match(res.stderr, /nothing was written/);
+    assert.equal(res.status, 1); assert.match(res.stderr, /FAIL fetch TheColliery\/CoalFace/); assert.match(res.stderr, /FAIL fetch TheColliery\/CoalWash/); assert.match(res.stderr, /^FAIL: 2 of 8 repositories gave no figure \(named above\), so nothing was written$/m);
     for (const f of ['README.md', 'profile/README.md']) assert.equal(readFileSync(path.join(dir, f), 'utf8'), page);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

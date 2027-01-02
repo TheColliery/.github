@@ -320,6 +320,7 @@ export function frontDoorRoom({ repo, workflowState = ACTIVE, run, annotations, 
   const url = safeUrl(run.html_url);
   if (!(now - Date.parse(run.created_at) <= STALE_AFTER_DAYS * DAY_MS)) return { ...room, state: 'stale', date, url };
   if (!FINISHED.has(run.conclusion)) return { ...room, state: 'unfinished', conclusion: safeName(String(run.conclusion)), date, url };
+  if (annotations === null) return { ...room, state: 'not-read', conclusion: run.conclusion, date, url }; // told as not read by the caller: no word about the count, and a run that failed is still told
   const list = Array.isArray(annotations) ? annotations : [];
   const notes = list.filter((x) => x && x.annotation_level === 'notice' && x.title === COUNT_TITLE);
   const warns = list.filter((x) => x && x.annotation_level === 'warning' && x.title === WARN_TITLE);
@@ -470,7 +471,7 @@ async function main() {
             const a = await get(`${base}/check-runs/${picked.job.id}/annotations?per_page=100`);
             if (a.status !== 200) { findings.push(unreadable(r.name, 'the front-door-links annotations', a.status)); annotations = null; }
             else if (Array.isArray(a.json)) annotations.push(...a.json);
-            else findings.push(unreadable(r.name, 'the front-door-links annotations', ODD));
+            else { findings.push(unreadable(r.name, 'the front-door-links annotations', ODD)); annotations = null; }
           }
         }
         // 28f (findings 2 and 3): ONE public read of the room's checker AT THE COMMIT THE RUN RAN, its text asked for COUNT_TITLE; a head_sha that is not
@@ -490,7 +491,7 @@ async function main() {
           }
         }
         // an unread run list is not "no run"; a workflow that is not active is still named
-        if (annotations && (listed || fdw.state !== ACTIVE)) frontDoorRooms.push(frontDoorRoom({ repo: r.name, workflowState: fdw.state, run, annotations, copyHoldsCount, now: Date.now() }));
+        if (listed || fdw.state !== ACTIVE) frontDoorRooms.push(frontDoorRoom({ repo: r.name, workflowState: fdw.state, run, annotations, copyHoldsCount, now: Date.now() }));
       }
     }
     const runs = await getAllPages(get, `${base}/actions/runs?status=queued`, (j) => j?.workflow_runs);

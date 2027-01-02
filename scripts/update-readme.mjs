@@ -130,7 +130,8 @@ async function main() {
     fetchRepoClonesSafe('TheColliery/CoalGob'),
   ]);
   // a missing figure would read as a zero, and make both totals too small
-  if (all.includes(null)) { console.error('FAIL: a repository gave no figure (named above), so nothing was written'); return; }
+  const none = all.filter((figure) => figure === null).length;
+  if (none) { console.error(`FAIL: ${none} of ${all.length} repositories gave no figure (named above), so nothing was written`); return; }
   const [mineData, tippleData, boardData, hearthData, faceData, washData, ledgerData, gobData] = all;
 
   const totalClones = (mineData.count || 0) + (tippleData.count || 0) + (boardData.count || 0) + (hearthData.count || 0) + (faceData.count || 0) + (washData.count || 0) + (ledgerData.count || 0) + (gobData.count || 0);

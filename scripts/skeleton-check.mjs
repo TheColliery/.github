@@ -586,8 +586,9 @@ async function main() {
     if (kind === 'published-code') {
       try {
         const ov = compareOverlaySet(repo.dir, path.join(templatesRoot, 'overlay-coal-skill'));
-        if (ov.problem) console.log(`  [overlay]: ${ov.problem}`);
-        else if (ov.carried.length === 1) {
+        // a file that the canon's own overlay lacks is a comparison not made, so it is counted; the rows of the room are shown all the same
+        if (ov.missing?.length) { console.log(`  [overlay]: FAIL (${ov.problem})`); counted.compare++; } else if (ov.problem) console.log(`  [overlay]: ${ov.problem}`);
+        if (ov.carried.length === 1) {
           const bad = ov.rows.filter((r) => r.status !== 'identical' && r.status !== 'present (room-owned)');
           const own = ov.rows.filter((r) => r.status.endsWith('(room-owned)')).length;
           const n = (pred) => ov.rows.filter(pred).length;

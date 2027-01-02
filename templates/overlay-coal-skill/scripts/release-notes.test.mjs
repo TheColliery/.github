@@ -889,6 +889,6 @@ test('release-notes.mjs: a file that cannot be written is one line that names it
   fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), ENTRY);
   fs.mkdirSync(path.join(dir, 'release-body.md'));
   const res = run(dir, { GITHUB_REF_NAME: 'v1.2.0' });
-  assert.equal(res.status, 1, res.stdout + res.stderr); assert.match(res.stderr, /^release-notes: could not write release-body\.md: /m); assert.doesNotMatch(res.stderr, /\n\s+at /);
+  assert.equal(res.status, 1, res.stdout + res.stderr); assert.match(res.stderr, /^release-notes: could not write release-body\.md: [^\n]+\n$/);
   assert.deepEqual(fs.readdirSync(dir).filter((f) => f.includes('.tmp-')), []);
 });
