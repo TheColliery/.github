@@ -269,6 +269,7 @@ globalThis.fetch = async (url) => {
   fs.appendFileSync(process.env.STUB_LOG, (m ? m[1] + '/' + m[2] : 'OTHER ' + url) + '\n');
   const page = Number(new URL(url).searchParams.get('page') ?? 1);
   const body = m && M[m[2]] ? M[m[2]].slice((page - 1) * 100, page * 100) : [];
+  if (body.includes('HTTP 500')) return { ok: false, status: 500, json: async () => ({}) };
   return { ok: true, status: 200, json: async () => body };
 };
 `;
@@ -355,4 +356,12 @@ test('release-conform CLI: a repository with more than a hundred Releases is rea
   assert.match(res.stdout, /CoalWash — 102 release\(s\), 102 published/);
   assert.match(res.stderr, /v1\.99\.0: body is empty/);
   assert.match(res.stderr, /v1\.100\.0: prerelease=true on a published Release that is not the repo's launch-form Release/);
+});
+
+test('release-conform CLI: a list that stops at a page it cannot read is a failure of that repository, never a short list that passes', () => {
+  const first = Array.from({ length: 100 }, (_, i) => rel('v1.' + (200 - i) + '.0'));
+  const res = runCli({ CoalWash: [...first, 'HTTP 500'] });
+  assert.equal(res.status, 1, res.stdout + res.stderr);
+  assert.match(res.stderr, /FAIL TheColliery\/CoalWash: GET \/releases .*HTTP 500/);
+  assert.doesNotMatch(res.stdout, /CoalWash — 100 release/);
 });

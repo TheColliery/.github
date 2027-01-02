@@ -2374,6 +2374,11 @@ test('a row with `text` keys on the words of that part of its page: what the sit
   }
   assert.strictEqual(await key(ag, 'a1', 'A new menu', was), await key(ag, 'a1', 'Menu', was), 'the menu is no part of the article');
   assert.match((await keyFor(byId[ag], page('a1', 'Menu', was))).title, /^Additional ?Terms of Service$/);
+  const parts = (inside, below, after) => '<html><body><main><section><h1>Terms</h1><section><p>' + inside + '</p></section><p>' + below + '</p></section><section><p>' + after + '</p></section></main><footer>Menu</footer></body></html>';
+  for (const id of [ag, eu]) {
+    const first = (await keyFor(byId[id], parts('one', 'two', 'three'))).key;
+    for (const changed of [['ONE', 'two', 'three'], ['one', 'TWO', 'three'], ['one', 'two', 'THREE']]) assert.notStrictEqual((await keyFor(byId[id], parts(...changed))).key, first, id + ': a word in a section inside the article, below it, or in a section after it: ' + changed);
+  }
   const check = (over) => { const c = cfg(1); c.sources[0] = { id: 'x', name: 'x', url: 'https://example.invalid/', kind: 'raw', everyHours: 24, ...over }; return validateConfig(c) ?? ''; };
   assert.match(check({ text: '(' }), /text is not a valid pattern/); assert.match(check({ text: 'a', kind: 'rss' }), /text belongs to a raw source/); assert.match(check({ text: 'a', keyPattern: 'b' }), /text and keyPattern/); assert.match(check({ text: 'a', card: 'terms' }), /text belongs to a raw source/);
   assert.strictEqual(check({ text: 'a' }), '');

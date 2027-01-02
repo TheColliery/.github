@@ -120,7 +120,7 @@ export default {
     // UMB4-383 (the owner 2026-12-20: "ทำเลย"): provider legal pages, each read on 2026-12-20, so a change to a provider's terms
     // reaches the digest as an event. A row keys on the page's own date where the raw HTML carries one (a bodyCap where it stands past 64 KB, with
     // about 32 KB to spare); a page with no date is a plain hash only where two reads minutes apart were byte-equal (Cloudflare's Terms, NVIDIA's PDF). Antigravity's terms carry no date and their bytes move
-    // with every build of the site, so that row hashes the words of its article, from the heading to the end of its section.
+    // with every build of the site, so that row hashes the words of its article, from the heading to the end of the last section of the page.
     // Left out: Google's Terms of Service and its Generative AI Prohibited Use Policy (the date stands
     // past the 256 KB ceiling and the first bytes differ between reads), Meta's Llama 3.3 use policy (no date, first bytes differ), and OpenAI's Business Terms (the
     // URL redirects to the Services Agreement, which has its own row). Anthropic's /legal/terms, Paddle's checkout-buyer-terms and Antigravity's terms are written
@@ -146,7 +146,7 @@ export default {
     // `keep: 'hash'`: of this page the watcher keeps one hash and the day, and it mails that the page changed and no word of it
     { id: 'terms-fourcorners', name: 'FourCorners (T-LEX) · Terms', url: 'https://fourcorners.law/terms', kind: 'raw', keyPattern: '(?<=มีผลบังคับใช้<!-- --> <!-- -->)\\d{1,2} \\S+ \\d{4}', bodyCap: 262144, everyHours: 24, card: 'terms', keep: 'hash' },
     { id: 'terms-google-apis', name: 'Google · APIs Terms', url: 'https://developers.google.com/terms', kind: 'raw', keyPattern: 'Last modified: [A-Z][a-z]+ \\d{1,2}, \\d{4}', everyHours: 24 },
-    { id: 'terms-google-antigravity', name: 'Google · Antigravity Terms', url: 'https://antigravity.google/terms/', kind: 'raw', text: '<h1\\b[\\s\\S]*?</section>', bodyCap: 180224, everyHours: 24 },
+    { id: 'terms-google-antigravity', name: 'Google · Antigravity Terms', url: 'https://antigravity.google/terms/', kind: 'raw', text: '<h1\\b[\\s\\S]*</section>', bodyCap: 180224, everyHours: 24 },
     { id: 'terms-gemini-api', name: 'Google · Gemini API Additional Terms', url: 'https://aistudio.google.com/docs/terms', kind: 'raw', keyPattern: 'Effective [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 81920, everyHours: 24 },
     { id: 'terms-google-one', name: 'Google · Google One Terms', url: 'https://one.google.com/terms-of-service', kind: 'raw', keyPattern: 'Last Modified: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 262144, everyHours: 24 },
     { id: 'terms-cursor-aup', name: 'Cursor · Acceptable Use', url: 'https://cursor.com/acceptable-use-policy', kind: 'raw', keyPattern: '(?<=Last updated<!-- --> <time dateTime=")[^"]+', everyHours: 24 },
