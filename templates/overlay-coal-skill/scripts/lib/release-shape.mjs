@@ -143,9 +143,9 @@ export function extractChangelogEntry(changelogText, tagVersion, { previousStabl
   if (/^###\s/.test(body[firstContentIdx])) {
     throw new ChangelogShapeError(`the [${label}] entry has no one-line summary before its first "### " section -- add one sentence stating what changed and why it matters (this becomes the Release's title and Lead)`);
   }
-  // A sentence wrapped over several lines is one sentence: a line right under it is part of it, unless it opens a list, a quote, a fence or a heading.
+  // A sentence wrapped over several lines is one sentence: a line right under it is part of it, unless it opens a list, a quote, a fence, a heading, a table, a comment or a link definition, or is a rule.
   let end = firstContentIdx + 1;
-  while (end < body.length && body[end].trim() !== '' && !/^\s*([-*+]\s|\d+[.)]\s|>|`{3}|~{3}|#{1,6}\s)/.test(body[end])) end++;
+  while (end < body.length && body[end].trim() !== '' && !/^\s*([-*+]\s|\d+[.)]\s|>|`{3}|~{3}|#{1,6}\s|\||<!--|\[[^\]]+\]:\s|(=+|-+|[*_](\s*[*_]){2,})\s*$)/.test(body[end])) end++;
   const summary = body.slice(firstContentIdx, end).map((l) => l.trim()).join(' ');
   // The summary becomes the Release title, the announcement and every log line that prints them, so a control character in it (C0, DEL or C1:
   // an escape sequence, a lone carriage return) refuses the entry by name, and only its code point is echoed, never the character (CWE-117).

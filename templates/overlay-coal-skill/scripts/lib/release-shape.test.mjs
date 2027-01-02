@@ -440,12 +440,13 @@ test('a version heading written without its space ends the entry above it, as on
   assert.equal(e.sectionsBody, '### Fixed\n- new');
 });
 
-test('a summary sentence wrapped over several lines is read whole; a list, a quote, a fence or an empty line ends it', () => {
+test('a summary sentence wrapped over several lines is read whole; a list, a quote, a fence, a table, a rule, a comment, a link definition or an empty line ends it', () => {
   const read = (text) => extractChangelogEntry(`## [1.0.0] - 2026-01-01\n${text}\n\n### Fixed\n- a\n`, '1.0.0');
   const two = read('One thing changed, and\n  the second line says what.\n\nA lead.');
   assert.equal(two.summary, 'One thing changed, and the second line says what.'); assert.equal(two.lead, 'A lead.'); assert.equal(two.sectionsBody, '### Fixed\n- a');
-  for (const next of ['- a list', '* a list', '+ a list', '1. a list', '> a quote', '```js\nx\n```', '~~~\nx\n~~~', '#### a heading']) {
+  for (const next of ['- a list', '* a list', '+ a list', '1. a list', '> a quote', '```js\nx\n```', '~~~\nx\n~~~', '#### a heading', '| a | b |\n| - | - |', '---', '===', '* * *', '___', '<!-- a comment -->', '[x]: https://example.invalid/']) {
     const e = read(`One thing changed.\n${next}`); assert.equal(e.summary, 'One thing changed.', next); assert.equal(e.lead, next, next);
   }
+  for (const next of ['[the page](https://example.invalid/) says more.', '_so_ it is.', '--all is the flag.', '== is the sign.', '<kbd>Ctrl</kbd> is the key.']) assert.equal(read('One thing changed.\n' + next).summary, 'One thing changed. ' + next);
   assert.throws(() => read('One thing\nchanged\u0007 here.'), /control character \(code point 7\)/);
 });

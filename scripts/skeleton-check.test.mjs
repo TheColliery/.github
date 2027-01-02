@@ -1847,15 +1847,22 @@ test('skeleton-check.mjs --settings: a missing repo-settings file of a base kind
   assert.match(res.stdout, /1 failed read\(s\)/);
 });
 
-test('skeleton-check.mjs --settings: a repo-settings file without its parts is a failed read that names them, and nothing is asked', () => {
-  for (const [text, named] of [
-    ['{}', 'repoPatch, actionsWorkflowToken, vulnerabilityAlerts, privateVulnerabilityReporting, secretScanning, ruleset, tagRuleset'],
-    [JSON.stringify({ ...settingsSpec('published-code'), ruleset: {}, tagRuleset: undefined }), 'ruleset, tagRuleset'],
-  ]) {
-    const res = runSettingsWithRoutes({}, undefined, (root) => fs.writeFileSync(path.join(root, '.github', 'templates', 'repo-settings.published-code.json'), text));
+test('skeleton-check.mjs --settings: a repo-settings file without some of its parts is a failed read that names them, and the other parts are still judged; with none of them nothing is asked', () => {
+  const run = (text) => runSettingsWithRoutes({}, undefined, (root) => fs.writeFileSync(path.join(root, '.github', 'templates', 'repo-settings.published-code.json'), text));
+  const whole = settingsSpec('published-code'), all = ['repoPatch', 'actionsWorkflowToken', 'vulnerabilityAlerts', 'privateVulnerabilityReporting', 'secretScanning', 'ruleset', 'tagRuleset'];
+  const none = run('{}');
+  assert.equal(none.status, 1, none.stdout + none.stderr);
+  assert.ok(none.stdout.includes('[settings]: FAIL (templates/repo-settings.published-code.json states nothing to judge for: ' + all.join(', ') + ')'), none.stdout);
+  assert.deepEqual(none.calls, []);
+  // what each part asks for, by the reads of the whole file
+  const asked = run(JSON.stringify(whole)).calls.length;
+  assert.ok(asked > 0);
+  for (const [over, named] of [[{ ruleset: {}, tagRuleset: undefined }, 'ruleset, tagRuleset'], [{ secretScanning: {} }, 'secretScanning'], [{ repoPatch: undefined }, 'repoPatch']]) {
+    const res = run(JSON.stringify({ ...whole, ...over }));
     assert.equal(res.status, 1, res.stdout + res.stderr);
-    assert.ok(res.stdout.includes(`[settings]: FAIL (templates/repo-settings.published-code.json states nothing to judge for: ${named})`), res.stdout);
-    assert.deepEqual(res.calls, []);
+    assert.ok(res.stdout.includes('[settings]: FAIL (templates/repo-settings.published-code.json states nothing to judge for: ' + named + ')'), res.stdout);
+    assert.ok(res.calls.length > 0 && res.calls.length <= asked, named + ': ' + res.calls.length + ' of ' + asked);
+    assert.doesNotMatch(res.stdout, /undefined/, named);
   }
 });
 

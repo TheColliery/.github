@@ -300,7 +300,10 @@ const SETTINGS_PARTS = {
 async function diffSettings(counted, kind, ownerRepo, settingsPath) {
   const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
   const lacking = Object.keys(SETTINGS_PARTS).filter((part) => !SETTINGS_PARTS[part](settings[part] ?? {}));
-  if (lacking.length) throw new Error(`templates/repo-settings.${kind}.json states nothing to judge for: ${lacking.join(', ')}`);
+  // a part that the file does not state is one failed read that names it, and the parts it does state are judged
+  if (lacking.length) { console.log(`  [settings]: FAIL (templates/repo-settings.${kind}.json states nothing to judge for: ${lacking.join(', ')})`); counted.read++; }
+  if (lacking.length === Object.keys(SETTINGS_PARTS).length) return;
+  for (const part of lacking) delete settings[part];
   const { owner, repo } = ownerRepo;
   // The token is picked by the OWNER (lib/read-token.mjs, the twin of the umbrella's gh-token.mjs): it is the FIRST token of every read of this repository, GET only, and the line below names it.
   // A field or a ruleset list it leaves out is asked again with GITHUB_TOKEN below (the fallback), and the line of that read names the token that answered.
