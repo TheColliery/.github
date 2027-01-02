@@ -438,6 +438,11 @@ test('a line that begins with a code span of three backticks opens no fence: the
 test('a version heading written without its space ends the entry above it, as one with the space does', () => {
   const e = extractChangelogEntry('## [2.0.0] - 2026-01-02\nNew.\n\n### Fixed\n- new\n\n##[1.0.0] - 2026-01-01\nOld.\n\n### Fixed\n- old\n', '2.0.0', { previousStable: '1.0.0' });
   assert.equal(e.sectionsBody, '### Fixed\n- new');
+  for (const head of ['##[1.0.0] - 2026-01-01', '##[py 1.0.0] - 2026-01-01', '##[1.0.0-beta.1]', '##[v1.0.0]', '##[ 1.0 ]', '##[Unreleased]', '## An older form']) assert.equal(extractChangelogEntry('## [2.0.0] - 2026-01-02\nNew.\n\n### Fixed\n- new\n\n' + head + '\nOld.\n', '2.0.0').sectionsBody, '### Fixed\n- new', head);
+});
+
+test('a line that begins with ##[ and names no version is a line of the entry, never its end', () => {
+  for (const line of ['##[error] the log said', '##[group]Run the tests', '##[3 of 4]', '##[the page](https://example.invalid/1.0)']) assert.equal(extractChangelogEntry('## [2.0.0] - 2026-01-02\nNew.\n\n### Fixed\n- new\n\n' + line + '\n- and more\n', '2.0.0').sectionsBody, '### Fixed\n- new\n\n' + line + '\n- and more', line);
 });
 
 test('a summary sentence wrapped over several lines is read whole; a list, a quote, a fence, a table, a rule, a comment, a link definition or an empty line ends it', () => {

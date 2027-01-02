@@ -135,7 +135,7 @@ export function extractChangelogEntry(changelogText, tagVersion, { previousStabl
       throw new ChangelogShapeError(`the [${label}] entry is followed by ${nextStable ? `[${labelOf(pkg, nextStable)}]` : 'no stable heading'}, but the previous stable tag is ${tagOf(pkg, previousStable)} -- an entry heading was replaced instead of inserted above, or the previous release's entry is missing`);
     }
   }
-  const nextHeadingIdx = restBare.findIndex((l) => /^##(\s|\[)/.test(l)); // `##[` too: every search above takes it for a heading
+  const nextHeadingIdx = restBare.findIndex((l) => /^##(\s|\[[^\]]*(\d\.\d|unreleased))/i.test(l)); // a version heading without its space too; any other `##[` line (a log's ##[error]) is text of the entry
   const body = nextHeadingIdx === -1 ? rest : rest.slice(0, nextHeadingIdx);
 
   const firstContentIdx = body.findIndex((l) => l.trim() !== '');
