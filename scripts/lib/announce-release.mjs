@@ -158,18 +158,20 @@ export async function findExisting(api, target, mk) {
   return null;
 }
 
-// One Release: 'posted' | 'would-post' | 'already' | 'held'. `post` false = print what would be posted and stop.
-export async function announceOne(api, target, repo, tag, { post, log, title: handedTitle = '', held = [] }) {
+// One Release: 'posted' | 'would-post' | 'already' | 'held'. `post` false = print what would be posted and stop. `stable` true (the sweep) = a pre-release is refused.
+export async function announceOne(api, target, repo, tag, { post, log, title: handedTitle = '', held = [], stable = false }) {
   checkRepo(repo); checkTag(tag);
   const meta = await api.rest(`/repos/${ORG}/${repo}`);
   if (meta.private) throw new Error(`${ORG}/${repo} is private: a private repository is never announced`);
   const zone = await zoneOf(api, repo);
   if (!ANNOUNCED_ZONES.includes(zone)) throw new Error(notAnnounced(repo, zone));
-  const release = await api.rest(`/repos/${ORG}/${repo}/releases/tags/${tag}`);
-  if (release.draft) throw new Error(`${repo} ${tag} is a draft: only a published Release is announced`);
   // The marker lookup comes FIRST: a Release already announced (whatever its title, a hand-re-composed one included) is never held again.
   const existing = await findExisting(api, target, marker(repo, tag));
   if (existing) { log(`already announced: ${repo} ${tag} -> ${existing}`); return 'already'; }
+  // the Release itself is read LAST, right before the post: what is posted is what stands published now
+  const release = await api.rest(`/repos/${ORG}/${repo}/releases/tags/${tag}`);
+  if (release.draft) throw new Error(`${repo} ${tag} is a draft: only a published Release is announced`);
+  if (stable && release.prerelease) throw new Error(`${repo} ${tag} is a pre-release now: a pre-release is announced by hand, with a repo and a tag`);
   let built;
   try { built = buildAnnouncement(repo, release, meta.html_url, handedTitle); } catch (e) {
     if (!(e instanceof HeldPost)) throw e;
@@ -217,7 +219,7 @@ export async function sweep(api, target, { post, log, windowHours, now = Date.no
   if (skipped.length) counts.skipped = skipped.length;
   for (const u of unread) { counts.failed++; log(`FAIL ${u.repo}: ${u.why}; the Releases read before it are still announced`); }
   for (const d of due) {
-    try { counts[await announceOne(api, target, d.repo, d.tag, { post, log, held })]++; } catch (e) { counts.failed++; log(`FAIL ${d.repo} ${d.tag}: ${e.message}`); }
+    try { counts[await announceOne(api, target, d.repo, d.tag, { post, log, held, stable: true })]++; } catch (e) { counts.failed++; log(`FAIL ${d.repo} ${d.tag}: ${e.message}`); }
   }
   return counts;
 }

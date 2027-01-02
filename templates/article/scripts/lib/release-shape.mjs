@@ -135,7 +135,7 @@ export function extractChangelogEntry(changelogText, tagVersion, { previousStabl
       throw new ChangelogShapeError(`the [${label}] entry is followed by ${nextStable ? `[${labelOf(pkg, nextStable)}]` : 'no stable heading'}, but the previous stable tag is ${tagOf(pkg, previousStable)} -- an entry heading was replaced instead of inserted above, or the previous release's entry is missing`);
     }
   }
-  const nextHeadingIdx = restBare.findIndex((l) => /^##\s/.test(l));
+  const nextHeadingIdx = restBare.findIndex((l) => /^##(\s|\[[^\]]*(\d\.\d|unreleased))/i.test(l)); // a version heading without its space too; any other `##[` line (a log's ##[error]) is text of the entry
   const body = nextHeadingIdx === -1 ? rest : rest.slice(0, nextHeadingIdx);
 
   const firstContentIdx = body.findIndex((l) => l.trim() !== '');
@@ -143,7 +143,10 @@ export function extractChangelogEntry(changelogText, tagVersion, { previousStabl
   if (/^###\s/.test(body[firstContentIdx])) {
     throw new ChangelogShapeError(`the [${label}] entry has no one-line summary before its first "### " section -- add one sentence stating what changed and why it matters (this becomes the Release's title and Lead)`);
   }
-  const summary = body[firstContentIdx].trim();
+  // A sentence wrapped over several lines is one sentence: a line right under it is part of it, unless it opens a list, a quote, a fence, a heading, a table, a comment or a link definition, or is a rule.
+  let end = firstContentIdx + 1;
+  while (end < body.length && body[end].trim() !== '' && !/^\s*([-*+]\s|\d+[.)]\s|>|`{3}|~{3}|#{1,6}\s|\||<!--|\[[^\]]+\]:\s|(=+|-+|[*_](\s*[*_]){2,})\s*$)/.test(body[end])) end++;
+  const summary = body.slice(firstContentIdx, end).map((l) => l.trim()).join(' ');
   // The summary becomes the Release title, the announcement and every log line that prints them, so a control character in it (C0, DEL or C1:
   // an escape sequence, a lone carriage return) refuses the entry by name, and only its code point is echoed, never the character (CWE-117).
   for (const ch of summary) {
@@ -151,8 +154,8 @@ export function extractChangelogEntry(changelogText, tagVersion, { previousStabl
     if (c < 0x20 || (c >= 0x7f && c <= 0x9f)) throw new ChangelogShapeError(`the [${label}] summary line carries a control character (code point ${c}) -- remove it; the summary becomes the Release title`);
   }
 
-  const afterSummary = body.slice(firstContentIdx + 1);
-  const sectionsStart = restBare.slice(firstContentIdx + 1, body.length).findIndex((l) => /^###\s/.test(l));
+  const afterSummary = body.slice(end);
+  const sectionsStart = restBare.slice(end, body.length).findIndex((l) => /^###\s/.test(l));
   const sectionsBody = sectionsStart === -1 ? '' : afterSummary.slice(sectionsStart).join('\n').trim();
   // The lead paragraph: whatever sits between the summary line and the first "### " heading. It is where a longer explanation goes, so the
   // summary (the title) can stay short; it rides into the body right after the Lead.

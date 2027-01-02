@@ -90,9 +90,9 @@ export default {
     { id: 'cloudflare-doc-email-service-limits', name: 'Cloudflare docs · Email Service limits', url: 'https://developers.cloudflare.com/email-service/platform/limits/index.md', kind: 'raw', everyHours: 24, until: '2026-12-23' },
     // UMB3-155, the Article 50 interop beat (the owner 2026-11-02: "เพิ่มเข้า watcher ได้เลย"): the EU Code of Practice on Transparency of AI-Generated Content asks its
     // signatories for interoperable detection by 2 February 2027, and Kolwen's detector (UMB3-156) must plug into what follows. Read at source 2026-11-02, each its most stable
-    // signal, every 24 hours. The Commission's page has no feed: its HTML is hashed (the timeline and its "Last update" line sit inside the first 64 KB, two reads gave the same
-    // bytes). The C2PA specification and its reference implementation publish GitHub releases; c2pa-rs tags each crate, so only the main crate's (c2pa-v...) count.
-    { id: 'eu-code-ai-generated-content', name: 'European Commission · Code of Practice on Transparency of AI-generated Content', url: 'https://digital-strategy.ec.europa.eu/en/policies/code-practice-ai-generated-content', kind: 'raw', everyHours: 24 },
+    // signal, every 24 hours. The Commission's page has no feed: the words of its <main> are hashed (the timeline and its "Last update" line sit inside the first 64 KB), because its
+    // bytes move from day to day. The C2PA specification and its reference implementation publish GitHub releases; c2pa-rs tags each crate, so only the main crate's (c2pa-v...) count.
+    { id: 'eu-code-ai-generated-content', name: 'European Commission · Code of Practice on Transparency of AI-generated Content', url: 'https://digital-strategy.ec.europa.eu/en/policies/code-practice-ai-generated-content', kind: 'raw', text: '<main\\b[\\s\\S]*?(?:</main>|$)', everyHours: 24 },
     { id: 'c2pa-specification', name: 'C2PA · specification releases', url: 'https://api.github.com/repos/c2pa-org/specifications/releases?per_page=10', kind: 'github', everyHours: 24 },
     { id: 'c2pa-rs', name: 'C2PA · c2pa-rs reference implementation releases', url: 'https://api.github.com/repos/contentauth/c2pa-rs/releases?per_page=10', kind: 'github', everyHours: 24, ignoreTitle: '^(?!c2pa-v)', bodyCap: 196608 },
     { id: 'synthid-text', name: 'Google DeepMind · SynthID Text releases', url: 'https://api.github.com/repos/google-deepmind/synthid-text/releases?per_page=10', kind: 'github', everyHours: 24 },
@@ -119,7 +119,8 @@ export default {
     { id: 'marin-releases', name: 'Marin · releases', url: 'https://api.github.com/repos/marin-community/marin/releases?per_page=10', kind: 'github', everyHours: 24 },
     // UMB4-383 (the owner 2026-12-20: "ทำเลย"): provider legal pages, each read on 2026-12-20, so a change to a provider's terms
     // reaches the digest as an event. A row keys on the page's own date where the raw HTML carries one (a bodyCap where it stands past 64 KB, with
-    // about 32 KB to spare); a page with no date is a plain hash only where two reads minutes apart were byte-equal (Cloudflare's Terms, the Antigravity terms, NVIDIA's PDF).
+    // about 32 KB to spare); a page with no date is a plain hash only where two reads minutes apart were byte-equal (Cloudflare's Terms, NVIDIA's PDF). Antigravity's terms carry no date and their bytes move
+    // with every build of the site, so that row hashes the words of its article, from the heading to the end of the last section of the page.
     // Left out: Google's Terms of Service and its Generative AI Prohibited Use Policy (the date stands
     // past the 256 KB ceiling and the first bytes differ between reads), Meta's Llama 3.3 use policy (no date, first bytes differ), and OpenAI's Business Terms (the
     // URL redirects to the Services Agreement, which has its own row). Anthropic's /legal/terms, Paddle's checkout-buyer-terms and Antigravity's terms are written
@@ -145,7 +146,7 @@ export default {
     // `keep: 'hash'`: of this page the watcher keeps one hash and the day, and it mails that the page changed and no word of it
     { id: 'terms-fourcorners', name: 'FourCorners (T-LEX) · Terms', url: 'https://fourcorners.law/terms', kind: 'raw', keyPattern: '(?<=มีผลบังคับใช้<!-- --> <!-- -->)\\d{1,2} \\S+ \\d{4}', bodyCap: 262144, everyHours: 24, card: 'terms', keep: 'hash' },
     { id: 'terms-google-apis', name: 'Google · APIs Terms', url: 'https://developers.google.com/terms', kind: 'raw', keyPattern: 'Last modified: [A-Z][a-z]+ \\d{1,2}, \\d{4}', everyHours: 24 },
-    { id: 'terms-google-antigravity', name: 'Google · Antigravity Terms', url: 'https://antigravity.google/terms/', kind: 'raw', bodyCap: 180224, everyHours: 24 },
+    { id: 'terms-google-antigravity', name: 'Google · Antigravity Terms', url: 'https://antigravity.google/terms/', kind: 'raw', text: '<h1\\b[\\s\\S]*</section>', bodyCap: 180224, everyHours: 24 },
     { id: 'terms-gemini-api', name: 'Google · Gemini API Additional Terms', url: 'https://aistudio.google.com/docs/terms', kind: 'raw', keyPattern: 'Effective [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 81920, everyHours: 24 },
     { id: 'terms-google-one', name: 'Google · Google One Terms', url: 'https://one.google.com/terms-of-service', kind: 'raw', keyPattern: 'Last Modified: [A-Z][a-z]+ \\d{1,2}, \\d{4}', bodyCap: 262144, everyHours: 24 },
     { id: 'terms-cursor-aup', name: 'Cursor · Acceptable Use', url: 'https://cursor.com/acceptable-use-policy', kind: 'raw', keyPattern: '(?<=Last updated<!-- --> <time dateTime=")[^"]+', everyHours: 24 },

@@ -434,3 +434,24 @@ test('a line that begins with a code span of three backticks opens no fence: the
   const { sectionsBody } = extractChangelogEntry(['# Changelog', '', '## [2.0.0] - 2026-01-02', '', 'New.', '', '### Added', '', span, '', '## [1.0.0] - 2026-01-01', '', 'Old.', '', '### Added', '', '- old'].join('\n'), '2.0.0');
   assert.ok(sectionsBody.includes(span) && !sectionsBody.includes('old'), sectionsBody);
 });
+
+test('a version heading written without its space ends the entry above it, as one with the space does', () => {
+  const e = extractChangelogEntry('## [2.0.0] - 2026-01-02\nNew.\n\n### Fixed\n- new\n\n##[1.0.0] - 2026-01-01\nOld.\n\n### Fixed\n- old\n', '2.0.0', { previousStable: '1.0.0' });
+  assert.equal(e.sectionsBody, '### Fixed\n- new');
+  for (const head of ['##[1.0.0] - 2026-01-01', '##[py 1.0.0] - 2026-01-01', '##[1.0.0-beta.1]', '##[v1.0.0]', '##[ 1.0 ]', '##[Unreleased]', '## An older form']) assert.equal(extractChangelogEntry('## [2.0.0] - 2026-01-02\nNew.\n\n### Fixed\n- new\n\n' + head + '\nOld.\n', '2.0.0').sectionsBody, '### Fixed\n- new', head);
+});
+
+test('a line that begins with ##[ and names no version is a line of the entry, never its end', () => {
+  for (const line of ['##[error] the log said', '##[group]Run the tests', '##[3 of 4]', '##[the page](https://example.invalid/1.0)']) assert.equal(extractChangelogEntry('## [2.0.0] - 2026-01-02\nNew.\n\n### Fixed\n- new\n\n' + line + '\n- and more\n', '2.0.0').sectionsBody, '### Fixed\n- new\n\n' + line + '\n- and more', line);
+});
+
+test('a summary sentence wrapped over several lines is read whole; a list, a quote, a fence, a table, a rule, a comment, a link definition or an empty line ends it', () => {
+  const read = (text) => extractChangelogEntry(`## [1.0.0] - 2026-01-01\n${text}\n\n### Fixed\n- a\n`, '1.0.0');
+  const two = read('One thing changed, and\n  the second line says what.\n\nA lead.');
+  assert.equal(two.summary, 'One thing changed, and the second line says what.'); assert.equal(two.lead, 'A lead.'); assert.equal(two.sectionsBody, '### Fixed\n- a');
+  for (const next of ['- a list', '* a list', '+ a list', '1. a list', '> a quote', '```js\nx\n```', '~~~\nx\n~~~', '#### a heading', '| a | b |\n| - | - |', '---', '===', '* * *', '___', '<!-- a comment -->', '[x]: https://example.invalid/']) {
+    const e = read(`One thing changed.\n${next}`); assert.equal(e.summary, 'One thing changed.', next); assert.equal(e.lead, next, next);
+  }
+  for (const next of ['[the page](https://example.invalid/) says more.', '_so_ it is.', '--all is the flag.', '== is the sign.', '<kbd>Ctrl</kbd> is the key.']) assert.equal(read('One thing changed.\n' + next).summary, 'One thing changed. ' + next);
+  assert.throws(() => read('One thing\nchanged\u0007 here.'), /control character \(code point 7\)/);
+});

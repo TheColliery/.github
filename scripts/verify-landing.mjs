@@ -100,12 +100,12 @@ export function verifyLanding(root) {
   //     SWEEP-MARKS Event-1 miss — the earlier profile-only check silently skipped README.md's
   //     "Series Benchmarks" list, which is exactly how CoalHearth/CoalFace stayed unlisted there.
   const benchDir = join(root, 'benchmarks');
-  if (existsSync(benchDir)) {
+  if (!existsSync(join(root, 'profile/README.md'))) fail('profile/README.md is missing (the org page every visitor reads)');
+  if (!existsSync(benchDir)) fail('there is no benchmarks/ folder, so no benchmark was checked'); else {
     const tools = readdirSync(benchDir).filter((t) => {
       try { return statSync(join(benchDir, t)).isDirectory(); } catch { return false; }
     });
     const SURFACES = ['profile/README.md', 'README.md'];
-    let enumerated = false;
     for (const relPath of SURFACES) {
       const p = join(root, relPath);
       if (!existsSync(p)) continue;
@@ -113,8 +113,10 @@ export function verifyLanding(root) {
       // to the next "## " or EOF. Precise: require the exact heading word "Benchmarks" (plural,
       // no /i) so a future lowercase/singular "## Benchmarking notes" heading can't hijack the match.
       const sec = readFileSync(p, 'utf8').match(/##[^\n]*Benchmarks\b[\s\S]*?(?=\n##\s|$)/);
-      if (!sec) continue; // this file does not enumerate benchmarks
-      enumerated = true;
+      if (!sec) { // the repo README may leave the list out; the org page may not
+        if (relPath === SURFACES[0]) fail('no "## … Benchmarks" section in profile/README.md (the org-landing enumeration is gone)');
+        continue;
+      }
       // Parse the SAME row/list shapes the reverse check below reads: a bold **Tool** mention
       // anywhere in the section's prose is not an enumeration row (UMB-112 row 9, CodeRabbit).
       const ROW_TOOL = /^(?:\|\s*|[-*]\s+)\*\*([A-Za-z][\w-]*)\*\*/gm;
@@ -137,9 +139,6 @@ export function verifyLanding(root) {
           fail(`Benchmarks section of ${relPath} lists '${rm[1]}' but there is NO benchmarks/${rm[1]}/ dir (orphan or typo'd row — the reverse enumeration miss)`);
         }
       }
-    }
-    if (!enumerated) {
-      fail('no "## … Benchmarks" section in profile/README.md or README.md (the org-landing enumeration is gone)');
     }
     for (const tool of tools) {
       const files = mdFiles(join(benchDir, tool));

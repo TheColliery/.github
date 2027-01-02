@@ -149,8 +149,14 @@ function main(argv) {
     process.exitCode = 1;
     return;
   }
-  fs.mkdirSync(path.dirname(path.resolve(outFile)), { recursive: true });
-  fs.writeFileSync(outFile, toCobertura(records), 'utf8');
+  try {
+    fs.mkdirSync(path.dirname(path.resolve(outFile)), { recursive: true });
+    fs.writeFileSync(outFile, toCobertura(records), 'utf8');
+  } catch (e) {
+    console.error(`lcov-to-cobertura: cannot write ${outFile} (${e.code ?? e.message})`);
+    process.exitCode = 1;
+    return;
+  }
   const t = sums(records);
   console.log(`lcov-to-cobertura: ${records.length} file(s), ${t.lc}/${t.lv} lines covered -> ${outFile}`);
 }

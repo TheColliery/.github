@@ -19,10 +19,9 @@ function authHeaders() {
 
 // Network data ends up as text in a README badge URL, and encodeURIComponent leaves
 // ( ) ! * ~ ' unescaped -- a string could break the markdown link. Parse ONCE at the
-// boundary (only a safe non-negative integer, or a missing field = 0, gets through) so
+// boundary (only a safe non-negative integer gets through: GitHub sends both numbers, a 0 too) so
 // nothing downstream ever handles response text. Never echoes the offending value.
 function asCount(value, field, repo) {
-  if (value === undefined || value === null) return 0;
   if (Number.isSafeInteger(value) && value >= 0) return value;
   throw new Error(`${repo}: traffic ${field} is not a non-negative integer (got ${typeof value})`);
 }
@@ -38,14 +37,14 @@ async function fetchRepoClones(repo) {
   return { count: asCount(body?.count, 'count', repo), uniques: asCount(body?.uniques, 'uniques', repo) };
 }
 
-// Returns the empty-clone sentinel so the caller can continue with the other repos.
+// Null for a repository without a figure, so the caller can name every one that failed before it stops.
 async function fetchRepoClonesSafe(repo) {
   try {
     return await fetchRepoClones(repo);
   } catch (err) {
     console.error(`FAIL fetch ${repo}: ${err.message}`);
     process.exitCode = 1;
-    return { count: 0, uniques: 0 };
+    return null;
   }
 }
 
@@ -120,8 +119,7 @@ function assertEveryBadgeMatched(perFileHits, stats) {
 }
 
 async function main() {
-  // Per-repo fetch: failures are non-fatal (logged + exitCode=1) so the other repos still update.
-  const [mineData, tippleData, boardData, hearthData, faceData, washData, ledgerData, gobData] = await Promise.all([
+  const all = await Promise.all([
     fetchRepoClonesSafe('TheColliery/CoalMine'),
     fetchRepoClonesSafe('TheColliery/CoalTipple'),
     fetchRepoClonesSafe('TheColliery/CoalBoard'),
@@ -131,6 +129,10 @@ async function main() {
     fetchRepoClonesSafe('TheColliery/CoalLedger'),
     fetchRepoClonesSafe('TheColliery/CoalGob'),
   ]);
+  // a missing figure would read as a zero, and make both totals too small
+  const none = all.filter((figure) => figure === null).length;
+  if (none) { console.error(`FAIL: ${none} of ${all.length} repositories gave no figure (named above), so nothing was written`); return; }
+  const [mineData, tippleData, boardData, hearthData, faceData, washData, ledgerData, gobData] = all;
 
   const totalClones = (mineData.count || 0) + (tippleData.count || 0) + (boardData.count || 0) + (hearthData.count || 0) + (faceData.count || 0) + (washData.count || 0) + (ledgerData.count || 0) + (gobData.count || 0);
   const totalUniques = (mineData.uniques || 0) + (tippleData.uniques || 0) + (boardData.uniques || 0) + (hearthData.uniques || 0) + (faceData.uniques || 0) + (washData.uniques || 0) + (ledgerData.uniques || 0) + (gobData.uniques || 0);

@@ -46,6 +46,7 @@ export function safeUrl(v) { return typeof v === 'string' && SAFE_URL.test(v) ? 
 export function safeDate(v) { return typeof v === 'string' && SAFE_DATE.test(v) ? v : '(unreadable date)'; }
 const ORG = process.env.ORG_HEALTH_ORG || 'TheColliery';
 const API = 'https://api.github.com';
+const ODD = 'an answer of another shape';
 
 /** Workflows in `disabled_inactivity`, the first class. A workflow someone disabled by hand is a decision, not a finding here, with one exception
  *  ruled in 28d: `front-door-links.yml` in any state but `active`, `disabled_manually` included, is a finding by name in the front-door section. */
@@ -89,7 +90,7 @@ function resolveInRoot(base, rel, root) {
     if (seg === '..') { if (!out.length) return null; out.pop(); } else out.push(seg);
   }
   const p = out.join('/');
-  if (root && p !== root && !p.startsWith(root + '/')) return null;
+  if (root && root !== '.' && p !== root && !p.startsWith(root + '/')) return null;
   return cleanPath(p);
 }
 const yamlScalar =(text, key) => (new RegExp('^[ \\t-]*' + key + ':[ \\t]*(\\S[^\\r\\n#]*?)[ \\t]*(?:#.*)?$', 'm').exec(text) || [])[1];
@@ -319,6 +320,7 @@ export function frontDoorRoom({ repo, workflowState = ACTIVE, run, annotations, 
   const url = safeUrl(run.html_url);
   if (!(now - Date.parse(run.created_at) <= STALE_AFTER_DAYS * DAY_MS)) return { ...room, state: 'stale', date, url };
   if (!FINISHED.has(run.conclusion)) return { ...room, state: 'unfinished', conclusion: safeName(String(run.conclusion)), date, url };
+  if (annotations === null) return { ...room, state: 'not-read', conclusion: run.conclusion, date, url }; // told as not read by the caller: no word about the count, and a run that failed is still told
   const list = Array.isArray(annotations) ? annotations : [];
   const notes = list.filter((x) => x && x.annotation_level === 'notice' && x.title === COUNT_TITLE);
   const warns = list.filter((x) => x && x.annotation_level === 'warning' && x.title === WARN_TITLE);
@@ -456,7 +458,9 @@ async function main() {
       const fdRuns = await get(`${base}/actions/workflows/${fdw.id}/runs?event=schedule&status=completed&per_page=10`);
       if (fdRuns.status !== 200) findings.push(unreadable(r.name, 'the front-door-links scheduled runs', fdRuns.status));
       else {
-        const run = newestRun(fdRuns.json?.workflow_runs);
+        const listed = Array.isArray(fdRuns.json?.workflow_runs);
+        if (!listed) findings.push(unreadable(r.name, 'the front-door-links scheduled runs', ODD));
+        const run = newestRun(listed ? fdRuns.json.workflow_runs : []);
         let annotations = [];
         if (run && Number.isInteger(run.id) && FINISHED.has(run.conclusion)) {
           const jobs = await get(`${base}/actions/runs/${run.id}/jobs`);
@@ -467,6 +471,7 @@ async function main() {
             const a = await get(`${base}/check-runs/${picked.job.id}/annotations?per_page=100`);
             if (a.status !== 200) { findings.push(unreadable(r.name, 'the front-door-links annotations', a.status)); annotations = null; }
             else if (Array.isArray(a.json)) annotations.push(...a.json);
+            else { findings.push(unreadable(r.name, 'the front-door-links annotations', ODD)); annotations = null; }
           }
         }
         // 28f (findings 2 and 3): ONE public read of the room's checker AT THE COMMIT THE RUN RAN, its text asked for COUNT_TITLE; a head_sha that is not
@@ -485,7 +490,8 @@ async function main() {
             }
           }
         }
-        if (annotations) frontDoorRooms.push(frontDoorRoom({ repo: r.name, workflowState: fdw.state, run, annotations, copyHoldsCount, now: Date.now() }));
+        // an unread run list is not "no run"; a workflow that is not active is still named
+        if (listed || fdw.state !== ACTIVE) frontDoorRooms.push(frontDoorRoom({ repo: r.name, workflowState: fdw.state, run, annotations, copyHoldsCount, now: Date.now() }));
       }
     }
     const runs = await getAllPages(get, `${base}/actions/runs?status=queued`, (j) => j?.workflow_runs);
@@ -493,23 +499,35 @@ async function main() {
     runsByRepo[r.name] = runs.items;
     const gb1 = await get(`${base}/contents/.gitbook.yaml`);
     const gb2 = gb1.status === 200 ? { status: 404 } : await get(`${base}/contents/gitbook-docs.yaml`);
-    const decode = (j) => (j && j.encoding === 'base64' && typeof j.content === 'string' ? Buffer.from(j.content, 'base64').toString('utf8') : '');
+    const decode = (j) => (j && j.encoding === 'base64' && typeof j.content === 'string' ? Buffer.from(j.content, 'base64').toString('utf8') : null);
     if (![200, 404].includes(gb1.status) || ![200, 404].includes(gb2.status)) findings.push(unreadable(r.name, 'the GitBook sync file', gb1.status === 200 ? gb2.status : gb1.status));
     if (gb1.status !== 200 && gb2.status !== 200) continue;
     const branch = r.default_branch || 'main';
     const head = await get(`${base}/commits/${branch}`);
     const status = await get(`${base}/commits/${branch}/status`);
     if (head.status !== 200 || status.status !== 200) { findings.push(unreadable(r.name, 'the default-branch head and its statuses', head.status !== 200 ? head.status : status.status)); continue; }
-    const headDate = head.json?.commit?.committer?.date ? Date.parse(head.json.commit.committer.date) : Date.now();
+    const committed = Date.parse(head.json?.commit?.committer?.date);
+    const files = head.json?.files;
+    if (!Number.isFinite(committed) || !Array.isArray(files)) findings.push(unreadable(r.name, 'the default-branch head', ODD));
+    const statuses = status.json?.statuses;
+    if (!Array.isArray(statuses)) findings.push(unreadable(r.name, 'the head statuses', ODD));
     // which files the space syncs: the config, plus the pages the summary lists (one more read, only for a .gitbook.yaml repo)
-    const cfgText = decode(gb1.status === 200 ? gb1.json : gb2.json);
+    const cfg = decode(gb1.status === 200 ? gb1.json : gb2.json);
+    if (cfg === null) findings.push(unreadable(r.name, 'the GitBook sync file', ODD));
+    const cfgText = cfg ?? '';
     let summaryText = '';
     const st = gitbookStructure(cfgText);
     const summaryPath = gb1.status === 200 ? st.summary : '';
     const sp = summaryPath && cleanPath(summaryPath) ? joinPath(st.root, cleanPath(summaryPath)) : '';
-    if (sp) { const sm = await get(`${base}/contents/${sp}`); if (sm.status === 200) summaryText = decode(sm.json); else findings.push(unreadable(r.name, 'the GitBook summary file', sm.status)); }
-    const touches = touchesSynced(Array.isArray(head.json?.files) ? head.json.files.map((x) => x && x.filename) : undefined, gitbookSyncedFiles(cfgText, summaryText));
-    signalByRepo[r.name] = { headAge: Date.now() - headDate, touches, statuses: status.json?.statuses ?? [] };
+    if (sp) {
+      const sm = await get(`${base}/contents/${sp}`);
+      const got = sm.status === 200 ? decode(sm.json) : null;
+      if (got === null) findings.push(unreadable(r.name, 'the GitBook summary file', sm.status === 200 ? ODD : sm.status));
+      else summaryText = got;
+    }
+    const touches = touchesSynced(Array.isArray(files) ? files.map((x) => x && x.filename) : undefined, gitbookSyncedFiles(cfgText, summaryText));
+    const headAge = Number.isFinite(committed) ? Date.now() - committed : 0;
+    signalByRepo[r.name] = Array.isArray(statuses) ? { headAge, touches, statuses } : { headAge, touches: null, statuses: [] };
   }
   // 28g: the section's findings feed the first part, and the first part's measured length bounds the section's text, so the section is asked twice
   // (a pure function of the same rooms; the findings are the same both times)

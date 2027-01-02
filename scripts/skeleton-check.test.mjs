@@ -643,7 +643,7 @@ test('skeleton-check.mjs --details when the list call fails: exit 1 naming the H
 // UMB-112 row 22: diffSettings never looked at the repository GET's status, so a 403/404/5xx made every
 // repoPatch/secretScanning line read as ordinary DRIFT (exit 0) instead of a failed read.
 const ARGS_LIB = path.join('templates', 'published-code', 'scripts', 'lib', 'cli-args.mjs'); // the script reads its command line with the template's own copy
-function copyArgsLib(gh) { fs.mkdirSync(path.dirname(path.join(gh, ARGS_LIB)), { recursive: true }); fs.copyFileSync(path.join(path.dirname(SKELETON_SCRIPT), '..', ARGS_LIB), path.join(gh, ARGS_LIB)); }
+function copyArgsLib(gh) { for (const f of [ARGS_LIB, ...['git-env-census.mjs', 'read-text.cjs'].map((n) => 'templates/overlay-coal-skill/scripts/lib/' + n)]) { fs.mkdirSync(path.dirname(path.join(gh, f)), { recursive: true }); fs.copyFileSync(path.join(path.dirname(SKELETON_SCRIPT), '..', f), path.join(gh, f)); } }
 function scratchUmbrellaWithRoom(origin = 'TheColliery/Demo') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skel-settings-'));
   MADE.push(root);
@@ -653,7 +653,7 @@ function scratchUmbrellaWithRoom(origin = 'TheColliery/Demo') {
   fs.copyFileSync(SKELETON_SCRIPT, path.join(gh, 'scripts', 'skeleton-check.mjs'));
   for (const f of fs.readdirSync(path.join(SRC, 'lib'))) fs.copyFileSync(path.join(SRC, 'lib', f), path.join(gh, 'scripts', 'lib', f));
   copyArgsLib(gh);
-  fs.mkdirSync(path.join(gh, 'templates'), { recursive: true });
+  for (const dir of ['published-code', 'private-working']) fs.cpSync(path.join(SRC, '..', 'templates', dir), path.join(gh, 'templates', dir), { recursive: true });
   fs.copyFileSync(path.join(SRC, '..', 'templates', 'repo-settings.published-code.json'), path.join(gh, 'templates', 'repo-settings.published-code.json'));
   const room = path.join(root, 'CoalWorks', 'Demo');
   write(path.join(room, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/' + origin + '.git\n');
@@ -691,8 +691,9 @@ test('skeleton-check.mjs --settings: a 200 repository GET still prints the per-f
 
 // ---- 14h, UMB3-006 (CodeRabbit on skeleton-check.mjs: the workflow-token read, the ruleset list and its details) ----
 // A stub that answers each path (query string dropped) from a table: { status, json } or { pages: [...] } for a list read page by page.
-function runSettingsWithRoutes(routes, origin) {
+function runSettingsWithRoutes(routes, origin, prepare = () => {}) {
   const root = scratchUmbrellaWithRoom(origin);
+  prepare(root);
   const stub = path.join(root, 'stub.mjs');
   fs.writeFileSync(stub, [
     "import fs from 'node:fs';",
@@ -1495,13 +1496,15 @@ test('skeleton-check.mjs --settings: with no GITHUB_TOKEN set, or when GITHUB_TO
   assert.equal(callsOf(own, 'stub-write', '/repos/HetCreep/Demo').length, 1, 'GITHUB_TOKEN is read once, not asked again with itself');
 });
 
-test('skeleton-check.mjs --settings: a second ask GITHUB_TOKEN is refused is no failed read; the field stays UNREAD and the line says why', () => {
+test('skeleton-check.mjs --settings: a second ask GITHUB_TOKEN is refused is a failed read; the field stays UNREAD and the line says why', () => {
   const res = runSettingsAsk('TheColliery/Demo', NAMED, {
     'token stub-co': { [REPO]: withoutKeys(PUBLISHED.repoPatch, GATE_FIELDS), ...OTHERS },
     'token stub-write': { [REPO]: { status: 403 } },
   });
   assert.match(res.stdout, /^    repoPatch\.allow_merge_commit: UNREAD \(the answer omits the field, from GITHUB_READ_TOKEN_THECOLLIERY and from GITHUB_TOKEN: GET \/repos\/TheColliery\/Demo -> HTTP 403; want false\)$/m, res.stdout + res.stderr);
-  assert.equal(Number(SUMMARY.exec(res.stdout)[2]), 0, 'a refused second ask is not counted as a failed read');
+  assert.equal(Number(SUMMARY.exec(res.stdout)[2]), 1, res.stdout);
+  assert.match(res.stdout, /\[settings\]: FAIL \(the second ask with GITHUB_TOKEN: GET \/repos\/TheColliery\/Demo -> HTTP 403\)/);
+  assert.equal(res.status, 1, res.stdout + res.stderr);
 });
 
 test('skeleton-check.mjs --settings: the private-vulnerability-reporting answer and the workflow-token answer are asked again too, and so are ruleset details that list no bypass', () => {
@@ -1566,10 +1569,10 @@ test('skeleton-check.mjs --settings: an EMPTY second list leaves every list unre
   assert.doesNotMatch(res.stdout, /no active .* ruleset/, 'no ruleset reads missing');
 });
 
-test('skeleton-check.mjs --settings: a second ruleset list that GITHUB_TOKEN is refused leaves the lists unread, names the status, and is no failed read', () => {
+test('skeleton-check.mjs --settings: a second ruleset list that GITHUB_TOKEN is refused leaves the lists unread, names the status, and is a failed read', () => {
   const res = askRulesets([listed(MG), listed(TAGRS), listed(GATERS)], { [`${REPO}/rulesets`]: { status: 403 } });
   assert.match(res.stdout, /3 stay unread \(GET \/repos\/TheColliery\/Demo\/rulesets -> HTTP 403\)$/m, res.stdout + res.stderr);
-  assert.deepEqual(counts(res), { differs: 0, failed: 0, unread: 3 }, res.stdout);
+  assert.deepEqual(counts(res), { differs: 0, failed: 1, unread: 3 }, res.stdout);
 });
 
 test('skeleton-check.mjs --settings: no ruleset line and no second ruleset read when the owner\'s token lists every bypass', () => {
@@ -1807,6 +1810,68 @@ test('skeleton-check.mjs: --details beside another flag is refused, and a --clon
     assert.equal(r.status, 1, r.stdout); assert.match(r.stdout, /template-article: FAIL, --clone path .*no-such-clone has no \.git: nothing was compared/); assert.match(r.stderr, /1 counted -- 1 read or compare error/);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+// a walk of the shared scratch umbrella, after `prepare` has changed it
+function walkScratch(prepare, args = []) {
+  const root = scratchUmbrellaWithRoom();
+  prepare(root);
+  return slip(root, ...args);
+}
+const STUB_LICENSE = 'SPDX-License-Identifier: Apache-2.0\n';
+
+test('skeleton-check.mjs: a template file that is missing is a counted compare error, and the LICENSE of the room is still judged', () => {
+  const res = walkScratch((root) => {
+    fs.rmSync(path.join(root, '.github', 'templates', 'published-code', 'LICENSE'));
+    write(path.join(root, 'CoalWorks', 'Demo', 'LICENSE'), STUB_LICENSE);
+  });
+  assert.equal(res.status, 1, res.stdout + res.stderr);
+  assert.match(res.stdout, /^  LICENSE: FAIL comparing \(the template file templates\/published-code\/LICENSE is missing\)$/m);
+  assert.match(res.stdout, /^  LICENSE: STUB/m);
+  assert.match(res.stderr, /1 read or compare error\(s\), 1 LICENSE finding/);
+});
+
+test('skeleton-check.mjs --clone: a template file that is missing is a counted compare error', () => {
+  const tpl = fs.mkdtempSync(path.join(os.tmpdir(), 'skel-tpl-'));
+  MADE.push(tpl);
+  write(path.join(tpl, '.git', 'HEAD'), '');
+  // with no room to walk, only the comparison of the clone can tell it
+  const res = walkScratch((root) => { fs.rmSync(path.join(root, 'CoalWorks', 'Demo'), { recursive: true }); fs.rmSync(path.join(root, '.github', 'templates', 'published-code', 'NOTICE')); }, ['--clone', `published-code=${tpl}`]);
+  assert.equal(res.status, 1, res.stdout + res.stderr);
+  assert.match(res.stderr, /1 counted -- 1 read or compare error/);
+  assert.match(res.stdout, /^  NOTICE: FAIL comparing \(the template file templates\/published-code\/NOTICE is missing\)$/m);
+});
+
+test('skeleton-check.mjs --settings: a missing repo-settings file of a base kind is a failed read', () => {
+  const res = runSettingsWithRoutes({}, undefined, (root) => fs.rmSync(path.join(root, '.github', 'templates', 'repo-settings.published-code.json')));
+  assert.equal(res.status, 1, res.stdout + res.stderr);
+  assert.match(res.stdout, /\[settings\]: FAIL \(templates\/repo-settings\.published-code\.json is missing\)/);
+  assert.match(res.stdout, /1 failed read\(s\)/);
+});
+
+test('skeleton-check.mjs --settings: a repo-settings file without some of its parts is a failed read that names them, and the other parts are still judged; with none of them nothing is asked', () => {
+  const run = (text) => runSettingsWithRoutes({}, undefined, (root) => fs.writeFileSync(path.join(root, '.github', 'templates', 'repo-settings.published-code.json'), text));
+  const whole = settingsSpec('published-code'), all = ['repoPatch', 'actionsWorkflowToken', 'vulnerabilityAlerts', 'privateVulnerabilityReporting', 'secretScanning', 'ruleset', 'tagRuleset'];
+  const none = run('{}');
+  assert.equal(none.status, 1, none.stdout + none.stderr);
+  assert.ok(none.stdout.includes('[settings]: FAIL (templates/repo-settings.published-code.json states nothing to judge for: ' + all.join(', ') + ')'), none.stdout);
+  assert.deepEqual(none.calls, []);
+  // what each part asks for, by the reads of the whole file
+  const asked = run(JSON.stringify(whole)).calls.length;
+  assert.ok(asked > 0);
+  for (const [over, named] of [[{ ruleset: {}, tagRuleset: undefined }, 'ruleset, tagRuleset'], [{ secretScanning: {} }, 'secretScanning'], [{ repoPatch: undefined }, 'repoPatch']]) {
+    const res = run(JSON.stringify({ ...whole, ...over }));
+    assert.equal(res.status, 1, res.stdout + res.stderr);
+    assert.ok(res.stdout.includes('[settings]: FAIL (templates/repo-settings.published-code.json states nothing to judge for: ' + named + ')'), res.stdout);
+    assert.ok(res.calls.length > 0 && res.calls.length <= asked, named + ': ' + res.calls.length + ' of ' + asked);
+    assert.doesNotMatch(res.stdout, /undefined/, named);
+  }
+});
+
+test('skeleton-check.mjs names every member with no kind and every zone with no folder on its first line, and neither changes the exit', () => {
+  const res = walkScratch((root) => write(path.join(root, 'CoalWorks', 'Bare', '.git', 'HEAD'), ''));
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.match(res.stdout, /^Found 2 repo\(s\) .*scanned\); 1 with no kind, compared with nothing: CoalWorks\/Bare; no folder for zone\(s\): LLMWorks, Articles\.$/m);
+});
+
 test('skeleton-check.mjs --help prints its usage on stdout, ends 0 and walks nothing', () => {
   const root = scratchUmbrellaWithRoom();
   try {

@@ -668,7 +668,7 @@ for (const [code, where] of [['ELOOP', 'Linux and macOS, so this box tests it to
     fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), ENTRY);
     const res = spawnIn(dir, SCRIPT, [], { env: { GITHUB_REF_NAME: 'v1.2.0', NODE_OPTIONS: `--import=${pathToFileURL(openErrorProbe(dir, code)).href}` } });
     assert.equal(res.status, 1, res.stdout + res.stderr);
-    assert.match(res.stderr, /CHANGELOG\.md is not a regular file \(a link or a device is refused, never followed\)/);
+    assert.match(res.stderr, /CHANGELOG\.md is not a regular file \(a folder, a link or a device is refused, never followed\)/);
     assert.doesNotMatch(res.stderr, new RegExp(code));
   });
 }
@@ -873,4 +873,22 @@ test('release-notes.mjs: a temporary name that already stands is left alone, and
   const failed = run(dir, env);
   assert.notEqual(failed.status, 0, 'a destination that is a folder fails the rename');
   assert.equal(fs.existsSync(path.join(dir, 'release-title.txt.tmp-424242')), false, 'the temporary file this run made is removed after the failed rename');
+});
+
+test('release-notes.mjs: a folder in the place of CHANGELOG.md is refused as one, in both modes', () => {
+  const dir = scratchWithLib();
+  fs.mkdirSync(path.join(dir, 'CHANGELOG.md'));
+  for (const args of [[], ['--check', '--repo', 'demo']]) {
+    const res = run(dir, { GITHUB_REF_NAME: 'v1.2.0' }, args);
+    assert.equal(res.status, 1, res.stdout + res.stderr); assert.match(res.stderr, /could not read CHANGELOG\.md: .*folder/); assert.doesNotMatch(res.stderr, /\n\s+at /);
+  }
+});
+
+test('release-notes.mjs: a file that cannot be written is one line that names it, exit 1, no stack frame', () => {
+  const dir = scratchWithLib();
+  fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), ENTRY);
+  fs.mkdirSync(path.join(dir, 'release-body.md'));
+  const res = run(dir, { GITHUB_REF_NAME: 'v1.2.0' });
+  assert.equal(res.status, 1, res.stdout + res.stderr); assert.match(res.stderr, /^release-notes: could not write release-body\.md: [^\n]+\n$/);
+  assert.deepEqual(fs.readdirSync(dir).filter((f) => f.includes('.tmp-')), []);
 });

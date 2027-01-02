@@ -1623,10 +1623,10 @@ test('kolwen.mjs, UMB3-155: the Article 50 interop beat closes the list (the Com
     assert.strictEqual((await keyFor(byId[id], ghList(v(id, '1'), v(id, '0')))).key, prev, id + ': the same list reads the same key');
     assert.notStrictEqual((await keyFor(byId[id], ghList(v(id, '2'), v(id, '1')))).key, prev, id + ': a new version moves the key');
   }
-  const a = await keyFor(byId['eu-code-ai-generated-content'], '<h2>Timeline</h2><p>Last update 1 November 2026</p>');
-  const b = await keyFor(byId['eu-code-ai-generated-content'], '<h2>Timeline</h2><p>Last update 2 February 2027</p>');
+  const a = await keyFor(byId['eu-code-ai-generated-content'], '<main><h2>Timeline</h2><p>Last update 1 November 2026</p></main>');
+  const b = await keyFor(byId['eu-code-ai-generated-content'], '<main><h2>Timeline</h2><p>Last update 2 February 2027</p></main>');
   assert.notStrictEqual(a.key, b.key, 'a changed page moves the hash');
-  assert.strictEqual((await keyFor(byId['eu-code-ai-generated-content'], '<h2>Timeline</h2><p>Last update 1 November 2026</p>')).key, a.key, 'an unchanged page does not');
+  assert.strictEqual((await keyFor(byId['eu-code-ai-generated-content'], '<main><h2>Timeline</h2><p>Last update 1 November 2026</p></main>')).key, a.key, 'an unchanged page does not');
 });
 
 test('kolwen.mjs: the monorepo release feeds are filtered to the package the hub runs, and pre-releases are quiet', async () => {
@@ -2360,4 +2360,30 @@ test('kolwen.mjs, UMB4-383: the provider legal pages sit at slots 76 on, daily o
     const k = await keyFor(byId[id], paddle('1 January 2027'), null);
     assert.strictEqual(k?.key, '31 March 2026', id + ' keys on the closing date, not the first bold date');
   }
+});
+
+test('a row with `text` keys on the words of that part of its page: what the site builds around it is quiet, a changed word is not, and a page without the part is no entry', async () => {
+  const byId = Object.fromEntries((await load('kolwen.mjs')).sources.map((s) => [s.id, s]));
+  const page = (build, menu, words) => `<!DOCTYPE html><html><head><script src="/app.${build}.js"></script></head><body class="v-${build}"><main data-id="${build}"><header>${menu}</header><section><h1 class="c-${build}">Additional<br class="c-${build}">Terms of Service</h1></div><section class="c-${build}"><p id="view-${build}">${words}</p></section></section></main><footer>${menu}</footer></body></html>`;
+  const key = async (id, ...p) => (await keyFor(byId[id], page(...p)))?.key;
+  const ag = 'terms-google-antigravity', eu = 'eu-code-ai-generated-content', was = 'You agree to these terms.';
+  for (const id of [ag, eu]) {
+    assert.strictEqual(await key(id, 'b2', 'Menu', was), await key(id, 'a1', 'Menu', was), id + ': another build, the same words');
+    assert.notStrictEqual(await key(id, 'a1', 'Menu', 'You agree to these new terms.'), await key(id, 'a1', 'Menu', was), id + ': another word');
+    assert.strictEqual(await keyFor(byId[id], '<html><body><p>Be right back.</p></body></html>'), null, id + ': the part is not there');
+  }
+  assert.strictEqual(await key(ag, 'a1', 'A new menu', was), await key(ag, 'a1', 'Menu', was), 'the menu is no part of the article');
+  assert.match((await keyFor(byId[ag], page('a1', 'Menu', was))).title, /^Additional ?Terms of Service$/);
+  const parts = (inside, below, after) => '<html><body><main><section><h1>Terms</h1><section><p>' + inside + '</p></section><p>' + below + '</p></section><section><p>' + after + '</p></section></main><footer>Menu</footer></body></html>';
+  for (const id of [ag, eu]) {
+    const first = (await keyFor(byId[id], parts('one', 'two', 'three'))).key;
+    for (const changed of [['ONE', 'two', 'three'], ['one', 'TWO', 'three'], ['one', 'two', 'THREE']]) assert.notStrictEqual((await keyFor(byId[id], parts(...changed))).key, first, id + ': a word in a section inside the article, below it, or in a section after it: ' + changed);
+  }
+  const inner = { kind: 'raw', text: '(?<=<main>)[\\s\\S]*(?=</main>)' }, html = (build) => '<html><main>Terms <h2 class="' + build + '">apply</h2> &amp; bind.</main></html>';
+  assert.deepStrictEqual(await keyFor(inner, html('b2')), await keyFor(inner, html('a1')), 'a part that begins with a word is still a part of an HTML page'); assert.strictEqual((await keyFor(inner, html('a1'))).title, 'apply');
+  const plain = { kind: 'raw', text: '<[\\s\\S]*' };
+  assert.notStrictEqual((await keyFor(plain, 'a < b\n<c> one')).key, (await keyFor(plain, 'a < b\n<d> one')).key, 'a plain page whose part begins with "<" is still plain');
+  const check = (over) => { const c = cfg(1); c.sources[0] = { id: 'x', name: 'x', url: 'https://example.invalid/', kind: 'raw', everyHours: 24, ...over }; return validateConfig(c) ?? ''; };
+  assert.match(check({ text: '(' }), /text is not a valid pattern/); assert.match(check({ text: 'a', kind: 'rss' }), /text belongs to a raw source/); assert.match(check({ text: 'a', keyPattern: 'b' }), /text and keyPattern/); assert.match(check({ text: 'a', card: 'terms' }), /text belongs to a raw source/);
+  assert.strictEqual(check({ text: 'a' }), '');
 });

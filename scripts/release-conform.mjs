@@ -47,7 +47,7 @@ const REPOS = [
   { owner: 'TheColliery', repo: '.github' },
 ];
 
-async function fetchReleases(owner, repo) {
+async function fetchReleases(owner, repo, { getAllPages, pageNote }) {
   const headers = {
     'User-Agent': 'TheColliery-release-conform',
     Accept: 'application/vnd.github+json',
@@ -55,11 +55,10 @@ async function fetchReleases(owner, repo) {
   // Optional auth (2026-08-31): lifts the 60/hr anonymous cap to the authenticated one.
   // Env-only, never logged, never persisted; absent = the original unauthenticated read.
   if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  const res = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases?per_page=100`, {
-    headers,
-  });
-  if (!res.ok) throw new Error(`GET /releases → HTTP ${res.status}${res.status === 403 && !process.env.GITHUB_TOKEN ? ' (anonymous rate cap? set GITHUB_TOKEN — optional, lifts it)' : ''}`);
-  return res.json();
+  const get = async (p) => { const res = await fetch('https://api.github.com' + p, { headers }); return { status: res.status, json: res.ok ? await res.json() : null }; };
+  const read = await getAllPages(get, `/repos/${owner}/${repo}/releases`, (j) => j); // every page: the launch form is judged by the oldest Release
+  if (read.partial) throw new Error(`GET /releases → ${pageNote(read)}${read.status === 403 && !process.env.GITHUB_TOKEN ? ' (anonymous rate cap? set GITHUB_TOKEN — optional, lifts it)' : ''}`);
+  return read.items;
 }
 
 async function main() {
@@ -68,12 +67,14 @@ async function main() {
   // instead of an uncaught ERR_MODULE_NOT_FOUND stack trace with zero output.
   let checkRelease;
   let launchFormTag;
+  let paging;
   try {
     const lib = await import(pathToFileURL(path.join(HERE, 'lib', 'release-conform-lib.mjs')).href);
     checkRelease = lib.checkRelease;
     launchFormTag = lib.launchFormTag;
+    paging = await import(pathToFileURL(path.join(HERE, 'lib', 'paginate.mjs')).href);
   } catch (e) {
-    console.error(`[release-conform] FAIL: cannot load lib/release-conform-lib.mjs: ${e.message}`);
+    console.error(`[release-conform] FAIL: cannot load its library (lib/release-conform-lib.mjs, lib/paginate.mjs): ${e.message}`);
     process.exitCode = 1;
     return;
   }
@@ -87,7 +88,7 @@ async function main() {
 
   for (const { owner, repo } of REPOS) {
     try {
-      const releases = await fetchReleases(owner, repo);
+      const releases = await fetchReleases(owner, repo, paging);
       const published = releases.filter((r) => !r.draft);
       // THE LAUNCH FORM: the one prerelease Release a repo may carry is its OLDEST (RELEASE-PATTERN.md).
       const launchTag = launchFormTag(published);

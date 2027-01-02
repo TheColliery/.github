@@ -122,9 +122,9 @@ test('fetchRepoClones: a real traffic body yields exactly {count, uniques} -- th
   assert.deepEqual(got, { count: 1834, uniques: 398 });
 });
 
-test('fetchRepoClones: a missing count/uniques reads 0 (the old `|| 0` tolerance, kept)', async () => {
-  assert.deepEqual(await withFakeApi({}, () => fetchRepoClones('o/r')), { count: 0, uniques: 0 });
-  assert.deepEqual(await withFakeApi({ count: null, uniques: 7 }, () => fetchRepoClones('o/r')), { count: 0, uniques: 7 });
+test('fetchRepoClones: an answer without its two numbers is REFUSED, never read as zero; a true 0 passes', async () => {
+  for (const body of [{}, [], null, { count: null, uniques: 7 }, { count: 7 }]) await assert.rejects(withFakeApi(body, () => fetchRepoClones('o/r')), /is not a non-negative integer/, JSON.stringify(body));
+  assert.deepEqual(await withFakeApi({ count: 0, uniques: 0, clones: [] }, () => fetchRepoClones('o/r')), { count: 0, uniques: 0 });
 });
 
 test('fetchRepoClones: a non-numeric count is REFUSED -- a string carrying badge/markdown metacharacters must not reach the README (RED before the boundary parse)', async () => {
@@ -230,5 +230,18 @@ test('update-readme.mjs imported with an argv path that does not exist does not 
   try {
     const r = spawnSync(process.execPath, ['--max-old-space-size=512', '--input-type=module', '-e', `await import(${JSON.stringify(new URL('./update-readme.mjs', import.meta.url).href)})`, 'nosuchfile'], { encoding: 'utf8', timeout: 60000, cwd: dir, env: sandboxEnv(dir, { PAT_TOKEN: '' }) });
     assert.strictEqual(r.stdout + r.stderr, '', 'the import ran the script: ' + (r.stdout + r.stderr).slice(0, 120));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('update-readme CLI: when a repository gives no figure, nothing is written and the run fails with how many gave none', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'update-readme-cli-'));
+  try {
+    mkdirSync(path.join(dir, 'profile')); const page = 'Downloads-9%2B%20%2F%2014d-orange\n', stub = path.join(dir, 'stub.mjs');
+    for (const f of ['README.md', 'profile/README.md']) writeFileSync(path.join(dir, f), page);
+    writeFileSync(stub, STUB_SRC);
+    const { CoalFace: _, CoalWash: __, ...rest } = TRAFFIC;
+    const res = spawnSync(process.execPath, ['--max-old-space-size=512', fileURLToPath(new URL('./update-readme.mjs', import.meta.url))], { cwd: dir, encoding: 'utf8', timeout: 60000, env: sandboxEnv(dir, { PAT_TOKEN: 'test-token', NODE_OPTIONS: '--import=' + pathToFileURL(stub).href, STUB_LOG: path.join(dir, 'calls.log'), STUB_TRAFFIC: JSON.stringify(rest) }) });
+    assert.equal(res.status, 1); assert.match(res.stderr, /FAIL fetch TheColliery\/CoalFace/); assert.match(res.stderr, /FAIL fetch TheColliery\/CoalWash/); assert.match(res.stderr, /^FAIL: 2 of 8 repositories gave no figure \(named above\), so nothing was written$/m);
+    for (const f of ['README.md', 'profile/README.md']) assert.equal(readFileSync(path.join(dir, f), 'utf8'), page);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

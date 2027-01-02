@@ -31,7 +31,7 @@ characters (45 to 75 passes clean). It becomes the Release title's summary and t
 verbatim (RELEASE-PATTERN.md "Write once, derive everything"); the workflow refuses an entry
 without it.>
 
-<OPTIONAL lead paragraph: a longer explanation goes here, directly under the summary line and
+<OPTIONAL lead paragraph: a longer explanation goes here, after an empty line and
 before the first ### heading. It is carried into the Release body right after the lead.>
 
 ### Added

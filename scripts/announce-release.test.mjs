@@ -471,3 +471,11 @@ test('sweep: a zone that cannot be read is a counted failure naming the reposito
   assert.ok(logs.some((l) => /FAIL Kolwen: its zone could not be read/.test(l)));
   assert.equal(exitCodeFor(r), 1);
 });
+
+test('the Release is read after the search for its marker, so one that is withdrawn or turns into a pre-release before that read is not announced by the sweep', async () => {
+  for (const [how, change, said] of [['withdrawn', (r) => { r.releases = []; }, /answered 404/], ['a pre-release now', (r) => { r.releases[0].prerelease = true; }, /is a pre-release now/]]) {
+    const A = { name: 'A', private: false, html_url: 'https://x/A', releases: [relOf('v1.0.0', 2)] }, gh = fakeGithub({ repos: { A } }), f = gh.f;
+    gh.f = async (url, init) => { const r = await f(url, init); if (String(init.body ?? '').includes('discussions(first')) change(A); return r; };
+    const { r, logs } = await go(gh, { post: true, now: NOW }); assert.equal(gh.st.creates, 0, how); assert.equal(r.failed, 1, how); assert.match(logs.join('\n'), said);
+  }
+});

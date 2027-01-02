@@ -29,7 +29,7 @@ const oneLine = (s) => { const t = String(s); return (UNTIDY.test(t) ? t.replace
 // a text for the mail, cut at n UTF-16 units; where the cut leaves the first half of a sign that takes two (a face), that half goes too. What the state holds and compares is cut as it always was
 const whole = (s, n) => { const end = Math.min(n, s.length), c = s.charCodeAt(end - 1); return s.slice(0, c >= 0xd800 && c <= 0xdbff ? end - 1 : end); };
 const KINDS = ['atom', 'rss', 'headings', 'raw', 'incidents', 'github'];
-const SOURCE_FIELDS = ['id', 'name', 'url', 'kind', 'everyHours', 'ignoreTitle', 'tier', 'keyPattern', 'until', 'bodyCap', 'card', 'cleared', 'keep', 'robots', 'stable'];
+const SOURCE_FIELDS = ['id', 'name', 'url', 'kind', 'everyHours', 'ignoreTitle', 'tier', 'keyPattern', 'until', 'bodyCap', 'card', 'cleared', 'keep', 'robots', 'stable', 'text'];
 const CARDS = ['terms', 'models', 'news', 'changelog', 'status']; // what a row that carries `card` reads: a name for the reader, and no bound hangs on which one it is
 // A ROW THAT CARRIES `card` is held to these bounds here, and no other row is:
 // one request a read and one a UTC day, whatever the answer · no redirect followed · of a read the state keeps hashes and the day, so no validator is kept or sent · the page is hashed by paragraph, the
@@ -186,11 +186,17 @@ const githubKey = (source, text, prev) => {
   return newest(kept.filter((x) => before && x.updated > before.updated && !seen.includes(x.key))) ?? best;
 };
 
+// a raw page keyed on the words of the part that a pattern finds, as a reader sees them: a site's own build (an asset name, an id, a menu) is no change. Null when the part is absent or holds no word.
+async function textKey(body, pattern) {
+  const part = new RegExp(pattern).exec(body)?.[0] ?? '', html = isHtml(body), words = pageText(part, part.length, html).text; // the page says whether it is HTML: its part may begin with a word
+  return words ? { ...(await rawKey(words)), title: pageHeadings(part, html)[0] ?? '' } : null;
+}
+
 export async function keyFor(source, text, prev) {
   switch (source.kind) {
     case 'atom': case 'rss': return parseFeed(text, { ignoreTitle: source.ignoreTitle });
     case 'headings': return headingsKey(text);
-    case 'raw': return source.keyPattern ? patternKey(text, source.keyPattern) : rawKey(text);
+    case 'raw': return source.keyPattern ? patternKey(text, source.keyPattern) : source.text ? textKey(text, source.text) : rawKey(text);
     case 'incidents': return incidentsKey(text, prev?.key);
     case 'github': return githubKey(source, text, prev);
     default: throw new Error('unknown kind ' + source.kind);
@@ -253,8 +259,9 @@ const feedIsQuiet = (source, body, cut) => {
 // The words of a page, for a reader: its tags, scripts and styles taken out, one line per block. A body that is no HTML (a JSON list) is given as it came. The digest's own mark is written
 // as (mark), so a page cannot write a change list of its own.
 const BLOCK_TAG = /^<\/?(?:p|div|li|h[1-6]|br|tr|ul|ol|table|section|article|header|footer|dt|dd)\b/i;
-export function pageText(body, cap = PAGE_TEXT_CAP) {
-  const html = /^\s*</.test(body); const lower = html ? body.toLowerCase() : '';
+const isHtml = (body) => /^\s*</.test(body);
+export function pageText(body, cap = PAGE_TEXT_CAP, html = isHtml(body)) {
+  const lower = html ? body.toLowerCase() : '';
   let out = ''; let i = 0;
   while (i < body.length && out.length <= cap * 2) {
     // a line break in the source of a page is a space to its reader
@@ -289,8 +296,8 @@ const paraHash = (s) => {
 // attribute value: it is passed over whole and stays, so a `<script>` or a `<!--` written inside one opens nothing
 const UNSEEN = /(=\s*(?:"[^"]*"|'[^']*'))|<!(?=--)[\s\S]*?(?:-->|$)|<(script|style)(?=[\s/>])[\s\S]*?(?:<\/\2\s*>|$)/gi;
 const HEADING = /<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi;
-const pageHeadings = (body) => {
-  if (/^\s*</.test(body)) return [...body.replace(UNSEEN, (_, value) => value ?? ' ').matchAll(HEADING)].map((m) => clean(m[2])).filter(Boolean);
+const pageHeadings = (body, html = isHtml(body)) => {
+  if (html) return [...body.replace(UNSEEN, (_, value) => value ?? ' ').matchAll(HEADING)].map((m) => clean(m[2])).filter(Boolean);
   let fence = ''; // the marks that opened a code block: it ends at a line of the same mark, as many or more, and nothing else (CommonMark)
   return body.split('\n').flatMap((l) => { const mark = /^\s*(`{3,}|~{3,})(.*)$/.exec(l);
     if (mark && !fence) fence = mark[1]; else if (mark && mark[1].startsWith(fence) && !mark[2].trim()) fence = '';
@@ -725,6 +732,11 @@ export function validateConfig(config) {
     if (s.keyPattern !== undefined) {
       if (s.kind !== 'raw') return `${s.id}: keyPattern belongs to a raw source`;
       try { new RegExp(s.keyPattern); } catch { return `${s.id}: keyPattern is not a valid pattern`; }
+    }
+    if (s.text !== undefined) {
+      if (s.kind !== 'raw' || s.card !== undefined) return `${s.id}: text belongs to a raw source that is no card row`;
+      if (s.keyPattern !== undefined) return `${s.id}: a row keys on its text or on a match, so text and keyPattern do not stand together`;
+      try { new RegExp(s.text); } catch { return `${s.id}: text is not a valid pattern`; }
     }
     if (s.bodyCap !== undefined && (!Number.isInteger(s.bodyCap) || s.bodyCap <= BODY_CAP || s.bodyCap > BODY_CAP_MAX)) return `${s.id}: bodyCap must be an integer above ${BODY_CAP} and at most ${BODY_CAP_MAX}`;
     if (s.ignoreTitle !== undefined) { try { new RegExp(s.ignoreTitle, 'i'); } catch { return `${s.id}: ignoreTitle is not a valid pattern`; } }

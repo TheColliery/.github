@@ -20,7 +20,7 @@
 //               via REST GET calls, each repository read with the token of its OWNER (lib/read-token.mjs: TheColliery with
 //               GITHUB_READ_TOKEN_THECOLLIERY, Kolwen-AI with GITHUB_READ_TOKEN_KOLWEN_AI, HetCreep and any other owner with GITHUB_TOKEN;
 //               GET only, and the repository's first settings line names the token; a read-token name that is not set falls to GITHUB_TOKEN, by name; a field the owner's
-//               read token leaves out is asked again with GITHUB_TOKEN, GET only, and its line names the token that answered (a field neither returns stays UNREAD; the rulesets' bypass lists are filled by ruleset id: a list the owner's token answered is kept; a ruleset the two reads describe differently is a FAILED READ at every consumer, counted once, and no ruleset is judged that run);
+//               read token leaves out is asked again with GITHUB_TOKEN, GET only, and its line names the token that answered (a field neither returns stays UNREAD; a second ask that fails is a failed read; the rulesets' bypass lists are filled by ruleset id: a list the owner's token answered is kept; a ruleset the two reads describe differently is a FAILED READ at every consumer, counted once, and no ruleset is judged that run);
 //               SKIPs, does not fail, when no token of the owner's row is set — an unset token is an expected local condition). A field the
 //               answer omits (the token cannot see it) reads UNREAD, never DIFFERS (a pull_request
 //               parameter a named divergence states is no such field: omitted, it DIFFERS); the last line
@@ -284,8 +284,26 @@ function unreadWhy(unread, secondCount) {
   ].filter(Boolean).join('; ');
 }
 
+// what a settings file must state for each part to be judged (or to be N/A)
+const namesKeys = (v) => Object.keys(v).length > 0;
+const isNa = (v) => v.status === 'n/a';
+const SETTINGS_PARTS = {
+  repoPatch: namesKeys,
+  actionsWorkflowToken: namesKeys,
+  vulnerabilityAlerts: (v) => v.enable,
+  privateVulnerabilityReporting: (v) => v.enable || isNa(v),
+  secretScanning: (v) => v.status,
+  ruleset: (v) => (v.name && v.rules?.length) || isNa(v),
+  tagRuleset: (v) => (v.name && v.rules?.length) || isNa(v),
+};
+
 async function diffSettings(counted, kind, ownerRepo, settingsPath) {
   const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+  const lacking = Object.keys(SETTINGS_PARTS).filter((part) => !SETTINGS_PARTS[part](settings[part] ?? {}));
+  // a part that the file does not state is one failed read that names it, and the parts it does state are judged
+  if (lacking.length) { console.log(`  [settings]: FAIL (templates/repo-settings.${kind}.json states nothing to judge for: ${lacking.join(', ')})`); counted.read++; }
+  if (lacking.length === Object.keys(SETTINGS_PARTS).length) return;
+  for (const part of lacking) delete settings[part];
   const { owner, repo } = ownerRepo;
   // The token is picked by the OWNER (lib/read-token.mjs, the twin of the umbrella's gh-token.mjs): it is the FIRST token of every read of this repository, GET only, and the line below names it.
   // A field or a ruleset list it leaves out is asked again with GITHUB_TOKEN below (the fallback), and the line of that read names the token that answered.
@@ -300,6 +318,7 @@ async function diffSettings(counted, kind, ownerRepo, settingsPath) {
   // such as the merge-method fields of a repository). With no GITHUB_TOKEN, or when GITHUB_TOKEN already is the token, nothing is asked twice.
   const wideValue = process.env[WRITE_NAME];
   const wide = wideValue && token.name !== WRITE_NAME ? (urlPath) => ghGet(wideValue, urlPath) : null;
+  const secondAskFailed = (e) => { console.log(`  [settings]: FAIL (the second ask with ${WRITE_NAME}: ${e.message})`); counted.read++; };
   // reads one object; each wanted path ('a' or 'a.b.c') the answer lacks is asked again with GITHUB_TOKEN from the same path, and only those paths are filled in from its answer: { actual, asked }
   const readAsked = async (urlPath, wanted) => {
     const first = await readObject(get, urlPath);
@@ -307,7 +326,7 @@ async function diffSettings(counted, kind, ownerRepo, settingsPath) {
     if (!wide || missing.length === 0) return { actual: first, asked: null };
     const asked = { name: WRITE_NAME, firstName: token.name, answered: new Set(), why: 'it omits the field too' };
     let other = {};
-    try { other = await readObject(wide, urlPath); } catch (e) { asked.why = `${e.message}`; }
+    try { other = await readObject(wide, urlPath); } catch (e) { asked.why = `${e.message}`; secondAskFailed(e); }
     const actual = structuredClone(first);
     for (const p of missing) { const v = pickPath(other, p); if (v !== undefined) { putPath(actual, p, v); asked.answered.add(p); } }
     return { actual, asked };
@@ -389,7 +408,7 @@ async function diffSettings(counted, kind, ownerRepo, settingsPath) {
       const noList = details.filter((rs) => !Array.isArray(rs.bypass_actors)).length;
       let again = [];
       let failed = null;
-      try { again = await readRulesetDetails(wide, base); } catch (e) { failed = e.message; }
+      try { again = await readRulesetDetails(wide, base); } catch (e) { failed = e.message; secondAskFailed(e); }
       const merged = mergeBypassLists(details, again);
       const why = failed ?? unreadWhy(merged.unread, again.length);
       details = merged.details;
@@ -479,7 +498,9 @@ async function main() {
   // always meant (a signal-bearing member), stated beside the true total scanned.
   const repos = findReposLib(umbrellaRoot, ZONES);
   const signalCount = repos.filter((r) => r.hasSignal).length;
-  console.log(`Found ${signalCount} repo(s) under ${ZONES.join(', ')} (${repos.length} director${repos.length === 1 ? 'y' : 'ies'} scanned).\n`);
+  const noKind = repos.filter((r) => r.hasSignal && !r.kind).map((r) => `${r.zone}/${r.name}`);
+  const noZone = ZONES.filter((z) => !fs.existsSync(path.join(umbrellaRoot, z)));
+  console.log(`Found ${signalCount} repo(s) under ${ZONES.join(', ')} (${repos.length} director${repos.length === 1 ? 'y' : 'ies'} scanned)${noKind.length ? `; ${noKind.length} with no kind, compared with nothing: ${noKind.join(', ')}` : ''}${noZone.length ? `; no folder for zone(s): ${noZone.join(', ')}` : ''}.\n`);
 
   // what raises the exit, class by class; `unread` and `skipped` are named in the --settings line and raise nothing
   const counted = { compare: 0, license: 0, concurrency: 0, differs: 0, read: 0, unread: 0, skipped: 0 };
@@ -504,10 +525,6 @@ async function main() {
     for (const rel of files) {
       const templatePath = path.join(templatesRoot, templateDir, rel);
       const livePath = path.join(repo.dir, rel);
-      if (!fs.existsSync(templatePath)) {
-        console.log(`  ${rel}: (not in this pass's skeleton — skip)`);
-        continue;
-      }
       // UMB-226: a workflow that can never run is N/A, even if a copy is present.
       const na = noRemoteVerdict(kind, rel, remote);
       if (na) {
@@ -515,8 +532,11 @@ async function main() {
         continue;
       }
       try {
-        const verdict = compareLiveFile(templatePath, livePath);
-        console.log(`  ${rel}: ${liveFileVerdict(rel, verdict)}`);
+        if (fs.existsSync(templatePath)) console.log(`  ${rel}: ${liveFileVerdict(rel, compareLiveFile(templatePath, livePath))}`);
+        else {
+          console.log(`  ${rel}: FAIL comparing (the template file templates/${templateDir}/${rel} is missing)`);
+          counted.compare++;
+        }
         // UMB-054 item 3: the owner's standing law is LICENSE = full text per part,
         // never SPDX-only, never a stub -- checked independently of the template diff
         // above (a live LICENSE identical to a STUB template is exactly the failure
@@ -569,8 +589,9 @@ async function main() {
     if (kind === 'published-code') {
       try {
         const ov = compareOverlaySet(repo.dir, path.join(templatesRoot, 'overlay-coal-skill'));
-        if (ov.problem) console.log(`  [overlay]: ${ov.problem}`);
-        else if (ov.carried.length === 1) {
+        // a file that the canon's own overlay lacks is a comparison not made, so it is counted; the rows of the room are shown all the same
+        if (ov.missing?.length) { console.log(`  [overlay]: FAIL (${ov.problem})`); counted.compare++; } else if (ov.problem) console.log(`  [overlay]: ${ov.problem}`);
+        if (ov.carried.length === 1) {
           const bad = ov.rows.filter((r) => r.status !== 'identical' && r.status !== 'present (room-owned)');
           const own = ov.rows.filter((r) => r.status.endsWith('(room-owned)')).length;
           const n = (pred) => ov.rows.filter(pred).length;
@@ -586,7 +607,10 @@ async function main() {
     }
     if (withSettings) {
       const settingsPath = path.join(templatesRoot, `repo-settings.${kind}.json`);
-      if (!fs.existsSync(settingsPath)) {
+      if (!fs.existsSync(settingsPath) && kind === templateDir) {
+        console.log(`  [settings]: FAIL (templates/repo-settings.${kind}.json is missing)`);
+        counted.read++;
+      } else if (!fs.existsSync(settingsPath)) {
         console.log(`  [settings]: N/A — no repo-settings.${kind}.json in templates/`);
       } else {
         const ownerRepo = getOwnerRepo(repo.dir);
@@ -624,9 +648,12 @@ async function main() {
     for (const rel of SKELETON_FILES[kind]) {
       const templatePath = path.join(templatesRoot, kind, rel);
       const clonePath = path.join(templateRepoDir, rel);
-      if (!fs.existsSync(templatePath)) continue;
       try {
-        console.log(`  ${rel}: ${compareTemplateRepoFile(templatePath, clonePath)}`);
+        if (fs.existsSync(templatePath)) console.log(`  ${rel}: ${compareTemplateRepoFile(templatePath, clonePath)}`);
+        else {
+          console.log(`  ${rel}: FAIL comparing (the template file templates/${kind}/${rel} is missing)`);
+          counted.compare++;
+        }
         if (rel === 'LICENSE' && fs.existsSync(clonePath)) {
           const cloneContent = fs.readFileSync(clonePath, 'utf8');
           if (isLicenseStub(cloneContent)) {
