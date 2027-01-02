@@ -1,6 +1,7 @@
-// The Release mirror's door: which request starts a run. GitHub's organization webhook posts here when a release is published; anything else is answered with a
-// bare status and starts nothing. The body is read to a cap and signed over its raw bytes; no word of it, of the signature or of the secret is kept or logged.
-// readCapped and verifySignature are the event inbox's own (scripts/inbox/inbox.mjs), copied because each Worker's modules travel alone; mirror.test.mjs holds the two texts equal.
+// The Release mirror's door (README.md): which request starts a run.
+// readCapped and verifySignature are the event inbox's own text (mirror.test.mjs holds the two equal), because each Worker's modules travel alone.
+import { safeSegment } from './mirror.mjs';
+
 export const MAX_BODY = 1048576; // a release event carries the release's text, 125,000 characters at most; a megabyte is far past any real delivery
 const enc = new TextEncoder();
 const SIGNATURE = /^sha256=([0-9a-f]{64})$/;
@@ -31,8 +32,10 @@ async function readCapped(request) {
   return all;
 }
 
-// The answer to one request: { status } and, only for a signed `release` event with the action `published` of a repository on the list, { status: 202, repo }.
-// Order matters: method, secret present, size, MAC, and only then anything the body says. 204 is a signed delivery this mirror has no use for (GitHub's first `ping` too).
+// Is the release taken away by it? `published` and `released` come together for a stable release; the second alone when a pre-release becomes stable.
+const GONE = new Map([['published', false], ['released', false], ['deleted', true], ['unpublished', true]]);
+
+// Order matters: method, secret present, size, MAC, and only then anything the body says.
 export async function accept(request, { secret, config }) {
   if (request.method !== 'POST') return { status: 405 };
   if (!secret) return { status: 500 };
@@ -43,7 +46,9 @@ export async function accept(request, { secret, config }) {
   if (request.headers.get('x-github-event') !== 'release') return { status: 204 };
   let event;
   try { event = JSON.parse(new TextDecoder().decode(body)); } catch { return { status: 400 }; }
-  if (event?.action !== 'published') return { status: 204 };
-  const repo = config.repos.find((r) => event.repository?.full_name === `${config.org}/${r}`);
-  return repo ? { status: 202, repo } : { status: 204 };
+  if (!GONE.has(event?.action)) return { status: 204 };
+  const gone = GONE.get(event.action); const tag = event.release?.tag_name; const full = event.repository?.full_name;
+  const repo = typeof full === 'string' && full.startsWith(config.org + '/') ? full.slice(config.org.length + 1) : ''; const listed = config.repos.includes(repo);
+  if (typeof tag !== 'string' || !tag || !(listed || (gone && safeSegment(repo))) || (gone && !safeSegment(tag))) return { status: 204 }; // under a name that is no plain one the mirror holds nothing
+  return { status: 202, repo, tag, gone, listed };
 }
